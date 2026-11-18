@@ -38,7 +38,7 @@ Pre-release on npm's `next` channel; the stable `latest` channel stays at 1.8.4 
 
 ### New commands
 
-- **`sanctuary export-evidence`** exports an evidence snapshot from a named fortress and writes the pack public key and a receipt to separate files. It verifies the snapshot before delivery and again after writing it, and that verification decides whether the export succeeds; macOS and SELinux file labels do not fail it. **`sanctuary export-evidence-trust`** writes the public trust descriptor from an exported pack and that key file. A pack whose manifest declares extensions is checked against a fixed registry and is refused when a declaration is not in it. Both run when invoked; there is no enable switch. The recipient verifier is private and not published, and rc.5 does not install `verify-evidence-pack` or `check-evidence-pack-artifact`.
+- **`sanctuary export-evidence`** exports an evidence snapshot from a named fortress and writes the pack public key and a receipt to separate files. It verifies the snapshot before delivery and again after writing it, and that verification decides whether the export succeeds; macOS and SELinux file labels do not fail it. **`sanctuary export-evidence-trust`** writes the public trust descriptor from an exported pack and that key file. A pack whose manifest declares extensions has the signing roles of each declaration checked against a fixed registry, and is refused when a declaration claims a role the registry does not allow it. Both run when invoked; there is no enable switch. The recipient verifier is private and not published, and rc.5 does not install `verify-evidence-pack` or `check-evidence-pack-artifact`.
 
 ### Other changes
 
