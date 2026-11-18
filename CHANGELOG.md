@@ -16,11 +16,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [1.9.0-rc.5] - unreleased
 
-Pre-release on npm's `next` channel; the stable `latest` channel stays at 1.8.4 until 1.9.0 ships. Adds Castle Wall health reporting on macOS, which changes what `castle-wall status` exits with, requires a mounted `/proc` on Linux, lets `protect --hermes-memory` install against real Hermes configs, and carries default-off groundwork merged since rc.4. No signed macOS app is attached to this preview yet; the v1.8.4 app does not pair with it. CI and test-only changes carry no notes line. Everything else in the rc.4, rc.3, rc.2 and rc.1 notes below still applies.
+Pre-release on npm's `next` channel; the stable `latest` channel stays at 1.8.4 until 1.9.0 ships. Adds Castle Wall health reporting on macOS, which changes what `castle-wall status` exits with, requires a mounted `/proc` on Linux, improves `protect --hermes-memory` compatibility with Hermes-generated configuration, and carries default-off groundwork merged since rc.4. No signed macOS app is attached to this preview yet; the v1.8.4 app does not pair with it. CI and test-only changes carry no notes line. Everything else in the rc.4, rc.3, rc.2 and rc.1 notes below still applies.
 
 ### Castle Wall health reporting (macOS): exit codes change
 
-- **`castle-wall status` and `castle-wall full-status` now exit 0 only when wall evidence is fresh and complete.** A running daemon alone no longer exits 0, and missing required evidence makes both commands exit 1. A script that reads these exit codes keeps getting 1 until the wall observer below is installed and commissioned. `install-full --preflight` checks for a stable Node path before any change.
+- **`castle-wall status` and `castle-wall full-status` now exit 0 only when wall evidence is fresh and complete.** A running daemon alone no longer exits 0. Both commands exit 3 when the wall reads degraded or its evidence is near expiry (for example after a recent restart or an audit lock recovery), and exit 1 when the wall is down or required evidence is missing. A script that reads these exit codes keeps getting 1 until the wall observer below is installed and commissioned. `install-full --preflight` checks for a stable Node path before any change.
 - **New `castle-wall liveness-status`.** It reports wall, agent and coverage separately from stored evidence. Doctor and `sanctuary status` take their wall, agent and coverage readings from the same evaluator, and the dashboard and posture pages show English badges whose readings expire when evidence stops.
 - **New wall observer.** Install it with `castle-wall install-watch` and remove it with `castle-wall uninstall-watch`. Missing monitoring reads the wall DOWN, while an agent that is not monitored reads UNMONITORED. The canary needs two commands run as root, which the CLI prints.
 - **The full daemon reports its own audit lock recoveries.** It records audit write-lock recoveries it observes in its own process, and the wall reads degraded for the history window after one. A recovery that ends the daemon is reported as a recent restart. The daemon also maintains `liveness/daemon.json.publisher` alongside its stored liveness record.
@@ -34,15 +34,16 @@ Pre-release on npm's `next` channel; the stable `latest` channel stays at 1.8.4 
 
 ### Hermes memory
 
-- **`protect --hermes-memory` accepts real Hermes configs.** Hermes writes top-level lists in `config.yaml` without indenting them, and Sanctuary's config reader refused every such file, so the install could not complete. Those lists are now read correctly. Managed blocks and `mcp_servers` still refuse a list where they expect a mapping.
+- **`protect --hermes-memory` improves compatibility with Hermes-generated configuration.**
 
 ### Other fixes
 
 - The memory provenance signer-prune tool reports storage, audit and finalization failures with accurate deletion status.
+- Darwin directory-capability worker errors, for existing operations as well as new ones, keep nested `errors` and `cause` across the worker boundary and drop a non-string `code` or `kind`.
 
 ### Default-off groundwork (no effect unless enabled)
 
-- A strict storage and audit foundation: separate strict storage methods under a required namespace lock, descriptor-bound barriers and audit promise checks. Receipt, retention-pin and seal integration remains deferred. Darwin directory-capability worker errors, including legacy operations, keep nested `errors` and `cause` across the worker boundary and drop a non-string `code` or `kind`. Owner-mode strict writes into a missing directory refuse with the typed `strict_directory_missing` code.
+- A strict storage and audit foundation: separate strict storage methods under a required namespace lock, descriptor-bound barriers and audit promise checks. Receipt, retention-pin and seal integration remains deferred. Owner-mode strict writes into a missing directory refuse with the typed `strict_directory_missing` code.
 - An isolated per-role record-signing contract, an encrypted key provider and an inert native signer service with an attended terminal ceremony. Daemon boot, application writers and readers, the Mac and pack adapters, and installed acceptance remain pending.
 - Linux business record codecs and verifiers, shared history joins, strict recovery proposals and custody journal acknowledgments, plus writer, drain and ledger services, all off by default. The raw producer key constructor is excluded from shipped builds.
 - Evidence pack: snapshot export, a public trust descriptor export, independent pack key output, a static extension authority registry, a pure verification boundary over captured bytes and independent public pins, and an offline verifier candidate with recipient instructions and a synthetic second-Mac drill procedure. The candidate build checks the packed tarball's exact contents and adds a `check-evidence-pack-artifact` command; the installed verifier refuses to run from a package marked non-release or whose classification cannot be established. macOS and SELinux file labels no longer fail verification.
