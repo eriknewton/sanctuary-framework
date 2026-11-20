@@ -8,7 +8,7 @@
 import { ConstructionWork } from "./dashboard/construction-work.js";
 import { mkdir } from "node:fs/promises";
 import { tightenStoragePermissions } from "./storage/permissions.js";
-import { loadConfig, saveConfig, type SanctuaryConfig } from "./config.js";
+import { defaultConfig, loadConfig, saveConfig, type SanctuaryConfig } from "./config.js";
 import { FilesystemStorage } from "./storage/filesystem.js";
 import type { StorageBackend } from "./storage/interface.js";
 import { StateStore } from "./cognitive/state-store.js";
@@ -141,7 +141,9 @@ import { createMemoryProvenanceSignerPruneTool } from "./sdw/memory-provenance-s
 import { KnownSignersStore } from "./reputation/known-signers-store.js";
 import { StorageSnapshotSdwInventorySource } from "./sdw/export.js";
 import { fromBase64url } from "./core/encoding.js";
-import { join as joinPath } from "node:path";
+import { initializedFortressExists } from "./evidence-pack/existing-fortress.js";
+import { FORTRESS_STATE_DIRECTORY } from "./core/custody-markers.js";
+import { join as joinPath, resolve as resolvePath } from "node:path";
 import { createComplianceTools } from "./compliance/eu_ai_act/generator.js";
 import { createErc8004Tools } from "./key-17/erc8004-tools.js";
 import { createErc8004ResolveTools } from "./key-17/erc8004-resolve.js";
@@ -333,6 +335,10 @@ async function resolveHandsFreeBootCredential(args: {
   }
 }
 
+async function requireExistingFortress(path: string): Promise<void> {
+  if (!(await initializedFortressExists(path, false))) throw new Error("Existing fortress required.");
+}
+
 /**
  * Initialize the Sanctuary MCP Server.
  *
@@ -341,6 +347,9 @@ async function resolveHandsFreeBootCredential(args: {
  */
 export async function createSanctuaryServer(options?: {
   configPath?: string;
+  /** Require this existing filesystem fortress and prohibit first-run custody initialization. */
+  // Must match openExistingFortress in evidence-pack/snapshot-export-cli.ts; export supplies its checked path.
+  existingFortressPath?: string;
   passphrase?: string;
   storage?: StorageBackend;
   /**
@@ -368,11 +377,29 @@ export async function createSanctuaryServer(options?: {
   // the process-global credential store, which the suite forbids
   // (`test/wrap/keychain-exec-guard.test.ts`).
 }): Promise<SanctuaryServer> {
+  if (options?.existingFortressPath !== undefined) {
+    // Existing-only boot binds the ambient path before configuration can produce filesystem effects.
+    const ambientPath = resolvePath(process.env.SANCTUARY_STORAGE_PATH ?? defaultConfig().storage_path);
+    if (options.storage !== undefined || ambientPath !== options.existingFortressPath) {
+      throw new Error("Existing fortress path mismatch.");
+    }
+    // A directory on the fortress path that another account can modify bounds admission to the check instant; existing-only boot holds no first-run custody authority.
+    await requireExistingFortress(options.existingFortressPath);
+  }
   // 1. Load configuration
   const config = await loadConfig(options?.configPath);
 
   // 2. Ensure storage directory exists with correct permissions
-  await mkdir(config.storage_path, { recursive: true, mode: 0o700 });
+  if (options?.existingFortressPath !== undefined) {
+    // Existing-only boot never creates the root, and configuration cannot select a different fortress.
+    if (options.storage !== undefined || resolvePath(config.storage_path) !== options.existingFortressPath) {
+      throw new Error("Existing fortress path mismatch.");
+    }
+  } else {
+    await mkdir(config.storage_path, { recursive: true, mode: 0o700 });
+  }
+  // Filesystem preparation requires current custody admission.
+  if (options?.existingFortressPath !== undefined) await requireExistingFortress(options.existingFortressPath);
   await tightenStoragePermissions(config.storage_path);
 
   // 3. Initialize storage backend. When the CALLER injects a storage backend
@@ -382,9 +409,9 @@ export async function createSanctuaryServer(options?: {
   // would otherwise be orphaned inside the fortress dir); it only applies when
   // the boot path owns a filesystem fortress.
   const bootOwnsStorage = options?.storage === undefined;
-  // Must match the snapshot-export-cli.ts gather storage root because boot does not expose this storage object.
+  // Must match FORTRESS_STATE_DIRECTORY in core/custody-markers.ts; custody admission and boot share the filesystem root.
   const storage = options?.storage ?? new FilesystemStorage(
-    `${config.storage_path}/state`
+    `${config.storage_path}/${FORTRESS_STATE_DIRECTORY}`
   );
 
   // 4. Establish the master key through the unified custody path: one
@@ -448,6 +475,8 @@ export async function createSanctuaryServer(options?: {
 
   let custody: Awaited<ReturnType<typeof establishMaster>>;
   try {
+    // Custody locking requires current admission as well as the absence of first-run authority.
+    if (options?.existingFortressPath !== undefined) await requireExistingFortress(options.existingFortressPath);
     custody = await establishMaster({
       storage,
       ...(bootPassphrase ? { passphrase: bootPassphrase } : {}),
@@ -458,7 +487,10 @@ export async function createSanctuaryServer(options?: {
       // degraded install mode. A fresh recovery key — a wrap of the one true
       // master — is minted and disclosed below regardless of credential mode,
       // so the captured artifact always unlocks everything.
-      firstRun: { installMode: "stdio-server", mintRecoveryKey: true },
+      // Existing-only boot withholds mint authority even if custody disappears after admission.
+      firstRun: options?.existingFortressPath === undefined
+        ? { installMode: "stdio-server", mintRecoveryKey: true }
+        : undefined,
       storagePathHint: config.storage_path,
       // An existing fortress on a network/FUSE/exFAT volume, under sudo, or with
       // looser perms opens for reads (hands-free memory read) instead of bricking;
@@ -822,7 +854,8 @@ export async function createSanctuaryServer(options?: {
         "not_yet_walled means this vault has not been put on this machine's " +
         "Castle Wall, whatever the machine's own enforcement state is, so do " +
         "not read a healthy wall runtime as protection for this vault. " +
-        "The castle_wall_liveness field is the evaluator's wall, agent and coverage verdict at report time, not a continuously fresh badge.",
+        "The castle_wall_liveness field is the evaluator's wall, agent and coverage verdict at report time, not a continuously fresh badge. " +
+        "The include_hardware, include_software and include_network arguments are accepted and currently have no effect; the full report is always returned.",
       inputSchema: {
         type: "object",
         properties: {
@@ -949,7 +982,7 @@ export async function createSanctuaryServer(options?: {
 
     {
       name: "monitor_audit_log",
-      description: "Query your OWN identity's sovereignty audit entries, filtered by since, layer (l1-l4), operation_type, and limit (default 50). Use to inspect operations you performed. Read-only; only your own entries are visible (system/gate entries are never returned), and each entry is reduced to a fixed safe view ({ timestamp, operation, result, has_details }): no details, identity, or policy attribution.",
+      description: "Query audit entries recorded under your own bound session identity, filtered by since, layer, operation_type and limit. Use to inspect operations you performed. Each entry is a fixed safe view: timestamp, operation, result, has_details. System and gate entries are never returned. Needs a session identity bound when the server is launched; without one the result is empty, so an empty result is not proof of no activity.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1021,11 +1054,11 @@ export async function createSanctuaryServer(options?: {
             encryption: ["aes-256-gcm"],
             identity: ["ed25519"],
             properties: {
-              "S1.1_participant_held_keys": "full",
+              "S1.1_participant_held_keys": "partial",
               "S1.2_encryption_at_rest": "full",
-              "S1.3_integrity_verification": "full",
-              "S1.4_selective_state_sharing": "full",
-              "S1.5_state_portability": "full",
+              "S1.3_integrity_verification": "partial",
+              "S1.4_selective_state_sharing": "partial",
+              "S1.5_state_portability": "partial",
               // Honest grade: deletion is best-effort random-byte overwrite
               // before unlink; on copy-on-write/SSD media original bytes may
               // survive, so at-rest confidentiality rests on encryption, not on
@@ -1068,8 +1101,8 @@ export async function createSanctuaryServer(options?: {
               // than over-declaring a fully-realized capability the human-facing
               // tools were just corrected to stop claiming.
               "S4.1_earned_reputation": "partial",
-              "S4.2_participant_owned": "full",
-              "S4.5_sybil_resistance": "basic",
+              "S4.2_participant_owned": "partial",
+              "S4.5_sybil_resistance": "documented",
               "S4.7_trust_bootstrapping": "partial",
             },
           },
@@ -1081,10 +1114,10 @@ export async function createSanctuaryServer(options?: {
           delegation_depth: 1,
         },
         limitations: [
-          "L1 identity uses ed25519 only; KERI support planned for v0.2.0",
-          "L2 isolation is process-level only; TEE support planned for a future release",
-          "L3 uses commitment schemes only; ZK proofs planned for v0.2.0",
-          "L4 Sybil resistance is escrow-based only",
+          "Cognitive sovereignty provides local identity signing and encrypted state; hardware-backed key custody and complete state integrity and portability are not proven.",
+          "Operational isolation reports process-level evidence; confidential execution in a TEE is not established.",
+          "Selective disclosure exposes tools for hash commitments, Pedersen commitments, proofs of knowledge and range proofs. These do not show that a committed value is true, and no general-purpose proof system is offered.",
+          "Verifiable reputation records are locally signed and self-held. Escrow entries are local intent records that hold no collateral, and Sybil resistance is not established.",
           "Spec license: CC-BY-4.0 | Code license: Apache-2.0",
         ],
       });
