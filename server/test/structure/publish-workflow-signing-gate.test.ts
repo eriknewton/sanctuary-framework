@@ -1,6 +1,7 @@
 /** Structural security gate for the manual npm release workflow. */
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { load as loadYaml } from "js-yaml";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -200,5 +201,230 @@ describe("publish workflow trust zones", () => {
     expect(occurrences(workflow, "::error::GitHub API failed")).toBe(8);
     expect(stage).toContain("moved while the draft release was being staged");
     expect(finalize).toContain('[[ "$final_sha" == "$SOURCE_SHA" ]]');
+  });
+});
+
+// Release credentials are environment secrets of `release` (approval required;
+// main and v* tags only). Must match the `environment: release` lines in
+// publish-on-tag.yml and castle-wall-macos-release.yml and the environment
+// section of .github/RELEASING.md.
+//
+// The classifier parses YAML rather than slicing text: a comment after `jobs:`,
+// an unusual indent or a bracketed secret name must not hide a credential read
+// from this gate. Anything it cannot classify counts as a credential read, so a
+// new shape fails here instead of passing silently.
+
+type Mapping = Record<string, unknown>;
+
+function isMapping(value: unknown): value is Mapping {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function strings(value: unknown, out: string[] = []): string[] {
+  if (typeof value === "string") out.push(value);
+  else if (Array.isArray(value)) for (const item of value) strings(item, out);
+  else if (isMapping(value)) for (const [key, item] of Object.entries(value)) {
+    out.push(key);
+    strings(item, out);
+  }
+  return out;
+}
+
+// Every `${{ }}` expression body in a string, found the way GitHub's runner
+// finds them: `}}` inside a single-quoted literal (where `''` is an escaped
+// quote) does not close the expression. An expression left open runs to the end
+// of the string, so a malformed one is still scanned rather than skipped.
+function expressionBodies(text: string): string[] {
+  const bodies: string[] = [];
+  let at = text.indexOf("${{");
+  while (at >= 0) {
+    let i = at + 3;
+    let inString = false;
+    while (i < text.length) {
+      if (inString) {
+        if (text[i] === "'" && text[i + 1] === "'") i += 2;
+        else if (text[i] === "'") { inString = false; i++; }
+        else i++;
+      } else if (text[i] === "'") { inString = true; i++; }
+      else if (text[i] === "}" && text[i + 1] === "}") break;
+      else i++;
+    }
+    bodies.push(text.slice(at + 3, i));
+    at = text.indexOf("${{", i + 2);
+  }
+  return bodies;
+}
+
+// True when any expression names `secrets` other than as the per-run
+// GITHUB_TOKEN (dot or bracket form, any case or spacing).
+function readsReleaseSecret(value: unknown): boolean {
+  const tokenRef = /\bsecrets\s*(?:\.\s*GITHUB_TOKEN\b|\[\s*['"]GITHUB_TOKEN['"]\s*\])/gi;
+  for (const text of strings(value)) {
+    for (const body of expressionBodies(text)) {
+      if (/\bsecrets\b/i.test(body.replace(tokenRef, ""))) return true;
+    }
+  }
+  return false;
+}
+
+// GitHub matches workflow keywords and permission values without regard to
+// case, so every lookup here does too; `Permissions: WRITE-ALL` must not hide.
+function field(map: Mapping, name: string): unknown {
+  for (const [key, value] of Object.entries(map)) {
+    if (key.toLowerCase() === name) return value;
+  }
+  return undefined;
+}
+
+function environmentName(job: Mapping): string | undefined {
+  const env = field(job, "environment");
+  if (typeof env === "string") return env;
+  if (isMapping(env)) {
+    const name = field(env, "name");
+    if (typeof name === "string") return name;
+  }
+  return undefined;
+}
+
+// Whether a permissions value grants id-token: write. Only the known-safe shapes
+// read as "no": `read-all`, or a mapping whose every value is read, write or
+// none and whose id-token (if present) is read or none; an empty mapping `{}`
+// therefore reads as "no". Anything else, including an empty string or a null
+// value, counts as a grant (fail closed). `undefined` means "no
+// block here" and is decided by the caller.
+const PERMISSION_LEVELS = new Set(["read", "write", "none"]);
+function grantsIdToken(perms: unknown): boolean {
+  if (typeof perms === "string") return perms.toLowerCase() !== "read-all";
+  if (!isMapping(perms)) return true;
+  for (const value of Object.values(perms)) {
+    if (typeof value !== "string" || !PERMISSION_LEVELS.has(value.toLowerCase())) return true;
+  }
+  const idToken = field(perms, "id-token");
+  return typeof idToken === "string" && idToken.toLowerCase() === "write";
+}
+
+interface CredentialScan {
+  jobs: Map<string, Mapping>;
+  workflowLevelRead: boolean;
+  credentialJobs: string[];
+  oidcJobs: string[];
+}
+
+function scanWorkflow(source: string): CredentialScan {
+  const doc = loadYaml(source);
+  if (!isMapping(doc)) throw new Error("workflow is not a mapping");
+  const jobsField = field(doc, "jobs");
+  if (!isMapping(jobsField)) throw new Error("workflow has no jobs mapping");
+  const jobs = new Map<string, Mapping>();
+  for (const [name, job] of Object.entries(jobsField)) {
+    if (!isMapping(job)) throw new Error(`job ${name} is not a mapping`);
+    jobs.set(name, job);
+  }
+  const workflowLevel = Object.fromEntries(Object.entries(doc).filter(([key]) => key.toLowerCase() !== "jobs"));
+  // A job with no permissions block inherits the workflow's, and `write-all`
+  // at either level includes id-token: write.
+  const workflowPerms = field(doc, "permissions");
+  const workflowOidc = workflowPerms !== undefined && grantsIdToken(workflowPerms);
+  const credentialJobs: string[] = [];
+  const oidcJobs: string[] = [];
+  for (const [name, job] of jobs) {
+    // A reusable-workflow call passes secrets through its `secrets` key
+    // (`inherit` or a map), which is a credential read whatever it names.
+    if (readsReleaseSecret(job) || field(job, "secrets") !== undefined) credentialJobs.push(name);
+    const perms = field(job, "permissions");
+    if (perms === undefined ? workflowOidc : grantsIdToken(perms)) oidcJobs.push(name);
+  }
+  return { jobs, workflowLevelRead: readsReleaseSecret(workflowLevel), credentialJobs, oidcJobs };
+}
+
+describe("release credential classifier catches every known way to read a secret", () => {
+  const cases: Array<[string, string]> = [
+    ["comment after jobs:", "on: push\njobs: # helper\n  h:\n    runs-on: x\n    steps:\n      - run: echo ${{ secrets.RELEASE_SIGNING_KEY }}\n"],
+    ["bracket form", "on: push\njobs:\n  h:\n    runs-on: x\n    steps:\n      - run: echo ${{ secrets['RELEASE_SIGNING_KEY'] }}\n"],
+    ["toJSON of all secrets", "on: push\njobs:\n  h:\n    runs-on: x\n    steps:\n      - run: echo '${{ toJSON(secrets) }}'\n"],
+    ["reusable workflow inherit", "on: push\njobs:\n  h:\n    uses: ./.github/workflows/x.yml\n    secrets: inherit\n"],
+    ["four-space indent", "on: push\njobs:\n    h:\n        runs-on: x\n        env:\n            K: ${{ secrets.APPLE_TEAM_ID }}\n        steps:\n            - run: echo\n"],
+  ];
+  for (const [label, source] of cases) {
+    it(`flags a job that reads a secret: ${label}`, () => {
+      expect(scanWorkflow(source).credentialJobs).toEqual(["h"]);
+    });
+  }
+
+  it("flags a secret read hidden behind }} inside a quoted literal, in a job and at workflow level", () => {
+    const expr = "${{ '}}' && secrets.RELEASE_SIGNING_KEY }}";
+    expect(scanWorkflow(`on: push\njobs:\n  h:\n    runs-on: x\n    env:\n      K: "${expr}"\n    steps:\n      - run: echo\n`).credentialJobs).toEqual(["h"]);
+    expect(scanWorkflow(`on: push\nenv:\n  K: "${expr}"\njobs:\n  h:\n    runs-on: x\n    steps:\n      - run: echo\n`).workflowLevelRead).toBe(true);
+    expect(scanWorkflow("on: push\njobs:\n  h:\n    runs-on: x\n    steps:\n      - run: echo ${{ 'it''s }}' && secrets.APPLE_TEAM_ID }}\n").credentialJobs).toEqual(["h"]);
+  });
+
+  it("counts OIDC inherited from workflow-level write-all, and honors a job-level override", () => {
+    const base = "on: push\npermissions: write-all\njobs:\n  inherits:\n    runs-on: x\n    steps:\n      - run: echo\n  overrides:\n    runs-on: x\n    permissions:\n      contents: read\n    steps:\n      - run: echo\n";
+    expect(scanWorkflow(base).oidcJobs).toEqual(["inherits"]);
+    const mapping = base.replace("permissions: write-all", "permissions:\n  id-token: write");
+    expect(scanWorkflow(mapping).oidcJobs).toEqual(["inherits"]);
+  });
+
+  it("reads keywords and permission values without regard to case", () => {
+    expect(scanWorkflow("on: push\nPermissions: WRITE-ALL\njobs:\n  h:\n    runs-on: x\n    steps:\n      - run: echo\n").oidcJobs).toEqual(["h"]);
+    expect(scanWorkflow("on: push\njobs:\n  h:\n    runs-on: x\n    permissions:\n      ID-TOKEN: Write\n    steps:\n      - run: echo\n").oidcJobs).toEqual(["h"]);
+    expect(scanWorkflow("on: push\njobs:\n  h:\n    uses: ./.github/workflows/x.yml\n    Secrets: inherit\n").credentialJobs).toEqual(["h"]);
+    expect(scanWorkflow("on: push\njobs:\n  h:\n    runs-on: x\n    permissions: read-all\n    steps:\n      - run: echo\n").oidcJobs).toEqual([]);
+  });
+
+  it("treats any unrecognized permissions shape as an OIDC grant", () => {
+    const job = (perms: string) => `on: push\njobs:\n  h:\n    runs-on: x\n    permissions:${perms}\n    steps:\n      - run: echo\n`;
+    for (const perms of ["", ' ""', " write-al", "\n      id-token: unexpected", "\n      contents: [write]", " [read-all]"]) {
+      expect(scanWorkflow(job(perms)).oidcJobs, JSON.stringify(perms)).toEqual(["h"]);
+    }
+    for (const perms of [" {}", " read-all", "\n      contents: read\n      id-token: none", "\n      id-token: read"]) {
+      expect(scanWorkflow(job(perms)).oidcJobs, JSON.stringify(perms)).toEqual([]);
+    }
+  });
+
+  it("flags a secret read at workflow level, which every job inherits", () => {
+    const scan = scanWorkflow("on: push\nenv:\n  K: ${{ secrets.NPM_TOKEN }}\njobs:\n  h:\n    runs-on: x\n    steps:\n      - run: echo\n");
+    expect(scan.workflowLevelRead).toBe(true);
+  });
+
+  it("does not flag the per-run GITHUB_TOKEN or the word secrets in plain text", () => {
+    const scan = scanWorkflow("on: push\njobs:\n  h:\n    runs-on: x\n    steps:\n      - run: echo no secrets here ${{ secrets.GITHUB_TOKEN }}\n");
+    expect(scan.credentialJobs).toEqual([]);
+  });
+});
+
+describe("release credentials stay inside the release environment", () => {
+  const workflowsDir = join(repoRoot, ".github", "workflows");
+  // Every workflow file, so a new job that reads a release secret outside the
+  // environment fails here rather than only in review (full set, not a sample).
+  const files = readdirSync(workflowsDir).filter((f) => /\.ya?ml$/.test(f)).sort();
+  const scans = new Map(files.map((f) => [f, scanWorkflow(readFileSync(join(workflowsDir, f), "utf8"))]));
+  const credentialJobs = [...scans].flatMap(([file, scan]) => scan.credentialJobs.map((name) => `${file}#${name}`));
+
+  it("finds the two jobs that read a release secret (anti-vacuity)", () => {
+    expect(credentialJobs.sort()).toEqual([
+      "castle-wall-macos-release.yml#build-sign-notarize",
+      "publish-on-tag.yml#sign-release",
+    ]);
+  });
+
+  it("reads no secret at workflow level in any workflow", () => {
+    expect([...scans].filter(([, scan]) => scan.workflowLevelRead).map(([file]) => file)).toEqual([]);
+  });
+
+  it("runs every job that reads a release secret in the release environment", () => {
+    for (const id of credentialJobs) {
+      const [file, name] = id.split("#");
+      expect(environmentName(scans.get(file)!.jobs.get(name)!), id).toBe("release");
+    }
+  });
+
+  // npm's trusted-publisher entry binds this workflow file and the environment,
+  // not a job id, so publish-release must be the only job here that can mint an
+  // OIDC token.
+  it("gives an OIDC token to publish-release alone, in the release environment", () => {
+    const scan = scans.get("publish-on-tag.yml")!;
+    expect(scan.oidcJobs).toEqual(["publish-release"]);
+    expect(environmentName(scan.jobs.get("publish-release")!)).toBe("release");
   });
 });
