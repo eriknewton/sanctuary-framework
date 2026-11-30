@@ -5,7 +5,10 @@
 #[path = "../build/compiler_guard.rs"]
 mod compiler_guard;
 
-use compiler_guard::{is_stable_release, refusal, release_line, version_command};
+use compiler_guard::{
+    environment_refusal, is_stable_release, release_line, release_refusal, version_command,
+    GUARDED_ENV,
+};
 use std::collections::HashMap;
 use std::ffi::OsString;
 
@@ -19,21 +22,29 @@ fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
 
 #[test]
 fn a_stable_compiler_with_a_clean_environment_may_build() {
-    assert_eq!(refusal(Some("1.95.0"), &env_of(&[])), None);
-    assert_eq!(refusal(Some("1.75.0"), &env_of(&[("RUSTC_BOOTSTRAP", "")])), None);
+    assert_eq!(environment_refusal(&env_of(&[])), None);
+    assert_eq!(release_refusal(Some("1.95.0")), None);
+    assert_eq!(release_refusal(Some("1.75.0")), None);
+    // Empty values are what an unset-by-assignment variable looks like.
+    let empty = env_of(&[("RUSTC_BOOTSTRAP", ""), ("RUSTC_WRAPPER", "")]);
+    assert_eq!(environment_refusal(&empty), None);
+    // `cargo clippy` runs through the workspace wrapper, which Cargo never
+    // applies to a registry dependency, so it is allowed.
+    let clippy = env_of(&[("RUSTC_WORKSPACE_WRAPPER", "/opt/clippy-driver")]);
+    assert_eq!(environment_refusal(&clippy), None);
 }
 
 #[test]
 fn nightly_beta_dev_and_other_suffixes_are_refused() {
     for release in ["1.95.0-nightly", "1.96.0-beta.2", "1.95.0-dev", "1.95", "1.95.0.1", "1.95.x", ""] {
         assert!(!is_stable_release(release), "{release} read as stable");
-        assert!(refusal(Some(release), &env_of(&[])).is_some(), "{release} was not refused");
+        assert!(release_refusal(Some(release)).is_some(), "{release} was not refused");
     }
 }
 
 #[test]
 fn an_unreadable_compiler_version_is_refused() {
-    assert!(refusal(None, &env_of(&[])).is_some());
+    assert!(release_refusal(None).is_some());
     assert_eq!(release_line("rustc 1.95.0\nhost: x86_64-unknown-linux-gnu\n"), None);
     assert_eq!(
         release_line("rustc 1.95.0 (59807616e 2026-04-14)\nrelease: 1.95.0\nLLVM version: 20.1\n"),
@@ -42,33 +53,45 @@ fn an_unreadable_compiler_version_is_refused() {
 }
 
 #[test]
-fn a_nightly_cfg_passed_in_the_rustflags_is_refused_on_a_stable_compiler() {
-    assert!(refusal(Some("1.95.0"), &env_of(&[("CARGO_CFG_NIGHTLY", "")])).is_some());
+fn any_rustc_wrapper_is_refused() {
+    // A wrapper can add `--cfg nightly` and RUSTC_BOOTSTRAP to the
+    // curve25519-dalek compilation alone, where the build script cannot see them.
+    for value in ["/usr/local/bin/sccache", "wrap"] {
+        assert!(
+            environment_refusal(&env_of(&[("RUSTC_WRAPPER", value)])).is_some(),
+            "RUSTC_WRAPPER={value} was not refused"
+        );
+    }
+}
+
+#[test]
+fn a_nightly_cfg_passed_in_the_rustflags_is_refused() {
+    assert!(environment_refusal(&env_of(&[("CARGO_CFG_NIGHTLY", "")])).is_some());
 }
 
 #[test]
 fn rustc_bootstrap_is_refused_whatever_its_value() {
     for value in ["1", "curve25519_dalek", "-1"] {
         assert!(
-            refusal(Some("1.95.0"), &env_of(&[("RUSTC_BOOTSTRAP", value)])).is_some(),
+            environment_refusal(&env_of(&[("RUSTC_BOOTSTRAP", value)])).is_some(),
             "RUSTC_BOOTSTRAP={value} was not refused"
         );
     }
 }
 
 #[test]
-fn the_version_query_goes_through_rustc_wrapper_like_curve25519_dalek() {
-    let cmd = version_command(Some("/opt/rustc".into()), Some("/opt/wrap".into()));
-    assert_eq!(cmd.get_program(), "/opt/wrap");
-    let args: Vec<_> = cmd.get_args().collect();
-    assert_eq!(args, ["/opt/rustc", "-vV"]);
+fn every_variable_the_guard_reads_is_registered_for_rerun() {
+    for name in ["RUSTC", "RUSTC_WRAPPER", "RUSTC_BOOTSTRAP", "CARGO_CFG_NIGHTLY"] {
+        assert!(GUARDED_ENV.contains(&name), "{name} is read but not registered");
+    }
+}
 
-    let cmd = version_command(Some("/opt/rustc".into()), Some("".into()));
+#[test]
+fn the_version_query_asks_rustc_like_curve25519_dalek() {
+    let cmd = version_command(Some("/opt/rustc".into()));
     assert_eq!(cmd.get_program(), "/opt/rustc");
     assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["-vV"]);
-
-    let cmd = version_command(None, None);
-    assert_eq!(cmd.get_program(), "rustc");
+    assert_eq!(version_command(None).get_program(), "rustc");
 }
 
 #[test]

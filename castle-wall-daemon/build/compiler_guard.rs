@@ -6,30 +6,39 @@
 // multiplications (RUSTSEC-2026-0620), only when both hold: its
 // `curve25519_dalek_backend` is "simd" (the x86_64 default) and its `nightly`
 // cfg is set. That cfg is set in two ways: its build script sees a nightly
-// compiler, or the cfg is passed in by hand (`--cfg nightly` in the rustflags),
-// which on a stable compiler also needs RUSTC_BOOTSTRAP for its feature gates
-// to compile. The guard refuses every one of those inputs. Must match the
-// ignore entry and its removal condition in .cargo/audit.toml; remove both
-// together once curve25519-dalek is >= 5.1.0.
+// compiler, or the cfg is passed in by hand, which on a stable compiler also
+// needs RUSTC_BOOTSTRAP for its feature gates to compile. The guard refuses
+// every build input that can do either:
+//
+// - a compiler whose release is not a plain stable number;
+// - a `nightly` cfg in the rustflags (Cargo exposes it as CARGO_CFG_NIGHTLY);
+// - RUSTC_BOOTSTRAP with any value;
+// - a compiler wrapper (RUSTC_WRAPPER, set directly or from Cargo config),
+//   because a wrapper can add flags or environment to one dependency's
+//   compilation where this build script cannot see them. No supported build
+//   path uses one. RUSTC_WORKSPACE_WRAPPER is allowed: Cargo applies it only to
+//   workspace members, never to a registry dependency such as
+//   curve25519-dalek, and `cargo clippy` runs through it.
+//
+// Out of scope: a compiler binary (RUSTC or the toolchain itself) that lies
+// about its version or rewrites what it compiles. The toolchain is trusted.
+//
+// Must match the ignore entry and its removal condition in .cargo/audit.toml;
+// remove both together once curve25519-dalek is >= 5.1.0.
 
 use std::ffi::OsString;
 use std::process::Command;
 
-/// The command whose `-vV` output names the compiler that builds the
-/// dependencies. Built the way rustc_version 0.4.1 (curve25519-dalek's build
-/// dependency) builds it, so the guard and dalek always ask the same compiler:
-/// a non-empty RUSTC_WRAPPER runs with RUSTC as its first argument, otherwise
-/// RUSTC alone, and `rustc` when RUSTC is unset.
-pub fn version_command(rustc: Option<OsString>, wrapper: Option<OsString>) -> Command {
-    let rustc = rustc.unwrap_or_else(|| OsString::from("rustc"));
-    let mut cmd = match wrapper.filter(|w| !w.is_empty()) {
-        Some(wrapper) => {
-            let mut cmd = Command::new(wrapper);
-            cmd.arg(rustc);
-            cmd
-        }
-        None => Command::new(rustc),
-    };
+/// The build-script environment variables the guard reads. build.rs registers
+/// each with `rerun-if-env-changed`, so a cached result never outlives a
+/// change to one of them.
+pub const GUARDED_ENV: [&str; 4] = ["RUSTC", "RUSTC_WRAPPER", "RUSTC_BOOTSTRAP", "CARGO_CFG_NIGHTLY"];
+
+/// The `-vV` query for the compiler. With no wrapper allowed, this is the same
+/// command rustc_version 0.4.1 (curve25519-dalek's build dependency) runs:
+/// RUSTC, or `rustc` when RUSTC is unset.
+pub fn version_command(rustc: Option<OsString>) -> Command {
+    let mut cmd = Command::new(rustc.unwrap_or_else(|| OsString::from("rustc")));
     cmd.arg("-vV");
     cmd
 }
@@ -52,22 +61,13 @@ pub fn is_stable_release(release: &str) -> bool {
             .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Why the build must stop, or None when it may proceed. `release` is the
-/// compiler's release line (None when it could not be read); `env` looks up a
-/// build-script environment variable.
-pub fn refusal(release: Option<&str>, env: &dyn Fn(&str) -> Option<OsString>) -> Option<String> {
+/// The refusal for the environment alone, checked before the compiler is run
+/// so that a wrapper is refused without being executed.
+pub fn environment_refusal(env: &dyn Fn(&str) -> Option<OsString>) -> Option<String> {
     let set = |name: &str| env(name).is_some_and(|v| !v.is_empty());
-
-    let release = match release {
-        Some(r) => r,
-        None => return Some("the compiler did not report a release version".to_string()),
-    };
-    if !is_stable_release(release) {
-        return Some(format!(
-            "it must be built with a stable Rust compiler, not {release}"
-        ));
+    if set("RUSTC_WRAPPER") {
+        return Some("RUSTC_WRAPPER is set, and this crate is built without a compiler wrapper".to_string());
     }
-    // Cargo exposes every cfg the rustflags set as CARGO_CFG_<NAME>.
     if env("CARGO_CFG_NIGHTLY").is_some() {
         return Some("the rustflags set the `nightly` cfg".to_string());
     }
@@ -75,4 +75,15 @@ pub fn refusal(release: Option<&str>, env: &dyn Fn(&str) -> Option<OsString>) ->
         return Some("RUSTC_BOOTSTRAP is set, which lets a stable compiler accept unstable features".to_string());
     }
     None
+}
+
+/// The refusal for the compiler's release line (None when it could not be read).
+pub fn release_refusal(release: Option<&str>) -> Option<String> {
+    match release {
+        None => Some("the compiler did not report a release version".to_string()),
+        Some(r) if !is_stable_release(r) => {
+            Some(format!("it must be built with a stable Rust compiler, not {r}"))
+        }
+        Some(_) => None,
+    }
 }
