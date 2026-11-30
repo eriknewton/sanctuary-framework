@@ -190,6 +190,9 @@ export const CASTLE_WALL_DEFAULT_AGENT_EGRESS_PROBE_INTERVAL_SECONDS = 21_600 as
  */
 const MACOS_TMP_CLEANER_AGE_SECONDS = 3 * 24 * 60 * 60;
 
+/** Node's largest timer delay: a signed 32-bit millisecond count, 2^31 - 1. */
+const NODE_MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+
 /**
  * Default cadence (seconds) at which a running daemon rewrites its active-config
  * discovery file: one twelfth of the tmp cleaner's age (21,600 s, 6 hours), so
@@ -439,6 +442,7 @@ export interface MacOSCastleWallDaemonInput {
   activeConfigRefreshForTest?: (
     configPath: string,
     config: ActiveCastleWallConfig,
+    fenced: () => boolean,
   ) => Promise<unknown>;
   /**
    * Injected as-uid egress probe (tests; also the ONLY way the probe runs on
@@ -704,6 +708,21 @@ export async function assertExistingDirectoryTreeNoFollow(base: string, leaf: st
 export async function startMacOSCastleWallDaemon(
   input: MacOSCastleWallDaemonInput,
 ): Promise<MacOSCastleWallDaemonHandle> {
+  // Validated first, before anything is started that would need cleanup.
+  const activeConfigRefreshIntervalSeconds =
+    input.activeConfigRefreshIntervalSeconds ??
+    CASTLE_WALL_DEFAULT_ACTIVE_CONFIG_REFRESH_INTERVAL_SECONDS;
+  // Node clamps a non-positive, non-finite or over-limit delay to 1 ms, which
+  // would turn the renewal into a tight write loop; refuse such a value.
+  if (
+    !Number.isFinite(activeConfigRefreshIntervalSeconds) ||
+    activeConfigRefreshIntervalSeconds <= 0 ||
+    activeConfigRefreshIntervalSeconds * 1000 > NODE_MAX_TIMER_DELAY_MS
+  ) {
+    throw new RangeError(
+      `activeConfigRefreshIntervalSeconds must be a positive number of seconds no larger than ${NODE_MAX_TIMER_DELAY_MS / 1000}`,
+    );
+  }
   const socketPath =
     input.socketPath ??
     resolveCastleWallSocketPath({
@@ -1017,14 +1036,17 @@ export async function startMacOSCastleWallDaemon(
     agentEgressProbeTimer = undefined;
   };
 
-  const activeConfigRefreshIntervalSeconds =
-    input.activeConfigRefreshIntervalSeconds ??
-    CASTLE_WALL_DEFAULT_ACTIVE_CONFIG_REFRESH_INTERVAL_SECONDS;
   let activeConfigRefreshTimer: NodeJS.Timeout | undefined;
-  // The one refresh write that may still be running. Cleanup waits for it, so a
-  // refresh that completes late can never recreate a file shutdown removed.
+  // The one renewal that may still be running. Cleanup waits for it, so a
+  // renewal that completes late can never recreate a file shutdown removed.
   let activeConfigRefreshInFlight: Promise<void> = Promise.resolve();
+  let activeConfigRefreshRunning = false;
+  // Set once shutdown or a failed start begins, before any await. A renewal
+  // re-reads it immediately before writing, so a renewal that was waiting when
+  // shutdown began does not write.
+  let activeConfigRefreshFenced = false;
   const stopActiveConfigRefreshTimer = (): void => {
+    activeConfigRefreshFenced = true;
     if (!activeConfigRefreshTimer) return;
     clearInterval(activeConfigRefreshTimer);
     activeConfigRefreshTimer = undefined;
@@ -1578,16 +1600,30 @@ export async function startMacOSCastleWallDaemon(
     // overlaps the previous one, never runs once shutdown has begun, and never
     // crashes the daemon: a missed renewal is retried on the next tick.
     let refreshFailureReported = false;
+    let foreignRecordReported = false;
+    const refreshFenced = (): boolean => activeConfigRefreshFenced || daemonStopping;
     activeConfigRefreshTimer = setInterval(() => {
-      if (daemonStopping) return;
-      activeConfigRefreshInFlight = activeConfigRefreshInFlight.then(async () => {
-        if (daemonStopping) return;
+      // A tick that finds the previous renewal still running is skipped, never
+      // queued, so a stalled write cannot build up a backlog of renewals.
+      if (refreshFenced() || activeConfigRefreshRunning) return;
+      activeConfigRefreshRunning = true;
+      activeConfigRefreshInFlight = (async () => {
         try {
-          await (input.activeConfigRefreshForTest ?? refreshActiveConfig)(
+          const outcome = await (input.activeConfigRefreshForTest ?? refreshActiveConfig)(
             writtenActiveConfigPath,
             activeConfig,
+            refreshFenced,
           );
           refreshFailureReported = false;
+          if (outcome === "left_foreign_record" && !foreignRecordReported) {
+            foreignRecordReported = true;
+            // SAFETY: daemon diagnostics are operator-facing stderr output.
+            console.error(
+              `[castle-wall] warning: the discovery file at ${writtenActiveConfigPath} names another daemon, so this daemon is no longer renewing it; the content-filter extension may not find this daemon.`,
+            );
+          } else if (outcome === "rewritten") {
+            foreignRecordReported = false;
+          }
         } catch (err) {
           if (!refreshFailureReported) {
             refreshFailureReported = true;
@@ -1596,8 +1632,10 @@ export async function startMacOSCastleWallDaemon(
               `[castle-wall] warning: could not renew the discovery file at ${writtenActiveConfigPath} (${(err as NodeJS.ErrnoException)?.code ?? "error"}); retrying every ${activeConfigRefreshIntervalSeconds} s.`,
             );
           }
+        } finally {
+          activeConfigRefreshRunning = false;
         }
-      });
+      })();
     }, activeConfigRefreshIntervalSeconds * 1000);
     activeConfigRefreshTimer.unref();
     await input.auditLog.append(
@@ -1879,13 +1917,15 @@ export async function startMacOSCastleWallDaemon(
       agentEgressProbeTimer.unref();
     }
   } catch (err) {
+    // Fence renewals first, before any await, so none starts or writes once a
+    // failed start has begun.
+    stopActiveConfigRefreshTimer();
     stopLeaseHeartbeat();
     stopResolverLifecycleTimer();
     stopAuditHeartbeat();
     await waitForAuditHeartbeatIdle();
     stopAgentEgressProbeTimer();
     stopEmissionLivenessTimer();
-    stopActiveConfigRefreshTimer();
     if (activeConfigWritten) {
       await activeConfigRefreshInFlight;
       await removeActiveConfigIfCurrent(writtenActiveConfigPath, socketPath, input.fortressId);
@@ -3138,25 +3178,40 @@ async function writeActiveConfigAt(
 }
 
 /**
- * Rewrite a running daemon's discovery file when it is missing, unreadable, or
- * still names this daemon; leave it alone when it names another daemon, so a
- * renewal can never clobber a different daemon's record. Returns what it did.
- * Like the startup write, this is socket discovery only (see `writeActiveConfig`).
+ * Rewrite a running daemon's discovery file when it is missing, malformed, or
+ * still names this daemon (same pid, socket, fortress and start time); leave it
+ * alone when it names another daemon. A filesystem or custody read error (for
+ * example EACCES, or a symlink at the path) throws and writes nothing.
+ * `fenced` is re-read immediately before the write, so a renewal that was
+ * waiting when shutdown began writes nothing. Returns what it did. Like the
+ * startup write, this is socket discovery only (see `writeActiveConfig`).
+ *
+ * Bound: the read and the write are separate steps. A second daemon cannot
+ * start while this record names this live process (its start check refuses),
+ * so the gap matters only once this daemon has begun shutting down, and the
+ * fence closes it except for a write already past the check.
  */
 export async function refreshActiveConfig(
   configPath: string,
   config: ActiveCastleWallConfig,
-): Promise<"rewritten" | "left_foreign_record"> {
+  fenced: () => boolean = () => false,
+): Promise<"rewritten" | "left_foreign_record" | "fenced"> {
+  if (fenced()) return "fenced";
   const current = await readActiveConfig(configPath);
   if (
     current &&
     (current.pid !== config.pid ||
       current.socket_path !== config.socket_path ||
-      current.fortress_id !== config.fortress_id)
+      current.fortress_id !== config.fortress_id ||
+      current.started_at !== config.started_at)
   ) {
     return "left_foreign_record";
   }
-  await writeActiveConfigAt(configPath, config, false);
+  if (fenced()) return "fenced";
+  // Never create the root-owned custody directory operator-owned (F-A2-1);
+  // must match the same rule in writeActiveConfig.
+  const createDir = dirname(configPath) !== CASTLE_GLOBAL_PINNED_PUBKEY_DIR;
+  await writeActiveConfigAt(configPath, config, createDir);
   return "rewritten";
 }
 

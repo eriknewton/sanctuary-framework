@@ -2,7 +2,7 @@
 // tmp cleaner cannot age it out, and shutdown never lets a late renewal recreate
 // a file it removed.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdir, mkdtemp, readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -126,27 +126,136 @@ describe("active-config discovery renewal", () => {
     const held = new Promise<void>(r => { release = r; });
     let entered!: () => void;
     const renewalEntered = new Promise<void>(r => { entered = r; });
+    let renewalDone!: (outcome: string) => void;
+    const renewalOutcome = new Promise<string>(r => { renewalDone = r; });
     let calls = 0;
     const handle = await startMacOSCastleWallDaemon({
       fortressPath, fortressId: "fortress-refresh", masterKey, localSign: true, auditLog,
       platform: "darwin", activeConfigPath, activeConfigRefreshIntervalSeconds: 0.02,
       listenerFactory: fakeListener,
+      // Ignores the fence on purpose: this test isolates the cleanup ordering.
       async activeConfigRefreshForTest(path, config) {
         calls += 1;
-        if (calls > 1) return;
+        if (calls > 1) return "rewritten";
         entered();
         await held;
-        await refreshActiveConfig(path, config);
+        const outcome = await refreshActiveConfig(path, config);
+        renewalDone(outcome);
+        return outcome;
       },
     });
     await renewalEntered;
     // The file is gone while the renewal is held, so a renewal that lands after
     // the cleanup would write it back.
     await unlink(activeConfigPath);
+    let stopSettled = false;
+    const stopped = handle.stop().finally(() => { stopSettled = true; });
+    for (let i = 0; i < 20; i += 1) await new Promise(r => setImmediate(r));
+    expect(stopSettled).toBe(false);
+    release();
+    const [, outcome] = await Promise.all([stopped, renewalOutcome]);
+    expect(outcome).toBe("rewritten");
+    expect(await exists(activeConfigPath)).toBe(false);
+  });
+
+  it("a renewal that was waiting when shutdown began writes nothing", async () => {
+    const { fortressPath, masterKey, auditLog } = await provisionFortress();
+    const activeConfigPath = join(fortressPath, "active.json");
+    let release!: () => void;
+    const held = new Promise<void>(r => { release = r; });
+    let entered!: () => void;
+    const renewalEntered = new Promise<void>(r => { entered = r; });
+    let renewalDone!: (outcome: string) => void;
+    const renewalOutcome = new Promise<string>(r => { renewalDone = r; });
+    let calls = 0;
+    const handle = await startMacOSCastleWallDaemon({
+      fortressPath, fortressId: "fortress-refresh", masterKey, localSign: true, auditLog,
+      platform: "darwin", activeConfigPath, activeConfigRefreshIntervalSeconds: 0.02,
+      listenerFactory: fakeListener,
+      async activeConfigRefreshForTest(path, config, fenced) {
+        calls += 1;
+        if (calls > 1) return "rewritten";
+        entered();
+        await held;
+        const outcome = await refreshActiveConfig(path, config, fenced);
+        renewalDone(outcome);
+        return outcome;
+      },
+    });
+    await renewalEntered;
     const stopped = handle.stop();
     release();
-    await stopped;
-    expect(await exists(activeConfigPath)).toBe(false);
+    const [, outcome] = await Promise.all([stopped, renewalOutcome]);
+    expect(outcome).toBe("fenced");
+  });
+
+  it("a tick that finds the previous renewal still running is skipped, not queued", async () => {
+    const { fortressPath, masterKey, auditLog } = await provisionFortress();
+    const activeConfigPath = join(fortressPath, "active.json");
+    let release!: () => void;
+    const held = new Promise<void>(r => { release = r; });
+    let entered!: () => void;
+    const renewalEntered = new Promise<void>(r => { entered = r; });
+    let calls = 0;
+    const handle = await startMacOSCastleWallDaemon({
+      fortressPath, fortressId: "fortress-refresh", masterKey, localSign: true, auditLog,
+      platform: "darwin", activeConfigPath, activeConfigRefreshIntervalSeconds: 0.01,
+      listenerFactory: fakeListener,
+      async activeConfigRefreshForTest() {
+        calls += 1;
+        entered();
+        await held;
+        return "rewritten";
+      },
+    });
+    try {
+      await renewalEntered;
+      // Let many intervals pass while the first renewal is held.
+      await new Promise(r => setTimeout(r, 200));
+      expect(calls).toBe(1);
+    } finally {
+      release();
+      await handle.stop();
+    }
+  });
+
+  it("warns once when the discovery file names another daemon", async () => {
+    const { fortressPath, masterKey, auditLog } = await provisionFortress();
+    const activeConfigPath = join(fortressPath, "active.json");
+    const errors: string[] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      errors.push(args.map(String).join(" "));
+    });
+    let calls = 0;
+    const handle = await startMacOSCastleWallDaemon({
+      fortressPath, fortressId: "fortress-refresh", masterKey, localSign: true, auditLog,
+      platform: "darwin", activeConfigPath, activeConfigRefreshIntervalSeconds: 0.01,
+      listenerFactory: fakeListener,
+      async activeConfigRefreshForTest() {
+        calls += 1;
+        return "left_foreign_record";
+      },
+    });
+    try {
+      await vi.waitFor(() => { expect(calls).toBeGreaterThanOrEqual(3); }, { timeout: 5_000, interval: 10 });
+      expect(errors.filter(e => e.includes("names another daemon"))).toHaveLength(1);
+    } finally {
+      await handle.stop();
+      spy.mockRestore();
+    }
+  });
+
+  it("refuses an interval Node would clamp to a tight loop, before starting anything", async () => {
+    for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, 3_000_000]) {
+      await expect(
+        startMacOSCastleWallDaemon({
+          fortressPath: "/nonexistent", fortressId: "f", masterKey: new Uint8Array(32), localSign: true,
+          auditLog: undefined as unknown as AuditLog, platform: "darwin",
+          activeConfigPath: "/nonexistent/active.json", activeConfigRefreshIntervalSeconds: bad,
+          listenerFactory: fakeListener,
+        }),
+      ).rejects.toBeInstanceOf(RangeError);
+    }
   });
 });
 
@@ -162,11 +271,30 @@ describe("refreshActiveConfig", () => {
     expect(JSON.parse(await readFile(path, "utf8"))).toEqual(config);
   });
 
-  it("rewrites a file that names this daemon", async () => {
+  it("rewrites a file that names this daemon, renewing its modification time", async () => {
     const dir = await mkdtemp(join(tmpdir(), "cw-refresh-unit-")); dirs.push(dir);
     const path = join(dir, "active.json");
     await writeFile(path, `${JSON.stringify(config)}\n`);
+    const old = new Date("2026-11-01T00:00:00.000Z");
+    await utimes(path, old, old);
     expect(await refreshActiveConfig(path, config)).toBe("rewritten");
+    expect((await stat(path)).mtimeMs).toBeGreaterThan(old.getTime());
+  });
+
+  it("treats a record with a different start time as another daemon's", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "cw-refresh-unit-")); dirs.push(dir);
+    const path = join(dir, "active.json");
+    const other = `${JSON.stringify({ ...config, started_at: "2026-11-30T01:00:00.000Z" })}\n`;
+    await writeFile(path, other);
+    expect(await refreshActiveConfig(path, config)).toBe("left_foreign_record");
+    expect(await readFile(path, "utf8")).toBe(other);
+  });
+
+  it("writes nothing when already fenced", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "cw-refresh-unit-")); dirs.push(dir);
+    const path = join(dir, "active.json");
+    expect(await refreshActiveConfig(path, config, () => true)).toBe("fenced");
+    expect(await exists(path)).toBe(false);
   });
 
   it("leaves a file that names another daemon untouched", async () => {
