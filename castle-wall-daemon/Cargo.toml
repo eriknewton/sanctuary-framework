@@ -6,11 +6,12 @@ rust-version = "1.75"
 description = "Sanctuary Castle Wall filter daemon (Castle Architecture Layer 1)."
 license = "Apache-2.0"
 publish = false
-# The package's own files. Before a build script has run once, Cargo cannot
-# know its rerun-if-changed list, so it fingerprints the build script by
-# scanning every file in the package, untracked ones included. makepkg makes
-# packaging/arch/pkg unreadable on purpose, so that scan failed the Arch
-# package build. Listing the files here bounds the scan to them; after the
+# The package's own files. Cargo fingerprints a build script that has never
+# run by listing the package's files. Without an include list it lists them
+# through git, which also walks untracked folders and fails on one it cannot
+# read; makepkg makes packaging/arch/pkg unreadable on purpose, so that failed
+# the Arch package build. With an include list Cargo walks the folder itself,
+# keeps only these files and passes over folders it cannot read. After the
 # first run, build.rs's own rerun-if-changed governs.
 include = ["/Cargo.toml", "/Cargo.lock", "/build.rs", "/build/", "/src/", "/tests/"]
 
