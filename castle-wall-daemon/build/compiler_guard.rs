@@ -21,18 +21,19 @@
 //   curve25519-dalek, and `cargo clippy` runs through it.
 //
 // What it covers: every build of this crate checks the inputs of that build.
-// It cannot inspect a curve25519-dalek artifact Cargo reuses from an earlier
-// build in the same target directory, so a target directory where
-// curve25519-dalek was earlier compiled alone under one of the refused inputs
-// can still link that artifact. No shipping build reuses a target directory
-// that a refused input could have written: the Ubuntu package builds in a new
-// mktemp directory, release jobs run on fresh runners, no CI job sets a
-// wrapper, and the Arch PKGBUILD clears every RUSTC* and CARGO_* variable
-// before it builds. Reaching this bound takes a deliberate earlier build of
-// curve25519-dalek alone in the same target directory.
 //
-// Out of scope: a compiler binary (RUSTC or the toolchain itself) that lies
-// about its version or rewrites what it compiles. The toolchain is trusted.
+// Out of scope, because no build script can detect them:
+// - a compiler binary (RUSTC or the toolchain itself) that lies about its
+//   version or rewrites what it compiles; the toolchain is trusted;
+// - a curve25519-dalek artifact or source planted in Cargo's caches by an
+//   earlier, deliberate step (an edited registry source, or an artifact that a
+//   build of curve25519-dalek alone under a refused input left in a target or
+//   build directory that a later build reuses). Planting one is equivalent to
+//   editing the dependency's source.
+//
+// The terminal fixes, recorded as follow-ups: move to curve25519-dalek >= 5.1.0
+// (raises the Rust floor to 1.85), or check each shipped daemon binary for the
+// AVX-512 IFMA instructions that only the affected backend emits.
 //
 // Must match the ignore entry and its removal condition in .cargo/audit.toml;
 // remove both together once curve25519-dalek is >= 5.1.0.

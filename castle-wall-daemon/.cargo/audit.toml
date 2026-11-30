@@ -5,15 +5,14 @@
 # RUSTSEC-2026-0620 (curve25519-dalek AVX-512 backend). In 4.1.3, the pinned
 # version, that backend is compiled only when curve25519-dalek's `nightly` cfg
 # is set: by a nightly compiler, or by `--cfg nightly` passed in by hand
-# (which a stable compiler accepts only with RUSTC_BOOTSTRAP). build.rs
-# refuses a non-stable compiler, a `nightly` cfg in the rustflags,
+# (which a stable compiler accepts only with RUSTC_BOOTSTRAP). On every build,
+# build.rs refuses a non-stable compiler, a `nightly` cfg in the rustflags,
 # RUSTC_BOOTSTRAP, and a RUSTC_WRAPPER (which could add those to one
-# dependency's compilation unseen), on every build. It does not inspect a
-# curve25519-dalek artifact reused from an earlier build in the same target
-# directory (no shipping build reuses one a refused input could have
-# written; see build/compiler_guard.rs). A compiler
-# binary that lies about itself is out of scope. tests/compiler_guard.rs tests the guard and pins Cargo.lock
-# to that one version. Must match build/compiler_guard.rs. Remove this entry,
-# and the guard, when curve25519-dalek moves to >= 5.1.0 (that needs the
-# crate's Rust floor raised from 1.75 to 1.85, and ed25519-dalek 3).
+# dependency's compilation unseen). A lying compiler, and a curve25519-dalek
+# artifact or source deliberately planted in Cargo's caches, are out of scope
+# (see build/compiler_guard.rs). tests/compiler_guard.rs tests the guard and
+# pins Cargo.lock to that one version. Must match build/compiler_guard.rs.
+# Remove this entry, and the guard, when curve25519-dalek moves to >= 5.1.0
+# (that needs the crate's Rust floor raised from 1.75 to 1.85, and
+# ed25519-dalek 3).
 ignore = ["RUSTSEC-2026-0620"]
