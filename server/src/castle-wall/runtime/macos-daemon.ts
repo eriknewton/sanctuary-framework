@@ -2316,8 +2316,8 @@ export async function startMacOSCastleWallDaemon(
         if (!await step("state_STOP_RESOLVER_WAIT", async () => { await resolverLifecycleRefresh?.catch(() => undefined); })) return;
         if (!await step("state_STOP_HEARTBEAT_IDLE", waitForAuditHeartbeatIdle)) return;
         if (!await step("state_STOP_LEASE_STANDDOWN", () => stopListener.broadcastArmLease(buildArmLease({ armed: false, ttlSeconds: null, heartbeatIntervalSeconds })).catch(() => undefined))) return;
-        // Renewals are already fenced. Finishing one in flight and removing this daemon's record while the listener still answers means no successor can pass its start check and publish before both land.
-        if (!await step("state_STOP_DISCOVERY_CLEANUP", () => cleanup)) return;
+        // Renewals are already fenced. Finishing one in flight and removing this daemon's record while the listener still answers means that, while the file is present, no successor can pass its start check and publish before both land (missing-file bound: refreshActiveConfig). A removal error is held, not thrown here, so shutdown still closes the listener and writes the final record; state_STOP_CLEANUP reports it.
+        if (!await step("state_STOP_DISCOVERY_CLEANUP", () => cleanup.catch(() => undefined))) return;
         if (!await step("state_STOP_LISTENER", () => stopListener.stop())) return;
         await drainStep(() => consumer.drainFlowAdmission());
         await drainStep(() => Promise.all([
@@ -2336,7 +2336,7 @@ export async function startMacOSCastleWallDaemon(
           } catch (error) { degradedCarry.restore(degradedCountAtStop); throw error; }
         })) return;
         if (!await step("state_STOP_FINAL_RECORD", () => input.auditLog.flush())) return;
-        // Already settled by state_STOP_DISCOVERY_CLEANUP; kept so completion is never claimed over an unsettled cleanup.
+        // Already settled by state_STOP_DISCOVERY_CLEANUP; awaited again so completion is never claimed over an unsettled cleanup and a removal error is reported after shutdown finished.
         await step("state_STOP_CLEANUP", () => cleanup);
       } finally {
         clearTimeout(timer!);

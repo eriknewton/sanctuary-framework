@@ -213,6 +213,8 @@ describe("active-config discovery renewal", () => {
     const held = new Promise<void>(r => { release = r; });
     let entered!: () => void;
     const renewalEntered = new Promise<void>(r => { entered = r; });
+    let markFirstDone!: () => void;
+    const firstDone = new Promise<void>(r => { markFirstDone = r; });
     let calls = 0;
     const handle = await startMacOSCastleWallDaemon({
       fortressPath, fortressId: "fortress-refresh", masterKey, localSign: true, auditLog,
@@ -221,8 +223,12 @@ describe("active-config discovery renewal", () => {
       async activeConfigRefreshForTest() {
         calls += 1;
         entered();
-        await held;
-        return "rewritten";
+        try {
+          await held;
+          return "rewritten";
+        } finally {
+          markFirstDone();
+        }
       },
     });
     let stopped: Promise<void> | undefined;
@@ -231,16 +237,34 @@ describe("active-config discovery renewal", () => {
       // Let many intervals pass while the first renewal is held.
       await new Promise(r => setTimeout(r, 200));
       expect(calls).toBe(1);
-      // Release and fence in the same turn: a queue of held-back ticks would
-      // now run, while skipped ticks leave nothing behind.
+      // A queue of held-back ticks would run as microtasks the moment the first
+      // renewal settles, before any new timer tick can fire; skipped ticks
+      // leave nothing behind.
       release();
+      await firstDone;
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      expect(calls).toBe(1);
       stopped = handle.stop();
       await stopped;
-      expect(calls).toBe(1);
     } finally {
       release();
       await (stopped ?? handle.stop());
     }
+  });
+
+  it("a discovery cleanup error still lets shutdown close the listener, then is reported", async () => {
+    const { fortressPath, masterKey, auditLog } = await provisionFortress();
+    const activeConfigPath = join(fortressPath, "active.json");
+    const handle = await startMacOSCastleWallDaemon({
+      fortressPath, fortressId: "fortress-refresh", masterKey, localSign: true, auditLog,
+      platform: "darwin", activeConfigPath, listenerFactory: fakeListener,
+    });
+    // A directory at the path makes the cleanup's read throw.
+    await unlink(activeConfigPath);
+    await mkdir(activeConfigPath);
+    const stopsBefore = listenerStops;
+    await expect(handle.stop()).rejects.toBeDefined();
+    expect(listenerStops).toBe(stopsBefore + 1);
   });
 
   it("warns once when the discovery file names another daemon", async () => {
