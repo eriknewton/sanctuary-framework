@@ -15,8 +15,10 @@ fn refuse(reason: &str) -> ! {
 }
 
 fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=build/compiler_guard.rs");
+    // A missing rerun-if-changed path keeps the build script permanently
+    // stale, so the guard runs on every build and a cached pass can never
+    // outlive a change Cargo does not track (see GUARDED_ENV).
+    println!("cargo:rerun-if-changed={}", compiler_guard::ALWAYS_RERUN_MARKER);
     for name in compiler_guard::GUARDED_ENV {
         println!("cargo:rerun-if-env-changed={name}");
     }

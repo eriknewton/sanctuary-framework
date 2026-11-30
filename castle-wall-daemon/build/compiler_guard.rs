@@ -29,10 +29,19 @@
 use std::ffi::OsString;
 use std::process::Command;
 
-/// The build-script environment variables the guard reads. build.rs registers
-/// each with `rerun-if-env-changed`, so a cached result never outlives a
-/// change to one of them.
+/// The build-script environment variables the guard reads. build.rs also
+/// registers each with `rerun-if-env-changed`, but that alone is not enough:
+/// Cargo tracks its incoming environment, not a wrapper chosen in Cargo config,
+/// so a cached guard result could outlive such a change. build.rs therefore
+/// names a path that never exists (`ALWAYS_RERUN_MARKER`), which makes Cargo
+/// treat the build script as stale and run the guard on every build of this
+/// crate. Compiler and rustflags changes are also covered by Cargo's own
+/// fingerprint of the build script.
 pub const GUARDED_ENV: [&str; 4] = ["RUSTC", "RUSTC_WRAPPER", "RUSTC_BOOTSTRAP", "CARGO_CFG_NIGHTLY"];
+
+/// A path, relative to the crate root, that must never exist. Naming it in
+/// `rerun-if-changed` makes Cargo rerun the build script every time.
+pub const ALWAYS_RERUN_MARKER: &str = "build/guard-runs-on-every-build.never-created";
 
 /// The `-vV` query for the compiler. With no wrapper allowed, this is the same
 /// command rustc_version 0.4.1 (curve25519-dalek's build dependency) runs:

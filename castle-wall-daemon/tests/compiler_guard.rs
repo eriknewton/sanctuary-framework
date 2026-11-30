@@ -7,7 +7,7 @@ mod compiler_guard;
 
 use compiler_guard::{
     environment_refusal, is_stable_release, release_line, release_refusal, version_command,
-    GUARDED_ENV,
+    ALWAYS_RERUN_MARKER, GUARDED_ENV,
 };
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -84,6 +84,13 @@ fn every_variable_the_guard_reads_is_registered_for_rerun() {
     for name in ["RUSTC", "RUSTC_WRAPPER", "RUSTC_BOOTSTRAP", "CARGO_CFG_NIGHTLY"] {
         assert!(GUARDED_ENV.contains(&name), "{name} is read but not registered");
     }
+}
+
+#[test]
+fn the_always_rerun_marker_does_not_exist() {
+    // If this path ever existed, Cargo could cache a passing guard again.
+    let marker = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(ALWAYS_RERUN_MARKER);
+    assert!(!marker.exists(), "{} must never exist", marker.display());
 }
 
 #[test]
