@@ -4,7 +4,7 @@ import fs, { mkdtemp, rm } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AuditLog, writeAuditStoreSplitBoundary, deriveAuditStoreSplitBoundaryMacKey } from "../../src/operational/audit-log.js";
+import { AuditLog, DEFAULT_AUDIT_WRITE_LOCK_HOLD_DEADLINE_MS, writeAuditStoreSplitBoundary, deriveAuditStoreSplitBoundaryMacKey } from "../../src/operational/audit-log.js";
 import { MemoryStorage } from "../../src/storage/memory.js";
 import { FilesystemStorage } from "../../src/storage/filesystem.js";
 import { computeAuditRoot } from "../../src/audit/chain.js";
@@ -142,7 +142,10 @@ async function anchored(raw: FilesystemStorage, sequence: number) {
 
 for (const namespace of ["_audit", "_audit_checkpoints"]) {
   it(`does not stat readable ${namespace} bodies during checkpoint collection`, async () => {
-    const { raw, path, log } = await checkpointSetup();
+    // No fault here depends on the hold deadline, so the append runs under the shipped
+    // default rather than the helper's one-second fault-test bound, which a loaded hosted
+    // runner exceeded on these healthy writes (about fifteen storage operations per hold).
+    const { raw, path, log } = await checkpointSetup(DEFAULT_AUDIT_WRITE_LOCK_HOLD_DEADLINE_MS);
     await log.appendCritical(measureEntry(3));
     const key = (await raw.list(namespace, namespace === "_audit" ? "entry-" : "audit-checkpoint-"))[0]!.key;
     const original = fs.stat;
