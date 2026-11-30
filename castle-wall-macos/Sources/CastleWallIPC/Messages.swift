@@ -1025,8 +1025,8 @@ public struct ManifestUpdatedBody: Codable, Equatable {
     /// re-encode of the typed `manifest`, because a re-encoded struct silently
     /// drops any signed field this build does not model and would turn every
     /// push from a newer publisher into a signature failure. It also lets the
-    /// enforcement boundary schema-validate the RAW `agent_origin` (S5-0
-    /// HIGH-2) and catch shapes optional `Codable` would collapse (e.g. an
+    /// enforcement boundary schema-validate the RAW `agent_origin` and catch
+    /// shapes optional `Codable` would collapse (e.g. an
     /// explicit `"agent_uid": null`). A signed body without it is refused.
     /// Persisted verbatim by `encode(to:)` so restart recovery verifies the
     /// same bytes the daemon signed.
@@ -1090,7 +1090,7 @@ public struct ManifestUpdatedBody: Codable, Equatable {
         self.receivedRules = try container.decode([JSONValue].self, forKey: .rules)
         // Retain the RAW manifest-body JSON: the signature is verified over
         // these bytes, and the raw `agent_origin` is schema-validated before
-        // the Codable-collapsed typed form is trusted (S5-0 HIGH-2).
+        // the Codable-collapsed typed form is trusted.
         self.receivedManifest = try container.decodeIfPresent(JSONValue.self, forKey: .manifest)
     }
 

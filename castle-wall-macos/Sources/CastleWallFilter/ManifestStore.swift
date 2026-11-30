@@ -78,9 +78,15 @@ public struct ManifestSnapshot: Equatable {
 /// daemon reads an absent generation as zero, and admitting it would let an
 /// older legacy-signed manifest replace newer policy.
 ///
-/// The high-water mark lives in the held snapshot, and the held snapshot is
-/// restored on restart from the persisted last-valid manifest, so the mark
-/// survives an extension restart without a separate store.
+/// Durability bound. The high-water mark is the held snapshot's generation.
+/// When a last-valid manifest location is configured, a generation-bearing
+/// update goes live only after it is persisted there
+/// (`IPCBridgeNotifications.applyManifestUpdated`), and restart recovery
+/// restores that file as the held snapshot, so across a restart the mark is
+/// exactly what the file holds. If the persisted file is deleted, unreadable or
+/// fails verification, the mark is lost on restart and an older validly signed
+/// manifest is then admitted. With no persistence location configured the mark
+/// is memory-only and does not survive a restart.
 public enum ManifestGenerationGuard {
     public static func admit(candidate: ManifestSnapshot, held: ManifestSnapshot?) throws {
         guard let held, let heldGeneration = held.generation else {

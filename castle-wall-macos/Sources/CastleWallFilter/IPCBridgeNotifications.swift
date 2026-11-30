@@ -151,12 +151,34 @@ public enum IPCBridgeNotifications {
         do {
             try store.persistLastValidManifest(body)
         } catch {
+            // A generation-bearing update goes live only once it is durable:
+            // restart recovery restores the persisted manifest as the
+            // high-water mark, so installing a generation the file does not
+            // hold would let a restart reopen every generation in between.
+            // Refuse and keep the prior snapshot enforcing. Two cases keep the
+            // log-and-continue path: a legacy body carries no mark to protect,
+            // and an identical re-push of the held snapshot changes no mark
+            // (the atomic write leaves the file that already holds it intact),
+            // so a reconnect still re-binds while the disk is unwritable.
+            let identicalRePush = store.currentSnapshot().map {
+                $0.generation == snapshot.generation
+                    && $0.signedManifestSHA256 == snapshot.signedManifestSHA256
+            } ?? false
+            if snapshot.generation != nil, store.lastValidManifestURL != nil, !identicalRePush {
+                let refusal = SignedManifestVerificationError.manifestPersistenceFailed(
+                    String(describing: error)
+                )
+                CastleWallLog.ipc.notice(
+                    "manifest_updated rejected: \(String(describing: refusal)); prior policy retained"
+                )
+                return nil
+            }
             CastleWallLog.ipc.notice(
                 "last valid manifest persistence failed: \(String(describing: error))"
             )
         }
-        // PR-905-review BLOCKER fix (ordering half; the AllowlistEvaluator
-        // predicate is the primary, ordering-independent defense): install the
+        // Ordering invariant (the AllowlistEvaluator predicate is the primary,
+        // ordering-independent defense): install the
         // signed agent-origin descriptor BEFORE `store.update` makes the new
         // rules live, so there is no window in which provisioned allow rules
         // are evaluable while `_agentOrigin` is still nil. Both steps clear the
@@ -247,7 +269,7 @@ public enum IPCBridgeNotifications {
         cache: FlowCache,
         engine: FlowEvaluatorEngine?
     ) -> ManifestSnapshot {
-        // PR-905-review BLOCKER fix (ordering half): on restart recovery, the
+        // Ordering invariant: on restart recovery, the
         // persisted manifest's provisioned allow rules must never be evaluable
         // before the persisted agent-origin descriptor is installed. Install
         // the descriptor FIRST, then make the rules live -- so a flow arriving

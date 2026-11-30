@@ -76,6 +76,10 @@ public enum SignedManifestVerificationError: Error, Equatable {
     case manifestGenerationRollback(candidate: Int64?, highWater: Int64)
     /// Anti-rollback: a different manifest at the generation already held.
     case manifestGenerationRefork(generation: Int64)
+    /// A generation-bearing update could not be persisted to the configured
+    /// last-valid manifest location. Refused so the persisted high-water mark
+    /// never lags the live one; the prior snapshot keeps enforcing.
+    case manifestPersistenceFailed(String)
 }
 
 public enum SignedManifestVerifier {
@@ -257,7 +261,7 @@ public enum SignedManifestVerifier {
         //     RECEIVED manifest bytes, and `validateSignedManifestShape` has
         //     already proven the TYPED `ManifestSignedBody` re-encodes to those
         //     exact bytes, so the typed `agent_origin` is the signed one --
-        //     `validateAgentOriginFloors` validates it (HIGH-1/HIGH-4). As
+        //     `validateAgentOriginFloors` validates its floors on that form. As
         //     additional defense-in-depth against the same Codable-null-collapse
         //     class we ALSO schema-check the RAW `agent_origin`.
         // ─────────────────────────────────────────────────────────────────

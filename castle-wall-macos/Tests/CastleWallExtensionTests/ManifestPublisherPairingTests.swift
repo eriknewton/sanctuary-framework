@@ -290,6 +290,94 @@ final class ManifestPublisherPairingTests: XCTestCase {
         XCTAssertEqual(restarted.currentSnapshot()?.generation, fixture.expectedGeneration)
     }
 
+    func testPersistFailureRefusesTheUpdateAndRestartKeepsTheFloor() throws {
+        let fixture = try loadFixture()
+        let pinned = try Base64URL.decode(fixture.testPublicKeyB64url)
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let url = dir.appendingPathComponent("last-valid-manifest.json")
+        let fm = FileManager.default
+        defer {
+            try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+            try? fm.removeItem(at: dir)
+        }
+
+        // Generation G is accepted and persisted.
+        let store = ManifestStore(lastValidManifestURL: url)
+        let cache = FlowCache(capacity: 8)
+        XCTAssertNotNil(apply(
+            try decodeEnvelope(fixture.ipcEnvelopeBody),
+            store: store, cache: cache, pinned: pinned
+        ))
+        let persistedBefore = try Data(contentsOf: url)
+
+        // Inject a persist write failure: the directory becomes read-only, so
+        // the atomic replace of the last-valid file cannot land.
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)
+        XCTAssertThrowsError(try store.persistLastValidManifest(
+            try decodeEnvelope(fixture.ipcEnvelopeBody)
+        ), "precondition: the injected write failure must actually fail the write")
+
+        // G+1 is refused because it cannot be made durable; G stays live.
+        let newer = try resigned(fixture, generation: fixture.expectedGeneration + 1)
+        XCTAssertNil(apply(newer, store: store, cache: cache, pinned: pinned))
+        XCTAssertEqual(store.currentSnapshot()?.generation, fixture.expectedGeneration)
+        XCTAssertEqual(try Data(contentsOf: url), persistedBefore)
+
+        // An identical re-push of the held snapshot still re-binds while the
+        // disk is unwritable (it changes no mark).
+        XCTAssertNotNil(apply(
+            try decodeEnvelope(fixture.ipcEnvelopeBody),
+            store: store, cache: cache, pinned: pinned
+        ))
+
+        // Restart: recovery restores G, the generation that was actually live,
+        // and an older push stays refused.
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        let restarted = ManifestStore(lastValidManifestURL: url)
+        let restartedCache = FlowCache(capacity: 8)
+        XCTAssertEqual(IPCBridgeNotifications.recoverPersistedManifest(
+            store: restarted, cache: restartedCache, pinnedPublicKey: pinned
+        )?.generation, fixture.expectedGeneration)
+        let older = try resigned(fixture, generation: fixture.expectedGeneration - 1)
+        XCTAssertNil(apply(older, store: restarted, cache: restartedCache, pinned: pinned))
+        XCTAssertEqual(restarted.currentSnapshot()?.generation, fixture.expectedGeneration)
+
+        // With the disk writable again, G+1 is admitted and becomes the floor.
+        XCTAssertNotNil(apply(newer, store: restarted, cache: restartedCache, pinned: pinned))
+        XCTAssertEqual(restarted.currentSnapshot()?.generation, fixture.expectedGeneration + 1)
+    }
+
+    func testLegacyHeldThenPersistFailureDoesNotOpenAGenerationGap() throws {
+        let fixture = try loadFixture()
+        let pinned = try Base64URL.decode(fixture.testPublicKeyB64url)
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let url = dir.appendingPathComponent("last-valid-manifest.json")
+        let fm = FileManager.default
+        defer {
+            try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+            try? fm.removeItem(at: dir)
+        }
+
+        // A legacy manifest is held and persisted.
+        let store = ManifestStore(lastValidManifestURL: url)
+        let cache = FlowCache(capacity: 8)
+        XCTAssertNotNil(apply(
+            try resigned(fixture, generation: nil),
+            store: store, cache: cache, pinned: pinned
+        ))
+
+        // The first generation-bearing push cannot be persisted: refused, so
+        // the live state never runs ahead of the generation-less file.
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)
+        XCTAssertNil(apply(
+            try decodeEnvelope(fixture.ipcEnvelopeBody),
+            store: store, cache: cache, pinned: pinned
+        ))
+        XCTAssertNil(store.currentSnapshot()?.generation)
+    }
+
     // MARK: - Helpers
 
     /// The generator's test-only seed: SHA-256 of a public label. Must match
