@@ -147,22 +147,27 @@ describe("active-config discovery renewal", () => {
         return outcome;
       },
     });
-    await renewalEntered;
-    // The file is gone while the renewal is held, so a renewal that lands after
-    // the cleanup would write it back.
-    await unlink(activeConfigPath);
-    let stopSettled = false;
-    const stopped = handle.stop().finally(() => { stopSettled = true; });
-    const stopsBefore = listenerStops;
-    for (let i = 0; i < 20; i += 1) await new Promise(r => setImmediate(r));
-    expect(stopSettled).toBe(false);
-    // The listener still answers while the renewal is held, so no successor can start.
-    expect(listenerStops).toBe(stopsBefore);
-    release();
-    const [, outcome] = await Promise.all([stopped, renewalOutcome]);
-    expect(outcome).toBe("rewritten");
-    expect(listenerStops).toBe(stopsBefore + 1);
-    expect(await exists(activeConfigPath)).toBe(false);
+    try {
+      await renewalEntered;
+      // The file is gone while the renewal is held, so a renewal that lands after
+      // the cleanup would write it back.
+      await unlink(activeConfigPath);
+      const stopsBefore = listenerStops;
+      let stopSettled = false;
+      const stopped = handle.stop().finally(() => { stopSettled = true; });
+      for (let i = 0; i < 20; i += 1) await new Promise(r => setImmediate(r));
+      expect(stopSettled).toBe(false);
+      // The listener still answers while the renewal is held, so no successor can start.
+      expect(listenerStops).toBe(stopsBefore);
+      release();
+      const [, outcome] = await Promise.all([stopped, renewalOutcome]);
+      expect(outcome).toBe("rewritten");
+      expect(listenerStops).toBe(stopsBefore + 1);
+      expect(await exists(activeConfigPath)).toBe(false);
+    } finally {
+      release();
+      await handle.stop();
+    }
   });
 
   it("a renewal that was waiting when shutdown began writes nothing", async () => {
@@ -189,11 +194,16 @@ describe("active-config discovery renewal", () => {
         return outcome;
       },
     });
-    await renewalEntered;
-    const stopped = handle.stop();
-    release();
-    const [, outcome] = await Promise.all([stopped, renewalOutcome]);
-    expect(outcome).toBe("fenced");
+    try {
+      await renewalEntered;
+      const stopped = handle.stop();
+      release();
+      const [, outcome] = await Promise.all([stopped, renewalOutcome]);
+      expect(outcome).toBe("fenced");
+    } finally {
+      release();
+      await handle.stop();
+    }
   });
 
   it("a tick that finds the previous renewal still running is skipped, not queued", async () => {
@@ -215,14 +225,21 @@ describe("active-config discovery renewal", () => {
         return "rewritten";
       },
     });
+    let stopped: Promise<void> | undefined;
     try {
       await renewalEntered;
       // Let many intervals pass while the first renewal is held.
       await new Promise(r => setTimeout(r, 200));
       expect(calls).toBe(1);
+      // Release and fence in the same turn: a queue of held-back ticks would
+      // now run, while skipped ticks leave nothing behind.
+      release();
+      stopped = handle.stop();
+      await stopped;
+      expect(calls).toBe(1);
     } finally {
       release();
-      await handle.stop();
+      await (stopped ?? handle.stop());
     }
   });
 
@@ -230,30 +247,33 @@ describe("active-config discovery renewal", () => {
     const { fortressPath, masterKey, auditLog } = await provisionFortress();
     const activeConfigPath = join(fortressPath, "active.json");
     const errors: string[] = [];
+    let calls = 0;
     const spy = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
       errors.push(args.map(String).join(" "));
     });
-    let calls = 0;
-    const handle = await startMacOSCastleWallDaemon({
-      fortressPath, fortressId: "fortress-refresh", masterKey, localSign: true, auditLog,
-      platform: "darwin", activeConfigPath, activeConfigRefreshIntervalSeconds: 0.01,
-      listenerFactory: fakeListener,
-      async activeConfigRefreshForTest() {
-        calls += 1;
-        return "left_foreign_record";
-      },
-    });
     try {
-      await vi.waitFor(() => { expect(calls).toBeGreaterThanOrEqual(3); }, { timeout: 5_000, interval: 10 });
-      expect(errors.filter(e => e.includes("names another daemon"))).toHaveLength(1);
+      const handle = await startMacOSCastleWallDaemon({
+        fortressPath, fortressId: "fortress-refresh", masterKey, localSign: true, auditLog,
+        platform: "darwin", activeConfigPath, activeConfigRefreshIntervalSeconds: 0.01,
+        listenerFactory: fakeListener,
+        async activeConfigRefreshForTest() {
+          calls += 1;
+          return "left_foreign_record";
+        },
+      });
+      try {
+        await vi.waitFor(() => { expect(calls).toBeGreaterThanOrEqual(3); }, { timeout: 5_000, interval: 10 });
+        expect(errors.filter(e => e.includes("names another daemon"))).toHaveLength(1);
+      } finally {
+        await handle.stop();
+      }
     } finally {
-      await handle.stop();
       spy.mockRestore();
     }
   });
 
   it("refuses an interval Node would clamp to a tight loop, before starting anything", async () => {
-    for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, 3_000_000]) {
+    for (const bad of [0, -1, 0.0001, Number.NaN, Number.POSITIVE_INFINITY, 3_000_000]) {
       await expect(
         startMacOSCastleWallDaemon({
           fortressPath: "/nonexistent", fortressId: "f", masterKey: new Uint8Array(32), localSign: true,
@@ -295,6 +315,16 @@ describe("refreshActiveConfig", () => {
     await writeFile(path, other);
     expect(await refreshActiveConfig(path, config)).toBe("left_foreign_record");
     expect(await readFile(path, "utf8")).toBe(other);
+  });
+
+  it("writes nothing when shutdown begins while the read is pending", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "cw-refresh-unit-")); dirs.push(dir);
+    const path = join(dir, "active.json");
+    let checks = 0;
+    // Open on entry, fenced by the check after the read.
+    expect(await refreshActiveConfig(path, config, () => (checks += 1) > 1)).toBe("fenced");
+    expect(checks).toBe(2);
+    expect(await exists(path)).toBe(false);
   });
 
   it("writes nothing when already fenced", async () => {

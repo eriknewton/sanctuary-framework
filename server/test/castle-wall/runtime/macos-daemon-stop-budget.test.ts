@@ -110,7 +110,7 @@ describe("daemon stop budget", () => {
       expect(settled, "stop completion flag is set within the shared budget").toBe(true);
       expect(log.mock.calls.filter(([line]) => String(line).includes("stop budget lapsed"))).toHaveLength(1);
       expect(f.consumer.getFlowAdmissionSnapshot().closed).toBe(true);
-      const phase = ({ resolver: "RESOLVER_WAIT", heartbeat: "HEARTBEAT_IDLE", lease: "LEASE_STANDDOWN", listener: "LISTENER", head: "DRAINS", loss: "DRAINS", summary: "DRAINS", "non-agent": "DRAINS", final: "FINAL_RECORD", "final-flush": "FINAL_RECORD", cleanup: "CLEANUP" } as const)[held];
+      const phase = ({ resolver: "RESOLVER_WAIT", heartbeat: "HEARTBEAT_IDLE", lease: "LEASE_STANDDOWN", listener: "LISTENER", head: "DRAINS", loss: "DRAINS", summary: "DRAINS", "non-agent": "DRAINS", final: "FINAL_RECORD", "final-flush": "FINAL_RECORD", cleanup: "DISCOVERY_CLEANUP" } as const)[held];
       const diagnostic = log.mock.calls.map(([line]) => String(line)).find(line => line.includes("stop budget lapsed"))!;
       const tokens = diagnostic.split(" ");
       const drainOnly = phase === "DRAINS";

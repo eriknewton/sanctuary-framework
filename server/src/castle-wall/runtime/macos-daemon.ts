@@ -192,6 +192,8 @@ const MACOS_TMP_CLEANER_AGE_SECONDS = 3 * 24 * 60 * 60;
 
 /** Node's largest timer delay: a signed 32-bit millisecond count, 2^31 - 1. */
 const NODE_MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+/** Node clamps a timer delay below 1 ms up to 1 ms. */
+const NODE_MIN_TIMER_DELAY_MS = 1;
 
 /**
  * Default cadence (seconds) at which a running daemon rewrites its active-config
@@ -712,15 +714,17 @@ export async function startMacOSCastleWallDaemon(
   const activeConfigRefreshIntervalSeconds =
     input.activeConfigRefreshIntervalSeconds ??
     CASTLE_WALL_DEFAULT_ACTIVE_CONFIG_REFRESH_INTERVAL_SECONDS;
-  // Node clamps a non-positive, non-finite or over-limit delay to 1 ms, which
-  // would turn the renewal into a tight write loop; refuse such a value.
+  // Node clamps a delay below 1 ms, a non-finite one, or one over its timer
+  // limit to 1 ms, which would turn the renewal into a tight write loop;
+  // refuse such a value.
+  const activeConfigRefreshIntervalMs = activeConfigRefreshIntervalSeconds * 1000;
   if (
-    !Number.isFinite(activeConfigRefreshIntervalSeconds) ||
-    activeConfigRefreshIntervalSeconds <= 0 ||
-    activeConfigRefreshIntervalSeconds * 1000 > NODE_MAX_TIMER_DELAY_MS
+    !Number.isFinite(activeConfigRefreshIntervalMs) ||
+    activeConfigRefreshIntervalMs < NODE_MIN_TIMER_DELAY_MS ||
+    activeConfigRefreshIntervalMs > NODE_MAX_TIMER_DELAY_MS
   ) {
     throw new RangeError(
-      `activeConfigRefreshIntervalSeconds must be a positive number of seconds no larger than ${NODE_MAX_TIMER_DELAY_MS / 1000}`,
+      `activeConfigRefreshIntervalSeconds must be at least ${NODE_MIN_TIMER_DELAY_MS / 1000} and no larger than ${NODE_MAX_TIMER_DELAY_MS / 1000}`,
     );
   }
   const socketPath =
@@ -1578,66 +1582,25 @@ export async function startMacOSCastleWallDaemon(
   // operator-writable fallback when the custody dir is root-owned). Cleanup must
   // target the SAME file, so we thread the resolved path rather than assume it.
   let writtenActiveConfigPath = activeConfigPath;
+  // This instance's discovery record. Renewal, failed-start cleanup and stop()
+  // all compare against this one object, start time included.
+  const activeConfig: ActiveCastleWallConfig = {
+    socket_path: socketPath,
+    fortress_id: input.fortressId,
+    fortress_path: input.fortressPath,
+    pid: process.pid,
+    started_at: new Date().toISOString(),
+    pinned_pubkey_sha256: pinnedPublicKeySha256,
+    mode: daemonMode,
+  };
   try {
     await listener.start();
-    const activeConfig: ActiveCastleWallConfig = {
-      socket_path: socketPath,
-      fortress_id: input.fortressId,
-      fortress_path: input.fortressPath,
-      pid: process.pid,
-      started_at: new Date().toISOString(),
-      pinned_pubkey_sha256: pinnedPublicKeySha256,
-      mode: daemonMode,
-    };
     writtenActiveConfigPath = await writeActiveConfig(
       activeConfigPath,
       activeConfig,
       legacyActiveConfigPath,
     );
     activeConfigWritten = true;
-    // Renew the discovery file for the daemon's whole life (see
-    // CASTLE_WALL_DEFAULT_ACTIVE_CONFIG_REFRESH_INTERVAL_SECONDS). A tick never
-    // overlaps the previous one, never runs once shutdown has begun, and never
-    // crashes the daemon: a missed renewal is retried on the next tick.
-    let refreshFailureReported = false;
-    let foreignRecordReported = false;
-    const refreshFenced = (): boolean => activeConfigRefreshFenced || daemonStopping;
-    activeConfigRefreshTimer = setInterval(() => {
-      // A tick that finds the previous renewal still running is skipped, never
-      // queued, so a stalled write cannot build up a backlog of renewals.
-      if (refreshFenced() || activeConfigRefreshRunning) return;
-      activeConfigRefreshRunning = true;
-      activeConfigRefreshInFlight = (async () => {
-        try {
-          const outcome = await (input.activeConfigRefreshForTest ?? refreshActiveConfig)(
-            writtenActiveConfigPath,
-            activeConfig,
-            refreshFenced,
-          );
-          refreshFailureReported = false;
-          if (outcome === "left_foreign_record" && !foreignRecordReported) {
-            foreignRecordReported = true;
-            // SAFETY: daemon diagnostics are operator-facing stderr output.
-            console.error(
-              `[castle-wall] warning: the discovery file at ${writtenActiveConfigPath} names another daemon, so this daemon is no longer renewing it; the content-filter extension may not find this daemon.`,
-            );
-          } else if (outcome === "rewritten") {
-            foreignRecordReported = false;
-          }
-        } catch (err) {
-          if (!refreshFailureReported) {
-            refreshFailureReported = true;
-            // SAFETY: daemon diagnostics are operator-facing stderr output.
-            console.error(
-              `[castle-wall] warning: could not renew the discovery file at ${writtenActiveConfigPath} (${(err as NodeJS.ErrnoException)?.code ?? "error"}); retrying every ${activeConfigRefreshIntervalSeconds} s.`,
-            );
-          }
-        } finally {
-          activeConfigRefreshRunning = false;
-        }
-      })();
-    }, activeConfigRefreshIntervalSeconds * 1000);
-    activeConfigRefreshTimer.unref();
     await input.auditLog.append(
       "l1",
       "filter_started",
@@ -1916,9 +1879,54 @@ export async function startMacOSCastleWallDaemon(
       }, agentEgressProbeIntervalSeconds * 1000);
       agentEgressProbeTimer.unref();
     }
+    // Renew the discovery file for the daemon's whole life (see
+    // CASTLE_WALL_DEFAULT_ACTIVE_CONFIG_REFRESH_INTERVAL_SECONDS). Started as the
+    // last step of a successful start, so a failed start never has a renewal
+    // running and its cleanup never waits on one. A tick never
+    // overlaps the previous one, never runs once shutdown has begun, and never
+    // crashes the daemon: a missed renewal is retried on the next tick.
+    let refreshFailureReported = false;
+    let foreignRecordReported = false;
+    const refreshFenced = (): boolean => activeConfigRefreshFenced || daemonStopping;
+    activeConfigRefreshTimer = setInterval(() => {
+      // A tick that finds the previous renewal still running is skipped, never
+      // queued, so a stalled write cannot build up a backlog of renewals.
+      if (refreshFenced() || activeConfigRefreshRunning) return;
+      activeConfigRefreshRunning = true;
+      activeConfigRefreshInFlight = (async () => {
+        try {
+          const outcome = await (input.activeConfigRefreshForTest ?? refreshActiveConfig)(
+            writtenActiveConfigPath,
+            activeConfig,
+            refreshFenced,
+          );
+          refreshFailureReported = false;
+          if (outcome === "left_foreign_record" && !foreignRecordReported) {
+            foreignRecordReported = true;
+            // SAFETY: daemon diagnostics are operator-facing stderr output.
+            console.error(
+              `[castle-wall] warning: the discovery file at ${writtenActiveConfigPath} names another daemon, so this daemon is no longer renewing it; the content-filter extension may not find this daemon.`,
+            );
+          } else if (outcome === "rewritten") {
+            foreignRecordReported = false;
+          }
+        } catch (err) {
+          if (!refreshFailureReported) {
+            refreshFailureReported = true;
+            // SAFETY: daemon diagnostics are operator-facing stderr output.
+            console.error(
+              `[castle-wall] warning: could not renew the discovery file at ${writtenActiveConfigPath} (${(err as NodeJS.ErrnoException)?.code ?? "error"}); retrying every ${activeConfigRefreshIntervalSeconds} s.`,
+            );
+          }
+        } finally {
+          activeConfigRefreshRunning = false;
+        }
+      })();
+    }, activeConfigRefreshIntervalMs);
+    activeConfigRefreshTimer.unref();
   } catch (err) {
-    // Fence renewals first, before any await, so none starts or writes once a
-    // failed start has begun.
+    // The renewal timer starts only after every step that can throw, so none is
+    // running here; stopping it first is defence in depth.
     stopActiveConfigRefreshTimer();
     stopLeaseHeartbeat();
     stopResolverLifecycleTimer();
@@ -1927,8 +1935,7 @@ export async function startMacOSCastleWallDaemon(
     stopAgentEgressProbeTimer();
     stopEmissionLivenessTimer();
     if (activeConfigWritten) {
-      await activeConfigRefreshInFlight;
-      await removeActiveConfigIfCurrent(writtenActiveConfigPath, socketPath, input.fortressId);
+      await removeActiveConfigIfCurrent(writtenActiveConfigPath, activeConfig);
     }
     await listener.stop().catch(() => undefined);
     throw err;
@@ -2243,8 +2250,8 @@ export async function startMacOSCastleWallDaemon(
     daemonStopping = true;
     consumer.closeFlowAdmission();
     phase = "state_STOP_TIMERS";
-    stopLeaseHeartbeat(); stopResolverLifecycleTimer(); stopAuditHeartbeat();
-    stopAgentEgressProbeTimer(); stopEmissionLivenessTimer(); stopActiveConfigRefreshTimer();
+    stopActiveConfigRefreshTimer(); stopLeaseHeartbeat(); stopResolverLifecycleTimer();
+    stopAuditHeartbeat(); stopAgentEgressProbeTimer(); stopEmissionLivenessTimer();
     // With the tick stopped, retire liveness publication so a queued snapshot of this instance never lands after a successor's.
     livenessRecorder?.retire();
     if (pendingRequests.size > 0) consumer.noteIngressDrop("approval_shutdown", pendingRequests.size);
@@ -2252,7 +2259,7 @@ export async function startMacOSCastleWallDaemon(
     // Cleanup initiation is guaranteed; an unsettled cleanup cannot be called complete.
     // A refresh still running finishes first, so it cannot recreate the file after removal.
     const cleanup = activeConfigRefreshInFlight.then(() =>
-      removeActiveConfigIfCurrent(writtenActiveConfigPath, socketPath, input.fortressId),
+      removeActiveConfigIfCurrent(writtenActiveConfigPath, activeConfig),
     );
     void cleanup.catch(() => undefined);
     const began = performance.now();
@@ -2309,8 +2316,8 @@ export async function startMacOSCastleWallDaemon(
         if (!await step("state_STOP_RESOLVER_WAIT", async () => { await resolverLifecycleRefresh?.catch(() => undefined); })) return;
         if (!await step("state_STOP_HEARTBEAT_IDLE", waitForAuditHeartbeatIdle)) return;
         if (!await step("state_STOP_LEASE_STANDDOWN", () => stopListener.broadcastArmLease(buildArmLease({ armed: false, ttlSeconds: null, heartbeatIntervalSeconds })).catch(() => undefined))) return;
-        // The renewal is already fenced; waiting for one in flight while the listener still answers means no successor can pass its start check and publish before that write lands.
-        if (!await step("state_STOP_RENEWAL_IDLE", () => activeConfigRefreshInFlight)) return;
+        // Renewals are already fenced. Finishing one in flight and removing this daemon's record while the listener still answers means no successor can pass its start check and publish before both land.
+        if (!await step("state_STOP_DISCOVERY_CLEANUP", () => cleanup)) return;
         if (!await step("state_STOP_LISTENER", () => stopListener.stop())) return;
         await drainStep(() => consumer.drainFlowAdmission());
         await drainStep(() => Promise.all([
@@ -2329,6 +2336,7 @@ export async function startMacOSCastleWallDaemon(
           } catch (error) { degradedCarry.restore(degradedCountAtStop); throw error; }
         })) return;
         if (!await step("state_STOP_FINAL_RECORD", () => input.auditLog.flush())) return;
+        // Already settled by state_STOP_DISCOVERY_CLEANUP; kept so completion is never claimed over an unsettled cleanup.
         await step("state_STOP_CLEANUP", () => cleanup);
       } finally {
         clearTimeout(timer!);
@@ -3188,13 +3196,16 @@ async function writeActiveConfigAt(
  * waiting when shutdown began writes nothing. Returns what it did. Like the
  * startup write, this is socket discovery only (see `writeActiveConfig`).
  *
- * Bound: the read and the write are separate steps. A second daemon cannot
- * start while this record names this live process and its listener answers
- * (its start check refuses). Shutdown fences renewals first and waits for one
- * in flight before it closes the listener, so a successor cannot publish
- * before that write lands. The remaining case is a shutdown whose deadline
- * lapses while a renewal is stalled; the successor's own renewal then restores
- * its record within one interval.
+ * Bound: one daemon per machine is the supported state, and the start check
+ * that enforces it reads this file. While the file names this live daemon and
+ * its listener answers, a second daemon's start check refuses. Shutdown fences
+ * renewals first, then finishes any renewal in flight and removes this
+ * daemon's record before it closes the listener. While the file is missing
+ * (the tmp cleaner removed it), a second daemon can start, and one that
+ * publishes inside this renewal's read-to-write gap is overwritten; its own
+ * renewals then leave this daemon's record alone. Two daemons are running in
+ * that case either way. Closing it needs an exclusion lock shared by startup
+ * and renewal, recorded as a follow-up.
  */
 export async function refreshActiveConfig(
   configPath: string,
@@ -3212,6 +3223,7 @@ export async function refreshActiveConfig(
   ) {
     return "left_foreign_record";
   }
+  // Checked again after the read: shutdown may have begun while it was pending.
   if (fenced()) return "fenced";
   // Never create the root-owned custody directory operator-owned (F-A2-1);
   // must match the same rule in writeActiveConfig.
@@ -3222,15 +3234,17 @@ export async function refreshActiveConfig(
 
 async function removeActiveConfigIfCurrent(
   configPath: string,
-  socketPath: string,
-  fortressId: string,
+  own: ActiveCastleWallConfig,
 ): Promise<void> {
   const config = await readActiveConfig(configPath);
+  // Same identity as refreshActiveConfig, start time included, so a record a
+  // successor published is never deleted, even by a cleanup that ran late.
   if (
     config &&
-    config.pid === process.pid &&
-    config.socket_path === socketPath &&
-    config.fortress_id === fortressId
+    config.pid === own.pid &&
+    config.socket_path === own.socket_path &&
+    config.fortress_id === own.fortress_id &&
+    config.started_at === own.started_at
   ) {
     await unlink(configPath).catch((err: unknown) => {
       const code = err instanceof Error && "code" in err
