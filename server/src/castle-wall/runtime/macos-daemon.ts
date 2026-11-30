@@ -185,6 +185,25 @@ export const CASTLE_WALL_DEFAULT_AUDIT_HEARTBEAT_INTERVAL_SECONDS = 45 as const;
 export const CASTLE_WALL_DEFAULT_AGENT_EGRESS_PROBE_INTERVAL_SECONDS = 21_600 as const;
 
 /**
+ * Age (seconds) after which macOS's periodic tmp cleaner may delete an untouched
+ * file in /tmp: three days, the `daily_clean_tmps_days` default.
+ */
+const MACOS_TMP_CLEANER_AGE_SECONDS = 3 * 24 * 60 * 60;
+
+/**
+ * Default cadence (seconds) at which a running daemon rewrites its active-config
+ * discovery file: one twelfth of the tmp cleaner's age (21,600 s, 6 hours), so
+ * the file is renewed many times inside that age even when ticks are missed.
+ * An operator-run daemon cannot write the root-owned protected path and writes
+ * the /tmp fallback instead (`writeActiveConfig`). Failure mode this prevents:
+ * the file was written once at start, the cleaner deleted it days later, and the
+ * content-filter extension could no longer find its daemon, so it refused every
+ * agent flow while the wall looked healthy.
+ */
+export const CASTLE_WALL_DEFAULT_ACTIVE_CONFIG_REFRESH_INTERVAL_SECONDS =
+  MACOS_TMP_CLEANER_AGE_SECONDS / 12;
+
+/**
  * Default cadence (seconds) of the Slice M emission-liveness watchdog tick
  * (the decided-vs-emitted divergence evaluation). The tick is a pure counter
  * comparison (no I/O unless a stall fires), so a seconds-scale cadence is
@@ -408,6 +427,20 @@ export interface MacOSCastleWallDaemonInput {
    */
   agentEgressProbeIntervalSeconds?: number;
   /**
+   * Interval (seconds) at which the running daemon rewrites its active-config
+   * discovery file (`CASTLE_WALL_DEFAULT_ACTIVE_CONFIG_REFRESH_INTERVAL_SECONDS`,
+   * 6 hours, by default). Tests inject a small value.
+   */
+  activeConfigRefreshIntervalSeconds?: number;
+  /**
+   * Tests only: replaces the renewal write (default `refreshActiveConfig`) so a
+   * test can hold a renewal mid-write and prove shutdown waits for it.
+   */
+  activeConfigRefreshForTest?: (
+    configPath: string,
+    config: ActiveCastleWallConfig,
+  ) => Promise<unknown>;
+  /**
    * Injected as-uid egress probe (tests; also the ONLY way the probe runs on
    * a non-root / non-darwin daemon). Resolve true iff a process running as
    * `uid` completes a TLS connect to `host:port`. When absent, a real
@@ -518,7 +551,7 @@ export interface ManifestState {
   rules: AllowlistRule[];
 }
 
-interface ActiveCastleWallConfig {
+export interface ActiveCastleWallConfig {
   socket_path: string;
   fortress_id: string;
   fortress_path?: string;
@@ -982,6 +1015,19 @@ export async function startMacOSCastleWallDaemon(
     if (!agentEgressProbeTimer) return;
     clearInterval(agentEgressProbeTimer);
     agentEgressProbeTimer = undefined;
+  };
+
+  const activeConfigRefreshIntervalSeconds =
+    input.activeConfigRefreshIntervalSeconds ??
+    CASTLE_WALL_DEFAULT_ACTIVE_CONFIG_REFRESH_INTERVAL_SECONDS;
+  let activeConfigRefreshTimer: NodeJS.Timeout | undefined;
+  // The one refresh write that may still be running. Cleanup waits for it, so a
+  // refresh that completes late can never recreate a file shutdown removed.
+  let activeConfigRefreshInFlight: Promise<void> = Promise.resolve();
+  const stopActiveConfigRefreshTimer = (): void => {
+    if (!activeConfigRefreshTimer) return;
+    clearInterval(activeConfigRefreshTimer);
+    activeConfigRefreshTimer = undefined;
   };
 
   // Slice M emission-liveness watchdog (decided-vs-emitted divergence; the
@@ -1512,20 +1558,48 @@ export async function startMacOSCastleWallDaemon(
   let writtenActiveConfigPath = activeConfigPath;
   try {
     await listener.start();
+    const activeConfig: ActiveCastleWallConfig = {
+      socket_path: socketPath,
+      fortress_id: input.fortressId,
+      fortress_path: input.fortressPath,
+      pid: process.pid,
+      started_at: new Date().toISOString(),
+      pinned_pubkey_sha256: pinnedPublicKeySha256,
+      mode: daemonMode,
+    };
     writtenActiveConfigPath = await writeActiveConfig(
       activeConfigPath,
-      {
-        socket_path: socketPath,
-        fortress_id: input.fortressId,
-        fortress_path: input.fortressPath,
-        pid: process.pid,
-        started_at: new Date().toISOString(),
-        pinned_pubkey_sha256: pinnedPublicKeySha256,
-        mode: daemonMode,
-      },
+      activeConfig,
       legacyActiveConfigPath,
     );
     activeConfigWritten = true;
+    // Renew the discovery file for the daemon's whole life (see
+    // CASTLE_WALL_DEFAULT_ACTIVE_CONFIG_REFRESH_INTERVAL_SECONDS). A tick never
+    // overlaps the previous one, never runs once shutdown has begun, and never
+    // crashes the daemon: a missed renewal is retried on the next tick.
+    let refreshFailureReported = false;
+    activeConfigRefreshTimer = setInterval(() => {
+      if (daemonStopping) return;
+      activeConfigRefreshInFlight = activeConfigRefreshInFlight.then(async () => {
+        if (daemonStopping) return;
+        try {
+          await (input.activeConfigRefreshForTest ?? refreshActiveConfig)(
+            writtenActiveConfigPath,
+            activeConfig,
+          );
+          refreshFailureReported = false;
+        } catch (err) {
+          if (!refreshFailureReported) {
+            refreshFailureReported = true;
+            // SAFETY: daemon diagnostics are operator-facing stderr output.
+            console.error(
+              `[castle-wall] warning: could not renew the discovery file at ${writtenActiveConfigPath} (${(err as NodeJS.ErrnoException)?.code ?? "error"}); retrying every ${activeConfigRefreshIntervalSeconds} s.`,
+            );
+          }
+        }
+      });
+    }, activeConfigRefreshIntervalSeconds * 1000);
+    activeConfigRefreshTimer.unref();
     await input.auditLog.append(
       "l1",
       "filter_started",
@@ -1811,7 +1885,9 @@ export async function startMacOSCastleWallDaemon(
     await waitForAuditHeartbeatIdle();
     stopAgentEgressProbeTimer();
     stopEmissionLivenessTimer();
+    stopActiveConfigRefreshTimer();
     if (activeConfigWritten) {
+      await activeConfigRefreshInFlight;
       await removeActiveConfigIfCurrent(writtenActiveConfigPath, socketPath, input.fortressId);
     }
     await listener.stop().catch(() => undefined);
@@ -2128,13 +2204,16 @@ export async function startMacOSCastleWallDaemon(
     consumer.closeFlowAdmission();
     phase = "state_STOP_TIMERS";
     stopLeaseHeartbeat(); stopResolverLifecycleTimer(); stopAuditHeartbeat();
-    stopAgentEgressProbeTimer(); stopEmissionLivenessTimer();
+    stopAgentEgressProbeTimer(); stopEmissionLivenessTimer(); stopActiveConfigRefreshTimer();
     // With the tick stopped, retire liveness publication so a queued snapshot of this instance never lands after a successor's.
     livenessRecorder?.retire();
     if (pendingRequests.size > 0) consumer.noteIngressDrop("approval_shutdown", pendingRequests.size);
     pendingRequests.clear();
     // Cleanup initiation is guaranteed; an unsettled cleanup cannot be called complete.
-    const cleanup = removeActiveConfigIfCurrent(writtenActiveConfigPath, socketPath, input.fortressId);
+    // A refresh still running finishes first, so it cannot recreate the file after removal.
+    const cleanup = activeConfigRefreshInFlight.then(() =>
+      removeActiveConfigIfCurrent(writtenActiveConfigPath, socketPath, input.fortressId),
+    );
     void cleanup.catch(() => undefined);
     const began = performance.now();
     // One sixth scales the production final-record reserve to an injected budget; min keeps a longer injected budget from enlarging it and floor keeps the slice integral. Must match FLOW_STOP_FINAL_RECORD_RESERVE_MS in castle-wall/constants.ts.
@@ -3056,6 +3135,29 @@ async function writeActiveConfigAt(
     createParent: false,
   });
   return configPath;
+}
+
+/**
+ * Rewrite a running daemon's discovery file when it is missing, unreadable, or
+ * still names this daemon; leave it alone when it names another daemon, so a
+ * renewal can never clobber a different daemon's record. Returns what it did.
+ * Like the startup write, this is socket discovery only (see `writeActiveConfig`).
+ */
+export async function refreshActiveConfig(
+  configPath: string,
+  config: ActiveCastleWallConfig,
+): Promise<"rewritten" | "left_foreign_record"> {
+  const current = await readActiveConfig(configPath);
+  if (
+    current &&
+    (current.pid !== config.pid ||
+      current.socket_path !== config.socket_path ||
+      current.fortress_id !== config.fortress_id)
+  ) {
+    return "left_foreign_record";
+  }
+  await writeActiveConfigAt(configPath, config, false);
+  return "rewritten";
 }
 
 async function removeActiveConfigIfCurrent(
