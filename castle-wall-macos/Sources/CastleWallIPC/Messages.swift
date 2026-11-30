@@ -928,12 +928,28 @@ public struct OperatorBaselineWire: Codable, Equatable {
     }
 }
 
-/// Signed allowlist manifest body. The extension verifies the Ed25519
-/// signature over canonical JSON of this exact shape before trusting rules.
+/// Typed view of the signed allowlist manifest body. The extension verifies the
+/// Ed25519 signature over canonical JSON of the manifest AS RECEIVED
+/// (`ManifestUpdatedBody.receivedManifest`), then requires this typed decode to
+/// re-encode to the same bytes, so a signed field this struct does not model is
+/// refused rather than silently dropped.
+///
+/// Must match `AllowlistManifest` in
+/// `server/src/castle-wall/allowlist/manifest.ts`: every top-level key the TS
+/// publisher can sign has a property here and a name in
+/// `SignedManifestVerifier.modelledSignedManifestKeys`.
 public struct ManifestSignedBody: Codable, Equatable {
     public let schemaVersion: UInt32
     public let fortressId: String
     public let issuedAt: String
+    /// Monotonic anti-rollback publication generation. Optional: legacy
+    /// publishers omit it, and `nil` encodes to absent so a legacy body stays
+    /// byte-identical. When present the verifier requires a positive JS safe
+    /// integer (`SignedManifestVerifier.manifestGenerationMax`), the same bound
+    /// the TS publisher enforces before signing. `Int64` (not `UInt64`) so a
+    /// signed zero or negative value decodes and is refused with a named error
+    /// instead of failing the whole IPC decode.
+    public let generation: Int64?
     public let rules: [ManifestRuleDigestEntry]
     /// Additive, optional agent-origin descriptor. `nil` encodes to absent so
     /// legacy/unsigned bodies stay byte-identical. Covered by the signature.
@@ -944,6 +960,7 @@ public struct ManifestSignedBody: Codable, Equatable {
         schemaVersion: UInt32,
         fortressId: String,
         issuedAt: String,
+        generation: Int64? = nil,
         rules: [ManifestRuleDigestEntry],
         agentOrigin: AgentOriginWire? = nil,
         operatorBaseline: OperatorBaselineWire? = nil
@@ -951,6 +968,7 @@ public struct ManifestSignedBody: Codable, Equatable {
         self.schemaVersion = schemaVersion
         self.fortressId = fortressId
         self.issuedAt = issuedAt
+        self.generation = generation
         self.rules = rules
         self.agentOrigin = agentOrigin
         self.operatorBaseline = operatorBaseline
@@ -960,6 +978,7 @@ public struct ManifestSignedBody: Codable, Equatable {
         case schemaVersion = "schema_version"
         case fortressId = "fortress_id"
         case issuedAt = "issued_at"
+        case generation
         case rules
         case agentOrigin = "agent_origin"
         case operatorBaseline = "operator_baseline"
@@ -1001,13 +1020,16 @@ public struct ManifestUpdatedBody: Codable, Equatable {
     /// this representation so additive fields unknown to `ManifestRule` remain
     /// inside the signed digest boundary.
     public let receivedRules: [JSONValue]?
-    /// Opaque manifest-body JSON as delivered on the wire (S5-0 HIGH-2,
-    /// 2026-07-14). Retained -- symmetric with `receivedRules` -- so the
-    /// enforcement boundary can schema-validate the RAW `agent_origin` and
-    /// catch shapes that optional `Codable` would silently collapse (e.g. an
-    /// explicit `"agent_uid": null`). Decode-only; never re-encoded and never
-    /// part of signature/digest verification (the signature binds the
-    /// re-encoded TYPED `manifest`).
+    /// Opaque manifest-body JSON as delivered on the wire. This is the form the
+    /// manifest signature binds: the verifier canonicalizes THESE bytes, never a
+    /// re-encode of the typed `manifest`, because a re-encoded struct silently
+    /// drops any signed field this build does not model and would turn every
+    /// push from a newer publisher into a signature failure. It also lets the
+    /// enforcement boundary schema-validate the RAW `agent_origin` (S5-0
+    /// HIGH-2) and catch shapes optional `Codable` would collapse (e.g. an
+    /// explicit `"agent_uid": null`). A signed body without it is refused.
+    /// Persisted verbatim by `encode(to:)` so restart recovery verifies the
+    /// same bytes the daemon signed.
     public let receivedManifest: JSONValue?
 
     public init(manifestSignatureB64url: String?, rules: [ManifestRule]) {
@@ -1066,16 +1088,23 @@ public struct ManifestUpdatedBody: Codable, Equatable {
         self.signature = try container.decodeIfPresent(ManifestSignatureEnvelope.self, forKey: .signature)
         self.rules = try container.decode([ManifestRule].self, forKey: .rules)
         self.receivedRules = try container.decode([JSONValue].self, forKey: .rules)
-        // Retain the RAW manifest-body JSON (decode-only), so the enforcement
-        // boundary can schema-validate the raw `agent_origin` before trusting
-        // the Codable-collapsed typed form (S5-0 HIGH-2).
+        // Retain the RAW manifest-body JSON: the signature is verified over
+        // these bytes, and the raw `agent_origin` is schema-validated before
+        // the Codable-collapsed typed form is trusted (S5-0 HIGH-2).
         self.receivedManifest = try container.decodeIfPresent(JSONValue.self, forKey: .manifest)
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(type, forKey: .type)
-        try container.encodeIfPresent(manifest, forKey: .manifest)
+        // Prefer the received manifest bytes: they are what the signature
+        // binds, so a persisted body re-verifies on recovery exactly as it did
+        // when it arrived.
+        if manifest != nil, let receivedManifest {
+            try container.encode(receivedManifest, forKey: .manifest)
+        } else {
+            try container.encodeIfPresent(manifest, forKey: .manifest)
+        }
         try container.encodeIfPresent(signature, forKey: .signature)
         if let receivedRules, receivedRules.count == rules.count {
             try container.encode(receivedRules, forKey: .rules)

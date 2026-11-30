@@ -230,6 +230,9 @@ export async function buildSignedManifest(input: BuildSignedManifestInput): Prom
   // issued-at epoch fallback preserves the legacy/local API, but the daemon's
   // durable high-water mark remains authoritative and refuses collisions or
   // rollback. Opaque legacy timestamps retain the old generation-0 wire shape.
+  // The positive-safe-integer bound must match `manifestGenerationMax` in
+  // `castle-wall-macos/Sources/CastleWallFilter/SignedManifestVerification.swift`,
+  // which refuses a signed generation outside [1, 2^53 - 1].
   const generation =
     input.generation ?? parseIsoInstantWithOffset(input.issuedAt);
   if (

@@ -37,7 +37,10 @@ final class ManifestParityVectorTests: XCTestCase {
         let message = ManifestUpdatedBody(
             manifest: fixture.manifestSignedBody,
             signature: signature,
-            rules: fixture.rules
+            rules: fixture.rules,
+            // The verifier binds the signature to the manifest as received;
+            // use the fixture's raw signed-body JSON, exactly as a wire decode would.
+            receivedManifest: try rawManifestSignedBody(named: "manifest-parity-vector")
         )
         let pinnedPublicKey = try Base64URL.decode(fixture.testPublicKeyB64url)
 
@@ -319,7 +322,10 @@ final class ManifestParityVectorTests: XCTestCase {
         let message = ManifestUpdatedBody(
             manifest: fixture.manifestSignedBody,
             signature: signature,
-            rules: fixture.rules
+            rules: fixture.rules,
+            // The verifier binds the signature to the manifest as received;
+            // use the fixture's raw signed-body JSON, exactly as a wire decode would.
+            receivedManifest: try rawManifestSignedBody(named: "manifest-parity-vector-two-uid")
         )
         let pinnedPublicKey = try Base64URL.decode(fixture.testPublicKeyB64url)
 
@@ -413,6 +419,18 @@ final class ManifestParityVectorTests: XCTestCase {
     private func loadFixture(named name: String) throws -> Fixture {
         let data = try Data(contentsOf: fixtureURL(named: name))
         return try JSONDecoder().decode(Fixture.self, from: data)
+    }
+
+    /// The fixture's `manifest_signed_body` as raw JSON (the received form).
+    private func rawManifestSignedBody(named name: String) throws -> JSONValue {
+        let data = try Data(contentsOf: fixtureURL(named: name))
+        guard case .object(let root) = try JSONDecoder().decode(JSONValue.self, from: data),
+              let body = root["manifest_signed_body"] else {
+            throw NSError(domain: "parity", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "fixture \(name) has no manifest_signed_body",
+            ])
+        }
+        return body
     }
 
     private func fixtureURL(named name: String) -> URL {

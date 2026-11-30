@@ -54,9 +54,48 @@ public enum SignedManifestVerificationError: Error, Equatable {
     /// `invalidRuleSchema` (which validates fields the evaluator DOES consume);
     /// this rejects a field the evaluator does NOT consume.
     case unenforceableRuleAxis(ruleId: String, axis: String)
+    /// A signed manifest arrived without its received JSON form. The signature
+    /// binds the bytes as received, so without them there is nothing to verify
+    /// against; re-encoding the typed struct instead would drop unmodelled
+    /// signed fields. Refused, never downgraded to the typed form.
+    case missingReceivedManifest
+    /// A correctly signed manifest carries a top-level field this build does
+    /// not model. Refused so a producer/consumer version skew is named instead
+    /// of being applied with a signed constraint silently ignored.
+    case unknownSignedManifestField(String)
+    /// The signed `generation` is not a positive JS safe integer (the bound the
+    /// TS publisher enforces before signing).
+    case invalidManifestGeneration(String)
+    /// The typed decode of a correctly signed manifest does not re-encode to
+    /// the signed bytes (a `Codable` collapse such as a null, an off-type value
+    /// or an unmodelled nested field). Refused so enforcement never runs on a
+    /// different policy than the one signed.
+    case signedManifestTypedMismatch
+    /// Anti-rollback: the candidate's generation is lower than the held
+    /// snapshot's, or absent once a generation-bearing manifest is held.
+    case manifestGenerationRollback(candidate: Int64?, highWater: Int64)
+    /// Anti-rollback: a different manifest at the generation already held.
+    case manifestGenerationRefork(generation: Int64)
 }
 
 public enum SignedManifestVerifier {
+    /// Largest accepted manifest generation: 2^53 - 1 = 9007199254740991, JS
+    /// `Number.MAX_SAFE_INTEGER`. Must match the `Number.isSafeInteger` bound
+    /// on `generation` in `buildSignedManifest`
+    /// (`server/src/castle-wall/runtime/manifest-publisher.ts`).
+    public static let manifestGenerationMax: Int64 = (1 << 53) - 1
+
+    /// Every top-level manifest key `ManifestSignedBody` models. Must match the
+    /// fields of `AllowlistManifest` in
+    /// `server/src/castle-wall/allowlist/manifest.ts`; adding a signed field on
+    /// the TS side requires adding it to `ManifestSignedBody` and here, or the
+    /// extension refuses every push carrying it with
+    /// `unknownSignedManifestField`.
+    public static let modelledSignedManifestKeys: Set<String> = [
+        "schema_version", "fortress_id", "issued_at", "generation",
+        "rules", "agent_origin", "operator_baseline",
+    ]
+
     private static let ruleFilenamePrefix = "rid1_"
     private static let ruleFilenameSuffix = ".json"
 
@@ -125,9 +164,17 @@ public enum SignedManifestVerifier {
             throw SignedManifestVerificationError.pinnedKeyLength(expected: 32, actual: pinnedPublicKey.count)
         }
 
+        // Verification digests the bytes the daemon signed: the manifest as
+        // received. A re-encoded typed struct silently drops every signed field
+        // this build does not model, so a newer publisher's additive field
+        // would read as a bad signature on every push. No typed fallback: a
+        // signed body without its received form is refused.
+        guard let rawManifest = body.receivedManifest else {
+            throw SignedManifestVerificationError.missingReceivedManifest
+        }
         let payloadBytes: Data
         do {
-            payloadBytes = try canonicalJSONData(manifest)
+            payloadBytes = try canonicalJSONData(rawManifest)
         } catch {
             throw SignedManifestVerificationError.canonicalizationFailed("\(error)")
         }
@@ -154,6 +201,13 @@ public enum SignedManifestVerifier {
         guard key.isValidSignature(signatureBytes, for: payloadBytes) else {
             throw SignedManifestVerificationError.signatureMismatch
         }
+        // The signature proves the received manifest is authentic; the checks
+        // below prove the typed view enforcement consumes says the same thing.
+        try validateSignedManifestShape(
+            rawManifest: rawManifest,
+            typedManifest: manifest,
+            signedBytes: payloadBytes
+        )
 
         try verifyRuleDigests(
             manifest: manifest,
@@ -200,19 +254,18 @@ public enum SignedManifestVerifier {
         //     in-process typed-constructor path only (digest over the typed
         //     re-encode, so no raw-vs-typed gap exists there).
         //   - AGENT_ORIGIN: the MANIFEST-BODY SIGNATURE is verified over the
-        //     re-encoded TYPED `ManifestSignedBody`, so the TYPED struct is the
-        //     cryptographically-bound form -- `validateAgentOriginFloors`
-        //     validates that same typed form (HIGH-1/HIGH-4). As additional
-        //     defense-in-depth against the same Codable-null-collapse class we
-        //     ALSO schema-check the RAW `agent_origin` when present.
+        //     RECEIVED manifest bytes, and `validateSignedManifestShape` has
+        //     already proven the TYPED `ManifestSignedBody` re-encodes to those
+        //     exact bytes, so the typed `agent_origin` is the signed one --
+        //     `validateAgentOriginFloors` validates it (HIGH-1/HIGH-4). As
+        //     additional defense-in-depth against the same Codable-null-collapse
+        //     class we ALSO schema-check the RAW `agent_origin`.
         // ─────────────────────────────────────────────────────────────────
         try validateSignedRule(
             rules: body.rules,
             receivedRules: body.receivedRules
         )
-        if let rawManifest = body.receivedManifest {
-            try validateRawAgentOriginShape(rawManifest)
-        }
+        try validateRawAgentOriginShape(rawManifest)
         if let origin = manifest.agentOrigin {
             try validateAgentOriginFloors(origin)
         }
@@ -221,8 +274,54 @@ public enum SignedManifestVerifier {
             rules: body.rules,
             updatedAt: now,
             agentOrigin: manifest.agentOrigin,
-            operatorBaseline: manifest.operatorBaseline
+            operatorBaseline: manifest.operatorBaseline,
+            generation: manifest.generation,
+            signedManifestSHA256: sha256Hex(payloadBytes)
         )
+    }
+
+    /// Post-signature shape checks on an authentic manifest (no silent
+    /// ignoring of signed fields):
+    ///   1. every top-level key is one `ManifestSignedBody` models, so a signed
+    ///      constraint this build cannot read is refused by name, never dropped;
+    ///   2. a present `generation` is a positive JS safe integer in the RAW
+    ///      JSON (checked raw so a null or off-type value is named, not
+    ///      collapsed to absent);
+    ///   3. the typed decode re-encodes to exactly the signed bytes, so no
+    ///      `Codable` collapse (duplicate key, null, nested unknown field) can
+    ///      make enforcement read a different policy than the one signed.
+    static func validateSignedManifestShape(
+        rawManifest: JSONValue,
+        typedManifest: ManifestSignedBody,
+        signedBytes: Data
+    ) throws {
+        guard case .object(let rawObject) = rawManifest else {
+            throw SignedManifestVerificationError.signedManifestTypedMismatch
+        }
+        for key in rawObject.keys.sorted() where !modelledSignedManifestKeys.contains(key) {
+            throw SignedManifestVerificationError.unknownSignedManifestField(key)
+        }
+        if let rawGeneration = rawObject["generation"] {
+            guard case .integer(let value) = rawGeneration else {
+                throw SignedManifestVerificationError.invalidManifestGeneration(
+                    "generation must be an integer"
+                )
+            }
+            guard value >= 1, value <= manifestGenerationMax else {
+                throw SignedManifestVerificationError.invalidManifestGeneration(
+                    "generation \(value) outside [1, \(manifestGenerationMax)]"
+                )
+            }
+        }
+        let typedBytes: Data
+        do {
+            typedBytes = try canonicalJSONData(typedManifest)
+        } catch {
+            throw SignedManifestVerificationError.canonicalizationFailed("\(error)")
+        }
+        guard typedBytes == signedBytes else {
+            throw SignedManifestVerificationError.signedManifestTypedMismatch
+        }
     }
 
     /// Enforcement-boundary re-validation of a signed `AgentOriginWire`,
@@ -715,11 +814,14 @@ public enum SignedManifestVerifier {
             // in ManifestParityVectorTests.swift, which documents the exact
             // divergence against the TS canonicalizer (which does NOT
             // normalize and treats the two keys as distinct). This is
-            // CONTAINED today: every field that reaches this function
-            // (AllowlistManifest / ManifestRuleEntry / AgentOrigin /
-            // OperatorBaseline) is a fixed-key Codable struct, never a
-            // dynamic map, so the per-rule digest / manifest-signature
-            // checks fail closed on any resulting byte-count mismatch. If a
+            // CONTAINED today: the raw received manifest and rules DO reach
+            // this function as decoded maps, but a collapse only ever REMOVES
+            // a key/value pair, so the canonical bytes no longer match what
+            // was signed or digested and the manifest-signature / per-rule
+            // digest / typed-agreement checks fail closed; and every signed
+            // schema (AllowlistManifest / ManifestRuleEntry / AgentOrigin /
+            // OperatorBaseline) has fixed ASCII keys, so a genuine producer
+            // never emits two equivalent keys. If a
             // FUTURE signed field introduces a genuinely dynamic
             // `[String: JSONValue]` map, this collapse becomes live and
             // needs a fix before that field ships -- e.g. decode such maps

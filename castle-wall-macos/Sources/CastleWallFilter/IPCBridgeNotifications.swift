@@ -104,12 +104,43 @@ public enum IPCBridgeNotifications {
         guard case .manifestUpdated(let body) = message else {
             return nil
         }
+        // Verify, anti-rollback check, persist, install and update run as one
+        // admission unit so two appliers cannot both pass the generation check
+        // against the same held snapshot.
+        return store.withAdmission {
+            admitManifestUpdate(
+                body: body,
+                store: store,
+                cache: cache,
+                pinnedPublicKey: pinnedPublicKey,
+                now: now,
+                engine: engine
+            )
+        }
+    }
+
+    private static func admitManifestUpdate(
+        body: ManifestUpdatedBody,
+        store: ManifestStore,
+        cache: FlowCache,
+        pinnedPublicKey: Data,
+        now: Date,
+        engine: FlowEvaluatorEngine?
+    ) -> ManifestSnapshot? {
         let snapshot: ManifestSnapshot
         do {
             snapshot = try SignedManifestVerifier.verifiedSnapshot(
                 from: body,
                 pinnedPublicKey: pinnedPublicKey,
                 now: now
+            )
+            // Anti-rollback runs BEFORE persistence and before the descriptor
+            // install: a refused rollback must neither overwrite the persisted
+            // high-water manifest nor install an older agent-origin. On refusal
+            // the prior good snapshot stays live.
+            try ManifestGenerationGuard.admit(
+                candidate: snapshot,
+                held: store.currentSnapshot()
             )
         } catch {
             CastleWallLog.ipc.notice(
@@ -186,19 +217,36 @@ public enum IPCBridgeNotifications {
         guard let body else {
             return nil
         }
-        let snapshot: ManifestSnapshot
-        do {
-            snapshot = try SignedManifestVerifier.verifiedSnapshot(
-                from: body,
-                pinnedPublicKey: pinnedPublicKey,
-                now: now
-            )
-        } catch {
-            CastleWallLog.ipc.notice(
-                "persisted manifest rejected by extension verifier: \(String(describing: error))"
-            )
-            return nil
+        return store.withAdmission { () -> ManifestSnapshot? in
+            let snapshot: ManifestSnapshot
+            do {
+                snapshot = try SignedManifestVerifier.verifiedSnapshot(
+                    from: body,
+                    pinnedPublicKey: pinnedPublicKey,
+                    now: now
+                )
+                // A re-start of an already-running dispatcher must not let the
+                // persisted manifest roll back a newer live one.
+                try ManifestGenerationGuard.admit(
+                    candidate: snapshot,
+                    held: store.currentSnapshot()
+                )
+            } catch {
+                CastleWallLog.ipc.notice(
+                    "persisted manifest rejected by extension verifier: \(String(describing: error))"
+                )
+                return nil
+            }
+            return installRecoveredSnapshot(snapshot, store: store, cache: cache, engine: engine)
         }
+    }
+
+    private static func installRecoveredSnapshot(
+        _ snapshot: ManifestSnapshot,
+        store: ManifestStore,
+        cache: FlowCache,
+        engine: FlowEvaluatorEngine?
+    ) -> ManifestSnapshot {
         // PR-905-review BLOCKER fix (ordering half): on restart recovery, the
         // persisted manifest's provisioned allow rules must never be evaluable
         // before the persisted agent-origin descriptor is installed. Install

@@ -93,6 +93,16 @@ export interface OperatorBaseline {
 
 /**
  * The unsigned manifest. Canonical-JSON of this structure is the signing input.
+ *
+ * Must match `ManifestSignedBody` and `SignedManifestVerifier.modelledSignedManifestKeys`
+ * in `castle-wall-macos/Sources/CastleWallIPC/Messages.swift` and
+ * `castle-wall-macos/Sources/CastleWallFilter/SignedManifestVerification.swift`.
+ * The macOS extension verifies the signature over the manifest as received and
+ * then refuses any top-level key it does not model, so adding a field here
+ * without adding it there makes the wall refuse every push. The pairing fixture
+ * test (`server/test/castle-wall/runtime/manifest-publisher-pairing-fixture.test.ts`)
+ * fails on such a change until the fixture is regenerated and the Swift suite
+ * re-run.
  */
 export interface AllowlistManifest {
   schema_version: typeof CASTLE_WALL_SCHEMA_VERSION_V1;
