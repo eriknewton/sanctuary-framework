@@ -44,12 +44,12 @@ export const RELEASE_MANIFEST_DOMAIN = "sanctuary.release-manifest.v1";
  * public key. Its private half (the 32-byte Ed25519 seed) is custodied by the
  * operator, NOT in this repo: it lives in the `RELEASE_SIGNING_KEY` GitHub
  * Actions secret (the Publish workflow signs the release manifest with it).
- * Rotating the key is not client-transparent: an installed copy trusts only the
- * key it shipped with, so a release signed with a new key is refused by every
- * copy that predates the change. A rotation must first ship the new public key
- * to clients in a release still signed with the current key, and only then
- * switch the secret. If the seed is lost that path is closed: a new key reaches
- * existing installs only through an upgrade the user installs by hand.
+ * Changing the key is not client-transparent: an installed copy trusts only the
+ * one key it shipped with, so an update signed with a different key is refused
+ * by every copy that predates the change, and the signer and parity check accept
+ * exactly one key. A replacement key reaches existing installs only through an
+ * upgrade the user installs by hand, until a reviewed transition that lets
+ * clients trust a second key has shipped.
  *
  * SECURITY — the all-zero identity-point guard stays as defense-in-depth: the
  * all-zero 32-byte value is the Ed25519 identity point, against which an
