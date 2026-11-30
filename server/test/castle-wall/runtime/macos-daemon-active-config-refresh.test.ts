@@ -53,6 +53,8 @@ async function provisionFortress() {
   return { fortressPath, masterKey, auditLog };
 }
 
+let listenerStops = 0;
+
 function fakeListener(options: MacOSCastleWallListenerOptions) {
   let server: ReturnType<typeof createServer> | null = null;
   return {
@@ -68,6 +70,7 @@ function fakeListener(options: MacOSCastleWallListenerOptions) {
       });
     },
     async stop() {
+      listenerStops += 1;
       if (server) {
         const s = server;
         server = null;
@@ -150,11 +153,15 @@ describe("active-config discovery renewal", () => {
     await unlink(activeConfigPath);
     let stopSettled = false;
     const stopped = handle.stop().finally(() => { stopSettled = true; });
+    const stopsBefore = listenerStops;
     for (let i = 0; i < 20; i += 1) await new Promise(r => setImmediate(r));
     expect(stopSettled).toBe(false);
+    // The listener still answers while the renewal is held, so no successor can start.
+    expect(listenerStops).toBe(stopsBefore);
     release();
     const [, outcome] = await Promise.all([stopped, renewalOutcome]);
     expect(outcome).toBe("rewritten");
+    expect(listenerStops).toBe(stopsBefore + 1);
     expect(await exists(activeConfigPath)).toBe(false);
   });
 

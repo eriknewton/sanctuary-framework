@@ -2309,6 +2309,8 @@ export async function startMacOSCastleWallDaemon(
         if (!await step("state_STOP_RESOLVER_WAIT", async () => { await resolverLifecycleRefresh?.catch(() => undefined); })) return;
         if (!await step("state_STOP_HEARTBEAT_IDLE", waitForAuditHeartbeatIdle)) return;
         if (!await step("state_STOP_LEASE_STANDDOWN", () => stopListener.broadcastArmLease(buildArmLease({ armed: false, ttlSeconds: null, heartbeatIntervalSeconds })).catch(() => undefined))) return;
+        // The renewal is already fenced; waiting for one in flight while the listener still answers means no successor can pass its start check and publish before that write lands.
+        if (!await step("state_STOP_RENEWAL_IDLE", () => activeConfigRefreshInFlight)) return;
         if (!await step("state_STOP_LISTENER", () => stopListener.stop())) return;
         await drainStep(() => consumer.drainFlowAdmission());
         await drainStep(() => Promise.all([
@@ -3187,9 +3189,12 @@ async function writeActiveConfigAt(
  * startup write, this is socket discovery only (see `writeActiveConfig`).
  *
  * Bound: the read and the write are separate steps. A second daemon cannot
- * start while this record names this live process (its start check refuses),
- * so the gap matters only once this daemon has begun shutting down, and the
- * fence closes it except for a write already past the check.
+ * start while this record names this live process and its listener answers
+ * (its start check refuses). Shutdown fences renewals first and waits for one
+ * in flight before it closes the listener, so a successor cannot publish
+ * before that write lands. The remaining case is a shutdown whose deadline
+ * lapses while a renewal is stalled; the successor's own renewal then restores
+ * its record within one interval.
  */
 export async function refreshActiveConfig(
   configPath: string,
