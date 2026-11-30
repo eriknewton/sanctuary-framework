@@ -1,0 +1,11 @@
+# cargo-audit configuration for castle-wall-daemon (read from this directory
+# by `cargo audit` in .github/workflows/castle-wall-linux.yml).
+
+[advisories]
+# RUSTSEC-2026-0620 (curve25519-dalek AVX-512 backend). In 4.1.3, the pinned
+# version, that backend is compiled only by a nightly compiler. build.rs
+# refuses nightly and dev compilers, so no build of this crate contains it.
+# Must match build.rs. Remove this entry, and the build.rs guard, when
+# curve25519-dalek moves to >= 5.1.0 (that needs the crate's Rust floor raised
+# from 1.75 to 1.85, and ed25519-dalek 3).
+ignore = ["RUSTSEC-2026-0620"]
