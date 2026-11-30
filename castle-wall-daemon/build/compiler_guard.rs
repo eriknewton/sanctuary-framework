@@ -20,6 +20,17 @@
 //   workspace members, never to a registry dependency such as
 //   curve25519-dalek, and `cargo clippy` runs through it.
 //
+// What it covers: every build of this crate checks the inputs of that build.
+// It cannot inspect a curve25519-dalek artifact Cargo reuses from an earlier
+// build in the same target directory, so a target directory where
+// curve25519-dalek was earlier compiled alone under one of the refused inputs
+// can still link that artifact. No shipping build reuses a target directory
+// that a refused input could have written: the Ubuntu package builds in a new
+// mktemp directory, release jobs run on fresh runners, no CI job sets a
+// wrapper, and the Arch PKGBUILD clears every RUSTC* and CARGO_* variable
+// before it builds. Reaching this bound takes a deliberate earlier build of
+// curve25519-dalek alone in the same target directory.
+//
 // Out of scope: a compiler binary (RUSTC or the toolchain itself) that lies
 // about its version or rewrites what it compiles. The toolchain is trusted.
 //
