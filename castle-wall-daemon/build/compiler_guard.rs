@@ -12,7 +12,7 @@
 //
 // - a compiler whose release is not a plain stable number;
 // - a `nightly` cfg in the rustflags (Cargo exposes it as CARGO_CFG_NIGHTLY);
-// - RUSTC_BOOTSTRAP with any value;
+// - RUSTC_BOOTSTRAP with any non-empty value (an empty value is inert);
 // - a compiler wrapper (RUSTC_WRAPPER, set directly or from Cargo config),
 //   because a wrapper can add flags or environment to one dependency's
 //   compilation where this build script cannot see them. No supported build
@@ -82,8 +82,10 @@ pub fn is_stable_release(release: &str) -> bool {
             .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// The refusal for the environment alone, checked before the compiler is run
-/// so that a wrapper is refused without being executed.
+/// The refusal for the environment alone, checked first so that a refused
+/// environment never reaches the `RUSTC -vV` query. (Cargo itself may already
+/// have run a wrapper before this build script starts; the guard does not
+/// prevent that, it refuses the build.)
 pub fn environment_refusal(env: &dyn Fn(&str) -> Option<OsString>) -> Option<String> {
     let set = |name: &str| env(name).is_some_and(|v| !v.is_empty());
     if set("RUSTC_WRAPPER") {
