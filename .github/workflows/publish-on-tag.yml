@@ -196,6 +196,12 @@ jobs:
   sign-release:
     name: sign exact artifact in isolated job
     needs: build-release
+    # The signing secret lives only in the `release` environment, which needs the
+    # maintainer's approval and accepts deployments from main and v* tags only, so
+    # a workflow on any other branch cannot read it. Must match the environment
+    # name pinned in publish-release, castle-wall-macos-release.yml and
+    # server/test/structure/publish-workflow-signing-gate.test.ts.
+    environment: release
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -368,6 +374,12 @@ jobs:
   publish-release:
     name: publish exact tarball to npm
     needs: [build-release, sign-release, stage-release]
+    # The OIDC token this job mints carries `environment: release`, so npm's
+    # trusted-publisher entry can require that environment and a copy of this
+    # file dispatched from another branch cannot publish. The approval given
+    # before sign-release is the release go for the whole run. Must match
+    # sign-release above.
+    environment: release
     runs-on: ubuntu-24.04
     permissions:
       contents: read
