@@ -36,16 +36,30 @@ fn a_stable_compiler_with_a_clean_environment_may_build() {
 
 #[test]
 fn nightly_beta_dev_and_other_suffixes_are_refused() {
-    for release in ["1.95.0-nightly", "1.96.0-beta.2", "1.95.0-dev", "1.95", "1.95.0.1", "1.95.x", ""] {
+    for release in [
+        "1.95.0-nightly",
+        "1.96.0-beta.2",
+        "1.95.0-dev",
+        "1.95",
+        "1.95.0.1",
+        "1.95.x",
+        "",
+    ] {
         assert!(!is_stable_release(release), "{release} read as stable");
-        assert!(release_refusal(Some(release)).is_some(), "{release} was not refused");
+        assert!(
+            release_refusal(Some(release)).is_some(),
+            "{release} was not refused"
+        );
     }
 }
 
 #[test]
 fn an_unreadable_compiler_version_is_refused() {
     assert!(release_refusal(None).is_some());
-    assert_eq!(release_line("rustc 1.95.0\nhost: x86_64-unknown-linux-gnu\n"), None);
+    assert_eq!(
+        release_line("rustc 1.95.0\nhost: x86_64-unknown-linux-gnu\n"),
+        None
+    );
     assert_eq!(
         release_line("rustc 1.95.0 (59807616e 2026-04-14)\nrelease: 1.95.0\nLLVM version: 20.1\n"),
         Some("1.95.0")
@@ -81,8 +95,16 @@ fn rustc_bootstrap_is_refused_whatever_its_value() {
 
 #[test]
 fn every_variable_the_guard_reads_is_registered_for_rerun() {
-    for name in ["RUSTC", "RUSTC_WRAPPER", "RUSTC_BOOTSTRAP", "CARGO_CFG_NIGHTLY"] {
-        assert!(GUARDED_ENV.contains(&name), "{name} is read but not registered");
+    for name in [
+        "RUSTC",
+        "RUSTC_WRAPPER",
+        "RUSTC_BOOTSTRAP",
+        "CARGO_CFG_NIGHTLY",
+    ] {
+        assert!(
+            GUARDED_ENV.contains(&name),
+            "{name} is read but not registered"
+        );
     }
 }
 
@@ -107,7 +129,11 @@ fn cargo_lock_holds_exactly_one_curve25519_dalek_at_the_guarded_version() {
         .expect("Cargo.lock is readable");
     let versions: Vec<&str> = lock
         .split("[[package]]")
-        .filter(|block| block.lines().any(|l| l.trim() == r#"name = "curve25519-dalek""#))
+        .filter(|block| {
+            block
+                .lines()
+                .any(|l| l.trim() == r#"name = "curve25519-dalek""#)
+        })
         .filter_map(|block| {
             block
                 .lines()

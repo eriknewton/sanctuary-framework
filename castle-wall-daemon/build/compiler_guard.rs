@@ -49,7 +49,12 @@ use std::process::Command;
 /// treat the build script as stale and run the guard on every build of this
 /// crate. Compiler and rustflags changes are also covered by Cargo's own
 /// fingerprint of the build script.
-pub const GUARDED_ENV: [&str; 4] = ["RUSTC", "RUSTC_WRAPPER", "RUSTC_BOOTSTRAP", "CARGO_CFG_NIGHTLY"];
+pub const GUARDED_ENV: [&str; 4] = [
+    "RUSTC",
+    "RUSTC_WRAPPER",
+    "RUSTC_BOOTSTRAP",
+    "CARGO_CFG_NIGHTLY",
+];
 
 /// A path, relative to the crate root, that must never exist. Naming it in
 /// `rerun-if-changed` makes Cargo rerun the build script every time.
@@ -89,13 +94,18 @@ pub fn is_stable_release(release: &str) -> bool {
 pub fn environment_refusal(env: &dyn Fn(&str) -> Option<OsString>) -> Option<String> {
     let set = |name: &str| env(name).is_some_and(|v| !v.is_empty());
     if set("RUSTC_WRAPPER") {
-        return Some("RUSTC_WRAPPER is set, and this crate is built without a compiler wrapper".to_string());
+        return Some(
+            "RUSTC_WRAPPER is set, and this crate is built without a compiler wrapper".to_string(),
+        );
     }
     if env("CARGO_CFG_NIGHTLY").is_some() {
         return Some("the rustflags set the `nightly` cfg".to_string());
     }
     if set("RUSTC_BOOTSTRAP") {
-        return Some("RUSTC_BOOTSTRAP is set, which lets a stable compiler accept unstable features".to_string());
+        return Some(
+            "RUSTC_BOOTSTRAP is set, which lets a stable compiler accept unstable features"
+                .to_string(),
+        );
     }
     None
 }
@@ -104,9 +114,9 @@ pub fn environment_refusal(env: &dyn Fn(&str) -> Option<OsString>) -> Option<Str
 pub fn release_refusal(release: Option<&str>) -> Option<String> {
     match release {
         None => Some("the compiler did not report a release version".to_string()),
-        Some(r) if !is_stable_release(r) => {
-            Some(format!("it must be built with a stable Rust compiler, not {r}"))
-        }
+        Some(r) if !is_stable_release(r) => Some(format!(
+            "it must be built with a stable Rust compiler, not {r}"
+        )),
         Some(_) => None,
     }
 }
