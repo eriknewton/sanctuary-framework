@@ -35,7 +35,7 @@ interface PairingFixture {
 }
 
 describe("castle-wall manifest publisher pairing fixture", () => {
-  it("regenerating from the real publisher reproduces the committed bytes", async () => {
+  it("regenerating from the real publisher yields the committed bytes", async () => {
     const committed = await readFile(MANIFEST_PAIRING_FIXTURE_PATH, "utf8");
     const regenerated = await buildManifestPublisherPairingFixture();
     expect(regenerated).toBe(committed);
