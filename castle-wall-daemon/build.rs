@@ -1,43 +1,36 @@
-// Refuses to build the daemon with a nightly or dev compiler.
-//
-// Why: curve25519-dalek 4.1.3 (pinned in Cargo.toml to keep the Rust 1.75
-// floor) compiles its AVX-512 backend only when its own build script sees a
-// nightly compiler, and that backend can compute wrong scalar multiplications
-// (RUSTSEC-2026-0620). Every supported build path uses a stable compiler
-// (rust-toolchain.toml, the CI and release workflows, the Arch PKGBUILD's
-// version check), so this guard turns "stable only" from a convention into a
-// build failure. Must match the ignore entry and its removal condition in
-// .cargo/audit.toml; remove both together once curve25519-dalek is >= 5.1.0.
-//
-// The channel is read the way curve25519-dalek's build script reads it (the
-// `release:` line of `$RUSTC -vV`), so the two can never disagree about which
-// compiler is in use. A compiler whose version cannot be read fails the build.
+// Refuses to build the daemon on any input that would compile
+// curve25519-dalek's AVX-512 backend. The reasons and the inputs are in
+// build/compiler_guard.rs; tests/compiler_guard.rs tests that file.
+// Must match .cargo/audit.toml.
 
-use std::process::Command;
+#[path = "build/compiler_guard.rs"]
+mod compiler_guard;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-env-changed=RUSTC");
-
-    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-    let output = Command::new(&rustc)
-        .arg("-vV")
-        .output()
-        .unwrap_or_else(|e| panic!("castle-wall-daemon: could not run the compiler to read its version: {e}"));
-    if !output.status.success() {
-        panic!("castle-wall-daemon: the compiler did not report its version");
+    println!("cargo:rerun-if-changed=build/compiler_guard.rs");
+    for name in ["RUSTC", "RUSTC_WRAPPER", "RUSTC_BOOTSTRAP", "CARGO_CFG_NIGHTLY"] {
+        println!("cargo:rerun-if-env-changed={name}");
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let release = text
-        .lines()
-        .find_map(|line| line.strip_prefix("release: "))
-        .unwrap_or_else(|| panic!("castle-wall-daemon: the compiler's version output has no release line"))
-        .trim();
 
-    if release.contains("-nightly") || release.contains("-dev") {
+    let output = compiler_guard::version_command(
+        std::env::var_os("RUSTC"),
+        std::env::var_os("RUSTC_WRAPPER"),
+    )
+    .output();
+    // A compiler that cannot be run, or exits non-zero, reads as no release:
+    // the guard refuses rather than guessing.
+    let text = match output {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
+        _ => String::new(),
+    };
+    let release = compiler_guard::release_line(&text);
+
+    if let Some(reason) = compiler_guard::refusal(release, &|name| std::env::var_os(name)) {
         panic!(
-            "castle-wall-daemon must be built with a stable Rust compiler, not {release}. \
-             Install the toolchain named in rust-toolchain.toml."
+            "castle-wall-daemon refuses to build: {reason}. \
+             Build with the stable toolchain named in rust-toolchain.toml, \
+             with no RUSTC_BOOTSTRAP and no `--cfg nightly`."
         );
     }
 }
