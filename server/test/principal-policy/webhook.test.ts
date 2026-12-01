@@ -10,7 +10,9 @@
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { connect } from "node:net";
 import {
+  MAX_CALLBACK_BODY_BYTES,
   WebhookApprovalChannel,
   signPayload,
   verifySignature,
@@ -22,6 +24,10 @@ import {
 } from "../util/port-collision-retry.js";
 
 const WEBHOOK_SECRET = "test-webhook-secret-abc123";
+const RAW_EXCHANGE_TIMEOUT_MS = 5000; // over twice the listener's two-second refusal linger
+const DELIVERY_WAIT_MS = 2000; // well inside the five-second approval timeout of these fixtures
+const DELIVERY_POLL_MS = 20;
+const FILLER_BYTE = 0x78; // ASCII "x"; the content of an oversize body is irrelevant
 
 // ── Mock Webhook Receiver ──────────────────────────────────────────────
 
@@ -340,6 +346,93 @@ describe("Webhook Approval Channel", () => {
       const response = await approvalPromise;
       expect(response.decided_by).toBe("timeout");
     }, 10000);
+
+    // Speaks HTTP over a raw socket so the test controls exactly which bytes are sent and
+    // can leave the request unfinished; resolves with everything received once the peer closes.
+    function rawExchange(head: string, bodyParts: Buffer[]): Promise<string> {
+      return new Promise((resolve, reject) => {
+        const socket = connect(callbackPort, "127.0.0.1");
+        const received: Buffer[] = [];
+        socket.setTimeout(RAW_EXCHANGE_TIMEOUT_MS, () => {
+          socket.destroy();
+          reject(new Error("the listener did not close the refused connection"));
+        });
+        socket.on("data", (chunk: Buffer) => received.push(chunk));
+        socket.on("error", reject);
+        socket.on("close", () => resolve(Buffer.concat(received).toString("utf-8")));
+        socket.on("connect", () => {
+          socket.write(head);
+          for (const part of bodyParts) socket.write(part);
+        });
+      });
+    }
+    // A refusal is one complete HTTP response: a 413 status line, a body whose length matches
+    // its Content-Length, the JSON error, and nothing after it.
+    function expectSingleCompleteRefusal(response: string): void {
+      const separator = response.indexOf("\r\n\r\n");
+      expect(separator).toBeGreaterThan(0);
+      const head = response.slice(0, separator);
+      const body = response.slice(separator + "\r\n\r\n".length);
+      expect(head.startsWith("HTTP/1.1 413 ")).toBe(true);
+      const declared = /^content-length: (\d+)$/im.exec(head);
+      expect(declared).not.toBeNull();
+      expect(Buffer.byteLength(body)).toBe(Number(declared?.[1]));
+      expect(JSON.parse(body)).toEqual({ error: "Payload too large" });
+      expect(response.split("HTTP/1.1 ").length - 1).toBe(1);
+    }
+    async function firstDeliveredRequestId(): Promise<string> {
+      // Outbound delivery is asynchronous; wait for it instead of assuming a fixed delay.
+      const deadline = Date.now() + DELIVERY_WAIT_MS;
+      while (receiver.received.length === 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, DELIVERY_POLL_MS));
+      }
+      expect(receiver.received.length).toBeGreaterThan(0);
+      return receiver.received[0].parsed.request_id as string;
+    }
+    const chunked = (bytes: Buffer): Buffer =>
+      Buffer.concat([Buffer.from(`${bytes.length.toString(16)}\r\n`), bytes, Buffer.from("\r\n")]);
+
+    it("refuses a callback on its declared length alone, then closes", async () => {
+      const response = await rawExchange(
+        `POST /webhook/respond/abc123 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: ${MAX_CALLBACK_BODY_BYTES + 1}\r\n\r\n`,
+        []
+      );
+      expectSingleCompleteRefusal(response);
+    });
+
+    it("refuses an unfinished callback one byte past the body cap, then closes", async () => {
+      const response = await rawExchange(
+        "POST /webhook/respond/abc123 HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n",
+        [chunked(Buffer.alloc(MAX_CALLBACK_BODY_BYTES, FILLER_BYTE)), chunked(Buffer.alloc(1, FILLER_BYTE))]
+      );
+      expectSingleCompleteRefusal(response);
+    });
+
+    it("leaves a pending request untouched by a refused callback and still resolves it", async () => {
+      const approvalPromise = webhook.requestApproval(makeRequest());
+      const requestId = await firstDeliveredRequestId();
+
+      const response = await rawExchange(
+        `POST /webhook/respond/${requestId} HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n`,
+        [chunked(Buffer.alloc(MAX_CALLBACK_BODY_BYTES, FILLER_BYTE)), chunked(Buffer.alloc(1, FILLER_BYTE))]
+      );
+      expectSingleCompleteRefusal(response);
+      expect(webhook.pendingCount).toBe(1);
+
+      const res = await sendCallback(requestId, "approve");
+      expect(res.status).toBe(200);
+      const decided = await approvalPromise;
+      expect(decided.decision).toBe("approve");
+    }, 10000);
+
+    it("still checks the signature of a callback exactly at the body cap", async () => {
+      const res = await fetch(`http://127.0.0.1:${callbackPort}/webhook/respond/abc123`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Sanctuary-Signature": "00" },
+        body: "x".repeat(MAX_CALLBACK_BODY_BYTES),
+      });
+      expect(res.status).toBe(401);
+    });
 
     it("rejects callback for non-existent request ID", async () => {
       const body = JSON.stringify({

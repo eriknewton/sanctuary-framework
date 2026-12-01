@@ -596,9 +596,9 @@ test/principal-policy/posture-stream.test.ts(365,12): error TS18046: 'body' is o
 test/principal-policy/posture-stream.test.ts(401,12): error TS18046: 'body' is of type 'unknown'.
 test/principal-policy/router-gate-denial-opacity.test.ts(95,17): error TS18046: 'result.content' is of type 'unknown'.
 test/principal-policy/unified-inbox-psi3.test.ts(32,22): error TS2304: Cannot find name 'HeadersInit'.
-test/principal-policy/webhook.test.ts(334,14): error TS18046: 'data' is of type 'unknown'.
-test/principal-policy/webhook.test.ts(400,14): error TS18046: 'data' is of type 'unknown'.
-test/principal-policy/webhook.test.ts(401,21): error TS18046: 'data' is of type 'unknown'.
+test/principal-policy/webhook.test.ts(340,14): error TS18046: 'data' is of type 'unknown'.
+test/principal-policy/webhook.test.ts(493,14): error TS18046: 'data' is of type 'unknown'.
+test/principal-policy/webhook.test.ts(494,21): error TS18046: 'data' is of type 'unknown'.
 test/proxy/dynamic-discovery.test.ts(145,9): error TS2322: Type 'Mock<() => Promise<{ content: { type: string; text: string; }[]; }>>' is not assignable to type 'ToolHandler'.
 test/proxy/dynamic-discovery.test.ts(213,7): error TS2353: Object literal may only specify known properties, and 'tier2_confirm_on_anomaly' does not exist in type 'PrincipalPolicy'.
 test/proxy/dynamic-discovery.test.ts(218,7): error TS2322: Type 'Mock<() => Promise<{ request_id: string; decision: string; decided_at: string; decided_by: string; }>>' is not assignable to type '(request: ApprovalRequest) => Promise<ApprovalResponse>'.
