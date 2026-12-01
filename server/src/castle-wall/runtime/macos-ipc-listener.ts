@@ -247,6 +247,21 @@ function clampLeaseInt(value: number, min: number, max: number): number {
 }
 
 /**
+ * Render one outbound message as the JSON-RPC envelope body the listener
+ * frames onto the socket. Pure, so the manifest pairing fixture generator
+ * (`server/scripts/gen-manifest-publisher-pairing-fixture.ts`) captures the
+ * exact body the extension decodes.
+ */
+export function renderIpcEnvelopeBody(message: CastleWallMessage): string {
+  const envelope: JsonRpcEnvelope = {
+    jsonrpc: "2.0",
+    method: `${CASTLE_WALL_IPC_NAMESPACE}.${message.type}`,
+    params: message,
+  };
+  return JSON.stringify(envelope);
+}
+
+/**
  * Canonical SIGNED BODY of an arm lease: exactly these six fields, always all
  * present (`revoked` explicit even when false, `ttl_seconds` explicit null when
  * absent), serialized via `canonicalize` (sorted keys, no whitespace). The
@@ -1052,13 +1067,7 @@ export class MacOSFlowIpcListener {
   }
 
   private writeMessage(state: ConnectionState, message: CastleWallMessage): void {
-    const envelope: JsonRpcEnvelope = {
-      jsonrpc: "2.0",
-      method: `${CASTLE_WALL_IPC_NAMESPACE}.${message.type}`,
-      params: message,
-    };
-    const body = JSON.stringify(envelope);
-    const bytes = frame(body);
+    const bytes = frame(renderIpcEnvelopeBody(message));
     try {
       state.socket.write(bytes);
     } catch {

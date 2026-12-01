@@ -89,7 +89,13 @@ final class ManifestDerivedDigestFixtureTests: XCTestCase {
                 signatureB64url: Base64URL.encode(signature)
             ),
             rules: [typedRule],
-            receivedRules: [rawRule]
+            receivedRules: [rawRule],
+            // The verifier requires the received manifest form (the bytes the
+            // signature binds), as every wire-decoded body carries.
+            receivedManifest: try JSONDecoder().decode(
+                JSONValue.self,
+                from: JSONEncoder().encode(manifest)
+            )
         )
 
         XCTAssertThrowsError(try SignedManifestVerifier.verifiedSnapshot(

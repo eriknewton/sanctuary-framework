@@ -9,7 +9,8 @@ func makeSignedManifestUpdatedBody(
     privateKey: Curve25519.Signing.PrivateKey = Curve25519.Signing.PrivateKey(),
     schemaVersion: UInt32 = CastleWallConstants.schemaVersionV1,
     agentOrigin: AgentOriginWire? = nil,
-    operatorBaseline: OperatorBaselineWire? = nil
+    operatorBaseline: OperatorBaselineWire? = nil,
+    generation: Int64? = nil
 ) throws -> (body: ManifestUpdatedBody, publicKey: Data) {
     let entries = try rules.map { rule -> ManifestRuleDigestEntry in
         let ruleBytes = try SignedManifestVerifier.canonicalJSONData(rule)
@@ -23,6 +24,7 @@ func makeSignedManifestUpdatedBody(
         schemaVersion: schemaVersion,
         fortressId: "fortress-test",
         issuedAt: "2026-05-14T00:00:00Z",
+        generation: generation,
         rules: entries,
         agentOrigin: agentOrigin,
         operatorBaseline: operatorBaseline
@@ -35,8 +37,48 @@ func makeSignedManifestUpdatedBody(
         signatureB64url: Base64URL.encode(signature)
     )
     return (
-        ManifestUpdatedBody(manifest: manifest, signature: envelope, rules: rules),
+        try viaWire(ManifestUpdatedBody(manifest: manifest, signature: envelope, rules: rules)),
         privateKey.publicKey.rawRepresentation
+    )
+}
+
+/// Send an in-process body through the wire encode/decode the IPC path uses,
+/// so it carries `receivedManifest` / `receivedRules` exactly as a pushed
+/// notification does. The verifier refuses a signed body without its received
+/// manifest, so every test body that should verify goes through here.
+func viaWire(_ body: ManifestUpdatedBody) throws -> ManifestUpdatedBody {
+    let data = try JSONEncoder().encode(body)
+    return try JSONDecoder().decode(ManifestUpdatedBody.self, from: data)
+}
+
+/// Sign an arbitrary raw manifest JSON object with `privateKey` and wrap it in
+/// a wire-decoded `manifest_updated` body. Lets tests produce AUTHENTIC
+/// manifests whose shape the typed struct cannot express (unknown fields,
+/// out-of-range generations, nulls) to prove the post-signature checks refuse
+/// them by name rather than as a bad signature.
+func makeSignedBodyFromRawManifest(
+    _ rawManifest: [String: Any],
+    rawRules: [Any],
+    privateKey: Curve25519.Signing.PrivateKey
+) throws -> ManifestUpdatedBody {
+    let rawData = try JSONSerialization.data(withJSONObject: rawManifest)
+    let rawValue = try JSONDecoder().decode(JSONValue.self, from: rawData)
+    let signature = try privateKey.signature(
+        for: SignedManifestVerifier.canonicalJSONData(rawValue)
+    )
+    let wire: [String: Any] = [
+        "type": "manifest_updated",
+        "manifest": rawManifest,
+        "signature": [
+            "signature_scheme": CastleWallConstants.signatureSchemeV1,
+            "signing_key_id": "test-key",
+            "signature_b64url": Base64URL.encode(signature),
+        ],
+        "rules": rawRules,
+    ]
+    return try JSONDecoder().decode(
+        ManifestUpdatedBody.self,
+        from: JSONSerialization.data(withJSONObject: wire)
     )
 }
 
