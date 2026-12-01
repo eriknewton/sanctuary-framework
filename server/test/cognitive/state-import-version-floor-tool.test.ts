@@ -1,3 +1,4 @@
+// fail-before-exempt: passes the origin every state write now requires; asserts no new behaviour
 /**
  * state_import enforces durable version floors through the MCP tool path.
  *
@@ -43,6 +44,7 @@ import { EXIT_IMPORT_JOURNAL_NAMESPACE } from "../../src/storage/exit-import-jou
 import { FilesystemStorage } from "../../src/storage/filesystem.js";
 import type { StorageBackend } from "../../src/storage/interface.js";
 import { MemoryStorage } from "../../src/storage/memory.js";
+import { expectedRefusal, expectedRefusalBody } from "../helpers/expected-refusal.js";
 
 type ToolPayload = Record<string, unknown>;
 
@@ -324,7 +326,7 @@ async function sourceBundle(args: {
       item.value,
       args.identity.identity_id,
       args.identity.encrypted_private_key,
-      args.identityEncKey
+      args.identityEncKey, { provenance: { origin_actor: "operator" } }
     );
   }
   for (const item of args.facadeHiddenMarkers ?? []) {
@@ -351,7 +353,7 @@ async function sourceBundleFromSignedEntries(args: {
       item.value,
       item.identity.identity_id,
       item.identity.encrypted_private_key,
-      args.identityEncKey
+      args.identityEncKey, { provenance: { origin_actor: "operator" } }
     );
   }
   return (await sourceStore.exportNamespaces(["notes"])).bundle;
@@ -713,8 +715,7 @@ describe("state_import version floor tool path", () => {
         name: "state_import",
         arguments: { bundle, conflict_resolution: "overwrite" },
       });
-      expect(result.isError).toBe(true);
-      expect(parseToolPayload(result).error).toBe("tool execution failed");
+      expect(result).toEqual(expectedRefusal());
       expect(await rig.storage.read("notes", "attempt-audit-abort")).toBeNull();
       appendSpy.mockRestore();
     } finally {
@@ -1055,7 +1056,7 @@ describe("state_import version floor tool path", () => {
             "concurrent",
             identity.identity_id,
             identity.encrypted_private_key,
-            rig.identityEncKey
+            rig.identityEncKey, { provenance: { origin_actor: "operator" } }
           );
           const settled = await Promise.race([
             concurrentWrite.then(() => "settled" as const),
@@ -1262,7 +1263,7 @@ describe("state_import version floor tool path", () => {
         bundle,
         conflict_resolution: "overwrite",
       });
-      expect(refused.error).toBe("exit_import_pending_recovery");
+      expect(refused).toEqual(expectedRefusalBody());
 
       const first = await readValue(rig.client, "journal-first");
       expect(first.value).toBe("imported");
@@ -1315,10 +1316,7 @@ describe("state_import version floor tool path", () => {
         bundle,
         conflict_resolution: "overwrite",
       });
-      expect(refused).toMatchObject({
-        denied: true,
-        audit_ref: "audit:state_import",
-      });
+      expect(refused).toEqual(expectedRefusalBody());
       expect(JSON.stringify(refused)).not.toContain("key-!4E2D");
       expect(await storage.exists("notes", "stored-name-first")).toBe(true);
 

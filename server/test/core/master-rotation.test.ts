@@ -1,4 +1,4 @@
-// fail-before-exempt: comment-only change that states the derivation of a key-width literal; no assertion changes, so it passes against pre-fix source by construction.
+// fail-before-exempt: passes the origin every state write now requires; asserts no new behaviour
 /**
  * Master-rotation tests (F7, custody/crypto lane).
  *
@@ -17,6 +17,8 @@ import { mkdir, mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ed25519 } from "@noble/curves/ed25519";
+import { createHash } from "node:crypto";
+import { BaselineTracker } from "../../src/principal-policy/baseline.js";
 
 import { MAX_DISCOVERED_NAMESPACES, NAMESPACE_DISCOVERY_LIMIT_REMEDIATION } from "../../src/storage/interface.js";
 import { MemoryStorage } from "../../src/storage/memory.js";
@@ -201,7 +203,7 @@ async function buildFortress(): Promise<Fortress> {
     "hello sovereign world",
     KID,
     identity.encrypted_private_key,
-    idKey
+    idKey, { provenance: { origin_actor: "operator" } }
   );
   await stateStore.write(
     "notes",
@@ -209,7 +211,7 @@ async function buildFortress(): Promise<Fortress> {
     "second entry",
     KID,
     identity.encrypted_private_key,
-    idKey
+    idKey, { provenance: { origin_actor: "operator" } }
   );
   await stateStore.write(
     "plans",
@@ -217,7 +219,7 @@ async function buildFortress(): Promise<Fortress> {
     JSON.stringify({ goal: "rotate safely" }),
     KID,
     identity.encrypted_private_key,
-    idKey
+    idKey, { provenance: { origin_actor: "operator" } }
   );
 
   // Audit chain (entries stay byte-identical across rotation; epoch-scoped
@@ -492,7 +494,7 @@ describe("master rotation: happy path", () => {
       "written after identity rotation",
       KID,
       updatedIdentity.encrypted_private_key,
-      identityKey
+      identityKey, { provenance: { origin_actor: "operator" } }
     );
 
     await rotateMaster(rotateOpts(fortress));
@@ -525,7 +527,7 @@ describe("master rotation: happy path", () => {
       "written after declared-compromise rotation",
       KID,
       updatedIdentity.encrypted_private_key,
-      identityKey
+      identityKey, { provenance: { origin_actor: "operator" } }
     );
 
     await rotateMaster(rotateOpts(fortress));
@@ -1247,7 +1249,7 @@ describe("master rotation: fail-closed coverage", () => {
       }),
       KID,
       fortress.identity.encrypted_private_key,
-      identityKey
+      identityKey, { provenance: { origin_actor: "operator" } }
     );
 
     await rotateMaster(rotateOpts(fortress));
@@ -1328,6 +1330,32 @@ describe("master rotation: fail-closed coverage", () => {
       stringToBytes("chi8|agent-rotate-1")
     );
     expect(JSON.parse(bytesToString(plain)).weights).toEqual([1, 2, 3]);
+  });
+
+  it("master rotation succeeds on a fortress with insert records, and a fresh tracker after rotation still knows every inserted namespace", async () => {
+    // One record per namespace under the baseline purpose key, no AAD, keyed by hex SHA-256 of "ns:" plus the id.
+    const fortress = await buildFortress();
+    const purposeKey = derivePurposeKey(fortress.master, "principal-baseline");
+    const namespaces = ["notes", "travel"];
+    for (const namespace of namespaces) {
+      await fortress.storage.write(
+        "_principal_ns",
+        createHash("sha256").update("ns:" + namespace, "utf8").digest("hex"),
+        stringToBytes(JSON.stringify(encrypt(stringToBytes(namespace), purposeKey))),
+      );
+    }
+    await rotateMaster(rotateOpts(fortress));
+    const est = custodySessions.track(await establishMaster({
+      storage: fortress.storage,
+      passphrase: PASSPHRASE,
+    }));
+    expect(toBase64url(est.masterKey)).not.toBe(toBase64url(fortress.master));
+    const tracker = new BaselineTracker(fortress.storage, est.masterKey);
+    await tracker.load();
+    for (const namespace of namespaces) expect(tracker.isNewNamespace(namespace)).toBe(false);
+    const stale = new BaselineTracker(fortress.storage, fortress.master);
+    await stale.load();
+    for (const namespace of namespaces) expect(stale.isNewNamespace(namespace)).toBe(true);
   });
 
   it("rotates the federation trust-root record (_federation/trust-root-v1, purpose-encrypted, no AAD) — re-wraps under the new master, no orphan/lockout", async () => {

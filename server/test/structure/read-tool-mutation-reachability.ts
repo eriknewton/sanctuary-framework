@@ -286,10 +286,14 @@ const STORAGE_READ_ONLY: ReadonlySet<string> = new Set([
   "readFileCustodyWithStats",
   // Must match READ_ONLY_STORAGE_DELEGATED_METHODS in storage/read-only-guard.ts.
   "listKeys",
+  "readBounded",
+  "listKeysBounded",
   "list",
   "listNamespaces",
+  "listNamespacesForAgentDiscovery", // Must match the read-only implementations in storage/{filesystem,memory,read-only-guard,directory-capability-worker}.ts.
   "exists",
   "totalSize",
+  "totalSizeOfNonReservedNamespaces", // Must match the read-only implementations in storage/{filesystem,memory,read-only-guard,directory-capability-worker}.ts.
   // read-only handle lifecycle
   "openDirectoryCustodyWithinBase",
   "openExistingDirectoryNoFollow",
@@ -410,6 +414,9 @@ const AUDIT_LOG_READ_ONLY: ReadonlySet<string> = new Set([
   // this justification became true when the resolver started resolving
   // function-valued arguments, and was an assumption before that.
   "runAllowingIntegrityFindings",
+  // Stores the open call's first refusal cause in memory on its call scope, for
+  // the router to record once; it writes no durable state and no record.
+  "noteCallScopeCause",
 ]);
 
 /**

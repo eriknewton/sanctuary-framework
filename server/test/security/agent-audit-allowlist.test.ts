@@ -1,4 +1,5 @@
-// fail-before-exempt: credential surrogacy slice 1a made surrogateBoundSecrets a required Broker constructor option (AGENTS.md rule 3); this file only passes an empty set to the existing constructions, asserts no new behavior, and so passes against pre-fix source by construction. The refusal behavior is pinned by the new surrogate-refusal, broker-server-surrogate-refusal and surrogate-policy tests, which fail on pre-fix source.
+// fail-before-exempt: the cooperative factory now requires a namespace insert store, so this file passes a recording no-op; its assertions are unchanged.
+// fail-before-exempt: cognitive tools now take a session binding together with its boot decision, so this file supplies a named boot decision beside its existing binding; it also passes an empty surrogateBoundSecrets set to its Broker constructions. Neither edit asserts new behavior.
 /**
  * Agent-facing audit redaction ALLOWLIST — acceptance + structure tripwire.
  *
@@ -24,6 +25,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { recordingNamespaceInserts } from "../helpers/cooperative-test-options.js";
 import { readFileSync, readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,11 +44,13 @@ import {
 import { SIEM_EXPORT_FORMATS, createSIEMTools } from "../../src/audit/siem-tools.js";
 import { createServer } from "../../src/router.js";
 import { fingerprintIdentityId } from "../../src/agent-native/safety-base.js";
+import type { DenialRecordInput } from "../../src/agent-native/denial-ledger.js";
 import type { ToolDefinition } from "../../src/router.js";
 import { Broker } from "../../src/disclosure/broker/broker.js";
 import { createBrokerMcpServer } from "../../src/broker-mcp/broker-server.js";
 import type { Backend } from "../../src/disclosure/broker/backend-interface.js";
 import { SecretNotFoundError } from "../../src/disclosure/broker/backend-interface.js";
+import { expectedRefusal } from "../helpers/expected-refusal.js";
 
 const ALLOWED_VIEW_KEYS = [...AGENT_AUDIT_VIEW_FIELDS].sort();
 const ALLOWED_EVENT_KEYS = [
@@ -420,7 +424,7 @@ describe("agent-audit-allowlist: audit_export_siem (MED-1, MED-3)", () => {
 });
 
 describe("agent-audit-allowlist: router catch-all (MED-2 fail-closed errors)", () => {
-  it("(e) returns a generic error + audit_ref to the agent and logs the full error operator-side", async () => {
+  it("(e) returns the one refusal to the agent and logs the full error operator-side under a linked ref", async () => {
     const storage = new MemoryStorage();
     const auditLog = new AuditLog(storage, generateRandomKey());
     const SECRET = "SECRET_INTERNAL_/etc/sanctuary/policy.yaml not found";
@@ -435,9 +439,11 @@ describe("agent-audit-allowlist: router catch-all (MED-2 fail-closed errors)", (
         },
       },
     ];
+    const denials: Array<[string, DenialRecordInput]> = [];
     const server = createServer(tools, {
       auditLog,
       currentAgentId: () => "ag-err",
+      denialLedger: { record: (cause, input) => { denials.push([cause, input]); } },
     });
     const handler = (
       server as unknown as { _requestHandlers: Map<string, Function> }
@@ -446,22 +452,22 @@ describe("agent-audit-allowlist: router catch-all (MED-2 fail-closed errors)", (
       { method: "tools/call" as const, params: { name: "boom", arguments: {} } },
       {}
     );
-    const payload = JSON.parse(res.content[0].text);
-    // Agent sees ONLY the generic shape — never the raw message.
-    expect(payload.error).toBe("tool execution failed");
-    expect(typeof payload.audit_ref).toBe("string");
-    expect(payload.audit_ref).toMatch(/^audit:tool_error:/);
-    expect(JSON.stringify(payload)).not.toContain(SECRET);
-    expect(JSON.stringify(payload)).not.toContain("/etc/sanctuary");
-    expect(res.isError).toBe(true);
+    // Agent sees ONLY the one refusal — never the raw message or a ref.
+    expect(res).toEqual(expectedRefusal());
+    expect(JSON.stringify(res)).not.toContain(SECRET);
+    expect(JSON.stringify(res)).not.toContain("/etc/sanctuary");
 
-    // Operator-side: the full error IS in the audit log under the same ref.
-    await new Promise((r) => setTimeout(r, 50));
+    // Operator-side: the full error IS in the audit log, under the ref the
+    // ledger's handler-error record links to.
+    expect(denials).toHaveLength(1);
+    expect(denials[0]![0]).toBe("handler_error");
+    const linkedRef = denials[0]![1].linked_ref;
+    expect(linkedRef).toMatch(/^audit:tool_error:/);
     const q = await auditLog.query({ limit: 50 });
     const logged = q.entries.find((e) => e.operation === "tool_error:boom");
     expect(logged).toBeDefined();
     expect(logged?.details?.error).toBe(SECRET);
-    expect(logged?.details?.audit_ref).toBe(payload.audit_ref);
+    expect(logged?.details?.audit_ref).toBe(linkedRef);
     expect(logged?.result).toBe("failure");
   });
 });
@@ -571,7 +577,7 @@ describe("agent-audit-allowlist: STRUCTURE TRIPWIRE (regression guard)", () => {
       masterKey,
       "recovery-key",
       auditLog,
-      { currentSessionBinding: () => active }
+      { sessionBindingBootState: () => "state_BOUND_NAMED", currentSessionBinding: () => active }
     );
     await identityManager.load();
     const id = JSON.parse(
@@ -580,7 +586,7 @@ describe("agent-audit-allowlist: STRUCTURE TRIPWIRE (regression guard)", () => {
       })).content[0]!.text
     );
     active = binding(id.identity_id as string);
-    const { tools: facadeTools } = createAgentNativeCooperativeTools({
+    const { tools: facadeTools } = createAgentNativeCooperativeTools({ baselineNamespaceInserts: recordingNamespaceInserts(),
       identityManager,
       namespaceRegistry,
       auditLog,
@@ -781,7 +787,7 @@ describe("agent-audit-allowlist: HIGH — decision-granularity search oracle (al
       masterKey,
       "recovery-key",
       auditLog,
-      { currentSessionBinding: () => active }
+      { sessionBindingBootState: () => "state_BOUND_NAMED", currentSessionBinding: () => active }
     );
     await identityManager.load();
     const id = JSON.parse(
@@ -790,7 +796,7 @@ describe("agent-audit-allowlist: HIGH — decision-granularity search oracle (al
       })).content[0]!.text
     );
     active = binding(id.identity_id as string);
-    const { tools: facadeTools } = createAgentNativeCooperativeTools({
+    const { tools: facadeTools } = createAgentNativeCooperativeTools({ baselineNamespaceInserts: recordingNamespaceInserts(),
       identityManager,
       namespaceRegistry,
       auditLog,

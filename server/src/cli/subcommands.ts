@@ -38,6 +38,7 @@ export const TOP_LEVEL_SUBCOMMANDS = [
   "intelligence",
   "license",
   "liveness-probe",
+  "local", // must match the dispatch block in server/src/cli.ts and runLocalCommand in cli/local-results.ts
   "memory_archive_export",
   "memory_archive_import",
   "memory_provenance_mark_bad_signer",
@@ -53,10 +54,12 @@ export const TOP_LEVEL_SUBCOMMANDS = [
   "protect",
   "reset-passphrase",
   "restore-attest",
+  "results", // must match the dispatch block in server/src/cli.ts and runResultsCommand in cli/local-results.ts
   "rotate-master",
   "sdw-owner",
   "secrets",
   "sentinel",
+  "session-binding",
   "state_disclose_unattributed",
   "status",
   "task",
@@ -64,6 +67,7 @@ export const TOP_LEVEL_SUBCOMMANDS = [
   "transparency",
   "uninstall", // must match EVALUATE_CLI_GUIDANCE.uninstall in server/src/agent-native/capabilities-catalog.ts
   "verify-exit-bundle",
+  "verify-release", // must match the dispatch block in server/src/cli.ts and runVerifyReleaseCommand in cli/verify-release.ts
   "verify-transparency",
   "wrap",
 ] as const;

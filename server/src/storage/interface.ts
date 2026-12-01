@@ -85,6 +85,25 @@ export interface StorageBackend {
   totalSize(): Promise<number>;
 
   /**
+   * Bytes in namespaces for which isReservedNamespace in cognitive/state-store.ts is false.
+   * Reserved root names are skipped before stat or directory reads; undecodable names
+   * retain totalSize's handling. Optional: agent consumers refuse when absent.
+   * Must match totalSizeOfNonReservedNamespaces in filesystem.ts, memory.ts,
+   * directory-capability-worker.ts and READ_ONLY_STORAGE_DELEGATED_METHODS in read-only-guard.ts.
+   * The namespace policy must match storage/agent-discovery.ts.
+   */
+  totalSizeOfNonReservedNamespaces?(): Promise<number>;
+
+  /**
+   * Same complete-or-throw bounds as listNamespaces, with the local-store predicate
+   * applied before charging, stat or opendir. Optional: agent export refuses when absent.
+   * Must match listNamespacesForAgentDiscovery in filesystem.ts, memory.ts,
+   * directory-capability-worker.ts and READ_ONLY_STORAGE_DELEGATED_METHODS in read-only-guard.ts.
+   * The skip predicate must match isAgentDiscoverySkippedNamespace in agent-discovery.ts.
+   */
+  listNamespacesForAgentDiscovery?(): Promise<string[]>;
+
+  /**
    * OPTIONAL atomic create. Returns true only when this call created the
    * entry; false means an entry already existed and nothing changed.
    * Security-sensitive callers must fail closed when the capability is
@@ -136,6 +155,56 @@ export interface StorageBackend {
    * and READ_ONLY_STORAGE_DELEGATED_METHODS in read-only-guard.ts.
    */
   listKeys?(namespace: string, prefix?: string): Promise<string[]>;
+
+  /**
+   * OPTIONAL bounded read: the stored bytes, or null if not found, as read
+   * returns them, except that an entry longer than maxBytes is refused with
+   * StorageReadBoundError having read at most maxBytes + 1 of its bytes, so a
+   * caller can cap what one stored entry costs it before allocation or decode.
+   * Must match readBounded in filesystem.ts, memory.ts and
+   * directory-capability-worker.ts, READ_ONLY_STORAGE_DELEGATED_METHODS in
+   * read-only-guard.ts, and its consumer SdwDocumentCorpusStore.getChunkBounded
+   * in sdw/document-corpus-store.ts, which refuses when it is absent.
+   */
+  readBounded?(namespace: string, key: string, maxBytes: number): Promise<Uint8Array | null>;
+
+  /**
+   * OPTIONAL bounded names-only enumeration: every decoded key in the namespace,
+   * complete, in ascending UTF-16 code-unit order, or StorageEnumerationBoundError
+   * once maxKeys + 1 directory entries have been seen. Non-key entries (temporary
+   * files, subdirectories) count toward that scan bound. An absent namespace
+   * returns []. A maxKeys that is not a non-negative safe integer throws.
+   * An enumeration holds at most bound plus one names, then throws.
+   * Must match listKeysBounded in filesystem.ts, memory.ts and
+   * directory-capability-worker.ts, READ_ONLY_STORAGE_DELEGATED_METHODS in
+   * read-only-guard.ts and STORAGE_READ_ONLY in
+   * test/structure/read-tool-mutation-reachability.ts.
+   */
+  listKeysBounded?(namespace: string, maxKeys: number): Promise<string[]>;
+}
+
+/** A bounded read refused an entry longer than its maximum; see StorageBackend.readBounded. */
+export class StorageReadBoundError extends Error {
+  constructor() {
+    super("Stored entry exceeds the read size bound");
+    this.name = "StorageReadBoundError";
+  }
+}
+
+/** A bounded enumeration saw more entries than its bound; see StorageBackend.listKeysBounded. */
+export class StorageEnumerationBoundError extends Error {
+  constructor() {
+    super("Stored entries exceed the enumeration bound");
+    this.name = "StorageEnumerationBoundError";
+  }
+}
+
+/** Refuse an enumeration bound that is not a non-negative safe integer; shared by every listKeysBounded implementer. */
+// Must match the listKeysBounded op in directory-capability-worker.ts, which passes its request argument here uncoerced.
+export function assertEnumerationBound(maxKeys: unknown): asserts maxKeys is number {
+  if (!(typeof maxKeys === "number" && Number.isSafeInteger(maxKeys) && maxKeys >= 0)) {
+    throw new RangeError("Enumeration bound must be a non-negative safe integer");
+  }
 }
 
 /** Optional filesystem capabilities used by code that must coordinate across processes. */

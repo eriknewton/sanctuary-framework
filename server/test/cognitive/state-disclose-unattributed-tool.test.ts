@@ -1,3 +1,4 @@
+// fail-before-exempt: passes the origin every state write now requires; asserts no new behaviour
 /**
  * CAPABILITY (STATE-DISCLOSE-UNATTRIB-01), MCP half: the unattributed
  * disclosure is reachable through a WIRED tool built by the production
@@ -40,6 +41,7 @@ import { createCognitiveTools } from "../../src/cognitive/tools.js";
 import { UNATTRIBUTED_DISCLOSURE_OPERATION } from "../../src/cognitive/unattributed-disclosure.js";
 import { AuditLog } from "../../src/operational/audit-log.js";
 import { MemoryStorage } from "../../src/storage/memory.js";
+import { expectedRefusalBody } from "../helpers/expected-refusal.js";
 
 const MASTER_KEY = new Uint8Array([
   0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98,
@@ -207,7 +209,7 @@ describe("the unattributed-disclosure MCP tool", () => {
       "routine-value",
       identity.identity_id,
       identity.encrypted_private_key,
-      identityEncKey
+      identityEncKey, { provenance: { origin_actor: "operator" } }
     );
 
     const payload = parseToolResult(
@@ -258,8 +260,7 @@ describe("the unattributed-disclosure MCP tool", () => {
     // The GENERIC denial, not a specific one: which of "not yours" or "no
     // session" it was is not something the caller is told, so the denial leaks
     // no structure about the fortress.
-    expect(payload.denied).toBe(true);
-    expect(payload.audit_ref).toBe(`audit:${UNATTRIBUTED_DISCLOSURE_OPERATION}`);
+    expect(payload).toEqual(expectedRefusalBody());
 
     // And the denial is on the record, written by the shared operation rather
     // than by this transport.

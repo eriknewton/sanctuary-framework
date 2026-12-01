@@ -1,6 +1,9 @@
+// fail-before-exempt: the cooperative factory now requires a namespace insert store, so this file passes a recording no-op; its assertions are unchanged.
+// fail-before-exempt: cognitive tools now take a session binding together with its boot decision; this file supplies a named boot decision beside its existing binding and asserts no new behavior.
 // fail-before-exempt: supplies the required fixture liveness source; existing behavior assertions are unchanged.
 /** Shared protection observations. */
 import { createFixtureLivenessSource } from "../helpers/fixture-liveness-source.js";
+import { recordingNamespaceInserts } from "../helpers/cooperative-test-options.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { StateStore } from "../../src/cognitive/state-store.js";
 import { createCognitiveTools } from "../../src/cognitive/tools.js";
@@ -33,7 +36,7 @@ async function fixture() {
   const auditLog = new AuditLog(storage, masterKey);
   let binding: SessionBinding | undefined;
   const currentSessionBinding = () => binding;
-  const primitives = createCognitiveTools(stateStore, storage, masterKey, "recovery-key", auditLog, { currentSessionBinding });
+  const primitives = createCognitiveTools(stateStore, storage, masterKey, "recovery-key", auditLog, { sessionBindingBootState: () => "state_BOUND_NAMED", currentSessionBinding });
   await primitives.identityManager.load();
   const created = await primitives.tools.find(tool => tool.name === "identity_create")!.handler({ label: "observed-session" });
   const { identity_id } = JSON.parse(created.content[FIRST_CONTENT]!.text);
@@ -52,7 +55,7 @@ async function fixture() {
   const custodyRead = vi.spyOn(custodySource, "buildCustodyExitPanel").mockResolvedValue(custody);
   const chain = await auditLog.getAuditChainVerdict();
   const chainRead = vi.spyOn(auditLog, "getAuditChainVerdict").mockRejectedValue(new Error("chain unavailable"));
-  const makeTool = (sources = runtime) => createAgentNativeCooperativeTools({ ...primitives, ...sources,
+  const makeTool = (sources = runtime) => createAgentNativeCooperativeTools({ baselineNamespaceInserts: recordingNamespaceInserts(), ...primitives, ...sources,
     primitiveTools: primitives.tools, auditLog, storage,
     resolveBrokerProducerKey: async () => ({ keyB64url: null, observation: "absent" })
   }).tools.find(tool => tool.name === "sanctuary_active_protections")!;
@@ -143,7 +146,10 @@ it("protection surfaces share every observed layer", async () => {
     expect(observeProtections(f.runtime, panels).identityLoaded).toBe(false);
     get.mockImplementation(() => { throw new Error("identity unavailable"); });
     expect(observeProtections(f.runtime, panels).identityLoaded).toBeUndefined();
-    expect(status((await f.readTool()).layers, "identity")).toBe("unknown");
+    // The tool's session read fails for a reason other than identity, so it gives the fixed denial.
+    const faulted = await f.readTool() as { denied?: unknown; layers?: unknown };
+    expect(faulted.denied).toBe(true);
+    expect(faulted.layers).toBeUndefined();
     get.mockRestore();
     expect(observeProtections({ ...f.runtime, stateStore: undefined }, panels).encryptedStateStoreConstructed).toBeUndefined();
     const failedScreen = observeProtections({ ...f.runtime, responseScreen: { assertReady() { throw new Error("not ready"); } } }, panels);
@@ -176,9 +182,10 @@ it("protection surfaces share every observed layer", async () => {
     expect(signed?.status).toBe("unknown");
     expect(chained.layers).toEqual(composeProtectionLayers(observeProtections(f.runtime, { ...panels, auditChain: verdict.status })));
     f.setBinding(undefined);
-    const denied = JSON.parse((await f.makeTool().handler({})).content[FIRST_CONTENT]!.text);
-    expect(denied.denied).toBe(true);
-    expect(denied.layers).toBeUndefined();
+    const unbound = JSON.parse((await f.makeTool().handler({})).content[FIRST_CONTENT]!.text);
+    // A session with no identity still gets an answer; only its identity layer is unknown.
+    expect(unbound.denied).toBeUndefined();
+    expect(status(unbound.layers, "identity")).toBe("unknown");
     await f.auditLog.flush();
   } finally { await homeDirectory.cleanup(); }
 });

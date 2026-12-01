@@ -43,11 +43,13 @@ export const RELEASE_MANIFEST_DOMAIN = "sanctuary.release-manifest.v1";
  * LIVE PRODUCTION KEY (activated 2026-07-01). This is the real release-signing
  * public key. Its private half (the 32-byte Ed25519 seed) is custodied by the
  * operator, NOT in this repo: it lives in the `RELEASE_SIGNING_KEY` GitHub
- * Actions secret (the Publish workflow signs the release manifest with it) plus
- * an off-host operator escrow. The signing backend is swappable with zero client
- * impact: rotating the key is a one-line change to this constant plus updating
- * the secret. To rotate, replace the value below with a new public key and set
- * the new seed in the `RELEASE_SIGNING_KEY` secret.
+ * Actions secret (the Publish workflow signs the release manifest with it).
+ * Changing the key is not client-transparent: an installed copy trusts only the
+ * one key it shipped with, so an update signed with a different key is refused
+ * by every copy that predates the change, and the signer and parity check accept
+ * exactly one key. A replacement key reaches existing installs only through an
+ * upgrade the user installs by hand, until a reviewed transition that lets
+ * clients trust a second key has shipped.
  *
  * SECURITY — the all-zero identity-point guard stays as defense-in-depth: the
  * all-zero 32-byte value is the Ed25519 identity point, against which an

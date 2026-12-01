@@ -98,7 +98,12 @@ export const READ_ONLY_STORAGE_DELEGATED_METHODS = [
   "exists",
   "totalSize",
   "listNamespaces",
+  // Must match StorageBackend in interface.ts and the implementations in filesystem.ts and memory.ts.
+  "listNamespacesForAgentDiscovery",
+  "totalSizeOfNonReservedNamespaces",
   "listKeys",
+  "readBounded",
+  "listKeysBounded",
   "namespacePath",
 ] as const;
 
@@ -129,16 +134,42 @@ export class ReadOnlyStorageGuard
    * refusal into a runtime error, changing the meaning of the probe.
    */
   listNamespaces?: () => Promise<string[]>;
+  listNamespacesForAgentDiscovery?: () => Promise<string[]>;
+  totalSizeOfNonReservedNamespaces?: () => Promise<number>;
 
   /** Mirror presence so AuditLog's absent-capability fallback remains truthful. */
   listKeys?: (namespace: string, prefix?: string) => Promise<string[]>;
 
+  /** Mirror presence: a consumer that requires a bounded read must see its absence, not a method that throws. */
+  readBounded?: (namespace: string, key: string, maxBytes: number) => Promise<Uint8Array | null>;
+
+  /** Mirror presence: a consumer that loads only through a bounded listing must see its absence. */
+  listKeysBounded?: (namespace: string, maxKeys: number) => Promise<string[]>;
+
   constructor(inner: StorageBackend) {
     this.inner = inner;
+    if (typeof inner.listNamespacesForAgentDiscovery === "function") {
+      // read-only: classified in STORAGE_READ_ONLY in test/structure/read-tool-mutation-reachability.ts
+      this.listNamespacesForAgentDiscovery = () => inner.listNamespacesForAgentDiscovery!();
+    }
+    if (typeof inner.totalSizeOfNonReservedNamespaces === "function") {
+      // read-only: classified in STORAGE_READ_ONLY in test/structure/read-tool-mutation-reachability.ts
+      this.totalSizeOfNonReservedNamespaces = () => inner.totalSizeOfNonReservedNamespaces!();
+    }
     // Must match StorageBackend.listKeys in interface.ts and STORAGE_READ_ONLY
     // in test/structure/read-tool-mutation-reachability.ts.
     if (typeof inner.listKeys === "function") {
       this.listKeys = (namespace, prefix) => inner.listKeys!(namespace, prefix);
+    }
+    // Must match StorageBackend.readBounded in interface.ts and STORAGE_READ_ONLY
+    // in test/structure/read-tool-mutation-reachability.ts.
+    if (typeof inner.readBounded === "function") {
+      this.readBounded = (namespace, key, maxBytes) => inner.readBounded!(namespace, key, maxBytes);
+    }
+    // Must match StorageBackend.listKeysBounded in interface.ts and STORAGE_READ_ONLY
+    // in test/structure/read-tool-mutation-reachability.ts.
+    if (typeof inner.listKeysBounded === "function") {
+      this.listKeysBounded = (namespace, maxKeys) => inner.listKeysBounded!(namespace, maxKeys);
     }
     this.innerCapabilities = inner as Partial<FilesystemStorageCapabilities>;
     if (typeof inner.listNamespaces === "function") {

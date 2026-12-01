@@ -14,6 +14,7 @@ import { Writable } from "node:stream";
 import { isAbsolute, join, normalize, sep } from "node:path";
 
 import { storageNamespacePathComponent } from "./namespace-component.js";
+import { assertEnumerationBound } from "./interface.js";
 // Must match createDirectoryCapabilityWorkerStorage in filesystem.ts, the only construction path for the worker exemption.
 import { createDirectoryCapabilityWorkerStorage, type FilesystemStorage, serializeCapabilityError } from "./filesystem.js";
 import {
@@ -182,6 +183,12 @@ async function perform(
       const value = await storage.read(namespace, String(args[0]));
       return value === null ? null : Buffer.from(value).toString("base64");
     }
+    case "readBounded": {
+      // Must match FilesystemStorage.readBounded in filesystem.ts: the bound is applied here, before the bytes are encoded.
+      const { namespace, args } = requestNamespaceArg(request);
+      const value = await storage.readBounded(namespace, String(args[0]), Number(args[1]));
+      return value === null ? null : Buffer.from(value).toString("base64");
+    }
     case "delete": {
       const { namespace, args } = requestNamespaceArg(request);
       return storage.delete(namespace, String(args[0]), Boolean(args[1]));
@@ -196,10 +203,27 @@ async function perform(
       const { namespace, args } = requestNamespaceArg(request);
       return storage.listKeys(namespace, args[0] === undefined ? undefined : String(args[0]));
     }
+    case "listKeysBounded": {
+      // Must match FilesystemStorage.listKeysBounded in filesystem.ts: the worker
+      // validates the bound itself and streams its own scan, stopping at bound plus one.
+      // The request argument reaches the bound check uncoerced: it must be a number; must match assertEnumerationBound in interface.ts.
+      const { namespace, args } = requestNamespaceArg(request);
+      const maxKeys: unknown = args[0];
+      assertEnumerationBound(maxKeys);
+      return storage.listKeysBounded(namespace, maxKeys);
+    }
     case "exists": {
       const { namespace, args } = requestNamespaceArg(request);
       return storage.exists(namespace, String(args[0]));
     }
+    case "listNamespacesForAgentDiscovery":
+      // read-only: classified in STORAGE_READ_ONLY in test/structure/read-tool-mutation-reachability.ts
+      // Must match isAgentDiscoverySkippedNamespace in storage/agent-discovery.ts and FilesystemStorage.listNamespacesForAgentDiscovery in filesystem.ts.
+      return storage.listNamespacesForAgentDiscovery();
+    case "totalSizeOfNonReservedNamespaces":
+      // read-only: classified in STORAGE_READ_ONLY in test/structure/read-tool-mutation-reachability.ts
+      // Must match isAgentAggregateReservedNamespace in storage/agent-discovery.ts and FilesystemStorage.totalSizeOfNonReservedNamespaces in filesystem.ts.
+      return storage.totalSizeOfNonReservedNamespaces();
     case "listNamespaces":
       return storage.listNamespaces();
     case "totalSize":

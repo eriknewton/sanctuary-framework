@@ -36,7 +36,7 @@ import {
   generateMerkleProof,
   verifyMerkleProof,
 } from "../core/hashing.js";
-import { sign, verify } from "../core/identity.js";
+import { sign } from "../core/identity.js";
 import { deriveNamespaceKey } from "../core/key-derivation.js";
 import {
   toBase64url,
@@ -48,6 +48,21 @@ import type { EncryptedPayload as EncPayload } from "../core/encryption.js";
 import { derivePurposeKey } from "../core/key-derivation.js";
 import type { StoredIdentity } from "../core/identity.js";
 import { verifyRotationChain } from "../core/rotation-chain.js";
+import {
+  LEGACY_STATE_ENVELOPE_SCHEMA_VERSION,
+  STATE_ENVELOPE_SCHEMA_VERSION,
+  StateVerificationError,
+  buildSignedEnvelope,
+  canonicalJson,
+  decryptStateEntryPayload,
+  parseStateEntry,
+  stateEnvelopeSigningBytes,
+  validateSignedStateEnvelope,
+  verifyStateEntrySignatureWithKeys,
+  verifyStateEntrySignaturesWithAuthenticatedKey,
+  type LegacyEnvelopeWarningInfo,
+  type StateEntry,
+} from "./state-entry-open.js";
 // Every field of a persisted entry is attacker-influenced: `JSON.parse` gives
 // back whatever is on disk, so `StateEntry` is an assertion, not a guarantee.
 // Diagnostics built from those fields go through this chokepoint, never a bare
@@ -55,6 +70,8 @@ import { verifyRotationChain } from "../core/rotation-chain.js";
 // `errors/untrusted-diagnostic.ts`.
 import { describeUntrusted } from "../errors/index.js";
 import {
+  assertOriginActor,
+  isOriginActor,
   mintProvenanceStamp,
   serializeStamp,
   type DerivedFromEdge,
@@ -63,11 +80,18 @@ import {
   type SealedProvenanceStamp,
 } from "../exit/memory-class.js";
 
-const LEGACY_STATE_ENVELOPE_SCHEMA_VERSION = 2;
-const STATE_ENVELOPE_SCHEMA_VERSION = 3;
-const LEGACY_STATE_ENVELOPE_SIGNING_DOMAIN = "sanctuary.state-envelope.v1\n";
-// Must match STATE_ENVELOPE_SIGNING_DOMAIN_PREFIX in core/signing-domains.ts (identity_sign refusal list).
-const STATE_ENVELOPE_SIGNING_DOMAIN_PREFIX = "sanctuary.state-envelope.v";
+// The envelope, its verifier and its refusal type moved to state-entry-open.ts;
+// re-exported here under their existing names for every current importer.
+export {
+  StateVerificationError,
+  verifyStateEntrySignaturesWithAuthenticatedKey,
+  type LegacyEnvelopeWarningInfo,
+  type SignedStateEnvelope,
+  type StateEntry,
+  type StateVerificationClassification,
+  type StateVerificationReason,
+} from "./state-entry-open.js";
+
 // CONTRACT PIN (coordinator gate, 2026-08-22): exported so
 // server/src/exit/bundle.ts can snapshot these two exact `_meta` keys by
 // PRECISE location before an exit-import's state re-key runs, instead of a
@@ -157,51 +181,6 @@ export interface StateImportVersionFloorPreflight {
   skippedKeys: number;
   skippedInvalidSig: number;
   skippedUnknownKid: number;
-}
-
-export type StateVerificationClassification =
-  | "signature_mismatch"
-  | "kid_unknown"
-  | "integrity_hash_mismatch"
-  | "schema_mismatch"
-  | "rollback_detected"
-  // "the writer could not be established", which is a DISTINCT answer from all
-  // four above and must never be collapsed into one of them: the bytes are
-  // intact (not `integrity_hash_mismatch`), no signature was examined and found
-  // wrong (not `signature_mismatch`), the shape parsed (not `schema_mismatch`),
-  // and the version is at or above its floor (not `rollback_detected`). It is
-  // also distinct from `kid_unknown`, which a signed-envelope (v2+) read raises
-  // when key resolution fails outright; this one is raised by the enforcing read
-  // path when verification was REQUESTED and finished without establishing a
-  // writer. A caller that treats them as the same value loses the one
-  // distinction that tells it a migration, not a repair, is the remedy.
-  | "writer_unverified"
-  // "the writer COULD be established, so this caller asked the wrong path".
-  // Raised only by the operator disclosure surface, which serves exactly the
-  // entries the enforcing read refuses and refuses everything else, so it can
-  // never become a way to skip verification on an entry that does not need it.
-  // Distinct from every value above because nothing failed: this is a refusal
-  // to bypass a control that would have succeeded.
-  | "writer_is_establishable";
-
-export type StateVerificationReason =
-  | "legacy_version_ceiling"
-  | "version_below_floor";
-
-export class StateVerificationError extends Error {
-  readonly classification: StateVerificationClassification;
-  readonly reason?: StateVerificationReason;
-
-  constructor(
-    classification: StateVerificationClassification,
-    message: string,
-    reason?: StateVerificationReason
-  ) {
-    super(message);
-    this.name = "StateVerificationError";
-    this.classification = classification;
-    this.reason = reason;
-  }
 }
 
 export interface StateImportWrittenKey {
@@ -446,36 +425,6 @@ export class LegacyEnvelopeWarning extends Error {
   }
 }
 
-export interface LegacyEnvelopeWarningInfo {
-  name: "LegacyEnvelopeWarning";
-  classification: "legacy_schema_1";
-  message: string;
-}
-
-export interface SignedStateEnvelope {
-  namespace: string;
-  key: string;
-  version: number;
-  kid: string;
-  metadata: {
-    timestamp: string;
-    schema_version: number;
-    content_type?: string;
-    ttl_seconds?: number;
-    tags?: string[];
-  };
-  provenance_stamp?: ProvenanceStamp;
-  integrity_hash: string;
-  payload: {
-    schema_version: number;
-    algo: string;
-    nonce: string;
-    tag: string;
-    ciphertext: string;
-    encrypted_at: string;
-  };
-}
-
 /**
  * Reserved namespace prefixes - used by internal subsystems.
  * Imported bundles MUST NOT write to these namespaces.
@@ -532,6 +481,7 @@ export const RESERVED_NAMESPACE_PREFIXES = [
  * want a precise label (see `getReservedNamespaceViolation` directly below)
  * something to match against; it is never the boundary itself.
  */
+// Must match isAgentAggregateReservedNamespace in storage/agent-discovery.ts, which mirrors this rule because storage cannot import its consumers.
 export function isReservedNamespace(namespace: string): boolean {
   return namespace.startsWith("_");
 }
@@ -558,39 +508,6 @@ export function getReservedNamespaceViolation(namespace: string): string | null 
     }
   }
   return namespace;
-}
-
-/** On-disk format for an encrypted state entry */
-export interface StateEntry {
-  /** Format version. v1 is legacy signed-ciphertext-only; v2+ signs the full envelope. */
-  v: number;
-  /** Canonical state envelope signed by envelope_sig. */
-  envelope?: SignedStateEnvelope;
-  /** Encrypted payload */
-  payload: EncryptedPayload;
-  /** Version number (monotonically increasing) */
-  ver: number;
-  /** Legacy-compatible signature over ciphertext by the writing identity (base64url) */
-  sig: string;
-  /** Signature over the canonical envelope by the writing identity (base64url) */
-  envelope_sig?: string;
-  /**
-   * Schema-3 user-state provenance stamp. Present only on new writes after
-   * Exit Slice 2. Legacy schema-2 entries intentionally remain unstamped.
-   */
-  provenance_stamp?: ProvenanceStamp;
-  /** Identity that wrote this entry */
-  kid: string;
-  /** SHA-256 of the plaintext value (base64url, for client-side verification) */
-  integrity_hash: string;
-  /** Metadata */
-  metadata: {
-    content_type?: string;
-    ttl_seconds?: number;
-    tags?: string[];
-    schema_version?: number;
-    written_at: string;
-  };
 }
 
 export type WriterPublicKeyTrustBasis = "authenticated" | "unauthenticated";
@@ -683,34 +600,6 @@ export function createStateImportWriterKeyResolver(
       ? importableKeys.map((key) => key.publicKey)
       : null;
   };
-}
-
-export function verifyStateEntrySignaturesWithAuthenticatedKey(args: {
-  publicKeys: readonly Uint8Array[];
-  legacyCiphertext: Uint8Array;
-  legacySignature: Uint8Array;
-  envelopeBytes?: Uint8Array;
-  envelopeSignature?: Uint8Array;
-}): boolean {
-  // INVARIANT: schema-2+ entries bind the envelope and legacy ciphertext to
-  // the same authenticated writer key; separate matching keys would install
-  // bytes the enforcing reader refuses.
-  if (
-    (args.envelopeBytes === undefined) !==
-    (args.envelopeSignature === undefined)
-  ) {
-    return false;
-  }
-  return args.publicKeys.some((publicKey) => {
-    if (
-      args.envelopeBytes !== undefined &&
-      args.envelopeSignature !== undefined &&
-      !verify(args.envelopeBytes, args.envelopeSignature, publicKey)
-    ) {
-      return false;
-    }
-    return verify(args.legacyCiphertext, args.legacySignature, publicKey);
-  });
 }
 
 /** Result of a state write operation */
@@ -958,21 +847,25 @@ async function runRawWriteObserver(
   }
 }
 
+/** The provenance a StateStore.write caller declares; its origin is decided by the caller, never by the store. */
+export interface WriteProvenance {
+  origin_actor: OriginActor;
+  origin_ref?: string;
+  lineage_id?: string;
+  derived_from?: readonly DerivedFromEdge[];
+}
+
 /** Options for state write */
 export interface WriteOptions {
   content_type?: string;
   ttl_seconds?: number;
   tags?: string[];
-  provenance?: {
-    /**
-     * Internal, derived actor signal. `agent` is passed only from the existing
-     * session-identity path; absent/unknown fails closed to operator.
-     */
-    origin_actor?: OriginActor;
-    origin_ref?: string;
-    lineage_id?: string;
-    derived_from?: readonly DerivedFromEdge[];
-  };
+  /**
+   * The write's provenance. Every caller names `origin_actor` explicitly; it is
+   * never defaulted, and an absent or unknown value fails the write before any
+   * storage write.
+   */
+  provenance: WriteProvenance;
   /**
    * N4 (coordinator gate, 2026-08-22): a scoped opt-out of the
    * pending-exit-import write refusal below, for the one call path that
@@ -1008,30 +901,6 @@ export interface WriteOptions {
 interface CachedKey {
   key: Uint8Array;
   expiresAt: number;
-}
-
-function canonicalize(value: unknown): unknown {
-  if (value === null || typeof value !== "object") {
-    return value;
-  }
-
-  if (Array.isArray(value)) {
-    return value.map((item) => canonicalize(item));
-  }
-
-  const record = value as Record<string, unknown>;
-  const canonical: Record<string, unknown> = {};
-  for (const key of Object.keys(record).sort()) {
-    const item = record[key];
-    if (item !== undefined) {
-      canonical[key] = canonicalize(item);
-    }
-  }
-  return canonical;
-}
-
-function canonicalJson(value: unknown): string {
-  return JSON.stringify(canonicalize(value));
 }
 
 function sortExportItems(entries: ExportedStateItem[]): ExportedStateItem[] {
@@ -1169,82 +1038,8 @@ function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
-function stateEnvelopeSigningDomain(envelope: SignedStateEnvelope): string {
-  const schemaVersion = envelope.metadata.schema_version;
-  if (schemaVersion <= LEGACY_STATE_ENVELOPE_SCHEMA_VERSION) {
-    return LEGACY_STATE_ENVELOPE_SIGNING_DOMAIN;
-  }
-  return `${STATE_ENVELOPE_SIGNING_DOMAIN_PREFIX}${schemaVersion}\n`;
-}
-
-function stateEnvelopeSigningBytes(envelope: SignedStateEnvelope): Uint8Array {
-  return stringToBytes(stateEnvelopeSigningDomain(envelope) + canonicalJson(envelope));
-}
-
-function legacyWarning(): LegacyEnvelopeWarningInfo {
-  return {
-    name: "LegacyEnvelopeWarning",
-    classification: "legacy_schema_1",
-    message:
-      "Legacy state envelope v1 loaded with ciphertext-only signature verification",
-  };
-}
-
-function payloadAuthTag(payload: EncryptedPayload): string {
-  const ciphertextAndTag = fromBase64url(payload.ct);
-  if (ciphertextAndTag.length < 16) {
-    throw new StateVerificationError(
-      "schema_mismatch",
-      "Encrypted payload is too short to contain an authentication tag"
-    );
-  }
-  return toBase64url(ciphertextAndTag.slice(ciphertextAndTag.length - 16));
-}
-
-function buildSignedEnvelope(args: {
-  namespace: string;
-  key: string;
-  version: number;
-  kid: string;
-  schemaVersion: number;
-  metadata: StateEntry["metadata"];
-  provenanceStamp?: ProvenanceStamp;
-  integrityHash: string;
-  payload: EncryptedPayload;
-}): SignedStateEnvelope {
-  return {
-    namespace: args.namespace,
-    key: args.key,
-    version: args.version,
-    kid: args.kid,
-    metadata: {
-      timestamp: args.metadata.written_at,
-      schema_version: args.schemaVersion,
-      content_type: args.metadata.content_type,
-      ttl_seconds: args.metadata.ttl_seconds,
-      tags: args.metadata.tags,
-    },
-    ...(args.provenanceStamp !== undefined
-      ? { provenance_stamp: args.provenanceStamp }
-      : {}),
-    integrity_hash: args.integrityHash,
-    payload: {
-      schema_version: args.payload.v,
-      algo: args.payload.alg,
-      nonce: args.payload.iv,
-      tag: payloadAuthTag(args.payload),
-      ciphertext: args.payload.ct,
-      encrypted_at: args.payload.ts,
-    },
-  };
-}
-
 function entryBinding(namespace: string, key: string): string {
   return `${namespace}/${key}`;
-}
-
-function resolveWriteOriginActor(actor: OriginActor | undefined): OriginActor {
-  return actor === "agent" || actor === "system" ? actor : "operator";
 }
 
 function mintSerializedWriteStamp(args: {
@@ -1253,17 +1048,18 @@ function mintSerializedWriteStamp(args: {
   identityId: string;
   writtenAt: string;
   version: number;
-  provenance?: WriteOptions["provenance"];
+  provenance: WriteProvenance;
 }): ProvenanceStamp {
   const stamp = mintProvenanceStamp({
-    origin_actor: resolveWriteOriginActor(args.provenance?.origin_actor),
-    origin_ref: args.provenance?.origin_ref ?? args.identityId,
+    // A write's origin comes from its caller and is never defaulted; the minter's origin check throws on an absent or unknown value.
+    origin_actor: args.provenance.origin_actor,
+    origin_ref: args.provenance.origin_ref ?? args.identityId,
     lineage_id:
-      args.provenance?.lineage_id ??
+      args.provenance.lineage_id ??
       `state:${entryBinding(args.namespace, args.key)}:v${args.version}`,
     written_at: args.writtenAt,
     entry_binding: entryBinding(args.namespace, args.key),
-    ...(args.provenance?.derived_from !== undefined
+    ...(args.provenance.derived_from !== undefined
       ? { derived_from: args.provenance.derived_from }
       : {}),
   });
@@ -1278,10 +1074,6 @@ function isMemoryClass(value: unknown): value is ProvenanceStamp["memory_class"]
   );
 }
 
-function isOriginActor(value: unknown): value is OriginActor {
-  return value === "operator" || value === "agent" || value === "system";
-}
-
 function isStringArray(value: unknown): value is readonly string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
@@ -1289,6 +1081,15 @@ function isStringArray(value: unknown): value is readonly string[] {
 function normalizeDerivedEdgesForRemint(
   stamp: ProvenanceStamp
 ): readonly DerivedFromEdge[] | null {
+  if (stamp.origin_actor === "unattributed") {
+    // An empty lineage is canonical only for an unattributed origin, and it is that origin's one sealable shape:
+    // shared_entangled, no derived_from, no derived_from_edges key (must match mintProvenanceStamp in exit/memory-class.ts).
+    return stamp.memory_class === "shared_entangled" &&
+      stamp.derived_from.length === 0 &&
+      stamp.derived_from_edges === undefined
+      ? []
+      : null;
+  }
   if (stamp.derived_from_edges !== undefined) {
     if (!Array.isArray(stamp.derived_from_edges)) return null;
     const edges: DerivedFromEdge[] = [];
@@ -1358,6 +1159,49 @@ function normalizePersistedProvenanceStamp(value: unknown): ProvenanceStamp | nu
     ...stamp,
     ...(edges.length > 0 ? { derived_from_edges: edges } : {}),
   };
+}
+
+/**
+ * Recompute a persisted provenance stamp's class through the sealed minter. A
+ * stamp is sealed only when its declared class equals the class the minter
+ * computes from its origin and lineage; any other shape is unsealed.
+ *
+ * Exported ONLY so `test/exit/unattributed-origin-round-trip.test.ts` pins the
+ * canonical and non-canonical shapes on hand-edited stamps, which a signed
+ * entry can never present: remintVerifiedProvenanceStampForExport verifies the
+ * envelope signature first and is this function's one production caller.
+ */
+export function remintDeclaredProvenanceStamp(
+  stamp: unknown
+):
+  | { status: "sealed"; declaredStamp: ProvenanceStamp; sealedStamp: SealedProvenanceStamp }
+  | { status: "unsealed"; declaredStamp?: ProvenanceStamp } {
+  const declaredStamp = normalizePersistedProvenanceStamp(stamp);
+  if (declaredStamp === null) {
+    return { status: "unsealed" };
+  }
+
+  const derivedEdges = normalizeDerivedEdgesForRemint(declaredStamp);
+  if (derivedEdges === null) {
+    return { status: "unsealed", declaredStamp };
+  }
+
+  const sealedStamp = mintProvenanceStamp({
+    origin_actor: declaredStamp.origin_actor,
+    origin_ref: declaredStamp.origin_ref,
+    lineage_id: declaredStamp.lineage_id,
+    written_at: declaredStamp.written_at,
+    ...(declaredStamp.entry_binding !== undefined
+      ? { entry_binding: declaredStamp.entry_binding }
+      : {}),
+    ...(derivedEdges.length > 0 ? { derived_from: derivedEdges } : {}),
+  });
+
+  if (sealedStamp.memory_class !== declaredStamp.memory_class) {
+    return { status: "unsealed", declaredStamp };
+  }
+
+  return { status: "sealed", declaredStamp, sealedStamp };
 }
 
 export class StateStore {
@@ -2086,7 +1930,8 @@ export class StateStore {
    * @param identityId - Identity performing the write
    * @param encryptedPrivateKey - Identity's encrypted private key (for signing)
    * @param identityEncryptionKey - Key to decrypt the identity's private key
-   * @param options - Optional metadata
+   * @param options - Metadata and the write's required provenance (the parameter name must match the options lookup in
+   *   test/structure/state-store-write-provenance.test.ts, which finds the argument by this name)
    */
   async write(
     namespace: string,
@@ -2095,8 +1940,12 @@ export class StateStore {
     identityId: string,
     encryptedPrivateKey: EncPayload,
     identityEncryptionKey: Uint8Array,
-    options: WriteOptions = {}
+    options: WriteOptions
   ): Promise<WriteResult> {
+    // A write must name its origin before anything is read or stored: a JS caller or a cast can omit options or
+    // provenance, and that is refused with the minter's own typed origin refusal (must match assertOriginActor in
+    // exit/memory-class.ts), never a raw TypeError from a later field read.
+    assertOriginActor((options as Partial<WriteOptions> | undefined)?.provenance?.origin_actor);
     return this.withStateMutationLock(async () => {
     // N4 (coordinator gate, 2026-08-22): while a durable exit-import
     // journal exists, refuse THIS write - F6 (coordinator gate,
@@ -2439,66 +2288,6 @@ export class StateStore {
     return disclosure;
   }
 
-  private validateSignedEnvelope(
-    entry: StateEntry,
-    namespace: string,
-    key: string
-  ): SignedStateEnvelope {
-    if (!entry.envelope) {
-      throw new StateVerificationError(
-        "schema_mismatch",
-        `State envelope is missing for ${namespace}/${key}`
-      );
-    }
-
-    if (
-      entry.v !== LEGACY_STATE_ENVELOPE_SCHEMA_VERSION &&
-      entry.v !== STATE_ENVELOPE_SCHEMA_VERSION
-    ) {
-      throw new StateVerificationError(
-        "schema_mismatch",
-        `Unsupported state envelope schema: ${describeUntrusted(entry.v)}`
-      );
-    }
-
-    if (entry.v === LEGACY_STATE_ENVELOPE_SCHEMA_VERSION && entry.provenance_stamp !== undefined) {
-      throw new StateVerificationError(
-        "schema_mismatch",
-        `Legacy state envelope schema ${LEGACY_STATE_ENVELOPE_SCHEMA_VERSION} cannot carry provenance for ${namespace}/${key}`
-      );
-    }
-
-    if (entry.v === STATE_ENVELOPE_SCHEMA_VERSION && entry.provenance_stamp === undefined) {
-      throw new StateVerificationError(
-        "schema_mismatch",
-        `State envelope schema ${STATE_ENVELOPE_SCHEMA_VERSION} is missing provenance for ${namespace}/${key}`
-      );
-    }
-
-    const expected = buildSignedEnvelope({
-      namespace,
-      key,
-      version: entry.ver,
-      kid: entry.kid,
-      schemaVersion: entry.v,
-      metadata: entry.metadata,
-      ...(entry.provenance_stamp !== undefined
-        ? { provenanceStamp: entry.provenance_stamp }
-        : {}),
-      integrityHash: entry.integrity_hash,
-      payload: entry.payload,
-    });
-
-    if (canonicalJson(entry.envelope) !== canonicalJson(expected)) {
-      throw new StateVerificationError(
-        "schema_mismatch",
-        `State envelope metadata mismatch for ${namespace}/${key}`
-      );
-    }
-
-    return entry.envelope;
-  }
-
   private async verifyEntrySignature(
     entry: StateEntry,
     namespace: string,
@@ -2511,75 +2300,9 @@ export class StateStore {
           .filter((resolved) => resolved.trustBasis === "authenticated")
           .map((resolved) => resolved.publicKey);
 
-    if (entry.v === 1) {
-      const warnings = [legacyWarning()];
-      if (publicKeys.length === 0) {
-        return { verified: false, warnings };
-      }
-
-      const sigValid = verifyStateEntrySignaturesWithAuthenticatedKey({
-        publicKeys,
-        legacyCiphertext: fromBase64url(entry.payload.ct),
-        legacySignature: fromBase64url(entry.sig),
-      });
-      if (!sigValid) {
-        throw new StateVerificationError(
-          "signature_mismatch",
-          `Legacy state signature verification failed for ${namespace}/${key}`
-        );
-      }
-      return { verified: true, warnings };
-    }
-
-    if (
-      entry.v !== LEGACY_STATE_ENVELOPE_SCHEMA_VERSION &&
-      entry.v !== STATE_ENVELOPE_SCHEMA_VERSION
-    ) {
-      throw new StateVerificationError(
-        "schema_mismatch",
-        `Unsupported state envelope schema: ${describeUntrusted(entry.v)}`
-      );
-    }
-
-    if (publicKeys.length === 0) {
-      throw new StateVerificationError(
-        "kid_unknown",
-        `Writer key not found for ${describeUntrusted(entry.kid)}`
-      );
-    }
-
-    const envelope = this.validateSignedEnvelope(entry, namespace, key);
-    if (!entry.envelope_sig) {
-      throw new StateVerificationError(
-        "schema_mismatch",
-        `State envelope signature is missing for ${namespace}/${key}`
-      );
-    }
-    if (typeof entry.sig !== "string") {
-      throw new StateVerificationError(
-        "schema_mismatch",
-        `State envelope legacy ciphertext signature is missing for ${namespace}/${key}`
-      );
-    }
-    const envelopeSig = fromBase64url(entry.envelope_sig);
-    const legacySig = fromBase64url(entry.sig);
-    const signedEnvelope = stateEnvelopeSigningBytes(envelope);
-    const legacyCiphertext = fromBase64url(entry.payload.ct);
-    const sigValid = verifyStateEntrySignaturesWithAuthenticatedKey({
-      publicKeys,
-      envelopeBytes: signedEnvelope,
-      envelopeSignature: envelopeSig,
-      legacyCiphertext,
-      legacySignature: legacySig,
-    });
-    if (!sigValid) {
-      throw new StateVerificationError(
-        "signature_mismatch",
-        `Signature verification failed for state envelope ${namespace}/${key}`
-      );
-    }
-
-    return { verified: true };
+    // Must match openStateEntry in cognitive/state-entry-open.ts: one verifier
+    // serves the state store and the local job worker.
+    return verifyStateEntrySignatureWithKeys(entry, namespace, key, publicKeys);
   }
 
   /**
@@ -2633,32 +2356,7 @@ export class StateStore {
       return { status: "unstamped" };
     }
 
-    const declaredStamp = normalizePersistedProvenanceStamp(entry.provenance_stamp);
-    if (declaredStamp === null) {
-      return { status: "unsealed" };
-    }
-
-    const derivedEdges = normalizeDerivedEdgesForRemint(declaredStamp);
-    if (derivedEdges === null) {
-      return { status: "unsealed", declaredStamp };
-    }
-
-    const sealedStamp = mintProvenanceStamp({
-      origin_actor: declaredStamp.origin_actor,
-      origin_ref: declaredStamp.origin_ref,
-      lineage_id: declaredStamp.lineage_id,
-      written_at: declaredStamp.written_at,
-      ...(declaredStamp.entry_binding !== undefined
-        ? { entry_binding: declaredStamp.entry_binding }
-        : {}),
-      ...(derivedEdges.length > 0 ? { derived_from: derivedEdges } : {}),
-    });
-
-    if (sealedStamp.memory_class !== declaredStamp.memory_class) {
-      return { status: "unsealed", declaredStamp };
-    }
-
-    return { status: "sealed", declaredStamp, sealedStamp };
+    return remintDeclaredProvenanceStamp(entry.provenance_stamp);
   }
 
   private async migrateLegacyEntryToSchema2(
@@ -2724,15 +2422,8 @@ export class StateStore {
     const raw = await this.storage.read(namespace, key);
     if (!raw) return null;
 
-    let stateEntry: StateEntry;
-    try {
-      stateEntry = JSON.parse(bytesToString(raw));
-    } catch {
-      throw new StateVerificationError(
-        "schema_mismatch",
-        `Corrupted state entry: ${namespace}/${key}`
-      );
-    }
+    // Must match openStateEntry in cognitive/state-entry-open.ts (same parse step).
+    let stateEntry = parseStateEntry(raw, namespace, key);
 
     // Anti-rollback check
     const vk = this.versionKey(namespace, key);
@@ -2814,19 +2505,10 @@ export class StateStore {
       options.unattributedDisclosure !== true &&
       !journalMaybePending;
 
-    // Decrypt
+    // Decrypt and verify the integrity hash; must match openStateEntry in
+    // cognitive/state-entry-open.ts (same step, same refusals).
     const namespaceKey = this.getNamespaceKey(namespace);
-    const plaintext = decrypt(stateEntry.payload, namespaceKey);
-    const value = bytesToString(plaintext);
-
-    // Verify integrity hash
-    const computedHash = hashToString(plaintext);
-    if (computedHash !== stateEntry.integrity_hash) {
-      throw new StateVerificationError(
-        "integrity_hash_mismatch",
-        `Integrity hash mismatch for ${namespace}/${key}: computed ${computedHash}, stored ${describeUntrusted(stateEntry.integrity_hash)}`
-      );
-    }
+    const { value } = decryptStateEntryPayload(stateEntry, namespaceKey, namespace, key);
 
     // Migration re-signs the entry under a locally resolved identity and
     // OVERWRITES the original legacy bytes in place, so it must run only behind
@@ -3143,10 +2825,12 @@ export class StateStore {
     // Must match sessionOwnedExportNamespaces in tools.ts: approval and full
     // export share durable discovery; an absent capability never falls back
     // to the warm cache, which cannot prove completeness after a restart.
-    if (!this.storage.listNamespaces) {
+    // Agent discovery is required: operator enumeration cannot substitute for its budget policy.
+    // Reserved filtering must match isAgentAggregateReservedNamespace in storage/agent-discovery.ts.
+    if (!this.storage.listNamespacesForAgentDiscovery) {
       throw new Error("Storage cannot enumerate namespaces");
     }
-    const namespaces = await this.storage.listNamespaces();
+    const namespaces = await this.storage.listNamespacesForAgentDiscovery();
     // Recheck the backend contract before retaining or sorting its result;
     // internal namespaces count toward the bound as well.
     if (namespaces.length > MAX_DISCOVERED_NAMESPACES) {
@@ -3316,7 +3000,7 @@ export class StateStore {
           return "invalid-sig";
         }
         const signedEnvelope = stateEnvelopeSigningBytes(
-          this.validateSignedEnvelope(entry, namespace, key)
+          validateSignedStateEnvelope(entry, namespace, key)
         );
         const envelopeSignature = fromBase64url(entry.envelope_sig);
         const legacyCiphertext = fromBase64url(entry.payload.ct);

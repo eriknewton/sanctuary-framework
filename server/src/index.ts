@@ -8,7 +8,7 @@
 import { ConstructionWork } from "./dashboard/construction-work.js";
 import { mkdir } from "node:fs/promises";
 import { tightenStoragePermissions } from "./storage/permissions.js";
-import { defaultConfig, loadConfig, saveConfig, type SanctuaryConfig } from "./config.js";
+import { defaultConfig, loadConfig, updateFortressConfig, type SanctuaryConfig } from "./config.js";
 import { FilesystemStorage } from "./storage/filesystem.js";
 import type { StorageBackend } from "./storage/interface.js";
 import { StateStore } from "./cognitive/state-store.js";
@@ -32,7 +32,7 @@ import type {
   ApprovalResponse,
   PrincipalPolicy,
 } from "./principal-policy/types.js";
-import { BaselineTracker } from "./principal-policy/baseline.js";
+import { BaselineNamespaceInserts, BaselineTracker, reportBaselineInsertLoad } from "./principal-policy/baseline.js";
 import {
   StderrApprovalChannel,
   type ApprovalChannel,
@@ -78,14 +78,16 @@ import { PHI1_BASELINE_CATALOG } from "./sentinel/sentinels/index.js";
 import { loadSentinelSubscriptions } from "./sentinel/subscription-store.js";
 import { createPrincipalPolicyTools } from "./principal-policy/tools.js";
 import { createServer, type ToolDefinition } from "./router.js";
+import { composeLocalTask, type ComposedLocalTask, type LocalTaskStatus, type LocalTaskTestSeams } from "./local-recompile/compose.js";
+import { assertToolOutcomesRegistered } from "./tool-outcome.js";
+import { DenialLedger } from "./agent-native/denial-ledger.js";
 import { toolResult } from "./router.js";
 import {
   ApprovalProofStore,
-  fingerprintIdentityId,
-  type SessionBinding,
 } from "./agent-native/safety-base.js";
 import { createAgentNativeCooperativeTools } from "./agent-native/cooperative-surface.js";
-import { buildServerInstructions } from "./agent-native/capabilities-catalog.js";
+import { buildServerInstructions, type InstructionsSession } from "./agent-native/capabilities-catalog.js";
+import type { SessionBindingState } from "./agent-native/session-binding-state.js";
 import { createSHRTools } from "./shr/tools.js";
 import { createHandshakeTools } from "./handshake/tools.js";
 import { createFederationTools } from "./federation/tools.js";
@@ -195,13 +197,14 @@ import { describeIntelligenceBootFailure } from "./intelligence/policy-store.js"
 // in operational/agent-audit-redaction.ts so the redact-key set is shared by
 // the agent-facing audit READ here (monitor_audit_log) and the agent-facing audit
 // SEARCH in the cooperative surface. The OPERATOR audit path stays full-fidelity.
-import { redactAuditEntryForAgent } from "./operational/agent-audit-redaction.js";
+import { AGENT_AUDIT_READ_MAX_LIMIT, redactAuditEntryForAgent } from "./operational/agent-audit-redaction.js";
 
 import { ResponseScreen } from "./proxy/response-screen.js";
 
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { surfaceSourceFor } from "./castle-wall/liveness/surface-reader.js";
 import { productionHostClock, livenessFortressId } from "./cli/castle-wall-liveness-status.js";
+import { collectSoleProofInputs, createSessionBindingAccessors, resolveSessionBinding } from "./agent-native/session-binding.js";
 
 export interface SanctuaryServer {
   /** Host-only exposure; absence/eviction remains tainted with unknown observation. */
@@ -218,6 +221,8 @@ export interface SanctuaryServer {
   masterKey: Uint8Array;
   auditLog: AuditLog;
   policy: PrincipalPolicy;
+  /** The local task tool's arming state and worker liveness, for operator surfaces only. */
+  localTask: LocalTaskStatus;
   /**
    * Idempotent async cleanup: stop MCP admission, sentinel/anomaly/inbox
    * ticks, the selected approval channel (dashboard or webhook), and proxy
@@ -369,6 +374,15 @@ export async function createSanctuaryServer(options?: {
   __testReadStoredPassphrase?: typeof readStoredPassphrase;
   /** TEST ONLY: fake the machine-local custody-key read used by hands-free boot. */
   __testReadKeychainCustody?: typeof readKeychainCustodyKeyStatus;
+  /**
+   * TEST ONLY, honoured only when process.env.VITEST is set: the local task
+   * tool's composition seams. `spawnWorker` opts in to starting the worker;
+   * `auditLogConfig` passes retention caps to the shared audit log. No other
+   * src/ file names this option (test/structure/local-task-test-seams.test.ts).
+   */
+  __testLocalTask?: LocalTaskTestSeams & {
+    auditLogConfig?: { maxEntries?: number; maxTotalSizeBytes?: number };
+  };
   // MUST MATCH the same pair of seams on the standalone dashboard boot:
   // `__testReadStoredPassphrase` / `__testReadKeychainCustody` on
   // `StandaloneDashboardOptions` in `src/dashboard-standalone.ts`. Both boots
@@ -519,6 +533,9 @@ export async function createSanctuaryServer(options?: {
   }
   const constructionWork = new ConstructionWork();
   let startupScreen: ResponseScreen | undefined;
+  let startupLocalTask: ComposedLocalTask | undefined;
+  // The local task seams exist only for the test suite; a production boot ignores them.
+  const testLocalTask = process.env.VITEST ? options?.__testLocalTask : undefined;
   try {
   const responseScreen = new ResponseScreen(); // Host lifetime begins tainted, independent of proxy configuration.
   startupScreen = responseScreen;
@@ -528,7 +545,7 @@ export async function createSanctuaryServer(options?: {
   const recoveryKey = custody.mintedRecoveryKey;
 
   // 5. Initialize audit log
-  const auditLog = new AuditLog(storage, masterKey);
+  const auditLog = new AuditLog(storage, masterKey, testLocalTask?.auditLogConfig);
 
   // 5b. G-2 (coordinator gate, 2026-08-22): roll back any interrupted
   // exit-import BEFORE any other subsystem below reads or writes storage,
@@ -796,14 +813,11 @@ export async function createSanctuaryServer(options?: {
 
   // 6. Initialize state store
   const stateStore = new StateStore(storage, masterKey);
-  const currentSessionBinding = (): SessionBinding | undefined => {
-    const identityId = process.env.SANCTUARY_SESSION_IDENTITY_ID;
-    if (!identityId) return undefined;
-    return {
-      identity_id: identityId,
-      requester_identity_fingerprint: fingerprintIdentityId(identityId),
-    };
-  };
+  const sessionBindingAccessors = createSessionBindingAccessors();
+  const currentSessionBinding = sessionBindingAccessors.primitive;
+  // The boot decision accessor must match stateWriteOriginActor in cognitive/tools.ts; the options type
+  // requires it whenever a session binding is supplied.
+  const cognitiveOptions = { currentSessionBinding, sessionBindingBootState: sessionBindingAccessors.bootState };
 
   // 7. Create L1 tools
   const { tools: l1Tools, identityManager, namespaceRegistry } = createCognitiveTools(
@@ -812,11 +826,15 @@ export async function createSanctuaryServer(options?: {
     masterKey,
     keyProtection,
     auditLog,
-    { currentSessionBinding }
+    cognitiveOptions
   );
 
   // 8. Load existing identities
-  const loadResult = await identityManager.load();
+  // The complete-enumeration contract must match proveSoleIdentity in agent-native/session-binding.ts.
+  const proofInputs = config.session_binding?.sole_identity === true && process.env.SANCTUARY_SESSION_IDENTITY_ID === undefined
+    ? await collectSoleProofInputs(storage, identityManager)
+    : { before: null, evidence: await identityManager.load(), after: null };
+  const loadResult = proofInputs.evidence;
 
   // 8a. Warn loudly if encrypted identity files exist but none could be decrypted
   if (loadResult.total > 0 && loadResult.loaded === 0) {
@@ -841,6 +859,11 @@ export async function createSanctuaryServer(options?: {
       `Warning: ${loadResult.failed} of ${loadResult.total} identity files could not be decrypted (possibly corrupted).`
     );
   }
+
+  sessionBindingAccessors.install(await resolveSessionBinding({ identityManager, storage,
+    // SAFETY: no structured logger module is wired in server/src/ yet; until one lands, raw stderr is the operator-facing boot channel for the session-binding decision line.
+    flag: config.session_binding?.sole_identity === true, auditLog, stderr: line => console.error(line),
+    env: () => process.env, proofInputs }));
 
   // 9. Create L2 monitoring tools
   const l2Tools: ToolDefinition[] = [
@@ -947,7 +970,9 @@ export async function createSanctuaryServer(options?: {
       handler: async () => {
         const { buildHealthEvidenceReport, castleWallSnapshotForHealthReport } =
           await import("./health/index.js");
-        const storageSizeBytes = await storage.totalSize();
+        if (!storage.totalSizeOfNonReservedNamespaces) throw new Error("Storage backend cannot report non-reserved size");
+        // Reserved namespaces hold fortress internals that hidden activity changes, so the agent-visible figure covers only default data.
+        const storageSizeBytes = await storage.totalSizeOfNonReservedNamespaces();
         // WIRED CONSUMER (AGENTS rule 4). Same evidence source as `exec_attest`
         // and the SHR publish payload, so the three cannot disagree about the
         // same wall.
@@ -1011,7 +1036,7 @@ export async function createSanctuaryServer(options?: {
         if (!binding) {
           return toolResult({ entries: [], count: 0 });
         }
-        const limit = Math.max(1, (args.limit as number) ?? 50);
+        const limit = Math.min(AGENT_AUDIT_READ_MAX_LIMIT, Math.max(1, (args.limit as number) ?? 50));
         // Filter to the caller's identity BEFORE the limit (AuditLog.query
         // applies identity_id before its slice), so `limit` bounds the caller's
         // OWN entries — a caller with many other-identity entries ahead of theirs
@@ -1021,6 +1046,8 @@ export async function createSanctuaryServer(options?: {
           layer: args.layer as "l1" | "l2" | "l3" | "l4" | undefined,
           operation_type: args.operation_type as string | undefined,
           identity_id: binding.identity_id,
+          // Agent readers ask for agent-visible rows only.
+          agent_visible: true,
           limit,
         });
         const own = result.entries.map((entry) => redactAuditEntryForAgent(entry));
@@ -1280,7 +1307,17 @@ export async function createSanctuaryServer(options?: {
     throw err;
   }
   const baseline = new BaselineTracker(storage, masterKey);
-  await baseline.load();
+  const baselineLoadReport = await baseline.load();
+  // SAFETY: no structured logger module is wired in server/src/ yet; raw stderr is the runtime warning channel here.
+  await reportBaselineInsertLoad(baselineLoadReport, auditLog, (line) => { process.stderr.write(line); });
+  const baselineNamespaceInserts = new BaselineNamespaceInserts({
+    storage,
+    masterKey,
+    auditLog,
+    // SAFETY: no structured logger module is wired in server/src/ yet; raw stderr is the runtime warning channel here.
+    stderr: (line) => { process.stderr.write(line); },
+    now: Date.now,
+  });
 
   let approvalChannel: ApprovalChannel;
   let dashboard: DashboardApprovalChannel | undefined;
@@ -2227,11 +2264,11 @@ export async function createSanctuaryServer(options?: {
     egressGate: erc8004RegistryEgressGate,
   });
 
-  const { tools: agentNativeTools } = createAgentNativeCooperativeTools({
+  const { tools: cooperativeTools } = createAgentNativeCooperativeTools({
     identityManager,
     namespaceRegistry,
     auditLog,
-    currentSessionBinding,
+    currentSessionBinding: sessionBindingAccessors.cooperative,
     primitiveTools: l1Tools,
     storage,
     stateStore,
@@ -2239,6 +2276,7 @@ export async function createSanctuaryServer(options?: {
     resolveBrokerProducerKey: () => dashboard?.resolveBrokerProducerKey()
       ?? Promise.resolve({ keyB64url: null, observation: "unknown" }),
     approvalProofStore,
+    baselineNamespaceInserts,
   });
 
   // 16c. HABEAS PORT distress emission surface (agent-side sovereignty,
@@ -2288,6 +2326,28 @@ export async function createSanctuaryServer(options?: {
       : {}),
   });
 
+  // 16z. Arm the local task tool: the worker starts only over boot-owned
+  // filesystem storage, and the tool is listed either way, disarmed with its
+  // cause on any failure. Must match the arming rules in local-recompile/compose.ts.
+  const localTask = await composeLocalTask({
+    bootOwnsStorage,
+    storage: storage as FilesystemStorage,
+    storageRoot: resolvePath(`${config.storage_path}/${FORTRESS_STATE_DIRECTORY}`),
+    masterKey,
+    auditLog,
+    binding: intelligenceSelector,
+    policy,
+    identities: () => identityManager.list().flatMap((identity) => {
+      const stored = identityManager.get(identity.identity_id);
+      return stored ? [stored] : [];
+    }),
+    underVitest: process.env.VITEST !== undefined,
+    ...(testLocalTask ? { test: testLocalTask } : {}),
+  });
+  startupLocalTask = localTask;
+  // The operator-only local task routes; the dashboard authenticates them before they run.
+  dashboard?.setLocalSurface(localTask.operator);
+
   // 17. Assemble all tools
   let allTools: ToolDefinition[] = [
     ...l1Tools,
@@ -2316,9 +2376,10 @@ export async function createSanctuaryServer(options?: {
     ...complianceTools,
     ...erc8004Tools,
     ...erc8004ResolveTools,
-    ...agentNativeTools,
+    ...cooperativeTools,
     ...distressTools,
     manifestTool,
+    localTask.tool,
   ];
 
   // 17a. Initialize proxy layer for upstream MCP servers (if configured)
@@ -2436,14 +2497,25 @@ export async function createSanctuaryServer(options?: {
     });
   }
 
+  // 18a. Every registered tool must have a declared success shape: the router
+  // refuses every other outcome, so a tool without one must not reach an agent.
+  // Must match TOOL_OUTCOME_SHAPES in tool-outcome.ts.
+  assertToolOutcomesRegistered(allTools);
+
+  // 18b. One denial ledger for the whole process: every refusal the router
+  // returns, from any tool or stage, records its cause here and nowhere else,
+  // so the per-window and pending-append caps hold process-wide.
+  const denialLedger = new DenialLedger(auditLog, Date.now);
+
   // 19. Create MCP server with approval gate (proxy tools are included in allTools)
   const server = createServer(allTools, {
     gate,
     auditLog,
+    denialLedger,
     toolCallTrapRuntime,
     currentAgentId: () => process.env.SANCTUARY_AGENT_ID,
-    currentSessionBinding,
-    instructions: buildServerInstructions(),
+    currentSessionBinding: sessionBindingAccessors.cooperative,
+    instructions: buildServerInstructions(instructionsSessionFor(sessionBindingAccessors.bootState())),
   });
   if (proxyRouter) {
     enableToolListChangedNotifications(server);
@@ -2453,7 +2525,7 @@ export async function createSanctuaryServer(options?: {
   }
 
   // 20. Save config if this is first run
-  await saveConfig(config);
+  await updateFortressConfig(joinPath(config.storage_path, "sanctuary.json"), "boot", () => config);
 
   // 21. Build the idempotent async cleanup function. Signal handlers are NOT
   // installed here: the CLI layer (cli.ts) owns that wiring so that an
@@ -2474,6 +2546,8 @@ export async function createSanctuaryServer(options?: {
         // server.close() is async (SDK Protocol.close); awaiting it ensures the
         // transport is fully torn down before we flush persistence below.
         try { await server.close(); } catch (e) { errors.push(e); }
+        // The local worker stops after admission closes and before the final audit flush.
+        try { await localTask.close(); } catch (e) { errors.push(e); }
         // Stop future ticks independently so a failure in one does not block others.
         try { unifiedInboxScheduler.stop(); } catch (e) { errors.push(e); }
         // Stop future calibration audit production before the final flush.
@@ -2499,7 +2573,11 @@ export async function createSanctuaryServer(options?: {
         try { await constructionWork.drain(); } catch (e) { errors.push(e); }
         // Flush persistence last; audit flush must follow inbox and baseline.
         try { await unifiedInboxBridge.flushPersistence(); } catch (e) { errors.push(e); }
+        // Pending namespace inserts are retried before the snapshot is saved.
+        try { await baselineNamespaceInserts.flushPending(); } catch (e) { errors.push(e); }
         try { await baseline.save(); } catch (e) { errors.push(e); }
+        // The ledger closes its windows (summaries within budget) and waits a bounded time before the final audit flush.
+        try { await denialLedger.close(); } catch (e) { errors.push(e); }
         try { await auditLog.flush(); } catch (e) { errors.push(e); }
       } finally {
         // The server retains its session through serving and final persistence, then awaits release on every cleanup or failed-start exit.
@@ -2552,6 +2630,7 @@ export async function createSanctuaryServer(options?: {
     masterKey,
     auditLog,
     policy,
+    localTask: localTask.status,
     cleanup,
   };
   } catch (error) {
@@ -2559,6 +2638,8 @@ export async function createSanctuaryServer(options?: {
     await constructionWork.drain();
     // Scanner cleanup cannot skip the custody scrub if cleanup itself fails.
     try { await startupScreen?.close(); } catch { /* Preserve the startup failure below. */ }
+    // A worker started before the failure is stopped, so a failed start leaves no process behind.
+    try { await startupLocalTask?.close(); } catch { /* Preserve the startup failure below. */ }
     // Startup never transferred the master session to a live server. Release
     // its shared rotation barrier only after every attempted startup write has
     // settled, then scrub the unowned master before surfacing the root cause.
@@ -2729,6 +2810,29 @@ const READ_MCP_TOOLS: ReadonlySet<string> = new Set([
   "zk_range_verify",
   "zk_verify",
 ] as const);
+
+/** The instructions variant is chosen once from the frozen boot decision; who-am-I and capabilities are the live answers. */
+function instructionsSessionFor(state: SessionBindingState): InstructionsSession {
+  // Must match SessionBindingState in agent-native/session-binding-state.ts: a new state fails to compile here until it is mapped.
+  switch (state) {
+    case "state_BOUND_NAMED":
+      return "named";
+    case "state_BOUND_SOLE_IDENTITY":
+      return "sole";
+    case "state_UNBOUND_FLAG_OFF":
+    case "state_UNBOUND_NO_IDENTITY":
+    case "state_UNBOUND_SEVERAL_IDENTITIES":
+    case "state_UNBOUND_UNPROVEN":
+    case "state_NAMED_EMPTY":
+    case "state_NAMED_UNRESOLVED":
+      return "unbound";
+    default: {
+      // An unmapped state throws at boot, so no state the switch does not name can render the bound lead.
+      const exhaustive: never = state;
+      throw new Error(`Unmapped session binding state for instructions: ${String(exhaustive)}`);
+    }
+  }
+}
 
 function classifyMcpTools(tools: ToolDefinition[]): ToolDefinition[] {
   return tools.map((tool) => {

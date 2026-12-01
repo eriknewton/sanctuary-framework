@@ -108,6 +108,28 @@ export type MacOSIngressDropReason =
   | "audit_persist_failed"
   | "flow_shutdown";
 
+/**
+ * Build the `manifest_updated` notification the daemon pushes to the macOS
+ * extension, for both the subscribe snapshot and every broadcast. Pure, so the
+ * manifest pairing fixture generator
+ * (`server/scripts/gen-manifest-publisher-pairing-fixture.ts`) drives the same
+ * builder the live push uses. The signed manifest is forwarded exactly as the
+ * publisher produced it: the extension verifies the signature over the manifest
+ * as received, so a field dropped or reshaped here would make every push
+ * unverifiable.
+ */
+export function buildManifestUpdatedNotification(snapshot: {
+  signed_manifest: SignedManifest;
+  rules: AllowlistRule[];
+}): ManifestUpdatedNotification {
+  return {
+    type: "manifest_updated",
+    manifest: snapshot.signed_manifest.manifest,
+    signature: snapshot.signed_manifest.signature,
+    rules: snapshot.rules,
+  };
+}
+
 /** The runtime's view of a registered macOS subscriber. */
 export interface MacOSSubscriber {
   /** Stable identifier for the subscriber connection. */
@@ -395,13 +417,9 @@ export class MacOSFlowEventConsumer {
     if (request.type !== "manifest_subscribe") {
       throw new Error(`unexpected message type: ${String(request.type)}`);
     }
-    const snapshot = this.manifestProvider.currentSnapshot();
-    const notification: ManifestUpdatedNotification = {
-      type: "manifest_updated",
-      manifest: snapshot.signed_manifest.manifest,
-      signature: snapshot.signed_manifest.signature,
-      rules: snapshot.rules,
-    };
+    const notification = buildManifestUpdatedNotification(
+      this.manifestProvider.currentSnapshot(),
+    );
     await subscriber.emitManifestUpdate(notification);
     this.stats.manifestSnapshotsEmitted += 1;
     return notification;
@@ -413,13 +431,9 @@ export class MacOSFlowEventConsumer {
    * allowlist. Phase 1 fans out the same snapshot to every subscriber.
    */
   async broadcastManifestUpdate(): Promise<number> {
-    const snapshot = this.manifestProvider.currentSnapshot();
-    const notification: ManifestUpdatedNotification = {
-      type: "manifest_updated",
-      manifest: snapshot.signed_manifest.manifest,
-      signature: snapshot.signed_manifest.signature,
-      rules: snapshot.rules,
-    };
+    const notification = buildManifestUpdatedNotification(
+      this.manifestProvider.currentSnapshot(),
+    );
     let emitted = 0;
     for (const subscriber of this.subscribers.values()) {
       await subscriber.emitManifestUpdate(notification);

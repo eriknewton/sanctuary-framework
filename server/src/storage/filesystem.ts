@@ -41,9 +41,10 @@
  *   pairs; they are forward-only by design.
  */
 
+import { isAgentDiscoverySkippedNamespace, isAgentAggregateReservedNamespace } from "./agent-discovery.js";
 import { constants as fsConstants, existsSync, lstatSync } from "node:fs";
 import { link, mkdir, open, opendir, unlink, readdir, stat, lstat } from "node:fs/promises";
-import { NAMESPACE_DISCOVERY_LIMIT_REMEDIATION, MAX_DISCOVERED_NAMESPACES, MAX_NAMESPACE_DISCOVERY_ENTRIES } from "./interface.js";
+import { NAMESPACE_DISCOVERY_LIMIT_REMEDIATION, MAX_DISCOVERED_NAMESPACES, MAX_NAMESPACE_DISCOVERY_ENTRIES, StorageReadBoundError, StorageEnumerationBoundError, assertEnumerationBound } from "./interface.js";
 import type { Stats } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { fork, type ChildProcess } from "node:child_process";
@@ -65,7 +66,7 @@ import type {
   StorageBackend,
   StorageEntryMeta,
 } from "./interface.js";
-import { readFileCustody, writeFileCustodyWithDurability, ensureDirectoryStrict, syncDirectoryStrict, syncExistingDirectoryChainStrict } from "./custody-fs.js";
+import { CustodyFsError, readFileCustody, writeFileCustodyWithDurability, ensureDirectoryStrict, syncDirectoryStrict, syncExistingDirectoryChainStrict } from "./custody-fs.js";
 import {
   assertStorageMasterWriteBarrierHeld,
   CrossProcessLockError,
@@ -183,11 +184,39 @@ export interface CapabilityError {
   rawNamespace?: string;
   errors?: CapabilityError[];
   cause?: CapabilityError;
+  /** Names a typed storage error the parent rebuilds as that class; absent for every other failure. */
+  type?: typeof CAPABILITY_ERROR_TYPE_READ_BOUND | typeof CAPABILITY_ERROR_TYPE_ENUMERATION_BOUND | typeof CAPABILITY_ERROR_TYPE_RANGE;
 }
+
+/**
+ * The wire discriminator for StorageReadBoundError. Must match on both sides of
+ * the worker IPC: serializeCapabilityError writes it in the worker and
+ * deserializeCapabilityError reads it in the parent.
+ */
+const CAPABILITY_ERROR_TYPE_READ_BOUND = "storage_read_bound";
+
+/**
+ * The wire discriminator for StorageEnumerationBoundError. Must match on both
+ * sides of the worker IPC, as CAPABILITY_ERROR_TYPE_READ_BOUND does.
+ */
+const CAPABILITY_ERROR_TYPE_ENUMERATION_BOUND = "storage_enumeration_bound";
+
+/**
+ * The wire discriminator for a plain RangeError, such as an invalid bound refused by
+ * assertEnumerationBound in interface.ts. Must match on both sides of the worker IPC,
+ * as CAPABILITY_ERROR_TYPE_READ_BOUND does.
+ */
+const CAPABILITY_ERROR_TYPE_RANGE = "range";
 
 /** Preserve every strict failure across the private worker IPC boundary. */
 export function serializeCapabilityError(error: unknown): CapabilityError {
   const value: CapabilityError = { message: error instanceof Error ? error.message : String(error) };
+  // The class is carried by an explicit field because IPC keeps only plain data; a caller that
+  // classifies a bounded-read refusal with instanceof must see the same type on every backend path.
+  if (error instanceof StorageReadBoundError) value.type = CAPABILITY_ERROR_TYPE_READ_BOUND;
+  if (error instanceof StorageEnumerationBoundError) value.type = CAPABILITY_ERROR_TYPE_ENUMERATION_BOUND;
+  // A refusal of an invalid argument keeps its RangeError type across the worker, as on the direct backend.
+  if (value.type === undefined && error instanceof RangeError) value.type = CAPABILITY_ERROR_TYPE_RANGE;
   if (error instanceof Error) {
     for (const key of ["code", "kind", "rawName", "rawNamespace"] as const) {
       const field = (error as unknown as Record<string, unknown>)[key];
@@ -202,10 +231,15 @@ export function serializeCapabilityError(error: unknown): CapabilityError {
 
 /** Reconstitute worker failures without discarding nested errno evidence. */
 export function deserializeCapabilityError(value: CapabilityError): Error {
+  // Rebuilt from the discriminator, never from the message text, so the type is chosen by the serializer.
+  if (value.type === CAPABILITY_ERROR_TYPE_READ_BOUND) return new StorageReadBoundError();
+  if (value.type === CAPABILITY_ERROR_TYPE_ENUMERATION_BOUND) return new StorageEnumerationBoundError();
   const options = value.cause ? { cause: deserializeCapabilityError(value.cause) } : undefined;
   const error = value.errors
     ? new AggregateError(value.errors.map(deserializeCapabilityError), value.message, options)
-    : new Error(value.message, options);
+    : value.type === CAPABILITY_ERROR_TYPE_RANGE
+      ? new RangeError(value.message, options)
+      : new Error(value.message, options);
   for (const key of ["code", "kind", "rawName", "rawNamespace"] as const) {
     if (value[key] !== undefined) Object.assign(error, { [key]: value[key] });
   }
@@ -1356,9 +1390,28 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
     return this.readAtPath(legacy);
   }
 
-  private async readAtPath(filePath: string): Promise<Uint8Array | null> {
+  /** Must match StorageBackend.readBounded in interface.ts and the readBounded op in directory-capability-worker.ts. */
+  async readBounded(namespace: string, key: string, maxBytes: number): Promise<Uint8Array | null> {
+    this.assertCallerNamespace(namespace);
+    assertFilesystemStorageNameAddressable(key, "key");
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) throw new StorageReadBoundError();
+    const capability = this.darwinCapability(namespace);
+    if (capability) {
+      // The worker applies the same bound to its own read, so an over-bound entry never crosses the IPC channel.
+      const encoded = await this.callDarwinNamespace<string | null>(capability, "readBounded", [key, maxBytes]);
+      return encoded === null ? null : new Uint8Array(Buffer.from(encoded, "base64"));
+    }
+    const buf = await this.readAtPath(this.entryPath(namespace, key), maxBytes);
+    if (buf !== null) return buf;
+    const legacy = this.legacyEntryPath(namespace, key);
+    if (legacy === this.entryPath(namespace, key)) return null;
+    return this.readAtPath(legacy, maxBytes);
+  }
+
+  private async readAtPath(filePath: string, maxBytes?: number): Promise<Uint8Array | null> {
     try {
-      const buf = await readFileCustody(filePath);
+      // With a bound, custody refuses on the descriptor's size before reading and reads at most maxBytes + 1.
+      const buf = await readFileCustody(filePath, maxBytes === undefined ? undefined : { maxBytes });
       return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
     } catch (err: unknown) {
       if (
@@ -1368,6 +1421,7 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
       ) {
         return null;
       }
+      if (err instanceof CustodyFsError && err.code === "read_size_rejected") throw new StorageReadBoundError();
       throw err;
     }
   }
@@ -1562,6 +1616,35 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
     return keys.sort();
   }
 
+  /** Must match StorageBackend.listKeysBounded in interface.ts and the listKeysBounded op in directory-capability-worker.ts. */
+  async listKeysBounded(namespace: string, maxKeys: number): Promise<string[]> {
+    this.assertCallerNamespace(namespace);
+    assertEnumerationBound(maxKeys);
+    const capability = this.darwinCapability(namespace);
+    if (capability) {
+      // The worker applies the same bound to its own scan, so an over-bound listing never crosses the IPC channel.
+      return this.callDarwinNamespace(capability, "listKeysBounded", [maxKeys]);
+    }
+    let dir;
+    try {
+      dir = await opendir(this.activeNamespacePath(namespace));
+    } catch (err: unknown) {
+      // Only absence of the namespace is empty; incomplete enumeration throws.
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw err;
+    }
+    const keys: string[] = [];
+    let scanned = 0;
+    for await (const entry of dir) {
+      // An enumeration holds at most bound plus one names, then throws; every
+      // directory entry counts, so non-key noise cannot stretch the scan.
+      if (++scanned > maxKeys) throw new StorageEnumerationBoundError();
+      if (!entry.name.endsWith(".enc")) continue;
+      keys.push(decodeRawFilesystemStorageName(entry.name.slice(0, -".enc".length), "key"));
+    }
+    return keys.sort();
+  }
+
   async exists(namespace: string, key: string): Promise<boolean> {
     this.assertCallerNamespace(namespace);
     assertFilesystemStorageNameAddressable(key, "key");
@@ -1589,6 +1672,18 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
   async listNamespaces(): Promise<string[]> {
     const capability = this.darwinCapability();
     if (capability) return capability.client.call("listNamespaces");
+    return this.discoverNamespaces(false);
+  }
+
+  async listNamespacesForAgentDiscovery(): Promise<string[]> {
+    // read-only: classified in STORAGE_READ_ONLY in test/structure/read-tool-mutation-reachability.ts
+    // Must match isAgentDiscoverySkippedNamespace in storage/agent-discovery.ts and READ_ONLY_STORAGE_DELEGATED_METHODS in read-only-guard.ts.
+    const capability = this.darwinCapability();
+    if (capability) return capability.client.call("listNamespacesForAgentDiscovery");
+    return this.discoverNamespaces(true);
+  }
+
+  private async discoverNamespaces(agentDiscovery: boolean): Promise<string[]> {
     let root;
     try {
       root = await opendir(this.activeBasePath());
@@ -1608,6 +1703,13 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
       }
     };
     for await (const dir of root) {
+      if (agentDiscovery) {
+        let decoded: string | undefined;
+        try { decoded = decodeRawFilesystemStorageName(dir.name, "namespace"); }
+        catch { /* Undecodable root noise retains operator discovery's validation path. */ }
+        // Local stores are skipped before charge, stat and open so their contents consume no agent discovery budget.
+        if (decoded !== undefined && isAgentDiscoverySkippedNamespace(decoded)) continue;
+      }
       chargeEntry();
       const rootEntryPath = join(this.activeBasePath(), dir.name);
       const rootEntryStat = await stat(rootEntryPath);
@@ -1683,6 +1785,61 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
     }
 
     return total;
+  }
+  async totalSizeOfNonReservedNamespaces(): Promise<number> {
+    // read-only: classified in STORAGE_READ_ONLY in test/structure/read-tool-mutation-reachability.ts
+    // Must match isAgentAggregateReservedNamespace in storage/agent-discovery.ts and READ_ONLY_STORAGE_DELEGATED_METHODS in read-only-guard.ts.
+    const capability = this.darwinCapability();
+    if (capability) return capability.client.call("totalSizeOfNonReservedNamespaces");
+    let namespaces: string[];
+    try {
+      namespaces = await readdir(this.activeBasePath());
+    } catch (error) {
+      // Only a state root that does not exist yet reads as empty; any other failure refuses rather than undercount.
+      if (isMissingEntryError(error)) return 0;
+      throw error;
+    }
+    let total = 0;
+    for (const ns of namespaces) {
+      let decoded: string | undefined;
+      try { decoded = decodeRawFilesystemStorageName(ns, "namespace"); }
+      catch { /* Undecodable names retain totalSize's path for that entry. */ }
+      // Reserved names are skipped before stat or directory reads so internal bytes never enter this aggregate.
+      if (decoded !== undefined && isAgentAggregateReservedNamespace(decoded)) continue;
+      const rootEntryPath = join(this.activeBasePath(), ns);
+      // An entry removed while the scan runs holds no bytes; every other stat or read error propagates.
+      const rootEntryStat = await statOrMissing(rootEntryPath);
+      if (rootEntryStat === null || !rootEntryStat.isDirectory()) continue;
+      // totalSize measures bytes already under the state root for emptiness
+      // gates; resolving root entries as namespaces would turn stray
+      // directories into false-empty or partial-size answers.
+      let files: string[];
+      try {
+        files = await readdir(rootEntryPath);
+      } catch (error) {
+        if (isMissingEntryError(error)) continue;
+        throw error;
+      }
+      for (const file of files) {
+        const fileStat = await statOrMissing(join(rootEntryPath, file));
+        if (fileStat !== null) total += fileStat.size;
+      }
+    }
+    return total;
+  }
+}
+
+function isMissingEntryError(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
+}
+
+/** stat that reads a concurrently removed entry as absent and propagates every other error. */
+async function statOrMissing(path: string): Promise<Stats | null> {
+  try {
+    return await stat(path);
+  } catch (error) {
+    if (isMissingEntryError(error)) return null;
+    throw error;
   }
 }
 

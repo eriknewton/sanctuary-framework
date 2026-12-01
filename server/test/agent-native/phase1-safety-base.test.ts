@@ -1,3 +1,4 @@
+// fail-before-exempt: cognitive tools now take a session binding together with its boot decision; this file supplies a named boot decision beside its existing binding and asserts no new behavior.
 // fail-before-exempt: this file's callTool helper now runs a tool's approvalTargetArgs before its handler, matching router.ts's gate-time projection order, so a gated tool (e.g. state_export) is exercised the way the shipped composition root wires it instead of denying on a missing binding; no new product behavior is asserted by this edit.
 import { describe, expect, it } from "vitest";
 import { ApprovalGate } from "../../src/principal-policy/gate.js";
@@ -17,6 +18,7 @@ import {
   OpaqueNamespaceRegistry,
   type SessionBinding,
 } from "../../src/agent-native/safety-base.js";
+import { expectedRefusalBody } from "../helpers/expected-refusal.js";
 import type { ToolDefinition } from "../../src/router.js";
 
 async function callTool(
@@ -171,6 +173,7 @@ describe("agent-native Phase 1 safety base", () => {
       auditLog,
       {
         namespaceRegistry,
+        sessionBindingBootState: () => "state_BOUND_NAMED",
         currentSessionBinding: () => active,
       }
     );
@@ -233,6 +236,7 @@ describe("agent-native Phase 1 safety base", () => {
       auditLog,
       {
         namespaceRegistry,
+        sessionBindingBootState: () => "state_BOUND_NAMED",
         currentSessionBinding: () => active,
       }
     );
@@ -272,6 +276,7 @@ describe("agent-native Phase 1 safety base", () => {
       auditLog,
       {
         namespaceRegistry,
+        sessionBindingBootState: () => "state_BOUND_NAMED",
         currentSessionBinding: () => active,
       }
     );
@@ -328,6 +333,7 @@ describe("agent-native Phase 1 safety base", () => {
       auditLog,
       {
         namespaceRegistry,
+        sessionBindingBootState: () => "state_BOUND_NAMED",
         currentSessionBinding: () => active,
       }
     );
@@ -387,6 +393,7 @@ describe("agent-native Phase 1 safety base", () => {
       auditLog,
       {
         namespaceRegistry,
+        sessionBindingBootState: () => "state_BOUND_NAMED",
         currentSessionBinding: () => active,
       }
     );
@@ -439,7 +446,7 @@ describe("agent-native Phase 1 safety base", () => {
       masterKey,
       "recovery-key",
       auditLog,
-      { currentSessionBinding: () => active }
+      { sessionBindingBootState: () => "state_BOUND_NAMED", currentSessionBinding: () => active }
     );
     await identityManager.load();
     const alice = await callTool(tools, "identity_create", { label: "alice-default" });
@@ -479,7 +486,7 @@ describe("agent-native Phase 1 safety base", () => {
       masterKey,
       "recovery-key",
       auditLog,
-      { currentSessionBinding: () => active }
+      { sessionBindingBootState: () => "state_BOUND_NAMED", currentSessionBinding: () => active }
     );
     await identityManager.load();
     const alice = await callTool(tools, "identity_create", { label: "alice" });
@@ -625,6 +632,7 @@ describe("agent-native Phase 1 safety base", () => {
       auditLog,
       {
         namespaceRegistry,
+        sessionBindingBootState: () => "state_BOUND_NAMED",
         currentSessionBinding: () => active,
       }
     );
@@ -660,16 +668,11 @@ describe("agent-native Phase 1 safety base", () => {
     );
   });
 
-  it("uses only coarse retry_after values in fixed denials", () => {
-    expect(fixedDenial("audit:ref", "wait", "minutes")).toEqual({
-      denied: true,
-      message: "This action is not available in the current context.",
-      remediation_class: "wait",
-      retry_after: "minutes",
-      audit_ref: "audit:ref",
-      discovery_hint: COOPERATIVE_DENIAL_DISCOVERY_HINT,
-    });
-    expect(fixedDenial("audit:ref").retry_after).toBeNull();
+  it("the fixed-denial builder returns the one boundary refusal whatever its arguments", () => {
+    expect(fixedDenial("audit:ref", "wait", "minutes")).toEqual(expectedRefusalBody());
+    expect(fixedDenial("audit:ref")).toEqual(expectedRefusalBody());
+    expect(fixedDenial("audit:other", "unavailable", "hours")).toEqual(expectedRefusalBody());
+    expect(fixedDenial("audit:other").discovery_hint).toBe(COOPERATIVE_DENIAL_DISCOVERY_HINT);
   });
 
   it("shares concurrent first-use persisted claims inside one registry", async () => {

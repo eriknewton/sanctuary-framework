@@ -46,6 +46,7 @@ export const SEALED_CLI_RUNTIME_DIST_ENTRIES = Object.freeze([
   Object.freeze({ path: "directory-capability-worker.js", kind: "file", source: "tsup" }),
   Object.freeze({ path: "response-worker.js", kind: "file", source: "tsup" }),
   Object.freeze({ path: "index.js", kind: "file", source: "tsup" }),
+  Object.freeze({ path: "local-recompile-worker.js", kind: "file", source: "tsup" }),
   Object.freeze({ path: "intelligence/index.js", kind: "file", source: "tsup" }),
   Object.freeze({ path: "linux-policy-sign.js", kind: "file", source: "tsup" }),
   Object.freeze({ path: "verify-transparency.js", kind: "file", source: "tsup" }),
@@ -72,6 +73,14 @@ export const SEALED_CLI_RUNTIME_DIST_ENTRIES = Object.freeze([
     source: "copy-catalog-v3-assets.mjs",
     // The digest manifest every schema in the directory is checked against.
     sentinel: "schemas/schema-digests.json",
+  }),
+  // The committed Sigstore trusted root `verify-release` loads relative to
+  // dist/cli.js (src/verify-release/trust-root.ts).
+  Object.freeze({
+    path: "verify-release",
+    kind: "dir",
+    source: "copy-verify-release-trusted-root.mjs",
+    sentinel: "trusted_root.json",
   }),
   // Lands with PR #1370 (packaged signed model manifest, resolved relative to
   // the module dir by src/intelligence/packaged-model-manifest.ts). Until that

@@ -1269,7 +1269,8 @@ async function exportAuditReceipts(
   exportedAt: string,
 ): Promise<{ artifact: ExitAuditReceiptsArtifact; warning?: string }> {
   await auditLog.flush();
-  const result = await auditLog.query({ limit: cap });
+  // This path counts stored rows, so it reads outcome markers too.
+  const result = await auditLog.query({ limit: cap, include_outcome_markers: true });
   // `total` is the full post-filter population; `entries` is the most-recent
   // `cap`-sized slice. When the population exceeds the cap the oldest entries
   // are dropped - mark it honestly so the artifact's `total` does not silently
@@ -3545,6 +3546,8 @@ async function rekeyState(
               ]
             : []),
         ],
+        // An exit import is a Tier 1 operator-approved operation, so its entries are the operator's; no bundle field supplies this origin.
+        provenance: { origin_actor: "operator" },
         // N4 (coordinator gate, 2026-08-22): THIS import's own journal is
         // present on disk for the entire duration of this call (written
         // before staging, deleted only after full activation) - see

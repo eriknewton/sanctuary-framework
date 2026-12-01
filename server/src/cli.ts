@@ -133,6 +133,8 @@ async function main(): Promise<void> {
   }
   let passphrase = process.env.SANCTUARY_PASSPHRASE;
 
+  // Launch-path alias precedence must match sessionBindingLaunchEntries in cli/doctor.ts.
+  //
   // v1.1.2 hotfix (Finding W): the MCP-server-boot path documents
   // SANCTUARY_FORTRESS_PATH as an operator-friendly alias for
   // SANCTUARY_STORAGE_PATH (see help text below) but pre-fix never
@@ -291,6 +293,12 @@ async function main(): Promise<void> {
     return drainAndExit(code);
   }
 
+  if (args[0] === "session-binding") {
+    const { runSessionBindingCommand } = await import("./cli/session-binding.js");
+    const code = await runSessionBindingCommand({ argv: args.slice(1) });
+    return drainAndExit(code);
+  }
+
   if (args[0] === "doctor") {
     const { runDoctorCommand } = await import("./cli/doctor.js");
     const code = await runDoctorCommand({ argv: args.slice(1) });
@@ -300,6 +308,13 @@ async function main(): Promise<void> {
   if (args[0] === "check-updates") {
     const { runCheckUpdatesCommand } = await import("./cli/check-updates.js");
     const code = await runCheckUpdatesCommand({ argv: args.slice(1) });
+    return drainAndExit(code);
+  }
+
+  if (args[0] === "verify-release") {
+    const { runVerifyReleaseCommand } = await import("./cli/verify-release.js");
+    // cli.ts passes its own module URL: self mode checks the package this entry runs from.
+    const code = await runVerifyReleaseCommand({ argv: args.slice(1), entryModuleUrl: import.meta.url });
     return drainAndExit(code);
   }
 
@@ -414,6 +429,18 @@ async function main(): Promise<void> {
   if (args[0] === "checkpoint") {
     const { runCheckpointCommand } = await import("./cli/checkpoint.js");
     const code = await runCheckpointCommand({ argv: args.slice(1) });
+    return drainAndExit(code);
+  }
+
+  if (args[0] === "results") {
+    const { runResultsCommand } = await import("./cli/local-results.js");
+    const code = await runResultsCommand({ argv: args.slice(1) });
+    return drainAndExit(code);
+  }
+
+  if (args[0] === "local") {
+    const { runLocalCommand } = await import("./cli/local-results.js");
+    const code = await runLocalCommand({ argv: args.slice(1) });
     return drainAndExit(code);
   }
 
@@ -1042,10 +1069,14 @@ Usage:
   sanctuary dashboard [opts]              # Standalone dashboard
   sanctuary status [opts]                 # Daemon status over the /v1 API
   sanctuary doctor [opts]                 # Local environment diagnostic
+  sanctuary session-binding <cmd>         # Default binding for the next start
   sanctuary check-updates                 # Explicitly check for updates
+  sanctuary verify-release [opts]         # Check an install against the signed release
   sanctuary completion <bash|zsh|fish>    # Emit shell completion
   sanctuary audit search [opts]           # Search local audit log
   sanctuary checkpoint <cmd> [opts]       # Local encrypted memory checkpoints
+  sanctuary results <cmd> [opts]          # Local model task results
+  sanctuary local log <cmd> [opts]        # Local task operator log
   sanctuary memory_ingest [opts]          # Mirror harness memory into SDW
   sanctuary memory_emit [opts]            # Emit harness memory from SDW
   sanctuary memory_archive_export [opts]  # Export one SDW archive through Exit V2
@@ -1117,6 +1148,13 @@ Subcommands:
                        zero-outbound default. Sanctuary makes no unrequested
                        outbound connection otherwise.
                        Use "sanctuary check-updates --help" for options.
+
+  verify-release       Check an install of this package against the signed
+                       release record (npm provenance and the release
+                       manifest), file by file. Fetches only that version's
+                       records, only when run. Use --target <dir> to check
+                       another install from a copy you already trust.
+                       Use "sanctuary verify-release --help" for options.
 
   completion           Emit shell completion for bash, zsh, or fish.
 
@@ -1221,6 +1259,7 @@ Subcommands:
 
 Environment variables:
   SANCTUARY_STORAGE_PATH            State directory (default: ~/.sanctuary)
+  SANCTUARY_SESSION_IDENTITY_ID  Identity this server's session acts as; overrides default binding
   SANCTUARY_FORTRESS_PATH           Operator-friendly alias for STORAGE_PATH
   SANCTUARY_PASSPHRASE              Key derivation passphrase
   SANCTUARY_RECOVERY_OUT            Init recovery-key plaintext output path
@@ -1305,6 +1344,7 @@ Options:
 
 Environment variables:
   SANCTUARY_STORAGE_PATH            State directory (default: ~/.sanctuary)
+  SANCTUARY_SESSION_IDENTITY_ID  Identity this server's session acts as; overrides default binding
   SANCTUARY_FORTRESS_PATH           Operator-friendly alias for STORAGE_PATH
   SANCTUARY_PASSPHRASE              Key derivation passphrase. Tried FIRST, and
                                     on its own: a credential you name here must
