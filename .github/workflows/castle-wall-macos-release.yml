@@ -59,6 +59,17 @@ jobs:
         working-directory: server
         env:
           SANCTUARY_SOURCE_SHA: ${{ github.sha }}
+          # tsup's declaration build (dts: true in tsup.config.ts) needs more
+          # heap than Node's default on this runner. Node sizes its default
+          # heap from physical memory, so the 7 GB macOS runner gets well under
+          # the roughly 4 GB the 16 GB Linux runners get, and the same build that
+          # passes in publish-on-tag.yml aborts here with "JavaScript heap out of
+          # memory" (v1.9.0-rc.5 run 46791384423, 2026-12-02). 4096 MiB matches
+          # the Linux default and leaves the rest of the 7 GB to the OS and the
+          # Swift steps, which run after this one.
+          # From the outside: the step dies in tsup with exit 134 (Abort trap)
+          # before any signing, and the run reads as a build failure.
+          NODE_OPTIONS: --max-old-space-size=4096
         run: |
           npm ci --ignore-scripts
           npm run build
