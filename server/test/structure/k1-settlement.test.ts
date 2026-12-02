@@ -23,6 +23,13 @@ it("release trust checks precede the native toolchain and inventory its locked i
   expect(toolchain).toBeGreaterThan(workflow.indexOf("- name: Release trust checks"));
   expect(workflow.slice(toolchain,workflow.indexOf("- name: Run tests"))).not.toMatch(/- name: (?!Install pinned Rust)/);
   expect(workflow).not.toContain('echo "SANCTUARY_K1_TEST_BINARIES=$SANCTUARY_K1_TEST_BINARIES"');
+  // The suite runs its own plain `cargo test`; a CARGO_TARGET_DIR exported to npm test lets that build overwrite the
+  // test-isolation harness binaries mid-run (the 1.9.0-rc.5 publish run failed this way). Must match the Run tests step in publish-on-tag.yml.
+  const runTests=workflow.slice(workflow.indexOf("- name: Run tests"),workflow.indexOf("- name: Build"));
+  const subshell=runTests.slice(runTests.indexOf("          (\n"),runTests.indexOf("          )\n"));
+  expect(subshell).toContain('export CARGO_TARGET_DIR="$k1_target"');
+  expect(runTests.replace(subshell,"")).not.toContain("CARGO_TARGET_DIR");
+  expect(runTests).toContain('export SANCTUARY_K1_TEST_BINARIES="$k1_target"');
   expect(read("scripts/check-release-dependency-pins.mjs")).toContain('"castle-wall-daemon/Cargo.lock"');
   expect(read(".github/workflows/test-baseline-guard.yml")).toContain("# castle-wall-daemon/Cargo.lock, build scripts and proc-macros;");
 });
