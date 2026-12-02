@@ -110,7 +110,9 @@ function checkIpv4Address(
   if (IPV4_METADATA.has(address)) {
     return { isIp: true, blocked: true, reason: SsrfRejectionReason.metadata_service };
   }
-  if (a === 127) {
+  // The whole special-use 0.0.0.0/8 block is refused under the loopback policy: it never names
+  // a remote upstream, and some stacks deliver a connect to it locally.
+  if (a === 127 || a === 0) {
     return { isIp: true, blocked: true, reason: SsrfRejectionReason.loopback };
   }
   if (a === 169 && b === 254) {
@@ -155,7 +157,50 @@ function checkIpv6Address(
     return { isIp: true, blocked: true, reason: SsrfRejectionReason.ipv6_local };
   }
 
+  // An IPv6 address that carries an IPv4 destination is judged by the IPv4 rules; the
+  // IPv6 prefixes above say nothing about where such an address actually connects.
+  const embedded = embeddedIpv4(value);
+  if (embedded !== null) {
+    return checkIpv4Address(embedded, allowPrivateNetworks);
+  }
+
   return { isIp: true, blocked: false };
+}
+
+const IPV6_BITS = 128n;
+const IPV4_BITS = 32n;
+const IPV4_MASK = (1n << IPV4_BITS) - 1n;
+const OCTET_BITS = 8n;
+const OCTET_MASK = (1n << OCTET_BITS) - 1n;
+const IPV4_OCTETS = IPV4_BITS / OCTET_BITS;
+const CARRIER_PREFIX_BITS = IPV6_BITS - IPV4_BITS; // the /96 above a trailing IPv4 address
+// Upper 96 bits of each /96 whose low 32 bits are an IPv4 address.
+const MAPPED_PREFIX_96 = 0xffffn; // ::ffff:0:0/96, IPv4-mapped (RFC 4291 2.5.5.2)
+const COMPATIBLE_PREFIX_96 = 0n; // ::/96, IPv4-compatible (RFC 4291 2.5.5.1); also covers "::"
+const NAT64_PREFIX_BITS = 32n; // 64:ff9b is the leading 32 bits of the well-known prefix
+const NAT64_PREFIX_96 = 0x0064ff9bn << (CARRIER_PREFIX_BITS - NAT64_PREFIX_BITS); // 64:ff9b::/96 (RFC 6052)
+const SIX_TO_FOUR_PREFIX_BITS = 16n;
+const SIX_TO_FOUR_PREFIX = 0x2002n; // 2002::/16, 6to4 (RFC 3056): the IPv4 address follows the prefix
+const SIX_TO_FOUR_PREFIX_SHIFT = IPV6_BITS - SIX_TO_FOUR_PREFIX_BITS;
+const SIX_TO_FOUR_ADDRESS_SHIFT = SIX_TO_FOUR_PREFIX_SHIFT - IPV4_BITS;
+
+// Only these four fixed layouts are decoded. Network-specific translation prefixes and
+// tunnel formats need deployment knowledge and are not classified here.
+function embeddedIpv4(value: bigint): string | null {
+  const upper96 = value >> IPV4_BITS;
+  let packed: bigint | null = null;
+  if (upper96 === MAPPED_PREFIX_96 || upper96 === COMPATIBLE_PREFIX_96 || upper96 === NAT64_PREFIX_96) {
+    packed = value & IPV4_MASK;
+  } else if (value >> SIX_TO_FOUR_PREFIX_SHIFT === SIX_TO_FOUR_PREFIX) {
+    packed = (value >> SIX_TO_FOUR_ADDRESS_SHIFT) & IPV4_MASK;
+  }
+  if (packed === null) return null;
+  const octets: number[] = [];
+  // Most significant octet first, so the dotted form reads in network order.
+  for (let index = IPV4_OCTETS - 1n; index >= 0n; index -= 1n) {
+    octets.push(Number((packed >> (index * OCTET_BITS)) & OCTET_MASK));
+  }
+  return octets.join(".");
 }
 
 function isIpv6InPrefix(value: bigint, prefixValue: bigint, prefixBits: number): boolean {

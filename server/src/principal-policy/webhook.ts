@@ -45,6 +45,19 @@ export interface WebhookConfig {
   auto_deny?: boolean;
 }
 
+/**
+ * Largest callback body accepted, in bytes: 64 KiB = 64 * 1024. A callback this server expects
+ * is a compact JSON object of a 16-character request id and a decision, a few dozen bytes.
+ * The cap is a deliberate wire-format restriction: a signed callback padded beyond it is
+ * refused with 413. It bounds the body length an unauthenticated sender can have accumulated
+ * before the signature check; transient copies while the body is joined and decoded are a
+ * small constant multiple of it.
+ */
+export const MAX_CALLBACK_BODY_BYTES = 64 * 1024;
+
+/** How long a refused connection may linger for its 413 to be read before it is closed. */
+const REFUSAL_LINGER_MS = 2000;
+
 interface PendingWebhookRequest {
   id: string;
   request: ApprovalRequest;
@@ -284,10 +297,48 @@ export class WebhookApprovalChannel implements ApprovalChannel {
 
     const requestId = match[1];
 
-    // Read and verify the body
+    // Read and verify the body. The sender is unauthenticated until the signature over the
+    // whole body is checked, so the bytes accumulated before that check are capped here.
+    let refused = false;
+    const refuseOversize = (): void => {
+      refused = true;
+      // Stop consuming the body, let the 413 flush, then close. The timer bounds a peer that
+      // never reads its response; it is unref'd so it cannot hold the process open.
+      req.pause();
+      const close = (): void => { req.socket.destroy(); };
+      const linger = setTimeout(close, REFUSAL_LINGER_MS);
+      linger.unref();
+      res.once("close", () => clearTimeout(linger));
+      const refusal = JSON.stringify({ error: "Payload too large" });
+      // An explicit length frames the refusal as one complete message a client can verify.
+      res.writeHead(413, {
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(refusal),
+        Connection: "close",
+      });
+      res.end(refusal, close);
+    };
+    const declaredLength = Number(req.headers["content-length"]);
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_CALLBACK_BODY_BYTES) {
+      refuseOversize();
+      return;
+    }
     const bodyChunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => bodyChunks.push(chunk));
+    let receivedBytes = 0;
+    req.on("data", (chunk: Buffer) => {
+      if (refused) return;
+      receivedBytes += chunk.length;
+      if (receivedBytes > MAX_CALLBACK_BODY_BYTES) {
+        // The count applies whatever length was declared, so a body with no declared length
+        // or a wrong one stops here; what was accumulated is dropped before the refusal.
+        bodyChunks.length = 0;
+        refuseOversize();
+        return;
+      }
+      bodyChunks.push(chunk);
+    });
     req.on("end", () => {
+      if (refused) return;
       const body = Buffer.concat(bodyChunks).toString("utf-8");
 
       // Verify HMAC signature

@@ -162,4 +162,68 @@ describe("validateUpstreamSseUrl", () => {
       reason: SsrfRejectionReason.metadata_service,
     });
   });
+
+  // The four decoded IPv6 layouts that carry an IPv4 destination are judged by the IPv4 rules.
+  it.each([
+    ["[::ffff:127.0.0.1]", SsrfRejectionReason.loopback],
+    ["[::ffff:7f00:1]", SsrfRejectionReason.loopback],
+    ["[::127.0.0.1]", SsrfRejectionReason.loopback],
+    ["[64:ff9b::7f00:1]", SsrfRejectionReason.loopback],
+    ["[2002:7f00:1::1]", SsrfRejectionReason.loopback],
+    ["[::]", SsrfRejectionReason.loopback],
+    ["0.0.0.0", SsrfRejectionReason.loopback],
+    ["[::ffff:169.254.169.254]", SsrfRejectionReason.metadata_service],
+    ["[64:ff9b::a9fe:a9fe]", SsrfRejectionReason.metadata_service],
+    ["[::ffff:169.254.1.1]", SsrfRejectionReason.link_local],
+    ["[::ffff:10.0.0.1]", SsrfRejectionReason.private_network],
+    ["[::ffff:192.168.1.1]", SsrfRejectionReason.private_network],
+    ["[2002:c0a8:101::1]", SsrfRejectionReason.private_network],
+    ["[::ffff:224.0.0.1]", SsrfRejectionReason.multicast],
+    ["0.1.2.3", SsrfRejectionReason.loopback],
+    ["[0:0:0:0:0:FFFF:7F00:0001]", SsrfRejectionReason.loopback],
+    ["[2002:c0a8:101:1234:5678:9abc:def0:1234]", SsrfRejectionReason.private_network],
+  ])("classifies the IPv4 destination carried by %s", async (host, reason) => {
+    await expect(validateUpstreamSseUrl(`https://${host}/sse`)).resolves.toEqual({ ok: false, reason });
+    expect(mockLookup).not.toHaveBeenCalled();
+  });
+
+  it.each(["[::ffff:8.8.8.8]", "[64:ff9b::808:808]", "[2002:808:808::1]", "[2001:4860:4860::8888]"])(
+    "accepts the public destination %s",
+    async (host) => {
+      await expect(validateUpstreamSseUrl(`https://${host}/sse`)).resolves.toEqual({ ok: true });
+    }
+  );
+
+  it("applies the operator escape hatch to a carried private IPv4, and never to loopback", async () => {
+    await expect(
+      validateUpstreamSseUrl("https://[::ffff:10.0.0.1]/sse", { allowPrivateNetworks: true })
+    ).resolves.toEqual({ ok: true });
+    await expect(
+      validateUpstreamSseUrl("https://[::ffff:127.0.0.1]/sse", { allowPrivateNetworks: true })
+    ).resolves.toEqual({ ok: false, reason: SsrfRejectionReason.loopback });
+  });
+
+  it.each([
+    ["[::ffff:169.254.1.1]", SsrfRejectionReason.link_local],
+    ["[64:ff9b::a9fe:a9fe]", SsrfRejectionReason.metadata_service],
+    ["[2002:e000:1::1]", SsrfRejectionReason.multicast],
+    ["[::7f00:1]", SsrfRejectionReason.loopback],
+  ])("keeps %s refused under the operator escape hatch", async (host, reason) => {
+    await expect(
+      validateUpstreamSseUrl(`https://${host}/sse`, { allowPrivateNetworks: true })
+    ).resolves.toEqual({ ok: false, reason });
+  });
+
+  it("accepts a resolved public address in a carried layout", async () => {
+    mockLookup.mockResolvedValue([{ address: "::ffff:808:808", family: 6 }] as never);
+    await expect(validateUpstreamSseUrl("https://carrier.example/sse")).resolves.toEqual({ ok: true });
+  });
+
+  it("classifies a resolved address that carries an IPv4 destination", async () => {
+    mockLookup.mockResolvedValue([{ address: "::ffff:7f00:1", family: 6 }] as never);
+    await expect(validateUpstreamSseUrl("https://carrier.example/sse")).resolves.toEqual({
+      ok: false,
+      reason: SsrfRejectionReason.dns_resolved_to_blocked,
+    });
+  });
 });
