@@ -162,13 +162,17 @@ jobs:
         run: |
           # Must match check-release-dependency-pins.mjs: native build scripts and proc-macros consume castle-wall-daemon/Cargo.lock after trust checks.
           # Must match test/fixtures/k1-service.ts: both profiles live under this one target root.
-          export CARGO_TARGET_DIR="$RUNNER_TEMP/k1-target"
+          k1_target="$RUNNER_TEMP/k1-target"
           (
             cd ../castle-wall-daemon
+            # CARGO_TARGET_DIR stays inside this subshell, as in test-baseline-guard.yml: the suite runs its own plain
+            # `cargo test`, and an inherited target dir lets that build overwrite the test-isolation debug binaries
+            # the native signing tests read. Failure mode: signing tests fail with K1_REFUSED partway through npm test.
+            export CARGO_TARGET_DIR="$k1_target"
             CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -j 2 --features test-isolation --bin sanctuary-business-signer --bin sanctuary-business-unlock --bin sanctuary-business-writer --bin sanctuary-business-drain --bin castle-wall-daemon
             cargo build --locked -j 2 --release --bin sanctuary-business-signer --bin sanctuary-business-unlock --bin sanctuary-business-writer --bin sanctuary-business-drain --bin castle-wall-daemon
           )
-          export SANCTUARY_K1_TEST_BINARIES="$CARGO_TARGET_DIR"
+          export SANCTUARY_K1_TEST_BINARIES="$k1_target"
           npm test
 
       - name: Build
