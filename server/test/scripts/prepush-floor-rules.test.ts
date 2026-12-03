@@ -361,6 +361,18 @@ describe(".githooks/pre-push floor rules (end-to-end fixture)", () => {
     expect(stderr).not.toContain("Tag-only push");
   });
 
+  it("(xxv) a tag pushed onto a remote branch name never takes the tag shortcut", () => {
+    const { repoDir, mainSha } = buildRepo({ baselineMain: 10, baselineHead: 10 });
+    track(repoDir);
+    git(["fetch", "--quiet", "origin", "main:refs/remotes/origin/main"], repoDir);
+    git(["tag", "v1.0.0", mainSha], repoDir);
+
+    const stdin = `refs/tags/v1.0.0 ${mainSha} refs/heads/main ${mainSha}\n`;
+    const { stderr } = runHook(repoDir, stdin, { SANCTUARY_PREPUSH_TEST_CMD: REFUSING_TEST_STUB });
+
+    expect(stderr).not.toContain("Tag-only push");
+  });
+
   it("(xxiv) a tag-only push with no origin/main tracking ref still runs the suite", () => {
     const { repoDir, mainSha } = buildRepo({ baselineMain: 10, baselineHead: 10 });
     track(repoDir);

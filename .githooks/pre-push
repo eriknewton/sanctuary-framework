@@ -344,13 +344,18 @@ fi
 # suite on the maintainer's laptop for a commit CI had already passed
 # (v1.9.0-rc.5, 2026-12-02). From the outside, a stale tracking ref looks
 # like the old behavior: the suite runs; `git fetch` first avoids it.
+# Both sides must be tags: `git push origin v1:refs/heads/main` has a tag as
+# its local ref but moves a branch, so it never takes this exit. Deletions
+# (all-zero local SHA) are excluded here, as in the collection loop above.
 tags_already_on_main=1
-for _i in "${!non_delete_local_refs[@]}"; do
-  case "${non_delete_local_refs[$_i]}" in
-    refs/tags/*) ;;
-    *) tags_already_on_main=0; break ;;
-  esac
-  _tag_commit=$(git rev-parse --verify --quiet "${non_delete_local_shas[$_i]}^{commit}" 2>/dev/null) \
+for _i in "${!push_local_refs[@]}"; do
+  _lsha="${push_local_shas[$_i]:-}"
+  [[ -z "$_lsha" || "$_lsha" == "$zero_sha" ]] && continue
+  # Each side is matched on its own: a ref name may contain `|`, so a joined
+  # "local|remote" pattern could be satisfied across the separator.
+  [[ "${push_local_refs[$_i]}" == refs/tags/* ]] || { tags_already_on_main=0; break; }
+  [[ "${push_remote_refs[$_i]:-}" == refs/tags/* ]] || { tags_already_on_main=0; break; }
+  _tag_commit=$(git rev-parse --verify --quiet "${_lsha}^{commit}" 2>/dev/null) \
     || { tags_already_on_main=0; break; }
   git merge-base --is-ancestor "$_tag_commit" "refs/remotes/${push_remote_name}/main" 2>/dev/null \
     || { tags_already_on_main=0; break; }
