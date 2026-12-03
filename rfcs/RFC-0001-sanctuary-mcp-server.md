@@ -1366,7 +1366,7 @@ Honesty matters. The following threats are out of scope for MVS:
 - **Compromised LLM provider.** When the harness sends context to a remote model API, the model provider sees that context. L2 (TEE-hosted runtime) addresses this in future phases, not MVS.
 - **Compromised harness.** If the agent harness itself is malicious, it can observe tool call inputs/outputs. The Sanctuary server cannot protect against a hostile client. This is a known limitation of the MCP architecture.
 - **State-level network surveillance.** Metadata protection (S3.4) is SHOULD, not MUST, in the base standard. Mix network integration is a future enhancement.
-- **Quantum attacks.** The current cryptographic suite is not post-quantum. The standard accommodates post-quantum upgrades; the implementation will track NIST PQC standardization.
+- **Quantum attacks.** Identity, audit and transport signatures and key exchange are classical (Ed25519, X25519) and are not post-quantum. Hybrid Ed25519 + ML-DSA-65 signing exists in source for federation certificate chains, root rotation and root revocation; it is not yet proven in a release. Encryption at rest uses AES-256-GCM. The standard accommodates post-quantum upgrades through its signature-suite identifiers; the implementation tracks NIST PQC standardization.
 
 ---
 
