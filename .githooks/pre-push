@@ -330,6 +330,36 @@ if (( ${#non_delete_local_shas[@]} == 0 )); then
   exit 0
 fi
 
+# ── Tag-only push of a commit main already carries ───────────────────
+# INVARIANT: the full suite is skipped only when EVERY ref being pushed is a
+# tag AND each tag's commit is already reachable from this clone's
+# refs/remotes/<remote>/main. Such a commit reached main through a merged PR,
+# so the CI mirror (test-baseline-guard.yml) already ran this gate on it; a
+# tag adds no code. Any branch ref in the same push, a tag on a commit main
+# does not carry, or a missing or stale tracking ref falls through to the
+# full gate below, so the shortcut can only ever skip work, never weaken it.
+# Reading the local tracking ref is correct HERE for the same reason sourcing
+# from this tree is: the hook runs on the pusher's own machine.
+# FAILURE MODE this replaces: pushing a release tag ran the 15-to-19-minute
+# suite on the maintainer's laptop for a commit CI had already passed
+# (v1.9.0-rc.5, 2026-12-02). From the outside, a stale tracking ref looks
+# like the old behavior: the suite runs; `git fetch` first avoids it.
+tags_already_on_main=1
+for _i in "${!non_delete_local_refs[@]}"; do
+  case "${non_delete_local_refs[$_i]}" in
+    refs/tags/*) ;;
+    *) tags_already_on_main=0; break ;;
+  esac
+  _tag_commit=$(git rev-parse --verify --quiet "${non_delete_local_shas[$_i]}^{commit}" 2>/dev/null) \
+    || { tags_already_on_main=0; break; }
+  git merge-base --is-ancestor "$_tag_commit" "refs/remotes/${push_remote_name}/main" 2>/dev/null \
+    || { tags_already_on_main=0; break; }
+done
+if (( tags_already_on_main == 1 )); then
+  log "Tag-only push of commit(s) already on ${push_remote_name}/main; CI ran the full gate there. Push allowed."
+  exit 0
+fi
+
 # ── Commit-binding check (2026-09-26, MANDATORY) ─────────────────────
 # INVARIANT: this gate validates exactly the commit being pushed - the
 # worktree must BE that commit, or the floor this hook reads and the suite
