@@ -330,6 +330,52 @@ if (( ${#non_delete_local_shas[@]} == 0 )); then
   exit 0
 fi
 
+# ── New-tag-only push of a commit main already carries ───────────────
+# INVARIANT: the full suite is skipped only when EVERY ref being pushed is a
+# NEW tag (tag on both sides, all-zero remote SHA) AND each tag's commit is on
+# the first-parent history of this clone's refs/remotes/<remote>/main. Main is
+# squash-merged, so each first-parent commit is a merged PR result that the CI
+# mirror (test-baseline-guard.yml) gated; a commit reachable only through a
+# merge's second parent was never gated on its own and does not qualify.
+# A new tag has no previous floor, so rule (b) below has nothing to compare;
+# moving an existing tag (non-zero remote SHA) still runs every check, which
+# keeps the previous-floor rule for tag updates. Any branch ref in the same
+# push, a tag on a commit not on that history, or a missing tracking ref falls
+# through to the full gate below.
+# Trust bound: the tracking ref is this clone's last fetch, not the live
+# remote. That is the same trust as sourcing scripts from this tree (the hook
+# runs on the pusher's own machine and is bypassable with --no-verify; CI on
+# the PR is the merge gate). Main is protected against rewrites, so a stale
+# ref lags behind the remote rather than disagreeing with it.
+# FAILURE MODE this replaces: pushing a release tag ran the 15-to-19-minute
+# suite on the maintainer's laptop for a commit CI had already passed
+# (v1.9.0-rc.5, 2026-12-02). From the outside, a stale tracking ref looks
+# like the old behavior: the suite runs; `git fetch` first avoids it.
+new_tags_on_main=1
+_first_parent_main=$(git rev-list --first-parent "refs/remotes/${push_remote_name}/main" 2>/dev/null) \
+  || new_tags_on_main=0
+for _i in "${!push_local_refs[@]}"; do
+  (( new_tags_on_main == 1 )) || break
+  _lsha="${push_local_shas[$_i]:-}"
+  # A deletion in the same push disqualifies it: the shortcut is for pushes that
+  # are ONLY new tags, so `git push origin v1 :refs/heads/old` runs every check.
+  [[ -n "$_lsha" && "$_lsha" != "$zero_sha" ]] || { new_tags_on_main=0; break; }
+  # Each side is matched on its own: a ref name may contain `|`, so a joined
+  # "local|remote" pattern could be satisfied across the separator. Both must be
+  # tags: `git push origin v1:refs/heads/main` has a tag locally but moves a branch.
+  [[ "${push_local_refs[$_i]}" == refs/tags/* ]] || { new_tags_on_main=0; break; }
+  [[ "${push_remote_refs[$_i]:-}" == refs/tags/* ]] || { new_tags_on_main=0; break; }
+  [[ "${push_remote_shas[$_i]:-}" == "$zero_sha" ]] || { new_tags_on_main=0; break; }
+  _tag_commit=$(git rev-parse --verify --quiet "${_lsha}^{commit}" 2>/dev/null) \
+    || { new_tags_on_main=0; break; }
+  # Here-string, not a pipe: `grep -q` closing early would SIGPIPE rev-list.
+  grep -qxF "$_tag_commit" <<<"$_first_parent_main" || { new_tags_on_main=0; break; }
+done
+if (( new_tags_on_main == 1 )); then
+  log "New-tag-only push of commit(s) on this clone's ${push_remote_name}/main first-parent history, which CI gates on merge. Suite skipped; push allowed."
+  exit 0
+fi
+
 # ── Commit-binding check (2026-09-26, MANDATORY) ─────────────────────
 # INVARIANT: this gate validates exactly the commit being pushed - the
 # worktree must BE that commit, or the floor this hook reads and the suite
