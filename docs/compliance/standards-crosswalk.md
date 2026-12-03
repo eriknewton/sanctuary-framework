@@ -80,7 +80,7 @@ _(OWASP tool-misuse / rogue-agent containment)_
 ### 7. Identity / privilege
 _(OWASP identity-abuse; NIST Agent Standards identity/auth)_
 
-- **SHIPPED:** policy-read invariant. The agent cannot read or infer the Principal Policy at runtime; denials return generic messages that do not reveal which tier or rule fired. Operator and agent identity use Ed25519 only. A hybrid signature suite (Ed25519 + ML-DSA-65) exists in source for federation trust roots alone; it is not selectable for identity operations and is not yet proven in a release.
+- **SHIPPED:** policy-read invariant. The agent cannot read or infer the Principal Policy at runtime; denials return generic messages that do not reveal which tier or rule fired. Operator and agent identity use Ed25519 only. Hybrid Ed25519 + ML-DSA-65 signing exists in source for federation certificate chains, root rotation and root revocation; it is not selectable for identity operations and is not yet proven in a release.
 - **SHIPPED:** honest attestation state. Global and per-agent attestation are surfaced with an evidence-based rule: green only when enforcement is actually real, never on daemon self-report alone.
 
 ---
