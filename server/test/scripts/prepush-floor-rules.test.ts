@@ -315,13 +315,16 @@ describe(".githooks/pre-push floor rules (end-to-end fixture)", () => {
     expect(stderr).toContain("All baseline-guard checks passed");
   });
 
-  // A suite stub that would refuse the push if it ran, so an allowed push proves the suite was skipped.
-  const REFUSING_TEST_STUB = "printf 'suite ran\\n'; exit 1";
+  // A suite stub that refuses the push if it runs: an allowed push proves the suite was skipped, and
+  // "suite ran" in stderr proves a fall-through case reached the suite rather than an earlier refusal.
+  const REFUSING_TEST_STUB = "printf 'suite ran\\n' >&2; exit 1";
+  const SHORTCUT_LOG = "New-tag-only push";
+  const fetchMain = (repoDir: string) => git(["fetch", "--quiet", "origin", "main:refs/remotes/origin/main"], repoDir);
 
-  it("(xxi) a tag-only push of a commit already on origin/main skips the suite", () => {
+  it("(xxi) a new tag on a commit already on origin/main skips the suite", () => {
     const { repoDir, mainSha } = buildRepo({ baselineMain: 10, baselineHead: 10 });
     track(repoDir);
-    git(["fetch", "--quiet", "origin", "main:refs/remotes/origin/main"], repoDir);
+    fetchMain(repoDir);
     git(["tag", "-a", "v1.0.0", "-m", "release", mainSha], repoDir);
     const tagSha = git(["rev-parse", "v1.0.0"], repoDir);
 
@@ -329,14 +332,14 @@ describe(".githooks/pre-push floor rules (end-to-end fixture)", () => {
     const { status, stderr } = runHook(repoDir, stdin, { SANCTUARY_PREPUSH_TEST_CMD: REFUSING_TEST_STUB });
 
     expect(status).toBe(0);
-    expect(stderr).toContain("Tag-only push of commit(s) already on origin/main");
+    expect(stderr).toContain(SHORTCUT_LOG);
     expect(stderr).not.toContain("suite ran");
   });
 
-  it("(xxii) a tag on a commit origin/main does not carry still runs the suite", () => {
+  it("(xxii) a new tag on a commit origin/main does not carry runs the suite", () => {
     const { repoDir, headSha } = buildRepo({ baselineMain: 10, baselineHead: 10 });
     track(repoDir);
-    git(["fetch", "--quiet", "origin", "main:refs/remotes/origin/main"], repoDir);
+    fetchMain(repoDir);
     git(["tag", "-a", "v1.0.0", "-m", "release", headSha], repoDir);
     const tagSha = git(["rev-parse", "v1.0.0"], repoDir);
 
@@ -344,45 +347,94 @@ describe(".githooks/pre-push floor rules (end-to-end fixture)", () => {
     const { status, stderr } = runHook(repoDir, stdin, { SANCTUARY_PREPUSH_TEST_CMD: REFUSING_TEST_STUB });
 
     expect(status).not.toBe(0);
-    expect(stderr).not.toContain("Tag-only push");
+    expect(stderr).not.toContain(SHORTCUT_LOG);
+    expect(stderr).toContain("suite ran");
   });
 
-  it("(xxiii) a tag pushed together with a branch still runs the suite", () => {
-    const { repoDir, mainSha, headSha } = buildRepo({ baselineMain: 10, baselineHead: 10 });
+  it("(xxiii) a tag pushed together with a branch runs the suite", () => {
+    const { repoDir, mainSha } = buildRepo({ baselineMain: 10, baselineHead: 10 });
     track(repoDir);
-    git(["fetch", "--quiet", "origin", "main:refs/remotes/origin/main"], repoDir);
+    fetchMain(repoDir);
+    // HEAD on the tagged commit, so commit binding passes and only the shortcut decides.
+    git(["checkout", "--quiet", "--detach", mainSha], repoDir);
     git(["tag", "v1.0.0", mainSha], repoDir);
 
     const stdin = `refs/tags/v1.0.0 ${mainSha} refs/tags/v1.0.0 ${ZERO_SHA}\n`
-      + `refs/heads/main ${headSha} refs/heads/main ${mainSha}\n`;
+      + `refs/heads/side ${mainSha} refs/heads/side ${ZERO_SHA}\n`;
     const { status, stderr } = runHook(repoDir, stdin, { SANCTUARY_PREPUSH_TEST_CMD: REFUSING_TEST_STUB });
 
     expect(status).not.toBe(0);
-    expect(stderr).not.toContain("Tag-only push");
+    expect(stderr).not.toContain(SHORTCUT_LOG);
+    expect(stderr).toContain("suite ran");
   });
 
-  it("(xxv) a tag pushed onto a remote branch name never takes the tag shortcut", () => {
+  it("(xxiv) a new tag with no origin/main tracking ref runs the suite", () => {
     const { repoDir, mainSha } = buildRepo({ baselineMain: 10, baselineHead: 10 });
     track(repoDir);
-    git(["fetch", "--quiet", "origin", "main:refs/remotes/origin/main"], repoDir);
-    git(["tag", "v1.0.0", mainSha], repoDir);
-
-    const stdin = `refs/tags/v1.0.0 ${mainSha} refs/heads/main ${mainSha}\n`;
-    const { stderr } = runHook(repoDir, stdin, { SANCTUARY_PREPUSH_TEST_CMD: REFUSING_TEST_STUB });
-
-    expect(stderr).not.toContain("Tag-only push");
-  });
-
-  it("(xxiv) a tag-only push with no origin/main tracking ref still runs the suite", () => {
-    const { repoDir, mainSha } = buildRepo({ baselineMain: 10, baselineHead: 10 });
-    track(repoDir);
+    git(["checkout", "--quiet", "--detach", mainSha], repoDir);
     git(["tag", "v1.0.0", mainSha], repoDir);
 
     const stdin = `refs/tags/v1.0.0 ${mainSha} refs/tags/v1.0.0 ${ZERO_SHA}\n`;
     const { status, stderr } = runHook(repoDir, stdin, { SANCTUARY_PREPUSH_TEST_CMD: REFUSING_TEST_STUB });
 
     expect(status).not.toBe(0);
-    expect(stderr).not.toContain("Tag-only push");
+    expect(stderr).not.toContain(SHORTCUT_LOG);
+    expect(stderr).toContain("suite ran");
+  });
+
+  it("(xxv) a tag pushed onto a remote branch name never takes the tag shortcut", () => {
+    const { repoDir, mainSha } = buildRepo({ baselineMain: 10, baselineHead: 10 });
+    track(repoDir);
+    fetchMain(repoDir);
+    git(["checkout", "--quiet", "--detach", mainSha], repoDir);
+    git(["tag", "v1.0.0", mainSha], repoDir);
+
+    const stdin = `refs/tags/v1.0.0 ${mainSha} refs/heads/main ${mainSha}\n`;
+    const { status, stderr } = runHook(repoDir, stdin, { SANCTUARY_PREPUSH_TEST_CMD: REFUSING_TEST_STUB });
+
+    expect(status).not.toBe(0);
+    expect(stderr).not.toContain(SHORTCUT_LOG);
+    expect(stderr).toContain("suite ran");
+  });
+
+  it("(xxvi) moving an existing remote tag keeps every check, including the previous-floor rule", () => {
+    const { repoDir, mainSha, headSha } = buildRepo({ baselineMain: 10, baselineHead: 10 });
+    track(repoDir);
+    fetchMain(repoDir);
+    git(["checkout", "--quiet", "--detach", mainSha], repoDir);
+    git(["tag", "v1.0.0", mainSha], repoDir);
+
+    // The remote tag currently names headSha; this push moves it back to mainSha.
+    const stdin = `refs/tags/v1.0.0 ${mainSha} refs/tags/v1.0.0 ${headSha}\n`;
+    const { status, stderr } = runHook(repoDir, stdin, { SANCTUARY_PREPUSH_TEST_CMD: REFUSING_TEST_STUB });
+
+    expect(status).not.toBe(0);
+    expect(stderr).not.toContain(SHORTCUT_LOG);
+  });
+
+  it("(xxvii) a commit reachable from origin/main only through a merge's second parent runs the suite", () => {
+    const { repoDir, mainSha } = buildRepo({ baselineMain: 10, baselineHead: 10 });
+    track(repoDir);
+    git(["checkout", "--quiet", "--detach", mainSha], repoDir);
+    fs.writeFileSync(path.join(repoDir, "side.txt"), "side\n", "utf8");
+    git(["add", "side.txt"], repoDir);
+    git(["commit", "--quiet", "--no-verify", "-m", "side"], repoDir);
+    const sideSha = git(["rev-parse", "HEAD"], repoDir);
+    git(["checkout", "--quiet", "--detach", mainSha], repoDir);
+    git(["merge", "--quiet", "--no-ff", "--no-verify", "-m", "merge side", sideSha], repoDir);
+    const mergeSha = git(["rev-parse", "HEAD"], repoDir);
+    git(["push", "--quiet", "--no-verify", "origin", `${mergeSha}:refs/heads/main`], repoDir);
+    fetchMain(repoDir);
+    git(["checkout", "--quiet", "--detach", sideSha], repoDir);
+    git(["tag", "v1.0.0", sideSha], repoDir);
+
+    const stdin = `refs/tags/v1.0.0 ${sideSha} refs/tags/v1.0.0 ${ZERO_SHA}\n`;
+    const { status, stderr } = runHook(repoDir, stdin, { SANCTUARY_PREPUSH_TEST_CMD: REFUSING_TEST_STUB });
+
+    expect(git(["merge-base", "--is-ancestor", sideSha, "refs/remotes/origin/main"], repoDir)).toBe("");
+    expect(status).not.toBe(0);
+    expect(stderr).not.toContain(SHORTCUT_LOG);
+    expect(stderr).toContain("suite ran");
   });
 
   it("(ix) refuses when the suite passes fewer tests than the pushed commit's own floor (rule a)", () => {
