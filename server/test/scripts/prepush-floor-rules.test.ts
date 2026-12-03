@@ -397,19 +397,51 @@ describe(".githooks/pre-push floor rules (end-to-end fixture)", () => {
     expect(stderr).toContain("suite ran");
   });
 
-  it("(xxvi) moving an existing remote tag keeps every check, including the previous-floor rule", () => {
+  it("(xxvi) moving an existing remote tag to a lower floor is refused by the previous-floor rule", () => {
+    // The remote tag names headSha (floor 20); the push moves it back to mainSha (floor 10).
+    const { repoDir, mainSha, headSha } = buildRepo({ baselineMain: 10, baselineHead: 20 });
+    track(repoDir);
+    fetchMain(repoDir);
+    git(["checkout", "--quiet", "--detach", mainSha], repoDir);
+    git(["tag", "v1.0.0", mainSha], repoDir);
+
+    const stdin = `refs/tags/v1.0.0 ${mainSha} refs/tags/v1.0.0 ${headSha}\n`;
+    const { status, stderr } = runHook(repoDir, stdin, { SANCTUARY_PREPUSH_TEST_CMD: REFUSING_TEST_STUB });
+
+    expect(status).not.toBe(0);
+    expect(stderr).not.toContain(SHORTCUT_LOG);
+    expect(stderr).toContain("BELOW THE PREVIOUS FLOOR");
+  });
+
+  it("(xxvi-b) moving an existing remote tag at an equal floor still runs the suite", () => {
     const { repoDir, mainSha, headSha } = buildRepo({ baselineMain: 10, baselineHead: 10 });
     track(repoDir);
     fetchMain(repoDir);
     git(["checkout", "--quiet", "--detach", mainSha], repoDir);
     git(["tag", "v1.0.0", mainSha], repoDir);
 
-    // The remote tag currently names headSha; this push moves it back to mainSha.
     const stdin = `refs/tags/v1.0.0 ${mainSha} refs/tags/v1.0.0 ${headSha}\n`;
     const { status, stderr } = runHook(repoDir, stdin, { SANCTUARY_PREPUSH_TEST_CMD: REFUSING_TEST_STUB });
 
     expect(status).not.toBe(0);
     expect(stderr).not.toContain(SHORTCUT_LOG);
+    expect(stderr).toContain("suite ran");
+  });
+
+  it("(xxvi-c) a new tag pushed with a branch deletion never takes the tag shortcut", () => {
+    const { repoDir, mainSha } = buildRepo({ baselineMain: 10, baselineHead: 10 });
+    track(repoDir);
+    fetchMain(repoDir);
+    git(["checkout", "--quiet", "--detach", mainSha], repoDir);
+    git(["tag", "v1.0.0", mainSha], repoDir);
+
+    const stdin = `refs/tags/v1.0.0 ${mainSha} refs/tags/v1.0.0 ${ZERO_SHA}\n`
+      + `(delete) ${ZERO_SHA} refs/heads/old ${mainSha}\n`;
+    const { status, stderr } = runHook(repoDir, stdin, { SANCTUARY_PREPUSH_TEST_CMD: REFUSING_TEST_STUB });
+
+    expect(status).not.toBe(0);
+    expect(stderr).not.toContain(SHORTCUT_LOG);
+    expect(stderr).toContain("suite ran");
   });
 
   it("(xxvii) a commit reachable from origin/main only through a merge's second parent runs the suite", () => {
