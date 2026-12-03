@@ -15,31 +15,12 @@
 import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { load as loadYaml } from "js-yaml";
-
-const repoRoot = join(fileURLToPath(import.meta.url), "..", "..", "..", "..");
-const workflowsDir = join(repoRoot, ".github", "workflows");
+import { commandLines, repoRoot, suiteStepIndex, workflowsDir, type Workflow } from "./workflow-suite-jobs";
 
 // Must match the run line of the "Provision the root-owned workstation signer
 // interpreter" step in ci.yml, test-baseline-guard.yml, publish-on-tag.yml and castle-wall-linux.yml.
 const PROVISION_COMMAND = 'sudo install -o root -g root -m 0755 "$(command -v node)" /usr/bin/node';
-
-// The full suite is npm's `test` script however it is spelled: `npm test`, the
-// `t`/`tst` aliases, `npm run test`, `npm run-script test`, with any options
-// before it (`npm --prefix server test`). `npm run test:<x>` targets a named
-// subset and is not the suite. Over-matching only adds a job to the exact-set
-// assertion below, which then fails until the job is reviewed and listed.
-const SUITE_COMMAND = /(?:^|[\s;&|(])npm\b[^;&|#]*?\s(?:(?:run|run-script)\s+)?(?:test|tst|t)(?=$|[\s;&|)])/;
-
-type Step = { run?: unknown; if?: unknown; "working-directory"?: unknown };
-type Workflow = { jobs?: Record<string, { steps?: Step[] }> };
-
-/** The executable lines of a step's run script: comment and blank lines removed. */
-function commandLines(step: Step): string[] {
-  if (typeof step.run !== "string") return [];
-  return step.run.split("\n").map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#"));
-}
 
 /** Every suite-running job in one workflow source, with whether it is provisioned in time. */
 export function auditWorkflow(source: string): Array<{ job: string; provisioned: boolean }> {
@@ -47,7 +28,7 @@ export function auditWorkflow(source: string): Array<{ job: string; provisioned:
   const results: Array<{ job: string; provisioned: boolean }> = [];
   for (const [job, body] of Object.entries(workflow.jobs ?? {})) {
     const steps = body?.steps ?? [];
-    const suiteAt = steps.findIndex((s) => commandLines(s).some((l) => SUITE_COMMAND.test(l)));
+    const suiteAt = suiteStepIndex(steps);
     if (suiteAt < 0) continue;
     // Provisioning counts only as an unconditional step (no `if:`) that runs before the suite step and
     // whose whole executable body is the install command, so it cannot be skipped by a step condition
