@@ -389,7 +389,8 @@ describe(".githooks/pre-push floor rules (end-to-end fixture)", () => {
     git(["checkout", "--quiet", "--detach", mainSha], repoDir);
     git(["tag", "v1.0.0", mainSha], repoDir);
 
-    const stdin = `refs/tags/v1.0.0 ${mainSha} refs/heads/main ${mainSha}\n`;
+    // A zero remote SHA, so only the remote-name check (not the new-tag check) can refuse the shortcut.
+    const stdin = `refs/tags/v1.0.0 ${mainSha} refs/heads/new ${ZERO_SHA}\n`;
     const { status, stderr } = runHook(repoDir, stdin, { SANCTUARY_PREPUSH_TEST_CMD: REFUSING_TEST_STUB });
 
     expect(status).not.toBe(0);
