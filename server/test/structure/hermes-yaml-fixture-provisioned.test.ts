@@ -37,11 +37,18 @@ export function auditWorkflow(workflow: Workflow): Audit[] {
     const suiteAt = suiteStepIndex(steps);
     if (suiteAt < 0) continue;
     const before = steps.slice(0, suiteAt);
-    // A fixture step counts only when it cannot be skipped or ignored: no step condition, and no
-    // continue-on-error that would let a failed install pass the job while the parser cases skip.
-    const enforced = (s: Step) => s.if === undefined && s["continue-on-error"] === undefined;
-    const apt = before.some((s) => enforced(s) && s.uses === APT_ACTION
-      && typeof s.with?.packages === "string" && s.with.packages.split(/\s+/).includes(APT_PACKAGE));
+    // A fixture step counts only when it cannot be skipped, ignored or run in a non-executing shell:
+    // no step condition, no continue-on-error (a failed install would pass while the parser cases
+    // skip), and no step `shell:` or workflow/job `defaults` (`bash -n {0}` checks syntax only).
+    const noShellDefaults = workflow.defaults === undefined && body?.defaults === undefined;
+    const enforced = (s: Step) => noShellDefaults && s.if === undefined
+      && s["continue-on-error"] === undefined && s.shell === undefined;
+    // Every package token must be a plain Debian package name: an option such as --download-only
+    // would be forwarded to apt-get and fetch the package without installing it.
+    const plainPackages = (v: unknown) => typeof v === "string"
+      && v.trim().split(/\s+/).every((t) => /^[a-z0-9][a-z0-9.+-]*$/.test(t));
+    const apt = before.some((s) => enforced(s) && s.uses === APT_ACTION && plainPackages(s.with?.packages)
+      && String(s.with?.packages).split(/\s+/).includes(APT_PACKAGE));
     // The pin's whole executable body must be exactly PIN_BODY, as the signer-interpreter check does
     // for its command: a matching line inside `if false`, a heredoc, or after `exit 0` does not count.
     const isPin = (s: Step) => enforced(s) && JSON.stringify(commandLines(s)) === JSON.stringify(PIN_BODY);
@@ -49,6 +56,10 @@ export function auditWorkflow(workflow: Workflow): Audit[] {
     // when an earlier one is skipped), so the pin must follow the LAST one before the suite.
     let lastSecretAt = -1;
     before.forEach((s, i) => { if (s.uses === SECRET_SERVICE_ACTION) lastSecretAt = i; });
+    // Residual (accepted 2026-12-03, review r2): this guard checks the provisioning steps, not every
+    // PATH change inside the suite step itself; a suite body that builds and activates a fresh venv
+    // before `npm test` would still read as provisioned. No workflow does that; a reviewer of a
+    // suite-step edit is the check, and an in-suite PyYAML canary would be the structural fix.
     const pinAt = before.findIndex(isPin);
     const pinAfterSecret = before.findIndex((s, i) => i > lastSecretAt && isPin(s));
     results.push({ job, apt, pin: pinAt >= 0, pinAfterSecretService: pinAfterSecret >= 0 });
@@ -98,6 +109,10 @@ describe("Hermes YAML parser fixtures are installed before every server suite ru
       { apt: true, pin: false, pinAfterSecretService: false }],
     ["pin allowed to fail", apt + secret + `      - continue-on-error: true\n        run: |\n${pinLines}` + suite,
       { apt: true, pin: false, pinAfterSecretService: false }],
+    ["pin run under a syntax-only shell", apt + secret + `      - shell: bash -n {0}\n        run: |\n${pinLines}` + suite,
+      { apt: true, pin: false, pinAfterSecretService: false }],
+    ["apt package list carrying an apt option", `      - uses: ${APT_ACTION}\n        with:\n          packages: python3-yaml --download-only\n` + secret + pin + suite,
+      { apt: false, pin: true, pinAfterSecretService: true }],
     ["skipped Secret Service, pin, then a real Secret Service", apt + `      - if: false\n        uses: ${SECRET_SERVICE_ACTION}\n` + pin + secret + suite,
       { apt: true, pin: true, pinAfterSecretService: false }],
     ["apt installs a different package", `      - uses: ${APT_ACTION}\n        with:\n          packages: python3-yaml-dev\n` + secret + pin + suite,

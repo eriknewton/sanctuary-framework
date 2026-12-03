@@ -29,9 +29,10 @@ export type Step = {
   uses?: unknown;
   with?: Record<string, unknown>;
   "continue-on-error"?: unknown;
+  shell?: unknown;
   "working-directory"?: unknown;
 };
-export type Workflow = { jobs?: Record<string, { steps?: Step[] }> };
+export type Workflow = { defaults?: unknown; jobs?: Record<string, { defaults?: unknown; steps?: Step[] }> };
 
 /** The executable lines of a step's run script: comment and blank lines removed. */
 export function commandLines(step: Step): string[] {
