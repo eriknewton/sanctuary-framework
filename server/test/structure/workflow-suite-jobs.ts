@@ -28,6 +28,7 @@ export type Step = {
   if?: unknown;
   uses?: unknown;
   with?: Record<string, unknown>;
+  "continue-on-error"?: unknown;
   "working-directory"?: unknown;
 };
 export type Workflow = { jobs?: Record<string, { steps?: Step[] }> };

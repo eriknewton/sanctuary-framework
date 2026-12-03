@@ -18,9 +18,13 @@ import { commandLines, loadWorkflows, suiteStepIndex, type Step, type Workflow }
 // test-baseline-guard.yml and publish-on-tag.yml.
 const APT_ACTION = "./.github/actions/apt-install-resilient";
 const APT_PACKAGE = "python3-yaml";
-// Must match the "Pin the full-suite Python YAML fixture" step in the same three workflows.
-const PIN_INSTALL = "python3 -m pip install --only-binary=:all: --require-hashes -r scripts/ci/hermes-parity-requirements.txt";
-const PIN_PROBE = 'python3 -c "import yaml"';
+// Must match the "Pin the full-suite Python YAML fixture" step in the same three workflows: the
+// step's whole executable body is these three lines, so no shell control flow can skip them.
+const PIN_BODY = [
+  'scripts/ci/retry-with-timeout.sh "pip install (Hermes parser fixture, hash-pinned)" -- \\',
+  "python3 -m pip install --only-binary=:all: --require-hashes -r scripts/ci/hermes-parity-requirements.txt",
+  'python3 -c "import yaml"',
+];
 const SECRET_SERVICE_ACTION = "./.github/actions/setup-linux-secret-service";
 
 type Audit = { job: string; apt: boolean; pin: boolean; pinAfterSecretService: boolean };
@@ -33,16 +37,21 @@ export function auditWorkflow(workflow: Workflow): Audit[] {
     const suiteAt = suiteStepIndex(steps);
     if (suiteAt < 0) continue;
     const before = steps.slice(0, suiteAt);
-    // A fixture step counts only when unconditional, so a step condition cannot skip it.
-    const apt = before.some((s) => s.if === undefined && s.uses === APT_ACTION
+    // A fixture step counts only when it cannot be skipped or ignored: no step condition, and no
+    // continue-on-error that would let a failed install pass the job while the parser cases skip.
+    const enforced = (s: Step) => s.if === undefined && s["continue-on-error"] === undefined;
+    const apt = before.some((s) => enforced(s) && s.uses === APT_ACTION
       && typeof s.with?.packages === "string" && s.with.packages.split(/\s+/).includes(APT_PACKAGE));
-    const pinAt = before.findIndex((s) => s.if === undefined
-      && commandLines(s).includes(PIN_PROBE)
-      && commandLines(s).includes(PIN_INSTALL));
-    // The Secret Service action prepends its own venv to PATH, so a pin installed before it
-    // lands in a python3 the suite no longer runs.
-    const secretAt = before.findIndex((s) => s.uses === SECRET_SERVICE_ACTION);
-    results.push({ job, apt, pin: pinAt >= 0, pinAfterSecretService: pinAt >= 0 && pinAt > secretAt });
+    // The pin's whole executable body must be exactly PIN_BODY, as the signer-interpreter check does
+    // for its command: a matching line inside `if false`, a heredoc, or after `exit 0` does not count.
+    const isPin = (s: Step) => enforced(s) && JSON.stringify(commandLines(s)) === JSON.stringify(PIN_BODY);
+    // Every Secret Service step prepends its own venv to PATH, conditional or not (a later one may run
+    // when an earlier one is skipped), so the pin must follow the LAST one before the suite.
+    let lastSecretAt = -1;
+    before.forEach((s, i) => { if (s.uses === SECRET_SERVICE_ACTION) lastSecretAt = i; });
+    const pinAt = before.findIndex(isPin);
+    const pinAfterSecret = before.findIndex((s, i) => i > lastSecretAt && isPin(s));
+    results.push({ job, apt, pin: pinAt >= 0, pinAfterSecretService: pinAfterSecret >= 0 });
   }
   return results;
 }
@@ -68,7 +77,8 @@ describe("Hermes YAML parser fixtures are installed before every server suite ru
   // Negative fixtures: shapes that must not count as provisioned.
   const apt = `      - uses: ${APT_ACTION}\n        with:\n          packages: ${APT_PACKAGE}\n`;
   const secret = `      - uses: ${SECRET_SERVICE_ACTION}\n`;
-  const pin = `      - run: |\n          ${PIN_INSTALL}\n          ${PIN_PROBE}\n`;
+  const pinLines = PIN_BODY.map((l) => `          ${l}\n`).join("");
+  const pin = `      - run: |\n${pinLines}`;
   const suite = `      - run: npm test\n`;
   const job = (body: string) => auditWorkflow((loadYaml(`jobs:\n  t:\n    steps:\n${body}`) ?? {}) as Workflow)[0];
   const fixtures: Array<[string, string, Omit<Audit, "job">]> = [
@@ -78,8 +88,18 @@ describe("Hermes YAML parser fixtures are installed before every server suite ru
     ["fixtures after the suite", suite + apt + secret + pin, { apt: false, pin: false, pinAfterSecretService: false }],
     ["apt step skipped by a condition", `      - if: false\n        uses: ${APT_ACTION}\n        with:\n          packages: ${APT_PACKAGE}\n` + secret + pin + suite,
       { apt: false, pin: true, pinAfterSecretService: true }],
-    ["pin commented out", apt + secret + `      - run: |\n          # ${PIN_INSTALL}\n          ${PIN_PROBE}\n` + suite,
+    ["pin commented out", apt + secret + `      - run: |\n          # ${PIN_BODY[1]}\n          ${PIN_BODY[2]}\n` + suite,
       { apt: true, pin: false, pinAfterSecretService: false }],
+    ["pin wrapped in if false", apt + secret + `      - run: |\n          if false; then\n${pinLines}          fi\n` + suite,
+      { apt: true, pin: false, pinAfterSecretService: false }],
+    ["pin inside a quoted heredoc", apt + secret + `      - run: |\n          cat <<'EOF'\n${pinLines}          EOF\n` + suite,
+      { apt: true, pin: false, pinAfterSecretService: false }],
+    ["pin after an early exit", apt + secret + `      - run: |\n          exit 0\n${pinLines}` + suite,
+      { apt: true, pin: false, pinAfterSecretService: false }],
+    ["pin allowed to fail", apt + secret + `      - continue-on-error: true\n        run: |\n${pinLines}` + suite,
+      { apt: true, pin: false, pinAfterSecretService: false }],
+    ["skipped Secret Service, pin, then a real Secret Service", apt + `      - if: false\n        uses: ${SECRET_SERVICE_ACTION}\n` + pin + secret + suite,
+      { apt: true, pin: true, pinAfterSecretService: false }],
     ["apt installs a different package", `      - uses: ${APT_ACTION}\n        with:\n          packages: python3-yaml-dev\n` + secret + pin + suite,
       { apt: false, pin: true, pinAfterSecretService: true }],
   ];
