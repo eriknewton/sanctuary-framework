@@ -30,9 +30,11 @@ import { describe, expect, it } from "vitest";
 const MACOS = resolve(__dirname, "../../../castle-wall-macos/Sources");
 const read = (relative: string) => readFileSync(resolve(MACOS, relative), "utf8");
 const dispatcher = read("CastleWallFilter/ExtensionDispatcher.swift");
-const signing = read("CastleWallFilter/AuditProducerSigning.swift");
-const signerService = read("CastleWallSigner/SignerService.swift");
-const ipcClient = read("CastleWallIPC/IPCClient.swift");
+/** Source with `//` comments removed, so a stale copy of a literal in a comment never satisfies a parity count. */
+const code = (source: string) => source.split("\n").map((line) => line.replace(/\/\/.*$/, "")).join("\n");
+const signing = code(read("CastleWallFilter/AuditProducerSigning.swift"));
+const signerService = code(read("CastleWallSigner/SignerService.swift"));
+const ipcClient = code(read("CastleWallIPC/IPCClient.swift"));
 
 /** Every reviewed public annotation: the probe text on its line and the expression it publishes. */
 const PUBLIC_SITES: ReadonlyArray<readonly [probe: string, expression: string]> = [
@@ -92,6 +94,37 @@ function classifierRows(functionName: string): string[] {
 
 const count = (source: string, needle: string) => source.split(needle).length - 1;
 
+/**
+ * `trigger` and `reason` are published as raw strings, so their value sets are
+ * pinned at the callers: every call passes one of these literal forms, each
+ * built only from literals and other pinned closed-set values.
+ */
+const CALLERS: Readonly<Record<string, readonly string[]>> = {
+  "emitAvailabilityReport(trigger:": [
+    'emitAvailabilityReport(trigger: "stop", providerBoundOverride: false)',
+    'emitAvailabilityReport(trigger: "flow-decision")',
+    'emitAvailabilityReport(trigger: "arm-lease")',
+    'emitAvailabilityReport(trigger: "manifest-applied")',
+    'emitAvailabilityReport(trigger: "connected")',
+    'self?.emitAvailabilityReport(trigger: "timer")',
+  ],
+  "attemptStartAndSubscribe(trigger:": [
+    'return await attemptStartAndSubscribe(trigger: "initial")',
+    'private func attemptStartAndSubscribe(trigger: String) async -> Bool {',
+    '_ = await self.attemptStartAndSubscribe(trigger: "retry")',
+  ],
+  "scheduleReconnect(reason:": [
+    'scheduleReconnect(reason: "lazy-rebind (\\(reason))")',
+    'scheduleReconnect(reason: "start failure (\\(trigger))")',
+    'scheduleReconnect(reason: "transport dropped")',
+    'private func scheduleReconnect(reason: String) {',
+  ],
+  "maybeLazyReconnect(reason:": [
+    'maybeLazyReconnect(reason: "verdict-while-\\(String(describing: state))")',
+    'private func maybeLazyReconnect(reason: String) {',
+  ],
+};
+
 describe("castle-wall macOS diagnostic log privacy", () => {
   it("publishes exactly the reviewed annotations, each on its probe line", () => {
     expect(publicSites()).toEqual(PUBLIC_SITES.map(([probe, expression]) => `${probe} | ${expression}`).sort());
@@ -109,6 +142,13 @@ describe("castle-wall macOS diagnostic log privacy", () => {
     const sites = codeLines.filter((line) => line.includes("Self.outcomeLabel(outcome)"));
     expect(sites.length).toBeGreaterThan(0);
     for (const line of sites) expect(line).not.toMatch(/outcomeLabel\(outcome\)\s*,\s*privacy/);
+  });
+
+  it("pins every caller that feeds a public trigger or reason", () => {
+    for (const [call, expected] of Object.entries(CALLERS)) {
+      const found = codeLines.filter((line) => line.includes(call)).map((line) => line.trim());
+      expect(found, call).toEqual(expected);
+    }
   });
 
   it("pins the complete classifier tables", () => {
