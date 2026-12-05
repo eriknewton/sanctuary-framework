@@ -16,7 +16,12 @@
  *      `\(Self.publicText(<expression>), privacy: .public)` on a reviewed
  *      probe line, and no `OSLogPrivacy` value is named anywhere;
  *   2. `publicText` is defined once, takes `StaticString`, and is not
- *      overloaded anywhere in the macOS sources;
+ *      overloaded anywhere in the macOS sources: every `publicText` token in
+ *      every source file, read across line breaks, is that one definition, a
+ *      reviewed call, or a backticked mention on a comment line; and every
+ *      `StaticString` token is a type annotation (`: StaticString` or
+ *      `-> StaticString`) or a comment mention, so no source can shadow or
+ *      construct the type;
  *   3. each probe's free-form detail and the outcome label stay redacted;
  *   4. producer parity: every producer of a classified detail is bound by its
  *      call argument to a pinned prefix, so a reworded, added or non-literal
@@ -98,6 +103,49 @@ function publicSites(lines: readonly string[] = dispatcherLines): string[] {
 
 const count = (source: string, needle: string) => source.split(needle).length - 1;
 
+/** The full line holding `index` in `source`. */
+function lineAt(source: string, index: number): string {
+  const start = source.lastIndexOf("\n", index - 1) + 1;
+  const end = source.indexOf("\n", index);
+  return source.slice(start, end === -1 ? source.length : end);
+}
+
+const isCommentMention = (source: string, index: number, token: string) =>
+  source[index - 1] === "`" && source[index + token.length] === "`" && /^\s*\/\//.test(lineAt(source, index));
+
+/**
+ * Classify every `publicText` token in one whole source (never per line, so a
+ * declaration split across lines is still seen). Returns the kinds found, in
+ * order; anything unclassified throws.
+ */
+function publicTextTokens(source: string, label: string): string[] {
+  const kinds: string[] = [];
+  const definitionPrefix = PUBLIC_TEXT_SIGNATURE.slice(0, PUBLIC_TEXT_SIGNATURE.indexOf("publicText"));
+  for (const match of source.matchAll(/\bpublicText\b/g)) {
+    const at = match.index!;
+    if (source.startsWith(PUBLIC_TEXT_SIGNATURE, at - definitionPrefix.length)) kinds.push("definition");
+    else if (/\\\((?:Self|ExtensionDispatcher)\.$/.test(source.slice(Math.max(0, at - 24), at)) && source[at + "publicText".length] === "(") kinds.push("call");
+    else if (isCommentMention(source, at, "publicText")) kinds.push("mention");
+    else throw new Error(`unreviewed publicText token in ${label}: ${lineAt(source, at).trim()}`);
+  }
+  return kinds;
+}
+
+/** Every `StaticString` token must be a type annotation or a comment mention. */
+function staticStringTokens(source: string, label: string): number {
+  let annotations = 0;
+  for (const match of source.matchAll(/\bStaticString\b/g)) {
+    const at = match.index!;
+    const before = source.slice(Math.max(0, at - 3), at);
+    const after = source[at + "StaticString".length] ?? "";
+    if (/(?:: |-> )$/.test(before) && /[\s,)\]{]/.test(after)) annotations += 1;
+    else if (!isCommentMention(source, at, "StaticString")) {
+      throw new Error(`unreviewed StaticString token in ${label}: ${lineAt(source, at).trim()}`);
+    }
+  }
+  return annotations;
+}
+
 /** Call arguments of `name(` in `source`: a leading string literal up to its first interpolation, or a bare identifier. */
 function producerArguments(source: string, name: string): string[] {
   const pattern = new RegExp(`${name}\\(\\s*("[^"\\\\]*|[A-Za-z_][A-Za-z0-9_]*\\))`, "g");
@@ -136,14 +184,50 @@ describe("castle-wall macOS diagnostic log privacy", () => {
     const start = dispatcher.indexOf(PUBLIC_TEXT_SIGNATURE);
     const body = dispatcher.slice(start, dispatcher.indexOf("\n    }\n", start));
     expect(body.split("\n").map((line) => line.trim())).toEqual([PUBLIC_TEXT_SIGNATURE, "return token.description"]);
-    // No overload elsewhere could accept a runtime String under the same name.
-    const definitions = swiftSources(MACOS).flatMap((path) =>
-      readFileSync(path, "utf8")
-        .split("\n")
-        .filter((line) => /func\s+publicText\b/.test(line))
-        .map((line) => line.trim()),
-    );
-    expect(definitions).toEqual([PUBLIC_TEXT_SIGNATURE]);
+    // No overload elsewhere could accept a runtime String under the same name,
+    // and no source can shadow StaticString or build one from runtime bytes.
+    const definitions: string[] = [];
+    for (const path of swiftSources(MACOS)) {
+      const source = readFileSync(path, "utf8");
+      for (const kind of publicTextTokens(source, path)) if (kind === "definition") definitions.push(path);
+      staticStringTokens(source, path);
+    }
+    expect(definitions).toEqual([resolve(MACOS, "CastleWallFilter/ExtensionDispatcher.swift")]);
+    expect(staticStringTokens(dispatcher, "dispatcher")).toBeGreaterThan(0);
+    // Reinterpreting memory is the one way to make runtime bytes look like a StaticString.
+    expect(dispatcher).not.toMatch(/\bunsafe(?:BitCast|Downcast)\b|withMemoryRebound|assumingMemoryBound|bindMemory|load\(as:/);
+  });
+
+  it("rejects every reviewed spelling that would overload publicText or shadow StaticString", () => {
+    // Each source is valid Swift that would let runtime text through publicText; the scan must refuse it.
+    const overloads = [
+      "    static func\n    publicText(_ text: String) -> String { text }",
+      "    static func `publicText`(_ text: String) -> String { text }",
+      "    static let publicText: (String) -> String = { $0 }",
+      "    func publicText(_ text: String) -> String { text }",
+      "    let s = Self.publicText(runtime)",
+    ];
+    for (const source of overloads) {
+      expect(() => publicTextTokens(source, "fixture"), source).toThrow();
+    }
+    const shadows = [
+      "typealias StaticString = String",
+      "struct\nStaticString: ExpressibleByStringLiteral {}",
+      "extension StaticString {\n  init(runtime: String) { fatalError() }\n}",
+      "final class Box<StaticString> {}",
+      "let forged = unsafeBitCast(raw, to: StaticString.self)",
+      "let forged = StaticString(_runtime)",
+    ];
+    for (const source of shadows) {
+      expect(() => staticStringTokens(source, "fixture"), source).toThrow();
+    }
+    // The accepted forms still pass.
+    expect(publicTextTokens(`    ${PUBLIC_TEXT_SIGNATURE}\n    // through \`publicText\`, x\n    "a=\\(Self.publicText(x), privacy: .public)"`, "ok")).toEqual([
+      "definition",
+      "mention",
+      "call",
+    ]);
+    expect(staticStringTokens("func f(_ t: StaticString) -> StaticString {\n// a `StaticString` here", "ok")).toBe(2);
   });
 
   it("keeps each probe's detail redacted", () => {
