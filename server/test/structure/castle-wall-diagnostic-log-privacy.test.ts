@@ -21,12 +21,20 @@
  *      reviewed call, or a backticked mention on a comment line; and every
  *      `StaticString` token is a type annotation (`: StaticString` or
  *      `-> StaticString`) or a comment mention, so no source can shadow or
- *      construct the type;
+ *      construct the type (sources are read with CR and CRLF normalized to
+ *      LF, as the compiler sees line breaks);
  *   3. each probe's free-form detail and the outcome label stay redacted;
  *   4. producer parity: every producer of a classified detail is bound by its
  *      call argument to a pinned prefix, so a reworded, added or non-literal
  *      producer fails instead of silently classing as "other" (a quality pin,
  *      not a privacy one: an unmatched detail still publishes a literal).
+ *
+ * Scope: this guards against ordinary Swift publishing runtime text by
+ * accident. It is a source scan, not a proof: an author who deliberately
+ * reinterprets raw memory or writes a spelling no scan anticipates is caught
+ * by code review, not here. The dispatcher bans the raw-memory and
+ * unannotated-logging APIs outright so the scan's gaps cannot be reached by
+ * the dispatcher's own code.
  *
  * Must match the comment above `publicText` in
  * `castle-wall-macos/Sources/CastleWallFilter/ExtensionDispatcher.swift`.
@@ -36,7 +44,11 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const MACOS = resolve(__dirname, "../../../castle-wall-macos/Sources");
-const read = (relative: string) => readFileSync(resolve(MACOS, relative), "utf8");
+// Swift ends a line, and a `//` comment, at CR as well as LF; normalize so
+// every scan below sees the same line breaks the compiler does.
+const normalize = (source: string) => source.replace(/\r\n?/g, "\n");
+const readSource = (path: string) => normalize(readFileSync(path, "utf8"));
+const read = (relative: string) => readSource(resolve(MACOS, relative));
 const dispatcher = read("CastleWallFilter/ExtensionDispatcher.swift");
 const signing = read("CastleWallFilter/AuditProducerSigning.swift");
 const signerService = read("CastleWallSigner/SignerService.swift");
@@ -138,7 +150,8 @@ function staticStringTokens(source: string, label: string): number {
     const at = match.index!;
     const before = source.slice(Math.max(0, at - 3), at);
     const after = source[at + "StaticString".length] ?? "";
-    if (/(?:: |-> )$/.test(before) && /[\s,)\]{]/.test(after)) annotations += 1;
+    const rest = source.slice(at + "StaticString".length);
+    if (/(?:: |-> )$/.test(before) && /[\s,)\]{]/.test(after) && !/^\s*[.(]/.test(rest)) annotations += 1;
     else if (!isCommentMention(source, at, "StaticString")) {
       throw new Error(`unreviewed StaticString token in ${label}: ${lineAt(source, at).trim()}`);
     }
@@ -188,14 +201,16 @@ describe("castle-wall macOS diagnostic log privacy", () => {
     // and no source can shadow StaticString or build one from runtime bytes.
     const definitions: string[] = [];
     for (const path of swiftSources(MACOS)) {
-      const source = readFileSync(path, "utf8");
+      const source = readSource(path);
       for (const kind of publicTextTokens(source, path)) if (kind === "definition") definitions.push(path);
       staticStringTokens(source, path);
     }
     expect(definitions).toEqual([resolve(MACOS, "CastleWallFilter/ExtensionDispatcher.swift")]);
     expect(staticStringTokens(dispatcher, "dispatcher")).toBeGreaterThan(0);
-    // Reinterpreting memory is the one way to make runtime bytes look like a StaticString.
-    expect(dispatcher).not.toMatch(/\bunsafe(?:BitCast|Downcast)\b|withMemoryRebound|assumingMemoryBound|bindMemory|load\(as:/);
+    // Raw memory access is how runtime bytes could be made to look like a
+    // StaticString, and os_log/NSLog publish without a privacy annotation;
+    // the dispatcher uses none of them.
+    expect(dispatcher).not.toMatch(/\b(?:unsafe|Unsafe|withUnsafe)\w*|\.load\w*\s*\(|bindMemory|assumingMemoryBound|withMemoryRebound|\bos_log\b|\bNSLog\b|%\{public\}/);
   });
 
   it("rejects every reviewed spelling that would overload publicText or shadow StaticString", () => {
@@ -217,6 +232,9 @@ describe("castle-wall macOS diagnostic log privacy", () => {
       "final class Box<StaticString> {}",
       "let forged = unsafeBitCast(raw, to: StaticString.self)",
       "let forged = StaticString(_runtime)",
+      "let forged = raw.loadUnaligned(as: StaticString .self)",
+      // A CR ends a `//` comment in Swift, so the declaration after it is code.
+      normalize("// note\rtypealias `StaticString` = String"),
     ];
     for (const source of shadows) {
       expect(() => staticStringTokens(source, "fixture"), source).toThrow();
