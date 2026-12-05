@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-/// Protected installation inputs for scoped memory search and get; writes not yet available.
+/// Protected installation inputs for the scoped Hermes memory relay.
 public struct RuntimeConfiguration: Equatable {
     public let nodeExecutable: String
     public let nodeEntry: String

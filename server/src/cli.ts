@@ -1193,7 +1193,7 @@ Subcommands:
                        Use "sanctuary hermes <command> --help" for options.
 
   hermes-memory-client
-    Scoped memory search and get; writes not yet available.
+    Scoped memory client for the Hermes memory relay. Launched by Hermes.
 
   hermes-memory-bridge
                        Run the private Hermes memory bridge child on the inherited
