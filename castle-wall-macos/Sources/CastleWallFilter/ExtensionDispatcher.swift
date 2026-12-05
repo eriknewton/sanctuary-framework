@@ -412,7 +412,7 @@ public final class ExtensionDispatcher {
     /// so the drill can distinguish "helper unreachable" from "empty
     /// signature" from "canonicalization failed" without dumping a payload.
     /// It can still carry free-form detail (XPC and file-error text that may
-    /// name a path), so call sites log it with default (redacted) privacy and
+    /// name a path), so call sites log it redacted (the default) and
     /// publish only `signingErrorClass` beside it.
     // Public diagnostic tokens. Unified logging redacts a dynamic string to
     // `<private>` by default, which on a production host erased the one field

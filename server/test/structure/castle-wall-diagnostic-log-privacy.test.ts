@@ -74,17 +74,21 @@ const REDACTED: ReadonlyArray<readonly [probe: string, fragment: string]> = [
 const PROBES = [...new Set(PUBLIC_SITES.map(([probe]) => probe))];
 const PUBLIC_TEXT_SIGNATURE = "static func publicText(_ token: StaticString) -> String {";
 
-/** `probe | expression` for every privacy annotation in the raw dispatcher source. */
-function publicSites(): string[] {
+/** `probe | expression` for every privacy annotation in the given raw source lines. */
+function publicSites(lines: readonly string[] = dispatcherLines): string[] {
   const sites: string[] = [];
-  for (const line of dispatcherLines) {
-    // Any spelling of a privacy argument counts, in code, strings or comments alike.
-    const loose = line.match(/privacy\s*:/g)?.length ?? 0;
-    if (loose === 0) continue;
+  for (const line of lines) {
+    // Every `privacy` word and every `.public` member on the line counts, in
+    // code, strings or comments alike, however the argument is spelled
+    // (a comment between `privacy` and its colon is still valid Swift).
+    const privacyWords = line.match(/(?<![-\w])privacy\b/g)?.length ?? 0;
+    const publicMembers = line.match(/\.public\b/g)?.length ?? 0;
+    if (privacyWords === 0 && publicMembers === 0) continue;
     const strict = [...line.matchAll(/\\\((?:Self|ExtensionDispatcher)\.publicText\(([^\\\n]*?)\), privacy: \.public\)/g)].map(
       (match) => match[1]!,
     );
-    expect(strict.length, `privacy annotation not routed through publicText: ${line.trim()}`).toBe(loose);
+    expect(strict.length, `privacy annotation not routed through publicText: ${line.trim()}`).toBe(privacyWords);
+    expect(strict.length, `public member not inside a routed annotation: ${line.trim()}`).toBe(publicMembers);
     const probes = PROBES.filter((probe) => line.includes(probe));
     expect(probes.length, `public annotation outside a reviewed probe: ${line.trim()}`).toBe(1);
     for (const expression of strict) sites.push(`${probes[0]} | ${expression}`);
@@ -108,6 +112,23 @@ describe("castle-wall macOS diagnostic log privacy", () => {
     expect(publicSites()).toEqual(PUBLIC_SITES.map(([probe, expression]) => `${probe} | ${expression}`).sort());
     // A privacy value held in a variable would escape the per-line scan.
     expect(dispatcher).not.toMatch(/OSLogPrivacy/);
+  });
+
+  it("rejects every reviewed spelling that would hide a public annotation", () => {
+    // Each line is valid Swift that publishes runtime text; the scan must refuse it.
+    const probe = 'CastleWallLog.ipc.notice("ExtensionDispatcher send failed: sendFailed ';
+    const evasions = [
+      `${probe}detail=\\(reason, privacy /* annotation */: .public)")`,
+      `${probe}detail=\\(reason, privacy: .public)")`,
+      `CastleWallLog.ipc.error("ipc://error \\(String(describing: error), privacy: .public)")`,
+      `${probe}detail=\\(reason, privacy: p)")`,
+      "let p: OSLogPrivacy = .public",
+      // The continuation line of an annotation split across lines.
+      "    privacy: .public)\")",
+    ];
+    for (const line of evasions) {
+      expect(() => publicSites([line]), line).toThrow();
+    }
   });
 
   it("keeps publicText a single StaticString-only function", () => {
