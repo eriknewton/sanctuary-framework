@@ -11,13 +11,14 @@
  * errno number. The full labels can carry free-form text (file-error
  * descriptions that name paths, framing errors that echo received bytes), and
  * the outcome label carries the matched rule id (AGENTS.md MUST-NEVER 7), so
- * those stay redacted. This file pins three things:
- *   1. the exact set of public interpolations in the dispatcher (a new public
- *      field fails until it is reviewed and added here);
- *   2. each probe publishes its class token and keeps its detail redacted;
- *   3. every prefix the classifiers match still exists as a literal in the
- *      file that produces it, so a reworded error cannot silently fall to
- *      "other".
+ * those stay redacted. This file pins:
+ *   1. every public annotation in the dispatcher, each to its reviewed probe
+ *      line and expression (any other spelling or site fails);
+ *   2. each probe's redacted fragments;
+ *   3. the complete classifier tables;
+ *   4. producer parity: every producer of a classified detail still starts
+ *      with a pinned prefix, counted per site, so a reworded or added producer
+ *      fails instead of silently falling to "other".
  *
  * Must match the comment above `signingErrorClass` in
  * `castle-wall-macos/Sources/CastleWallFilter/ExtensionDispatcher.swift`.
@@ -33,132 +34,130 @@ const signing = read("CastleWallFilter/AuditProducerSigning.swift");
 const signerService = read("CastleWallSigner/SignerService.swift");
 const ipcClient = read("CastleWallIPC/IPCClient.swift");
 
-/** Every expression the dispatcher may interpolate with `privacy: .public`. */
-const PUBLIC_EXPRESSIONS = [
-  // The static send-error handler is a stored property, where Swift forbids `Self`.
-  "ExtensionDispatcher.sendFailureClass(reason)",
-  "Self.sendFailureClass(reason)",
-  "String(describing: state)",
-  "Self.signingErrorClass(error)",
-  "trigger",
-  "Self.ipcErrorClass(error)",
-  "delayText",
-  "reason",
-].sort();
-
-function publicExpressions(source: string): string[] {
-  const found: string[] = [];
-  const pattern = /\\\(([^\\\n]*?), privacy: \.public\)/g;
-  for (const match of source.matchAll(pattern)) found.push(match[1]!);
-  return found;
-}
-
-/** Probe text, the fragments that must be public on it, and those that must stay redacted. */
-const PROBES: ReadonlyArray<{ probe: string; publicFragments: string[]; redactedFragments: string[] }> = [
-  {
-    probe: "path=signing-failure",
-    publicFragments: ["reason_class=\\(Self.signingErrorClass(error), privacy: .public)"],
-    redactedFragments: ["reason=\\(Self.signingErrorLabel(error))", "outcome=\\(Self.outcomeLabel(outcome))"],
-  },
-  {
-    probe: "path=availability-signing-failure",
-    publicFragments: [
-      "trigger=\\(trigger, privacy: .public)",
-      "reason_class=\\(Self.signingErrorClass(error), privacy: .public)",
-    ],
-    redactedFragments: ["reason=\\(Self.signingErrorLabel(error))"],
-  },
-  {
-    probe: "path=disconnected-dispatcher",
-    publicFragments: ["connection_state=\\(String(describing: state), privacy: .public)"],
-    redactedFragments: ["outcome=\\(Self.outcomeLabel(outcome))"],
-  },
-  {
-    probe: "transport dropped; scheduling reconnect",
-    publicFragments: ["error_class=\\(Self.ipcErrorClass(error), privacy: .public)"],
-    redactedFragments: ["reason=\\(String(describing: error))"],
-  },
-  {
-    probe: "reconnect scheduled in",
-    publicFragments: ["\\(delayText, privacy: .public)", "reason=\\(reason, privacy: .public)"],
-    redactedFragments: [],
-  },
-  {
-    probe: "verdict notifications while state=",
-    publicFragments: ["state=\\(String(describing: state), privacy: .public)"],
-    redactedFragments: [],
-  },
-  {
-    probe: "send failed: sendFailed",
-    publicFragments: ["reason_class=\\(ExtensionDispatcher.sendFailureClass(reason), privacy: .public)"],
-    redactedFragments: ["reason=\\(reason)\""],
-  },
-  {
-    probe: "start failed: sendFailed",
-    publicFragments: ["reason_class=\\(Self.sendFailureClass(reason), privacy: .public)"],
-    redactedFragments: ["reason=\\(reason)\""],
-  },
-  {
-    probe: "ExtensionDispatcher connected; trigger=",
-    publicFragments: ["trigger=\\(trigger, privacy: .public)"],
-    redactedFragments: [],
-  },
+/** Every reviewed public annotation: the probe text on its line and the expression it publishes. */
+const PUBLIC_SITES: ReadonlyArray<readonly [probe: string, expression: string]> = [
+  ["send failed: sendFailed", "ExtensionDispatcher.sendFailureClass(reason)"],
+  ["path=disconnected-dispatcher", "String(describing: state)"],
+  ["path=signing-failure", "Self.signingErrorClass(error)"],
+  ["ExtensionDispatcher connected; trigger=", "trigger"],
+  ["start failed: sendFailed", "Self.sendFailureClass(reason)"],
+  ["path=availability-signing-failure", "trigger"],
+  ["path=availability-signing-failure", "Self.signingErrorClass(error)"],
+  ["transport dropped; scheduling reconnect", "Self.ipcErrorClass(error)"],
+  ["reconnect scheduled in", "delayText"],
+  // `reason` here is scheduleReconnect's parameter; every caller passes a literal or a closed-set composition.
+  ["reconnect scheduled in", "reason"],
+  ["verdict notifications while state=", "String(describing: state)"],
 ];
 
-function linesWith(probe: string): string[] {
-  return dispatcher.split("\n").filter((line) => line.includes(probe));
+/** Fragments that must stay default-redacted on each probe line. */
+const REDACTED: ReadonlyArray<readonly [probe: string, fragment: string]> = [
+  ["path=signing-failure", "reason=\\(Self.signingErrorLabel(error))"],
+  ["path=signing-failure", "outcome=\\(Self.outcomeLabel(outcome))"],
+  ["path=availability-signing-failure", "reason=\\(Self.signingErrorLabel(error))"],
+  ["path=disconnected-dispatcher", "outcome=\\(Self.outcomeLabel(outcome))"],
+  ["transport dropped; scheduling reconnect", "reason=\\(String(describing: error))"],
+  ["send failed: sendFailed", "reason=\\(reason)\""],
+  ["start failed: sendFailed", "reason=\\(reason)\""],
+];
+
+const PROBES = [...new Set(PUBLIC_SITES.map(([probe]) => probe))];
+
+/** Code lines, comments dropped. */
+const codeLines = dispatcher.split("\n").filter((line) => !/^\s*\/\//.test(line));
+
+function publicSites(): string[] {
+  const sites: string[] = [];
+  for (const line of codeLines) {
+    const loose = line.match(/privacy\s*:\s*\.public/g)?.length ?? 0;
+    if (loose === 0) continue;
+    // Strict shape only: `\(<expression without backslash>, privacy: .public)`.
+    const strict = [...line.matchAll(/\\\(([^\\\n]*?), privacy: \.public\)/g)].map((match) => match[1]!);
+    // Any other spelling of a public annotation is unreviewed.
+    expect(strict.length, `unrecognized public annotation: ${line.trim()}`).toBe(loose);
+    const probes = PROBES.filter((probe) => line.includes(probe));
+    expect(probes.length, `public annotation outside a reviewed probe: ${line.trim()}`).toBe(1);
+    for (const expression of strict) sites.push(`${probes[0]} | ${expression}`);
+  }
+  return sites.sort();
 }
 
-/** Prefixes a classifier function matches, read from its `classes` table. */
-function classifierPrefixes(functionName: string): string[] {
+/** `(prefix, token)` rows of a classifier table, in source order. */
+function classifierRows(functionName: string): string[] {
   const start = dispatcher.indexOf(`static func ${functionName}(`);
   expect(start).toBeGreaterThanOrEqual(0);
   const body = dispatcher.slice(start, dispatcher.indexOf("\n    }\n", start));
-  return [...body.matchAll(/\("([^"]+)", "[^"]+"\)/g)].map((match) => match[1]!);
+  return [...body.matchAll(/\("([^"]+)", "([^"]+)"\)/g)].map((match) => `${match[1]} => ${match[2]}`);
 }
 
+const count = (source: string, needle: string) => source.split(needle).length - 1;
+
 describe("castle-wall macOS diagnostic log privacy", () => {
-  it("publishes only the reviewed closed-set expressions", () => {
-    expect([...new Set(publicExpressions(dispatcher))].sort()).toEqual(PUBLIC_EXPRESSIONS);
+  it("publishes exactly the reviewed annotations, each on its probe line", () => {
+    expect(publicSites()).toEqual(PUBLIC_SITES.map(([probe, expression]) => `${probe} | ${expression}`).sort());
   });
 
-  for (const { probe, publicFragments, redactedFragments } of PROBES) {
-    it(`publishes the ${probe} class and keeps its detail redacted`, () => {
-      const lines = linesWith(probe);
-      // A probe that disappears would make the fragment checks vacuous.
-      expect(lines.length).toBeGreaterThan(0);
-      for (const line of lines) {
-        for (const fragment of publicFragments) expect(line).toContain(fragment);
-        for (const fragment of redactedFragments) expect(line).toContain(fragment);
-      }
-    });
-  }
+  it("keeps each probe's detail redacted", () => {
+    for (const [probe, fragment] of REDACTED) {
+      const lines = codeLines.filter((line) => line.includes(probe));
+      expect(lines.length, probe).toBeGreaterThan(0);
+      for (const line of lines) expect(line).toContain(fragment);
+    }
+  });
 
   it("never publishes the outcome label, which carries the rule id", () => {
-    const sites = dispatcher.split("\n").filter((line) => line.includes("Self.outcomeLabel(outcome)"));
+    const sites = codeLines.filter((line) => line.includes("Self.outcomeLabel(outcome)"));
     expect(sites.length).toBeGreaterThan(0);
-    for (const line of sites) {
-      expect(line).not.toMatch(/outcomeLabel\(outcome\)\s*,\s*privacy:\s*\.public/);
-    }
+    for (const line of sites) expect(line).not.toMatch(/outcomeLabel\(outcome\)\s*,\s*privacy/);
   });
 
-  it("matches signer-unavailable prefixes that exist in their producers", () => {
-    const prefixes = classifierPrefixes("signerUnavailableClass");
-    expect(prefixes.length).toBeGreaterThan(0);
-    for (const prefix of prefixes) {
-      expect(signing.includes(`"${prefix}`) || signerService.includes(`"${prefix}`), prefix).toBe(true);
-    }
+  it("pins the complete classifier tables", () => {
+    expect(classifierRows("signerUnavailableClass")).toEqual([
+      "audit-producer sign reply did not arrive within => chain-watchdog-timeout",
+      "audit producer sign call timed out => xpc-deadline",
+      "audit producer helper unreachable => helper-unreachable",
+      "audit producer helper proxy unavailable => proxy-unavailable",
+      "empty payload => helper-empty-payload",
+      "sign failed => helper-sign-failed",
+    ]);
+    expect(classifierRows("statePersistenceClass")).toEqual([
+      "audit producer chain state could not be loaded => load",
+      "audit producer chain state could not be saved => save",
+      "audit producer chain state conflicts with in-memory cursor => conflict",
+    ]);
   });
 
-  it("matches state-persistence prefixes that exist in their producer", () => {
-    const prefixes = classifierPrefixes("statePersistenceClass");
-    expect(prefixes.length).toBeGreaterThan(0);
-    for (const prefix of prefixes) expect(signing, prefix).toContain(`"${prefix}`);
+  it("keeps producer parity for state-persistence details", () => {
+    // One enum declaration plus five producers, each starting with a pinned prefix.
+    expect(count(signing, "statePersistenceFailed(")).toBe(1 + 5);
+    expect(count(signing, "\"audit producer chain state could not be loaded")).toBe(3);
+    expect(count(signing, "\"audit producer chain state could not be saved")).toBe(1);
+    expect(count(signing, "\"audit producer chain state conflicts with in-memory cursor")).toBe(1);
   });
 
-  it("matches send-failure prefixes that exist in IPCClient.send", () => {
+  it("keeps producer parity for signer-unavailable details", () => {
+    // One enum declaration plus two producers: the chain watchdog literal and the XPC signer's reply.
+    expect(count(signing, "signerUnavailable(")).toBe(1 + 2);
+    expect(count(signing, "\"audit-producer sign reply did not arrive within")).toBe(1);
+    // The XPC signer's own error strings: one deadline literal and two finishOnce literals.
+    expect(count(signing, "\"audit producer sign call timed out")).toBe(1);
+    expect(count(signing, "finishOnce(nil, \"")).toBe(2);
+    expect(count(signing, "finishOnce(nil, \"audit producer helper unreachable")).toBe(1);
+    expect(count(signing, "finishOnce(nil, \"audit producer helper proxy unavailable")).toBe(1);
+    // The helper's sign() replies.
+    const signBody = signerService.slice(signerService.indexOf("public func sign("), signerService.indexOf("public func publicKey("));
+    expect([...signBody.matchAll(/reply\(nil, "([^"]+)"\)/g)].map((match) => match[1])).toEqual(["empty payload", "sign failed"]);
+  });
+
+  it("keeps producer parity for send-failure reasons", () => {
+    // Literal producers in IPCClient.send, in source order; the last is an encoder error and classes as "other".
+    expect([...ipcClient.matchAll(/\.sendFailed\("([^"\\]*)/g)].map((match) => match[1])).toEqual([
+      "envelope body is not valid utf-8",
+      "send() errno=",
+      "short write: ",
+      "",
+    ]);
     for (const prefix of ["send() errno=", "short write:", "envelope body is not valid utf-8"]) {
-      expect(ipcClient, prefix).toContain(`"${prefix}`);
       expect(dispatcher, prefix).toContain(`"${prefix}`);
     }
   });
