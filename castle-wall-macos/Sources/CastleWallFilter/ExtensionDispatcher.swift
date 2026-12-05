@@ -158,7 +158,7 @@ public final class ExtensionDispatcher {
         case .transportClosed:
             CastleWallLog.ipc.notice("ExtensionDispatcher send failed: transportClosed")
         case .sendFailed(let reason):
-            CastleWallLog.ipc.notice("ExtensionDispatcher send failed: sendFailed reason=\(reason)")
+            CastleWallLog.ipc.notice("ExtensionDispatcher send failed: sendFailed reason=\(reason, privacy: .public)")
         case .notStarted:
             CastleWallLog.ipc.notice("ExtensionDispatcher send failed: notStarted")
         case .alreadyStarted:
@@ -271,7 +271,7 @@ public final class ExtensionDispatcher {
             // never blocks the framework callback); the NEXT verdict after a
             // successful rebind emits normally.
             CastleWallLog.lifecycle.error(
-                "\(Self.auditDropLogPrefix) path=disconnected-dispatcher connection_state=\(String(describing: state)) outcome=\(Self.outcomeLabel(outcome)) decision: dropping per-flow audit emission, attempting lazy rebind"
+                "\(Self.auditDropLogPrefix) path=disconnected-dispatcher connection_state=\(String(describing: state), privacy: .public) outcome=\(Self.outcomeLabel(outcome)) decision: dropping per-flow audit emission, attempting lazy rebind"
             )
             recordDroppedVerdict(state: state)
             maybeLazyReconnect(reason: "verdict-while-\(String(describing: state))")
@@ -315,7 +315,7 @@ public final class ExtensionDispatcher {
                     // SUCCEED, not to bypass it; now the drop is LOGGED with
                     // the underlying error so the drill sees this path fire.
                     CastleWallLog.lifecycle.error(
-                        "\(Self.auditDropLogPrefix) path=signing-failure reason=\(Self.signingErrorLabel(error)) outcome=\(Self.outcomeLabel(outcome)) decision: dropping per-flow audit emission (fail-closed, no unsigned fallback)"
+                        "\(Self.auditDropLogPrefix) path=signing-failure reason=\(Self.signingErrorLabel(error), privacy: .public) outcome=\(Self.outcomeLabel(outcome)) decision: dropping per-flow audit emission (fail-closed, no unsigned fallback)"
                     )
                 }
             }
@@ -343,6 +343,14 @@ public final class ExtensionDispatcher {
     /// Compact, key-material-free label for an audit-producer signing error,
     /// so the drill can distinguish "helper unreachable" from "empty
     /// signature" from "canonicalization failed" without dumping a payload.
+    /// Call sites log it with `privacy: .public`: unified logging redacts a
+    /// dynamic string to `<private>` by default, which on a production host
+    /// erased exactly the distinction this label exists to carry. The same
+    /// holds for the trigger, connection-state and transport-error labels.
+    /// `outcomeLabel` stays redacted because it carries the matched rule id,
+    /// and policy shape is never exposed beyond the operator (MUST-NEVER 7).
+    /// Must match the privacy pins in
+    /// `server/test/structure/castle-wall-diagnostic-log-privacy.test.ts`.
     private static func signingErrorLabel(_ error: AuditProducerSigningError) -> String {
         switch error {
         case .unsupportedOutcome:
@@ -548,7 +556,7 @@ public final class ExtensionDispatcher {
             scheduleUnboundAuditCheck(trigger: trigger)
             startAvailabilityReportTimer()
             emitAvailabilityReport(trigger: "connected")
-            CastleWallLog.lifecycle.notice("ExtensionDispatcher connected; trigger=\(trigger)")
+            CastleWallLog.lifecycle.notice("ExtensionDispatcher connected; trigger=\(trigger, privacy: .public)")
             return true
         } catch {
             let ipcError = normalizeError(error)
@@ -582,7 +590,7 @@ public final class ExtensionDispatcher {
                 "ExtensionDispatcher start failed: socketPathTooLong actual=\(actual) max=\(maxBytes)"
             )
         case .sendFailed(let reason):
-            CastleWallLog.lifecycle.error("ExtensionDispatcher start failed: sendFailed reason=\(reason)")
+            CastleWallLog.lifecycle.error("ExtensionDispatcher start failed: sendFailed reason=\(reason, privacy: .public)")
         case .sendBeforeHandshake:
             CastleWallLog.lifecycle.error("ExtensionDispatcher start failed: sendBeforeHandshake")
         }
@@ -669,7 +677,7 @@ public final class ExtensionDispatcher {
                 self.ipcClient.send(message, onError: self.handleSendError)
             case .failure(let error):
                 CastleWallLog.lifecycle.error(
-                    "\(Self.auditDropLogPrefix) path=availability-signing-failure trigger=\(trigger) reason=\(Self.signingErrorLabel(error)) decision: dropping enforcement availability report (fail-closed)"
+                    "\(Self.auditDropLogPrefix) path=availability-signing-failure trigger=\(trigger, privacy: .public) reason=\(Self.signingErrorLabel(error), privacy: .public) decision: dropping enforcement availability report (fail-closed)"
                 )
             }
         }
@@ -754,7 +762,7 @@ public final class ExtensionDispatcher {
         flowCache.clear()
         updateConnectionState(.deadChannel)
         CastleWallLog.lifecycle.error(
-            "ExtensionDispatcher transport dropped; scheduling reconnect reason=\(String(describing: error))"
+            "ExtensionDispatcher transport dropped; scheduling reconnect reason=\(String(describing: error), privacy: .public)"
         )
         scheduleReconnect(reason: "transport dropped")
     }
@@ -794,7 +802,7 @@ public final class ExtensionDispatcher {
 
             let delayText = String(format: "%.2f", delay)
             CastleWallLog.lifecycle.notice(
-                "ExtensionDispatcher reconnect scheduled in \(delayText)s; reason=\(reason)"
+                "ExtensionDispatcher reconnect scheduled in \(delayText, privacy: .public)s; reason=\(reason, privacy: .public)"
             )
 
             let timer = DispatchSource.makeTimerSource(queue: self.stateQueue)
@@ -831,7 +839,7 @@ public final class ExtensionDispatcher {
                 return
             }
             CastleWallLog.ipc.notice(
-                "ExtensionDispatcher dropped \(self.verdictsDroppedDeadChannel) verdict notifications while state=\(String(describing: state))"
+                "ExtensionDispatcher dropped \(self.verdictsDroppedDeadChannel) verdict notifications while state=\(String(describing: state), privacy: .public)"
             )
             self.lastVerdictDropLogAt = now
             self.verdictsDroppedDeadChannel = 0
