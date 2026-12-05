@@ -1,10 +1,9 @@
 //
 // DiagnosticClassTests.swift
 //
-// The public diagnostic classes on ExtensionDispatcher must return closed-set
-// tokens only: no associated detail, path, received bytes or rule id may pass
-// through, because these are the only values the extension logs with
-// `privacy: .public`.
+// The public diagnostic tokens on ExtensionDispatcher are source literals
+// (`StaticString`); these tests pin which literal each input maps to, so no
+// associated detail, path, received bytes or rule id is published.
 //
 
 import XCTest
@@ -34,26 +33,39 @@ final class DiagnosticClassTests: XCTestCase {
             (.signingQueueFull(maxQueued: 64, droppedCount: 12), "signing-queue-full"),
         ]
         for (error, expected) in cases {
-            XCTAssertEqual(ExtensionDispatcher.signingErrorClass(error), expected)
+            XCTAssertEqual(ExtensionDispatcher.signingErrorClass(error).description, expected)
         }
     }
 
-    func testSendFailureClassKeepsOnlyTheErrnoNumber() {
-        XCTAssertEqual(ExtensionDispatcher.sendFailureClass("send() errno=35"), "send-errno-35")
-        XCTAssertEqual(ExtensionDispatcher.sendFailureClass("send() errno=\(planted)"), "send-errno")
-        XCTAssertEqual(ExtensionDispatcher.sendFailureClass("short write: 10 of 20 bytes"), "short-write")
-        XCTAssertEqual(ExtensionDispatcher.sendFailureClass("envelope body is not valid utf-8"), "envelope-not-utf8")
-        XCTAssertEqual(ExtensionDispatcher.sendFailureClass(planted), "other")
+    func testSendFailureClassPublishesOnlyANamedErrno() {
+        let cases: [(String, String)] = [
+            ("send() errno=35", "send-errno/EAGAIN"),
+            ("send() errno=32", "send-errno/EPIPE"),
+            ("send() errno=999", "send-errno/other"),
+            ("send() errno=35\(planted)", "send-errno/other"),
+            ("send() errno=\(planted)", "send-errno/other"),
+            ("short write: 10 of 20 bytes", "short-write"),
+            ("envelope body is not valid utf-8", "envelope-not-utf8"),
+            (planted, "other"),
+        ]
+        for (reason, expected) in cases {
+            XCTAssertEqual(ExtensionDispatcher.sendFailureClass(reason).description, expected, reason)
+        }
     }
 
-    func testPublishedReconnectReasonsRenderFromClosedSetsOnly() {
+    func testPublishedTokensMatchTheirCaseNames() {
         typealias Reason = ExtensionDispatcher.ReconnectReason
-        XCTAssertEqual(Reason.lazyRebind(verdictWhile: .deadChannel).label, "lazy-rebind (verdict-while-deadChannel)")
-        XCTAssertEqual(Reason.lazyRebind(verdictWhile: .retrying).label, "lazy-rebind (verdict-while-retrying)")
-        XCTAssertEqual(Reason.startFailure(.initial).label, "start failure (initial)")
-        XCTAssertEqual(Reason.startFailure(.retry).label, "start failure (retry)")
-        XCTAssertEqual(Reason.transportDropped.label, "transport dropped")
-        XCTAssertEqual(ExtensionDispatcher.AvailabilityReportTrigger.flowDecision.rawValue, "flow-decision")
+        let states: [ExtensionDispatcher.ConnectionState] = [.disconnected, .handshaking, .connected, .retrying, .deadChannel]
+        for state in states {
+            // Byte-identical to the pre-token log text.
+            XCTAssertEqual(state.token.description, String(describing: state))
+            XCTAssertEqual(Reason.lazyRebind(verdictWhile: state).token.description, "lazy-rebind (verdict-while-\(String(describing: state)))")
+        }
+        XCTAssertEqual(Reason.startFailure(.initial).token.description, "start failure (initial)")
+        XCTAssertEqual(Reason.startFailure(.retry).token.description, "start failure (retry)")
+        XCTAssertEqual(Reason.transportDropped.token.description, "transport dropped")
+        XCTAssertEqual(ExtensionDispatcher.AvailabilityReportTrigger.flowDecision.token.description, "flow-decision")
+        XCTAssertEqual(ExtensionDispatcher.StartTrigger.retry.token.description, "retry")
     }
 
     func testIpcErrorClassIsTheCaseNameOnly() {
@@ -67,12 +79,12 @@ final class DiagnosticClassTests: XCTestCase {
             (.handshakeTimeout, "handshakeTimeout"),
             (.handshakeRejected(planted), "handshakeRejected"),
             (.socketPathTooLong(maxBytes: 104, actual: 140), "socketPathTooLong"),
-            (.sendFailed("send() errno=32"), "sendFailed/send-errno-32"),
-            (.sendFailed(planted), "sendFailed/other"),
+            (.sendFailed("send() errno=32"), "sendFailed"),
+            (.sendFailed(planted), "sendFailed"),
             (.sendBeforeHandshake, "sendBeforeHandshake"),
         ]
         for (error, expected) in cases {
-            XCTAssertEqual(ExtensionDispatcher.ipcErrorClass(error), expected)
+            XCTAssertEqual(ExtensionDispatcher.ipcErrorClass(error).description, expected)
         }
     }
 }

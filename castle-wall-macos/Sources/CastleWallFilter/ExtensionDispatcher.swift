@@ -52,39 +52,71 @@ public final class ExtensionDispatcher {
         case connected
         case retrying
         case deadChannel
+
+        /// Published in the drop probes; must equal `String(describing:)` of the case.
+        var token: StaticString {
+            switch self {
+            case .disconnected: return "disconnected"
+            case .handshaking: return "handshaking"
+            case .connected: return "connected"
+            case .retrying: return "retrying"
+            case .deadChannel: return "deadChannel"
+            }
+        }
     }
 
-    /// Why an enforcement availability report was emitted. Logged with
-    /// `privacy: .public`, so the value set is closed by this type: a new
-    /// trigger is a new case here, reviewed with the diagnostic-log privacy
-    /// pins in `server/test/structure/castle-wall-diagnostic-log-privacy.test.ts`.
-    enum AvailabilityReportTrigger: String {
+    /// Why an enforcement availability report was emitted. Published in the
+    /// drop probes, so each case renders as a source literal (`token`); a new
+    /// trigger is a new case here, reviewed with the pins in
+    /// `server/test/structure/castle-wall-diagnostic-log-privacy.test.ts`.
+    enum AvailabilityReportTrigger {
         case stop
-        case flowDecision = "flow-decision"
-        case armLease = "arm-lease"
-        case manifestApplied = "manifest-applied"
+        case flowDecision
+        case armLease
+        case manifestApplied
         case connected
         case timer
+
+        var token: StaticString {
+            switch self {
+            case .stop: return "stop"
+            case .flowDecision: return "flow-decision"
+            case .armLease: return "arm-lease"
+            case .manifestApplied: return "manifest-applied"
+            case .connected: return "connected"
+            case .timer: return "timer"
+            }
+        }
     }
 
-    /// Which path started a handshake attempt. Logged with `privacy: .public`;
-    /// closed by this type for the same reason as `AvailabilityReportTrigger`.
-    enum StartTrigger: String {
+    /// Which path started a handshake attempt; published like `AvailabilityReportTrigger`.
+    enum StartTrigger {
         case initial
         case retry
+
+        var token: StaticString {
+            switch self {
+            case .initial: return "initial"
+            case .retry: return "retry"
+            }
+        }
     }
 
-    /// Why a reconnect was scheduled. Logged with `privacy: .public`, so no case
-    /// may carry free-form text: every associated value is itself a closed enum.
+    /// Why a reconnect was scheduled; published like `AvailabilityReportTrigger`.
     enum ReconnectReason: Equatable {
         case lazyRebind(verdictWhile: ConnectionState)
         case startFailure(StartTrigger)
         case transportDropped
 
-        var label: String {
+        var token: StaticString {
             switch self {
-            case .lazyRebind(let state): return "lazy-rebind (verdict-while-\(String(describing: state)))"
-            case .startFailure(let trigger): return "start failure (\(trigger.rawValue))"
+            case .lazyRebind(.disconnected): return "lazy-rebind (verdict-while-disconnected)"
+            case .lazyRebind(.handshaking): return "lazy-rebind (verdict-while-handshaking)"
+            case .lazyRebind(.connected): return "lazy-rebind (verdict-while-connected)"
+            case .lazyRebind(.retrying): return "lazy-rebind (verdict-while-retrying)"
+            case .lazyRebind(.deadChannel): return "lazy-rebind (verdict-while-deadChannel)"
+            case .startFailure(.initial): return "start failure (initial)"
+            case .startFailure(.retry): return "start failure (retry)"
             case .transportDropped: return "transport dropped"
             }
         }
@@ -194,7 +226,7 @@ public final class ExtensionDispatcher {
         case .transportClosed:
             CastleWallLog.ipc.notice("ExtensionDispatcher send failed: transportClosed")
         case .sendFailed(let reason):
-            CastleWallLog.ipc.notice("ExtensionDispatcher send failed: sendFailed reason_class=\(ExtensionDispatcher.sendFailureClass(reason), privacy: .public) reason=\(reason)")
+            CastleWallLog.ipc.notice("ExtensionDispatcher send failed: sendFailed reason_class=\(ExtensionDispatcher.publicText(ExtensionDispatcher.sendFailureClass(reason)), privacy: .public) reason=\(reason)")
         case .notStarted:
             CastleWallLog.ipc.notice("ExtensionDispatcher send failed: notStarted")
         case .alreadyStarted:
@@ -307,7 +339,7 @@ public final class ExtensionDispatcher {
             // never blocks the framework callback); the NEXT verdict after a
             // successful rebind emits normally.
             CastleWallLog.lifecycle.error(
-                "\(Self.auditDropLogPrefix) path=disconnected-dispatcher connection_state=\(String(describing: state), privacy: .public) outcome=\(Self.outcomeLabel(outcome)) decision: dropping per-flow audit emission, attempting lazy rebind"
+                "\(Self.auditDropLogPrefix) path=disconnected-dispatcher connection_state=\(Self.publicText(state.token), privacy: .public) outcome=\(Self.outcomeLabel(outcome)) decision: dropping per-flow audit emission, attempting lazy rebind"
             )
             recordDroppedVerdict(state: state)
             maybeLazyReconnect(verdictWhile: state)
@@ -351,7 +383,7 @@ public final class ExtensionDispatcher {
                     // SUCCEED, not to bypass it; now the drop is LOGGED with
                     // the underlying error so the drill sees this path fire.
                     CastleWallLog.lifecycle.error(
-                        "\(Self.auditDropLogPrefix) path=signing-failure reason_class=\(Self.signingErrorClass(error), privacy: .public) reason=\(Self.signingErrorLabel(error)) outcome=\(Self.outcomeLabel(outcome)) decision: dropping per-flow audit emission (fail-closed, no unsigned fallback)"
+                        "\(Self.auditDropLogPrefix) path=signing-failure reason_class=\(Self.publicText(Self.signingErrorClass(error)), privacy: .public) reason=\(Self.signingErrorLabel(error)) outcome=\(Self.outcomeLabel(outcome)) decision: dropping per-flow audit emission (fail-closed, no unsigned fallback)"
                     )
                 }
             }
@@ -382,33 +414,29 @@ public final class ExtensionDispatcher {
     /// It can still carry free-form detail (XPC and file-error text that may
     /// name a path), so call sites log it with default (redacted) privacy and
     /// publish only `signingErrorClass` beside it.
-    // Public diagnostic classes. Unified logging redacts a dynamic string to
+    // Public diagnostic tokens. Unified logging redacts a dynamic string to
     // `<private>` by default, which on a production host erased the one field
-    // each drop probe exists to carry. These functions return only closed-set
-    // tokens (case names, prefix classes, an errno number), never associated
-    // detail, received bytes, paths or rule ids, so they alone are logged with
-    // `privacy: .public`; the full labels stay redacted beside them, and
-    // `outcomeLabel` (matched rule id) stays redacted (MUST-NEVER 7).
-    // Must match the allowlist in
+    // each drop probe exists to carry. Every value these probes publish goes
+    // through `publicText`, whose parameter is a `StaticString`: the compiler
+    // accepts only a source literal there, so no associated detail, received
+    // bytes, path or rule id can reach a published field. The full labels stay
+    // redacted beside them, and `outcomeLabel` (matched rule id) stays redacted
+    // (MUST-NEVER 7). Must match the pins in
     // `server/test/structure/castle-wall-diagnostic-log-privacy.test.ts`.
+    static func publicText(_ token: StaticString) -> String {
+        return token.description
+    }
 
-    /// Closed-set class of an audit-producer signing error.
-    static func signingErrorClass(_ error: AuditProducerSigningError) -> String {
+    /// Class of an audit-producer signing error.
+    static func signingErrorClass(_ error: AuditProducerSigningError) -> StaticString {
         switch error {
-        case .unsupportedOutcome:
-            return "unsupported-outcome"
-        case .canonicalizationFailed:
-            return "canonicalization-failed"
-        case .signerUnavailable(let detail):
-            return "signer-unavailable/\(signerUnavailableClass(detail))"
-        case .emptySignature:
-            return "empty-signature"
-        case .statePersistenceFailed(let detail):
-            return "state-persistence-failed/\(statePersistenceClass(detail))"
-        case .chainAdvancedBeforeSignReply:
-            return "chain-advanced-before-sign-reply"
-        case .signingQueueFull:
-            return "signing-queue-full"
+        case .unsupportedOutcome: return "unsupported-outcome"
+        case .canonicalizationFailed: return "canonicalization-failed"
+        case .signerUnavailable(let detail): return signerUnavailableClass(detail)
+        case .emptySignature: return "empty-signature"
+        case .statePersistenceFailed(let detail): return statePersistenceClass(detail)
+        case .chainAdvancedBeforeSignReply: return "chain-advanced-before-sign-reply"
+        case .signingQueueFull: return "signing-queue-full"
         }
     }
 
@@ -416,38 +444,47 @@ public final class ExtensionDispatcher {
     /// literal that produces it in `AuditProducerSigning.swift`
     /// (`AuditProducerChain.runPreparedSigningJob`, `XpcAuditProducerSigner`)
     /// or the helper's fixed replies in `CastleWallSigner/SignerService.swift`.
-    static func signerUnavailableClass(_ detail: String) -> String {
-        let classes: [(prefix: String, token: String)] = [
-            ("audit-producer sign reply did not arrive within", "chain-watchdog-timeout"),
-            ("audit producer sign call timed out", "xpc-deadline"),
-            ("audit producer helper unreachable", "helper-unreachable"),
-            ("audit producer helper proxy unavailable", "proxy-unavailable"),
-            ("empty payload", "helper-empty-payload"),
-            ("sign failed", "helper-sign-failed"),
+    static func signerUnavailableClass(_ detail: String) -> StaticString {
+        let classes: [(prefix: String, token: StaticString)] = [
+            ("audit-producer sign reply did not arrive within", "signer-unavailable/chain-watchdog-timeout"),
+            ("audit producer sign call timed out", "signer-unavailable/xpc-deadline"),
+            ("audit producer helper unreachable", "signer-unavailable/helper-unreachable"),
+            ("audit producer helper proxy unavailable", "signer-unavailable/proxy-unavailable"),
+            ("empty payload", "signer-unavailable/helper-empty-payload"),
+            ("sign failed", "signer-unavailable/helper-sign-failed"),
         ]
-        return classes.first { detail.hasPrefix($0.prefix) }?.token ?? "other"
+        return classes.first { detail.hasPrefix($0.prefix) }?.token ?? "signer-unavailable/other"
     }
 
     /// Prefix class of a state-persistence detail. Each prefix must match the
     /// literal that produces it in `AuditProducerChain` in
     /// `AuditProducerSigning.swift`.
-    static func statePersistenceClass(_ detail: String) -> String {
-        let classes: [(prefix: String, token: String)] = [
-            ("audit producer chain state could not be loaded", "load"),
-            ("audit producer chain state could not be saved", "save"),
-            ("audit producer chain state conflicts with in-memory cursor", "conflict"),
+    static func statePersistenceClass(_ detail: String) -> StaticString {
+        let classes: [(prefix: String, token: StaticString)] = [
+            ("audit producer chain state could not be loaded", "state-persistence-failed/load"),
+            ("audit producer chain state could not be saved", "state-persistence-failed/save"),
+            ("audit producer chain state conflicts with in-memory cursor", "state-persistence-failed/conflict"),
         ]
-        return classes.first { detail.hasPrefix($0.prefix) }?.token ?? "other"
+        return classes.first { detail.hasPrefix($0.prefix) }?.token ?? "state-persistence-failed/other"
     }
 
-    /// Prefix class of a `sendFailed` reason; an errno is kept as its number
-    /// only. Prefixes must match `IPCClient.send` in `CastleWallIPC/IPCClient.swift`.
-    static func sendFailureClass(_ reason: String) -> String {
+    /// Prefix class of a `sendFailed` reason. An errno is published only when
+    /// the whole remainder parses as one of the named values below. Prefixes
+    /// must match `IPCClient` in `CastleWallIPC/IPCClient.swift`.
+    static func sendFailureClass(_ reason: String) -> StaticString {
         let errnoPrefix = "send() errno="
         if reason.hasPrefix(errnoPrefix) {
-            // At most 4 digits: Darwin errno values are below 200.
-            let digits = reason.dropFirst(errnoPrefix.count).prefix(4).filter { $0.isASCII && $0.isNumber }
-            return digits.isEmpty ? "send-errno" : "send-errno-\(digits)"
+            let named: [(code: Int32, token: StaticString)] = [
+                (EAGAIN, "send-errno/EAGAIN"),
+                (EPIPE, "send-errno/EPIPE"),
+                (ECONNRESET, "send-errno/ECONNRESET"),
+                (ENOBUFS, "send-errno/ENOBUFS"),
+                (ENOTCONN, "send-errno/ENOTCONN"),
+                (EMSGSIZE, "send-errno/EMSGSIZE"),
+                (EBADF, "send-errno/EBADF"),
+            ]
+            let code = Int32(reason.dropFirst(errnoPrefix.count))
+            return named.first { $0.code == code }?.token ?? "send-errno/other"
         }
         if reason.hasPrefix("short write:") { return "short-write" }
         if reason.hasPrefix("envelope body is not valid utf-8") { return "envelope-not-utf8" }
@@ -455,8 +492,9 @@ public final class ExtensionDispatcher {
     }
 
     /// Case name of an IPC client error, never its associated text (framing
-    /// and decoding errors can echo received bytes).
-    static func ipcErrorClass(_ error: IPCClientError) -> String {
+    /// and decoding errors can echo received bytes). A send failure's own
+    /// class is published on the send-failure probe.
+    static func ipcErrorClass(_ error: IPCClientError) -> StaticString {
         switch error {
         case .alreadyStarted: return "alreadyStarted"
         case .notStarted: return "notStarted"
@@ -467,7 +505,7 @@ public final class ExtensionDispatcher {
         case .handshakeTimeout: return "handshakeTimeout"
         case .handshakeRejected: return "handshakeRejected"
         case .socketPathTooLong: return "socketPathTooLong"
-        case .sendFailed(let reason): return "sendFailed/\(sendFailureClass(reason))"
+        case .sendFailed: return "sendFailed"
         case .sendBeforeHandshake: return "sendBeforeHandshake"
         }
     }
@@ -530,7 +568,7 @@ public final class ExtensionDispatcher {
         guard shouldReconnect else { return }
         let reason = ReconnectReason.lazyRebind(verdictWhile: state)
         CastleWallLog.lifecycle.notice(
-            "\(Self.auditDropLogPrefix) lazy-rebind requested; reason=\(reason.label)"
+            "\(Self.auditDropLogPrefix) lazy-rebind requested; reason=verdict-while-\(String(describing: state))"
         )
         scheduleReconnect(reason: reason)
     }
@@ -675,10 +713,10 @@ public final class ExtensionDispatcher {
                 IPCBridgeNotifications.buildSubscribeRequest(),
                 onError: handleSendError
             )
-            scheduleUnboundAuditCheck(trigger: trigger.rawValue)
+            scheduleUnboundAuditCheck(trigger: trigger.token.description)
             startAvailabilityReportTimer()
             emitAvailabilityReport(trigger: .connected)
-            CastleWallLog.lifecycle.notice("ExtensionDispatcher connected; trigger=\(trigger.rawValue, privacy: .public)")
+            CastleWallLog.lifecycle.notice("ExtensionDispatcher connected; trigger=\(Self.publicText(trigger.token), privacy: .public)")
             return true
         } catch {
             let ipcError = normalizeError(error)
@@ -712,7 +750,7 @@ public final class ExtensionDispatcher {
                 "ExtensionDispatcher start failed: socketPathTooLong actual=\(actual) max=\(maxBytes)"
             )
         case .sendFailed(let reason):
-            CastleWallLog.lifecycle.error("ExtensionDispatcher start failed: sendFailed reason_class=\(Self.sendFailureClass(reason), privacy: .public) reason=\(reason)")
+            CastleWallLog.lifecycle.error("ExtensionDispatcher start failed: sendFailed reason_class=\(Self.publicText(Self.sendFailureClass(reason)), privacy: .public) reason=\(reason)")
         case .sendBeforeHandshake:
             CastleWallLog.lifecycle.error("ExtensionDispatcher start failed: sendBeforeHandshake")
         }
@@ -799,7 +837,7 @@ public final class ExtensionDispatcher {
                 self.ipcClient.send(message, onError: self.handleSendError)
             case .failure(let error):
                 CastleWallLog.lifecycle.error(
-                    "\(Self.auditDropLogPrefix) path=availability-signing-failure trigger=\(trigger.rawValue, privacy: .public) reason_class=\(Self.signingErrorClass(error), privacy: .public) reason=\(Self.signingErrorLabel(error)) decision: dropping enforcement availability report (fail-closed)"
+                    "\(Self.auditDropLogPrefix) path=availability-signing-failure trigger=\(Self.publicText(trigger.token), privacy: .public) reason_class=\(Self.publicText(Self.signingErrorClass(error)), privacy: .public) reason=\(Self.signingErrorLabel(error)) decision: dropping enforcement availability report (fail-closed)"
                 )
             }
         }
@@ -884,7 +922,7 @@ public final class ExtensionDispatcher {
         flowCache.clear()
         updateConnectionState(.deadChannel)
         CastleWallLog.lifecycle.error(
-            "ExtensionDispatcher transport dropped; scheduling reconnect error_class=\(Self.ipcErrorClass(error), privacy: .public) reason=\(String(describing: error))"
+            "ExtensionDispatcher transport dropped; scheduling reconnect error_class=\(Self.publicText(Self.ipcErrorClass(error)), privacy: .public) reason=\(String(describing: error))"
         )
         scheduleReconnect(reason: .transportDropped)
     }
@@ -922,9 +960,8 @@ public final class ExtensionDispatcher {
             self.retryDelaySeconds = min(Self.maxRetryDelaySeconds, max(base * 2.0, 1.0))
             self.connectionStateValue = .retrying
 
-            let delayText = String(format: "%.2f", delay)
             CastleWallLog.lifecycle.notice(
-                "ExtensionDispatcher reconnect scheduled in \(delayText, privacy: .public)s; reason=\(reason.label, privacy: .public)"
+                "ExtensionDispatcher reconnect scheduled in \(delay, format: .fixed(precision: 2))s; reason=\(Self.publicText(reason.token), privacy: .public)"
             )
 
             let timer = DispatchSource.makeTimerSource(queue: self.stateQueue)
@@ -961,7 +998,7 @@ public final class ExtensionDispatcher {
                 return
             }
             CastleWallLog.ipc.notice(
-                "ExtensionDispatcher dropped \(self.verdictsDroppedDeadChannel) verdict notifications while state=\(String(describing: state), privacy: .public)"
+                "ExtensionDispatcher dropped \(self.verdictsDroppedDeadChannel) verdict notifications while state=\(Self.publicText(state.token), privacy: .public)"
             )
             self.lastVerdictDropLogAt = now
             self.verdictsDroppedDeadChannel = 0
