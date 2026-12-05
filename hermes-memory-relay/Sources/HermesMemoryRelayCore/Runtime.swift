@@ -199,7 +199,8 @@ public final class RelayRuntime {
             guard relayStopSignal == 0, !tryReap() else { throw RuntimeFailure.readiness }
             try state_BIND_SOCKET()
             state = "state_READY"
-            log("state_READY scoped memory search and get; writes not yet available")
+            // The ready line names no method set: the bridge child owns which memory calls are served.
+            log("state_READY scoped memory relay serving")
             while relayStopSignal == 0 {
                 guard !tryReap() else { throw RuntimeFailure.transport }
                 try eventTurn(admitting: true)
