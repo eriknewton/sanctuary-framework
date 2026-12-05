@@ -46,6 +46,16 @@ final class DiagnosticClassTests: XCTestCase {
         XCTAssertEqual(ExtensionDispatcher.sendFailureClass(planted), "other")
     }
 
+    func testPublishedReconnectReasonsRenderFromClosedSetsOnly() {
+        typealias Reason = ExtensionDispatcher.ReconnectReason
+        XCTAssertEqual(Reason.lazyRebind(verdictWhile: .deadChannel).label, "lazy-rebind (verdict-while-deadChannel)")
+        XCTAssertEqual(Reason.lazyRebind(verdictWhile: .retrying).label, "lazy-rebind (verdict-while-retrying)")
+        XCTAssertEqual(Reason.startFailure(.initial).label, "start failure (initial)")
+        XCTAssertEqual(Reason.startFailure(.retry).label, "start failure (retry)")
+        XCTAssertEqual(Reason.transportDropped.label, "transport dropped")
+        XCTAssertEqual(ExtensionDispatcher.AvailabilityReportTrigger.flowDecision.rawValue, "flow-decision")
+    }
+
     func testIpcErrorClassIsTheCaseNameOnly() {
         let cases: [(IPCClientError, String)] = [
             (.alreadyStarted, "alreadyStarted"),

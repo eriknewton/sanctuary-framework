@@ -54,6 +54,42 @@ public final class ExtensionDispatcher {
         case deadChannel
     }
 
+    /// Why an enforcement availability report was emitted. Logged with
+    /// `privacy: .public`, so the value set is closed by this type: a new
+    /// trigger is a new case here, reviewed with the diagnostic-log privacy
+    /// pins in `server/test/structure/castle-wall-diagnostic-log-privacy.test.ts`.
+    enum AvailabilityReportTrigger: String {
+        case stop
+        case flowDecision = "flow-decision"
+        case armLease = "arm-lease"
+        case manifestApplied = "manifest-applied"
+        case connected
+        case timer
+    }
+
+    /// Which path started a handshake attempt. Logged with `privacy: .public`;
+    /// closed by this type for the same reason as `AvailabilityReportTrigger`.
+    enum StartTrigger: String {
+        case initial
+        case retry
+    }
+
+    /// Why a reconnect was scheduled. Logged with `privacy: .public`, so no case
+    /// may carry free-form text: every associated value is itself a closed enum.
+    enum ReconnectReason: Equatable {
+        case lazyRebind(verdictWhile: ConnectionState)
+        case startFailure(StartTrigger)
+        case transportDropped
+
+        var label: String {
+            switch self {
+            case .lazyRebind(let state): return "lazy-rebind (verdict-while-\(String(describing: state)))"
+            case .startFailure(let trigger): return "start failure (\(trigger.rawValue))"
+            case .transportDropped: return "transport dropped"
+            }
+        }
+    }
+
     public struct BindingState: Equatable {
         public let connected: Bool
         public let manifestReceived: Bool
@@ -200,7 +236,7 @@ public final class ExtensionDispatcher {
         }
         installClientListenersIfNeeded()
 
-        return await attemptStartAndSubscribe(trigger: "initial")
+        return await attemptStartAndSubscribe(trigger: .initial)
     }
 
     /// True once `start()` has completed the handshake successfully.
@@ -224,7 +260,7 @@ public final class ExtensionDispatcher {
 
     /// Close the underlying IPC client. Idempotent.
     public func stop() {
-        emitAvailabilityReport(trigger: "stop", providerBoundOverride: false)
+        emitAvailabilityReport(trigger: .stop, providerBoundOverride: false)
         stateQueue.sync {
             isStopping = true
             retryTimer?.cancel()
@@ -274,7 +310,7 @@ public final class ExtensionDispatcher {
                 "\(Self.auditDropLogPrefix) path=disconnected-dispatcher connection_state=\(String(describing: state), privacy: .public) outcome=\(Self.outcomeLabel(outcome)) decision: dropping per-flow audit emission, attempting lazy rebind"
             )
             recordDroppedVerdict(state: state)
-            maybeLazyReconnect(reason: "verdict-while-\(String(describing: state))")
+            maybeLazyReconnect(verdictWhile: state)
             return
         }
         maybeEmitProviderUnboundAudit(trigger: "verdict")
@@ -319,7 +355,7 @@ public final class ExtensionDispatcher {
                     )
                 }
             }
-            emitAvailabilityReport(trigger: "flow-decision")
+            emitAvailabilityReport(trigger: .flowDecision)
         case .uncertain:
             let message = IPCBridgeNotifications.buildFlowPendingApproval(flow: flow)
             ipcClient.send(message, onError: handleSendError)
@@ -465,7 +501,7 @@ public final class ExtensionDispatcher {
     /// bootstrap. The reconnect-kick is suppressed while a retry timer is
     /// already pending, so steady verdict traffic cannot starve the scheduled
     /// attempt; `attemptStartAndSubscribe` guards on `socketFD`/`isStopping`.
-    private func maybeLazyReconnect(reason: String) {
+    private func maybeLazyReconnect(verdictWhile state: ConnectionState) {
         let shouldReconnect: Bool = stateQueue.sync {
             guard hasEverStarted, !isStopping else { return false }
             switch connectionStateValue {
@@ -492,10 +528,11 @@ public final class ExtensionDispatcher {
             }
         }
         guard shouldReconnect else { return }
+        let reason = ReconnectReason.lazyRebind(verdictWhile: state)
         CastleWallLog.lifecycle.notice(
-            "\(Self.auditDropLogPrefix) lazy-rebind requested; reason=\(reason)"
+            "\(Self.auditDropLogPrefix) lazy-rebind requested; reason=\(reason.label)"
         )
-        scheduleReconnect(reason: "lazy-rebind (\(reason))")
+        scheduleReconnect(reason: reason)
     }
 
     // MARK: - Inbound (called by the IPCClient listener)
@@ -544,7 +581,7 @@ public final class ExtensionDispatcher {
                 cancelUnboundTimerIfBoundLocked()
             }
             flowCache.clear()
-            emitAvailabilityReport(trigger: "arm-lease")
+            emitAvailabilityReport(trigger: .armLease)
         case .manifestUpdated:
             // Apply via the existing helper to keep store + cache invariants paired.
             let applied = IPCBridgeNotifications.applyManifestUpdated(
@@ -573,7 +610,7 @@ public final class ExtensionDispatcher {
                     manifestReceived = true
                     cancelUnboundTimerIfBoundLocked()
                 }
-                emitAvailabilityReport(trigger: "manifest-applied")
+                emitAvailabilityReport(trigger: .manifestApplied)
             } else {
                 CastleWallLog.ipc.notice(
                     "manifest_updated rejected; manifest_received NOT advanced (prior policy retained)"
@@ -612,7 +649,7 @@ public final class ExtensionDispatcher {
         }
     }
 
-    private func attemptStartAndSubscribe(trigger: String) async -> Bool {
+    private func attemptStartAndSubscribe(trigger: StartTrigger) async -> Bool {
         let shouldStop = stateQueue.sync { isStopping }
         guard !shouldStop else {
             return false
@@ -638,16 +675,16 @@ public final class ExtensionDispatcher {
                 IPCBridgeNotifications.buildSubscribeRequest(),
                 onError: handleSendError
             )
-            scheduleUnboundAuditCheck(trigger: trigger)
+            scheduleUnboundAuditCheck(trigger: trigger.rawValue)
             startAvailabilityReportTimer()
-            emitAvailabilityReport(trigger: "connected")
-            CastleWallLog.lifecycle.notice("ExtensionDispatcher connected; trigger=\(trigger, privacy: .public)")
+            emitAvailabilityReport(trigger: .connected)
+            CastleWallLog.lifecycle.notice("ExtensionDispatcher connected; trigger=\(trigger.rawValue, privacy: .public)")
             return true
         } catch {
             let ipcError = normalizeError(error)
             logStartFailure(ipcError)
             updateConnectionState(.deadChannel)
-            scheduleReconnect(reason: "start failure (\(trigger))")
+            scheduleReconnect(reason: .startFailure(trigger))
             return false
         }
     }
@@ -713,7 +750,7 @@ public final class ExtensionDispatcher {
             )
             timer.setEventHandler { [weak self] in
                 DispatchQueue.global(qos: .utility).async {
-                    self?.emitAvailabilityReport(trigger: "timer")
+                    self?.emitAvailabilityReport(trigger: .timer)
                 }
             }
             availabilityReportTimer = timer
@@ -736,7 +773,7 @@ public final class ExtensionDispatcher {
     }
 
     private func emitAvailabilityReport(
-        trigger: String,
+        trigger: AvailabilityReportTrigger,
         providerBoundOverride: Bool? = nil
     ) {
         let context = stateQueue.sync { () -> (String, AuditProducerSigning)? in
@@ -762,7 +799,7 @@ public final class ExtensionDispatcher {
                 self.ipcClient.send(message, onError: self.handleSendError)
             case .failure(let error):
                 CastleWallLog.lifecycle.error(
-                    "\(Self.auditDropLogPrefix) path=availability-signing-failure trigger=\(trigger, privacy: .public) reason_class=\(Self.signingErrorClass(error), privacy: .public) reason=\(Self.signingErrorLabel(error)) decision: dropping enforcement availability report (fail-closed)"
+                    "\(Self.auditDropLogPrefix) path=availability-signing-failure trigger=\(trigger.rawValue, privacy: .public) reason_class=\(Self.signingErrorClass(error), privacy: .public) reason=\(Self.signingErrorLabel(error)) decision: dropping enforcement availability report (fail-closed)"
                 )
             }
         }
@@ -849,7 +886,7 @@ public final class ExtensionDispatcher {
         CastleWallLog.lifecycle.error(
             "ExtensionDispatcher transport dropped; scheduling reconnect error_class=\(Self.ipcErrorClass(error), privacy: .public) reason=\(String(describing: error))"
         )
-        scheduleReconnect(reason: "transport dropped")
+        scheduleReconnect(reason: .transportDropped)
     }
 
     private func handleSendError(_ error: IPCClientError) {
@@ -863,7 +900,7 @@ public final class ExtensionDispatcher {
         }
     }
 
-    private func scheduleReconnect(reason: String) {
+    private func scheduleReconnect(reason: ReconnectReason) {
         stateQueue.async {
             guard !self.isStopping else { return }
 
@@ -887,7 +924,7 @@ public final class ExtensionDispatcher {
 
             let delayText = String(format: "%.2f", delay)
             CastleWallLog.lifecycle.notice(
-                "ExtensionDispatcher reconnect scheduled in \(delayText, privacy: .public)s; reason=\(reason, privacy: .public)"
+                "ExtensionDispatcher reconnect scheduled in \(delayText, privacy: .public)s; reason=\(reason.label, privacy: .public)"
             )
 
             let timer = DispatchSource.makeTimerSource(queue: self.stateQueue)
@@ -896,7 +933,7 @@ public final class ExtensionDispatcher {
                 guard let self else { return }
                 self.retryTimer = nil
                 Task {
-                    _ = await self.attemptStartAndSubscribe(trigger: "retry")
+                    _ = await self.attemptStartAndSubscribe(trigger: .retry)
                 }
             }
             self.retryTimer = timer

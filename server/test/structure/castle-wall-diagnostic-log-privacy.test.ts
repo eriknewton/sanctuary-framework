@@ -16,9 +16,11 @@
  *      line and expression (any other spelling or site fails);
  *   2. each probe's redacted fragments;
  *   3. the complete classifier tables;
- *   4. producer parity: every producer of a classified detail still starts
- *      with a pinned prefix, counted per site, so a reworded or added producer
- *      fails instead of silently falling to "other".
+ *   4. the published trigger and reason types: closed Swift enums, pinned
+ *      case by case, so the compiler rejects any caller that passes free text;
+ *   5. producer parity: every producer of a classified detail is bound by its
+ *      call argument to a pinned prefix, so a reworded, added or non-literal
+ *      producer fails instead of silently falling to "other".
  *
  * Must match the comment above `signingErrorClass` in
  * `castle-wall-macos/Sources/CastleWallFilter/ExtensionDispatcher.swift`.
@@ -29,9 +31,18 @@ import { describe, expect, it } from "vitest";
 
 const MACOS = resolve(__dirname, "../../../castle-wall-macos/Sources");
 const read = (relative: string) => readFileSync(resolve(MACOS, relative), "utf8");
-const dispatcher = read("CastleWallFilter/ExtensionDispatcher.swift");
-/** Source with `//` comments removed, so a stale copy of a literal in a comment never satisfies a parity count. */
-const code = (source: string) => source.split("\n").map((line) => line.replace(/\/\/.*$/, "")).join("\n");
+/**
+ * Source with block and line comments removed, so a stale copy of a literal or
+ * an annotation in a comment never satisfies a pin. Block comments are blanked
+ * line for line, so line structure survives.
+ */
+const code = (source: string) =>
+  source
+    .replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " "))
+    .split("\n")
+    .map((line) => line.replace(/\/\/.*$/, ""))
+    .join("\n");
+const dispatcher = code(read("CastleWallFilter/ExtensionDispatcher.swift"));
 const signing = code(read("CastleWallFilter/AuditProducerSigning.swift"));
 const signerService = code(read("CastleWallSigner/SignerService.swift"));
 const ipcClient = code(read("CastleWallIPC/IPCClient.swift"));
@@ -41,14 +52,14 @@ const PUBLIC_SITES: ReadonlyArray<readonly [probe: string, expression: string]> 
   ["send failed: sendFailed", "ExtensionDispatcher.sendFailureClass(reason)"],
   ["path=disconnected-dispatcher", "String(describing: state)"],
   ["path=signing-failure", "Self.signingErrorClass(error)"],
-  ["ExtensionDispatcher connected; trigger=", "trigger"],
+  ["ExtensionDispatcher connected; trigger=", "trigger.rawValue"],
   ["start failed: sendFailed", "Self.sendFailureClass(reason)"],
-  ["path=availability-signing-failure", "trigger"],
+  ["path=availability-signing-failure", "trigger.rawValue"],
   ["path=availability-signing-failure", "Self.signingErrorClass(error)"],
   ["transport dropped; scheduling reconnect", "Self.ipcErrorClass(error)"],
   ["reconnect scheduled in", "delayText"],
-  // `reason` here is scheduleReconnect's parameter; every caller passes a literal or a closed-set composition.
-  ["reconnect scheduled in", "reason"],
+  // `reason` here is scheduleReconnect's `ReconnectReason` parameter; `label` is its closed-set rendering.
+  ["reconnect scheduled in", "reason.label"],
   ["verdict notifications while state=", "String(describing: state)"],
 ];
 
@@ -65,8 +76,8 @@ const REDACTED: ReadonlyArray<readonly [probe: string, fragment: string]> = [
 
 const PROBES = [...new Set(PUBLIC_SITES.map(([probe]) => probe))];
 
-/** Code lines, comments dropped. */
-const codeLines = dispatcher.split("\n").filter((line) => !/^\s*\/\//.test(line));
+/** Code lines, comments already blanked. */
+const codeLines = dispatcher.split("\n").filter((line) => line.trim() !== "");
 
 function publicSites(): string[] {
   const sites: string[] = [];
@@ -94,36 +105,83 @@ function classifierRows(functionName: string): string[] {
 
 const count = (source: string, needle: string) => source.split(needle).length - 1;
 
+/** Body of a Swift declaration that opens on `header`, through its matching close brace. */
+function declarationBody(header: string): string[] {
+  const start = dispatcher.indexOf(header);
+  expect(start, header).toBeGreaterThanOrEqual(0);
+  let depth = 0;
+  for (let index = dispatcher.indexOf("{", start); index < dispatcher.length; index += 1) {
+    if (dispatcher[index] === "{") depth += 1;
+    if (dispatcher[index] === "}" && --depth === 0) {
+      return dispatcher.slice(start, index + 1).split("\n").map((line) => line.trim()).filter((line) => line !== "");
+    }
+  }
+  throw new Error(`unterminated declaration: ${header}`);
+}
+
 /**
- * `trigger` and `reason` are published as raw strings, so their value sets are
- * pinned at the callers: every call passes one of these literal forms, each
- * built only from literals and other pinned closed-set values.
+ * The published `trigger` and `reason` values are closed by their types. Each
+ * enum is pinned whole: a new case, a raw value change, or an associated value
+ * that could carry free text fails here and goes back through review.
  */
-const CALLERS: Readonly<Record<string, readonly string[]>> = {
-  "emitAvailabilityReport(trigger:": [
-    'emitAvailabilityReport(trigger: "stop", providerBoundOverride: false)',
-    'emitAvailabilityReport(trigger: "flow-decision")',
-    'emitAvailabilityReport(trigger: "arm-lease")',
-    'emitAvailabilityReport(trigger: "manifest-applied")',
-    'emitAvailabilityReport(trigger: "connected")',
-    'self?.emitAvailabilityReport(trigger: "timer")',
+const PUBLISHED_TYPES: Readonly<Record<string, readonly string[]>> = {
+  "enum AvailabilityReportTrigger: String {": [
+    "enum AvailabilityReportTrigger: String {",
+    "case stop",
+    'case flowDecision = "flow-decision"',
+    'case armLease = "arm-lease"',
+    'case manifestApplied = "manifest-applied"',
+    "case connected",
+    "case timer",
+    "}",
   ],
-  "attemptStartAndSubscribe(trigger:": [
-    'return await attemptStartAndSubscribe(trigger: "initial")',
-    'private func attemptStartAndSubscribe(trigger: String) async -> Bool {',
-    '_ = await self.attemptStartAndSubscribe(trigger: "retry")',
+  "enum StartTrigger: String {": [
+    "enum StartTrigger: String {",
+    "case initial",
+    "case retry",
+    "}",
   ],
-  "scheduleReconnect(reason:": [
-    'scheduleReconnect(reason: "lazy-rebind (\\(reason))")',
-    'scheduleReconnect(reason: "start failure (\\(trigger))")',
-    'scheduleReconnect(reason: "transport dropped")',
-    'private func scheduleReconnect(reason: String) {',
+  "enum ReconnectReason: Equatable {": [
+    "enum ReconnectReason: Equatable {",
+    "case lazyRebind(verdictWhile: ConnectionState)",
+    "case startFailure(StartTrigger)",
+    "case transportDropped",
+    "var label: String {",
+    "switch self {",
+    'case .lazyRebind(let state): return "lazy-rebind (verdict-while-\\(String(describing: state)))"',
+    'case .startFailure(let trigger): return "start failure (\\(trigger.rawValue))"',
+    'case .transportDropped: return "transport dropped"',
+    "}",
+    "}",
+    "}",
   ],
-  "maybeLazyReconnect(reason:": [
-    'maybeLazyReconnect(reason: "verdict-while-\\(String(describing: state))")',
-    'private func maybeLazyReconnect(reason: String) {',
+  // Interpolated by `String(describing:)` on public lines; must stay payload-free.
+  "public enum ConnectionState: Equatable {": [
+    "public enum ConnectionState: Equatable {",
+    "case disconnected",
+    "case handshaking",
+    "case connected",
+    "case retrying",
+    "case deadChannel",
+    "}",
   ],
 };
+
+/** The parameters whose values reach a public annotation, each typed by a pinned enum. */
+const PUBLISHED_PARAMETERS = [
+  "trigger: AvailabilityReportTrigger,",
+  "private func attemptStartAndSubscribe(trigger: StartTrigger) async -> Bool {",
+  "private func scheduleReconnect(reason: ReconnectReason) {",
+];
+
+/** Call arguments of `name(` in `source`: a leading string literal up to its first interpolation, or a bare identifier. */
+function producerArguments(source: string, name: string): string[] {
+  const pattern = new RegExp(`${name}\\(\\s*("[^"\\\\]*|[A-Za-z_][A-Za-z0-9_]*\\))`, "g");
+  const found = [...source.matchAll(pattern)].map((match) => match[1]!);
+  // Every occurrence must be one of the two recognized forms; anything else is unreviewed.
+  expect(found.length, `unrecognized ${name} producer form`).toBe(count(source, `${name}(`));
+  return found;
+}
 
 describe("castle-wall macOS diagnostic log privacy", () => {
   it("publishes exactly the reviewed annotations, each on its probe line", () => {
@@ -144,10 +202,12 @@ describe("castle-wall macOS diagnostic log privacy", () => {
     for (const line of sites) expect(line).not.toMatch(/outcomeLabel\(outcome\)\s*,\s*privacy/);
   });
 
-  it("pins every caller that feeds a public trigger or reason", () => {
-    for (const [call, expected] of Object.entries(CALLERS)) {
-      const found = codeLines.filter((line) => line.includes(call)).map((line) => line.trim());
-      expect(found, call).toEqual(expected);
+  it("closes every published trigger and reason by a pinned enum", () => {
+    for (const [header, expected] of Object.entries(PUBLISHED_TYPES)) {
+      expect(declarationBody(header), header).toEqual(expected);
+    }
+    for (const parameter of PUBLISHED_PARAMETERS) {
+      expect(codeLines.filter((line) => line.includes(parameter)).length, parameter).toBe(1);
     }
   });
 
@@ -168,34 +228,50 @@ describe("castle-wall macOS diagnostic log privacy", () => {
   });
 
   it("keeps producer parity for state-persistence details", () => {
-    // One enum declaration plus five producers, each starting with a pinned prefix.
-    expect(count(signing, "statePersistenceFailed(")).toBe(1 + 5);
-    expect(count(signing, "\"audit producer chain state could not be loaded")).toBe(3);
-    expect(count(signing, "\"audit producer chain state could not be saved")).toBe(1);
-    expect(count(signing, "\"audit producer chain state conflicts with in-memory cursor")).toBe(1);
+    // The enum declaration, then each producer's literal, in source order.
+    expect(producerArguments(signing, "statePersistenceFailed")).toEqual([
+      "String)",
+      '"audit producer chain state could not be loaded: ',
+      '"audit producer chain state conflicts with in-memory cursor at next_seq ',
+      '"audit producer chain state could not be loaded: ',
+      '"audit producer chain state could not be loaded: ',
+      '"audit producer chain state could not be saved: ',
+    ]);
   });
 
   it("keeps producer parity for signer-unavailable details", () => {
-    // One enum declaration plus two producers: the chain watchdog literal and the XPC signer's reply.
-    expect(count(signing, "signerUnavailable(")).toBe(1 + 2);
-    expect(count(signing, "\"audit-producer sign reply did not arrive within")).toBe(1);
-    // The XPC signer's own error strings: one deadline literal and two finishOnce literals.
-    expect(count(signing, "\"audit producer sign call timed out")).toBe(1);
-    expect(count(signing, "finishOnce(nil, \"")).toBe(2);
-    expect(count(signing, "finishOnce(nil, \"audit producer helper unreachable")).toBe(1);
-    expect(count(signing, "finishOnce(nil, \"audit producer helper proxy unavailable")).toBe(1);
+    // The enum declaration, the chain watchdog literal, and the XPC signer's reply text.
+    expect(producerArguments(signing, "signerUnavailable")).toEqual([
+      "String)",
+      '"audit-producer sign reply did not arrive within ',
+      "error)",
+    ]);
+    // That reply text comes only from `finishOnce`: three literals and the helper's own reply.
+    const finishes = [...signing.matchAll(/finishOnce\(\s*(nil|signature)\s*,\s*("[^"\\]*|error\))/g)].map((match) => `${match[1]} ${match[2]}`);
+    expect(finishes.length, "unrecognized finishOnce form").toBe(count(signing, "finishOnce("));
+    expect(finishes).toEqual([
+      'nil "audit producer sign call timed out; connection reclaimed',
+      'nil "audit producer helper unreachable: ',
+      'nil "audit producer helper proxy unavailable',
+      "signature error)",
+    ]);
     // The helper's sign() replies.
     const signBody = signerService.slice(signerService.indexOf("public func sign("), signerService.indexOf("public func publicKey("));
     expect([...signBody.matchAll(/reply\(nil, "([^"]+)"\)/g)].map((match) => match[1])).toEqual(["empty payload", "sign failed"]);
+    expect(count(signBody, "reply("), "unrecognized helper reply form").toBe(3);
   });
 
   it("keeps producer parity for send-failure reasons", () => {
-    // Literal producers in IPCClient.send, in source order; the last is an encoder error and classes as "other".
-    expect([...ipcClient.matchAll(/\.sendFailed\("([^"\\]*)/g)].map((match) => match[1])).toEqual([
-      "envelope body is not valid utf-8",
-      "send() errno=",
-      "short write: ",
-      "",
+    // Every producer in IPCClient, in source order: the send() literals, then an
+    // encoder error and a normalized foreign error, which both class as "other".
+    const producers = [...ipcClient.matchAll(/\.sendFailed\(\s*("[^"\\]*|String\(describing: error\))/g)].map((match) => match[1]);
+    expect(producers.length, "unrecognized sendFailed producer form").toBe(count(ipcClient, ".sendFailed(") - count(ipcClient, ".sendFailed(let "));
+    expect(producers).toEqual([
+      '"envelope body is not valid utf-8',
+      '"send() errno=',
+      '"short write: ',
+      '"',
+      "String(describing: error)",
     ]);
     for (const prefix of ["send() errno=", "short write:", "envelope body is not valid utf-8"]) {
       expect(dispatcher, prefix).toContain(`"${prefix}`);
