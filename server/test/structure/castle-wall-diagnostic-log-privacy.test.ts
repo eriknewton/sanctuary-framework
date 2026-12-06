@@ -44,9 +44,10 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const MACOS = resolve(__dirname, "../../../castle-wall-macos/Sources");
-// Swift ends a line, and a `//` comment, at CR as well as LF; normalize so
+// Swift ends a line, and a `//` comment, at CR, U+2028 and U+2029 as well as
+// LF; normalize so
 // every scan below sees the same line breaks the compiler does.
-const normalize = (source: string) => source.replace(/\r\n?/g, "\n");
+const normalize = (source: string) => source.replace(/\r\n?|\u2028|\u2029/g, "\n");
 const readSource = (path: string) => normalize(readFileSync(path, "utf8"));
 const read = (relative: string) => readSource(resolve(MACOS, relative));
 const dispatcher = read("CastleWallFilter/ExtensionDispatcher.swift");
@@ -159,12 +160,16 @@ function staticStringTokens(source: string, label: string): number {
   return annotations;
 }
 
+/** Occurrences of `name(` in `source`, with any whitespace before the parenthesis (valid Swift). */
+const calls = (source: string, name: string) => source.match(new RegExp(`\\b${name}\\s*\\(`, "g"))?.length ?? 0;
+
 /** Call arguments of `name(` in `source`: a leading string literal up to its first interpolation, or a bare identifier. */
 function producerArguments(source: string, name: string): string[] {
-  const pattern = new RegExp(`${name}\\(\\s*("[^"\\\\]*|[A-Za-z_][A-Za-z0-9_]*\\))`, "g");
+  // Whitespace may separate a name from its call parenthesis in Swift.
+  const pattern = new RegExp(`\\b${name}\\s*\\(\\s*("[^"\\\\]*|[A-Za-z_][A-Za-z0-9_]*\\))`, "g");
   const found = [...source.matchAll(pattern)].map((match) => match[1]!);
   // Every occurrence, comments included, must be one of the two recognized forms.
-  expect(found.length, `unrecognized ${name} producer form`).toBe(count(source, `${name}(`));
+  expect(found.length, `unrecognized ${name} producer form`).toBe(calls(source, name));
   return found;
 }
 
@@ -210,7 +215,7 @@ describe("castle-wall macOS diagnostic log privacy", () => {
     // Raw memory access is how runtime bytes could be made to look like a
     // StaticString, and os_log/NSLog publish without a privacy annotation;
     // the dispatcher uses none of them.
-    expect(dispatcher).not.toMatch(/\b(?:unsafe|Unsafe|withUnsafe)\w*|\.load\w*\s*\(|bindMemory|assumingMemoryBound|withMemoryRebound|\bos_log\b|\bNSLog\b|%\{public\}/);
+    expect(dispatcher).not.toMatch(/\b(?:unsafe|Unsafe|withUnsafe)\w*|\.load\w*\s*\(|bindMemory|assumingMemoryBound|withMemoryRebound|\bos_log\w*|\bNSLog\w*|\bsyslog\b|%\{public\}/);
   });
 
   it("rejects every reviewed spelling that would overload publicText or shadow StaticString", () => {
@@ -235,6 +240,7 @@ describe("castle-wall macOS diagnostic log privacy", () => {
       "let forged = raw.loadUnaligned(as: StaticString .self)",
       // A CR ends a `//` comment in Swift, so the declaration after it is code.
       normalize("// note\rtypealias `StaticString` = String"),
+      normalize("// note\u2028typealias `StaticString` = String"),
     ];
     for (const source of shadows) {
       expect(() => staticStringTokens(source, "fixture"), source).toThrow();
@@ -262,6 +268,11 @@ describe("castle-wall macOS diagnostic log privacy", () => {
     for (const line of sites) expect(line).not.toMatch(/outcomeLabel\(outcome\)\)?\s*,\s*privacy/);
   });
 
+  it("counts a producer written with a space before its parenthesis", () => {
+    const fixture = 'throw AuditProducerSigningError.statePersistenceFailed ("new persistence failure: \\(path)")';
+    expect(producerArguments(fixture, "statePersistenceFailed")).toEqual(['"new persistence failure: ']);
+  });
+
   it("keeps producer parity for state-persistence details", () => {
     // The enum declaration, then each producer's literal, in source order.
     expect(producerArguments(signing, "statePersistenceFailed")).toEqual([
@@ -282,10 +293,10 @@ describe("castle-wall macOS diagnostic log privacy", () => {
       "error)",
     ]);
     // That reply text comes only from `finishOnce`: three literals and the helper's own reply.
-    const finishes = [...signing.matchAll(/finishOnce\(\s*(nil|signature)\s*,\s*("[^"\\]*|error\))/g)].map(
+    const finishes = [...signing.matchAll(/\bfinishOnce\s*\(\s*(nil|signature)\s*,\s*("[^"\\]*|error\))/g)].map(
       (match) => `${match[1]} ${match[2]}`,
     );
-    expect(finishes.length, "unrecognized finishOnce form").toBe(count(signing, "finishOnce("));
+    expect(finishes.length, "unrecognized finishOnce form").toBe(calls(signing, "finishOnce"));
     expect(finishes).toEqual([
       'nil "audit producer sign call timed out; connection reclaimed',
       'nil "audit producer helper unreachable: ',
@@ -294,17 +305,17 @@ describe("castle-wall macOS diagnostic log privacy", () => {
     ]);
     // The helper's sign() replies: every reply is a literal error or the signature.
     const signBody = signerService.slice(signerService.indexOf("public func sign("), signerService.indexOf("public func publicKey("));
-    const replies = [...signBody.matchAll(/reply\((nil, "[^"\\]*"|signature, nil)\)/g)].map((match) => match[1]);
-    expect(replies.length, "unrecognized helper reply form").toBe(count(signBody, "reply("));
+    const replies = [...signBody.matchAll(/\breply\s*\((nil, "[^"\\]*"|signature, nil)\)/g)].map((match) => match[1]);
+    expect(replies.length, "unrecognized helper reply form").toBe(calls(signBody, "reply"));
     expect(replies).toEqual(['nil, "empty payload"', "signature, nil", 'nil, "sign failed"']);
   });
 
   it("keeps producer parity for send-failure reasons", () => {
     // Every producer in IPCClient, in source order: the send() literals, then an
     // encoder error and a normalized foreign error, which both class as "other".
-    const producers = [...ipcClient.matchAll(/\.sendFailed\(\s*("[^"\\]*|String\(describing: error\))/g)].map((match) => match[1]);
+    const producers = [...ipcClient.matchAll(/\.sendFailed\s*\(\s*("[^"\\]*|String\(describing: error\))/g)].map((match) => match[1]);
     expect(producers.length, "unrecognized sendFailed producer form").toBe(
-      count(ipcClient, ".sendFailed(") - count(ipcClient, ".sendFailed(let "),
+      (ipcClient.match(/\.sendFailed\s*\(/g)?.length ?? 0) - (ipcClient.match(/\.sendFailed\s*\(\s*let /g)?.length ?? 0),
     );
     expect(producers).toEqual([
       '"envelope body is not valid utf-8',

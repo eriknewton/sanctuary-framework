@@ -483,7 +483,9 @@ public final class ExtensionDispatcher {
                 (EMSGSIZE, "send-errno/EMSGSIZE"),
                 (EBADF, "send-errno/EBADF"),
             ]
-            let code = Int32(reason.dropFirst(errnoPrefix.count))
+            // Only the digits right after the prefix name the errno, so a
+            // producer that appends text after the number still classes.
+            let code = Int32(reason.dropFirst(errnoPrefix.count).prefix { ("0"..."9").contains($0) })
             return named.first { $0.code == code }?.token ?? "send-errno/other"
         }
         if reason.hasPrefix("short write:") { return "short-write" }
