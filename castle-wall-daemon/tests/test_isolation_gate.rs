@@ -1126,9 +1126,21 @@ fn signed_append_workflow_selection_has_exact_count() {
     // would drop root cases while every suite still prints its result line.
     assert!(
         root.contains(
-            "sudo -E env \"PATH=$PATH\" CARGO_TERM_COLOR=never cargo test --locked --all-targets --features test-isolation --color never \\\n            -- --test-threads=1 --skip signed_append:: --skip settlement_call_sites:: 2>&1 | tee cargo-test.log\n"
+            "sudo -E env \"PATH=$PATH\" \"TMPDIR=$TMPDIR\" CARGO_TERM_COLOR=never cargo test --locked --all-targets --features test-isolation --color never \\\n            -- --test-threads=1 --skip signed_append:: --skip settlement_call_sites:: 2>&1 | tee cargo-test.log\n"
         ),
         "root step skips only the separately bounded signed append cases"
+    );
+    // The fixtures stay off the runner's disk, whose flushes can outlast the
+    // product's request limits; must match the step of this name in the workflow.
+    let memory = "- name: Give the test fixtures a memory-backed temporary directory";
+    assert!(
+        step(&memory["- name: ".len()..])
+            .contains("\n          echo \"TMPDIR=/dev/shm/t\" >> \"$GITHUB_ENV\"\n"),
+        "fixture directory step exports TMPDIR"
+    );
+    assert!(
+        workflow.find(memory) < workflow.find("--test linux_business_signed_append"),
+        "fixture directory is set before the first timed suite"
     );
     // Both modules are the whole signed append binary, so each of its cases
     // runs exactly once, in the step below. Any other skip would drop cases

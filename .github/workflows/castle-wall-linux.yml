@@ -236,6 +236,29 @@ jobs:
           echo "WRITER_TEST_HELPER=$RUNNER_TEMP/k1-target/debug/writer-standin" >> "$GITHUB_ENV"
           echo "DRAIN_TEST_ACTOR=$RUNNER_TEMP/k1-target/debug/drain-actor" >> "$GITHUB_ENV"
 
+      - name: Give the test fixtures a memory-backed temporary directory
+        # The fixtures run real helper processes whose requests carry real
+        # limits (1000 ms per drain request, 250 ms per handshake) and flush
+        # files to disk inside them. In the minutes after the builds above, one
+        # small flush on a hosted runner can take longer than the limit.
+        # Measured 2026-12-07 on a 2-CPU hosted runner with the fixtures on
+        # disk: a 1313 ms flush, and within a second of it a fixture's first
+        # drain request refused with DEADLINE, while the longest scheduling
+        # delay was 11 ms. Two runs with the fixtures in memory passed while
+        # the same runners' disks kept stalling. The limits are product
+        # constants and stay as they are. No case here cuts power, so a disk
+        # under the fixtures proved nothing more about durability.
+        # Seen from outside without this step: one different business case
+        # fails every so often, with `Err(Held)`, `Deadline` or an `unwrap()`
+        # on a missing reply, and passes on a rerun.
+        # Root-owned and sticky like /tmp, because the root suite below checks
+        # who owns the directories above its fixtures. The path is short
+        # because unix socket paths under it are limited to 107 bytes.
+        run: |
+          sudo install -d -o root -g root -m 1777 /dev/shm/t
+          test "$(findmnt -no FSTYPE -T /dev/shm/t)" = tmpfs
+          echo "TMPDIR=/dev/shm/t" >> "$GITHUB_ENV"
+
       - name: Exercise isolated signed append composition
         working-directory: castle-wall-daemon
         run: cargo test --locked --features test-isolation --test linux_business_signed_append real_wall_writer_drain_commit_and_original_with_synthetic_signer 2>&1 | tee /dev/stderr | grep -Eq '^test result. ok. 1 passed; 0 failed; 0 ignored;'
@@ -350,7 +373,9 @@ jobs:
           # suite, unprivileged" above). The suite still builds and reports a
           # result line here, so the presence and result checks below keep
           # their meaning.
-          sudo -E env "PATH=$PATH" CARGO_TERM_COLOR=never cargo test --locked --all-targets --features test-isolation --color never \
+          # TMPDIR is passed by name because sudo is setuid and the C library
+          # removes it there, so `-E` alone would put the fixtures back on disk.
+          sudo -E env "PATH=$PATH" "TMPDIR=$TMPDIR" CARGO_TERM_COLOR=never cargo test --locked --all-targets --features test-isolation --color never \
             -- --test-threads=1 --skip signed_append:: --skip settlement_call_sites:: 2>&1 | tee cargo-test.log
           # Two DIFFERENT questions, both required:
           #   1. did cargo exit 0?  -> `pipefail` above

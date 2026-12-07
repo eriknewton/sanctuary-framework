@@ -393,6 +393,14 @@ pub fn original_packet(id: &str, sequence: u64, envelope: &[u8]) -> Vec<u8> {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            // The refusal log is deleted below, and a lost reply looks the same from the caller for every refusal; print the cause while it exists.
+            // Raw text, not stages(): a parse panic during unwinding would abort the whole test binary.
+            eprintln!(
+                "drain fixture refusals: {:?}",
+                fs::read_to_string(self.root.join("refusals.jsonl")).unwrap_or_default()
+            );
+        }
         self.stop();
         let f = self.root.join("state").join(FORTRESS);
         let c = self.root.join("custody").join(FORTRESS);
