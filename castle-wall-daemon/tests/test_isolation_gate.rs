@@ -1126,7 +1126,7 @@ fn signed_append_workflow_selection_has_exact_count() {
     // would drop root cases while every suite still prints its result line.
     assert!(
         root.contains(
-            "sudo -E env \"PATH=$PATH\" \"TMPDIR=$TMPDIR\" CARGO_TERM_COLOR=never cargo test --locked --all-targets --features test-isolation --color never \\\n            -- --test-threads=1 --skip signed_append:: --skip settlement_call_sites:: 2>&1 | tee cargo-test.log\n"
+            "sudo -E env \"PATH=$PATH\" \"TMPDIR=${TMPDIR:?}\" CARGO_TERM_COLOR=never cargo test --locked --all-targets --features test-isolation --color never \\\n            -- --test-threads=1 --skip signed_append:: --skip settlement_call_sites:: 2>&1 | tee cargo-test.log\n"
         ),
         "root step skips only the separately bounded signed append cases"
     );

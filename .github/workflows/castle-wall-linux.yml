@@ -374,8 +374,9 @@ jobs:
           # result line here, so the presence and result checks below keep
           # their meaning.
           # TMPDIR is passed by name because sudo is setuid and the C library
-          # removes it there, so `-E` alone would put the fixtures back on disk.
-          sudo -E env "PATH=$PATH" "TMPDIR=$TMPDIR" CARGO_TERM_COLOR=never cargo test --locked --all-targets --features test-isolation --color never \
+          # removes it there, so `-E` alone would put the fixtures back on disk. `:?` fails the
+          # step if the fixture directory step above did not run first.
+          sudo -E env "PATH=$PATH" "TMPDIR=${TMPDIR:?}" CARGO_TERM_COLOR=never cargo test --locked --all-targets --features test-isolation --color never \
             -- --test-threads=1 --skip signed_append:: --skip settlement_call_sites:: 2>&1 | tee cargo-test.log
           # Two DIFFERENT questions, both required:
           #   1. did cargo exit 0?  -> `pipefail` above
