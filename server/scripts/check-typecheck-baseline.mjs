@@ -68,12 +68,11 @@ function diffDiagnostics(current, baseline) {
   };
 }
 
-// Node's default heap is about 2 GB on an 8 GB machine, and this project needs more. Without the
-// flag tsc aborts partway, its output is cut short, and this check reports missing diagnostics
-// instead of the real cause. 3072 MB = the 2 GB that fails plus 1 GB of headroom; must match the
-// heap flags in the `build` and `typecheck:src` scripts in package.json. The flag goes on this one
-// process, never in NODE_OPTIONS: an inherited flag overrides the worker memory limits the product
-// sets (src/proxy/response-screen.ts), so tests would run with looser limits than users get.
+// An 8 GB CI runner stops Node at about 2 GB of heap by default (measured), and this project needs
+// more. Without the flag tsc aborts partway, its output is cut short, and this check reports missing
+// diagnostics instead of the real cause. 3072 MB = the 2 GB that fails plus 1 GB of headroom; must
+// match the heap flags in the `build` and `typecheck:src` scripts in package.json. The flag goes on
+// this one process, never in NODE_OPTIONS, which the test run would inherit.
 const TOOLCHAIN_HEAP_MB = 3072;
 const result = spawnSync(
   process.execPath,
