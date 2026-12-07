@@ -65,6 +65,10 @@ export default defineConfig({
     "local-recompile-worker": "src/local-recompile/worker-entry.ts",
   },
   format: ["esm", "cjs"],
+  // `npm run build` runs this config twice, JavaScript first (--no-dts) and then types only
+  // (--dts-only --no-clean). In one pass both hold their memory at once and peak near 7 GB, so an
+  // 8 GB machine kills the build; in two passes the peak is under 5 GB and the output is
+  // byte-identical. Dropping --no-clean makes the types pass delete the JavaScript.
   dts: true,
   sourcemap: true,
   clean: true,
