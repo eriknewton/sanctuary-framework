@@ -68,9 +68,19 @@ function diffDiagnostics(current, baseline) {
   };
 }
 
+// An 8 GB CI runner stops Node at about 2 GB of heap by default (measured), and this project needs
+// more. Without the flag tsc aborts partway, its output is cut short, and this check reports missing
+// diagnostics instead of the real cause. 3072 MB = the 2 GB that fails plus 1 GB of headroom; must
+// match the heap flags in the `build` and `typecheck:src` scripts in package.json. The flag goes on
+// this one process, never in NODE_OPTIONS, which the test run would inherit.
+const TOOLCHAIN_HEAP_MB = 3072;
 const result = spawnSync(
-  "tsc",
-  ["-p", "tsconfig.typecheck.json", "--pretty", "false"],
+  process.execPath,
+  [
+    `--max-old-space-size=${TOOLCHAIN_HEAP_MB}`,
+    join(packageRoot, "node_modules/typescript/bin/tsc"),
+    "-p", "tsconfig.typecheck.json", "--pretty", "false",
+  ],
   {
     cwd: packageRoot,
     encoding: "utf8",

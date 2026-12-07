@@ -48,7 +48,7 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
-    "build": "node scripts/copy-catalog-v3-assets.mjs --verify-only && node scripts/copy-model-manifest-v2-asset.mjs --verify-only && node scripts/copy-verify-release-trusted-root.mjs --verify-only && node scripts/sign-reference-plugin.mjs && tsup && npm run build:boot-runtime && node scripts/copy-templates.js && node scripts/copy-catalog-v3-assets.mjs && node scripts/copy-verify-release-trusted-root.mjs && node scripts/copy-model-manifest-v2-asset.mjs",
+    "build": "node scripts/copy-catalog-v3-assets.mjs --verify-only && node scripts/copy-model-manifest-v2-asset.mjs --verify-only && node scripts/copy-verify-release-trusted-root.mjs --verify-only && node scripts/sign-reference-plugin.mjs && node --max-old-space-size=3072 node_modules/tsup/dist/cli-default.js --no-dts && node --max-old-space-size=3072 node_modules/tsup/dist/cli-default.js --dts-only --no-clean && npm run build:boot-runtime && node scripts/copy-templates.js && node scripts/copy-catalog-v3-assets.mjs && node scripts/copy-verify-release-trusted-root.mjs && node scripts/copy-model-manifest-v2-asset.mjs",
     "build:evidence-pack": "node scripts/build-evidence-pack.mjs",
     "build:boot-runtime": "tsup --config tsup.boot-runtime.config.ts",
     "sign-reference-plugin": "node scripts/sign-reference-plugin.mjs",
@@ -76,7 +76,7 @@
     "test:e2e:webkit": "playwright test --project=webkit",
     "test:e2e:install": "playwright install chromium webkit",
     "typecheck": "npm run typecheck:src && npm run typecheck:tests",
-    "typecheck:src": "tsc --noEmit",
+    "typecheck:src": "node --max-old-space-size=3072 node_modules/typescript/bin/tsc --noEmit",
     "typecheck:tests": "node scripts/check-typecheck-baseline.mjs",
     "typecheck:tests:raw": "tsc -p tsconfig.typecheck.json --pretty false",
     "typecheck:tests:update": "node scripts/check-typecheck-baseline.mjs --update",
