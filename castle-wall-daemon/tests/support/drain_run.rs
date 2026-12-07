@@ -395,8 +395,9 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         if std::thread::panicking() {
             // The refusal log is deleted below, and a lost reply looks the same from the caller for every refusal; print the cause while it exists.
-            // Raw text, not stages(): a parse panic during unwinding would abort the whole test binary.
-            eprintln!(
+            // A second panic during unwinding aborts the test binary before the helpers are stopped, so nothing here may panic: raw text instead of stages(), and a discarded write error instead of eprintln!.
+            let _ = writeln!(
+                std::io::stderr().lock(),
                 "drain fixture refusals: {:?}",
                 fs::read_to_string(self.root.join("refusals.jsonl")).unwrap_or_default()
             );
