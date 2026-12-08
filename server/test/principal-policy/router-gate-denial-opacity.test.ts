@@ -826,8 +826,7 @@ type StageFault = {
 const STAGE_FAULTS: StageFault[] = [
   {
     stage: "the pre-gate record",
-    // Audit failure cannot replace the original refusal or delay its ledger occurrence.
-    cause: "pre_gate_argument_refused",
+    cause: "pre_gate_record_fault",
     arrange: async (writesFirst) => {
       const tool = { ...makeTool("state_export"), approvalTargetArgs: async () => { throw new Error("argument preparation refused"); } };
       const rig = await faultRig([tool]);
@@ -837,8 +836,7 @@ const STAGE_FAULTS: StageFault[] = [
   },
   {
     stage: "the gate's channel-failure denial append",
-    // A failed refusal record remains a refusal; a failed grant record below still faults closed.
-    cause: "gate_denied",
+    cause: "gate_fault",
     arrange: async (writesFirst) => {
       const rig = await faultRig([makeTool("state_export")], true);
       failCriticalAppend(rig.auditLog, (op) => op === "gate_deny:state_export", writesFirst);

@@ -125,6 +125,7 @@ let homeFreshnessTimer = null;
 const DASHBOARD_MILLISECONDS_PER_SECOND = 1000;
 const DASHBOARD_READ_DEADLINE_SECONDS = 5;
 // Must match historyWaitMs in hub/hub-service.ts: the inbox history wait is one twentieth of this five-second deadline.
+// Must match PROTECTIVE_RECORD_WAIT_MS and GRANT_RECORD_DEADLINE_MS in principal-policy/decision-audit.ts: one fifth and twice this read deadline.
 const DASHBOARD_READ_DEADLINE_MS = DASHBOARD_READ_DEADLINE_SECONDS * DASHBOARD_MILLISECONDS_PER_SECOND;
 // Ten evenly spaced reads in the ten-minute seal window cap each panel at one refetch per minute.
 const STEADY_REFETCH_INTERVAL_DIVISOR = 10;
@@ -994,6 +995,8 @@ const TEMPLATES = {
   "agent_error.config_drift": (a) => "Agent " + arg(a,"agent_id") + " configuration has drifted from the bound policy.",
   "agent_error.other": (a) => "Agent " + arg(a,"agent_id") + " reported an internal error.",
   "activity.policy_decision": (a) => "Policy gate decision on agent " + arg(a,"agent_id") + ".",
+  // Must match approval_not_applied in hub/hub-service.ts and this template in templates.ts.
+  "activity.approval.approval_not_applied": () => "Approved, not applied.",
   "activity.approval": (a) => "Operator approved action for agent " + arg(a,"agent_id") + ".",
   "activity.denial": (a) => "Operator denied action for agent " + arg(a,"agent_id") + ".",
   "activity.egress": (a) => "Outbound traffic from agent " + arg(a,"agent_id") + " to " + arg(a,"destination_category") + ".",
@@ -2421,7 +2424,7 @@ function agentApprovalRows(items) {
   return items.slice(0, AGENT_DETAIL_LIST_LIMIT).map(function (item) {
     // Only an explicit Tier 2 hold is safe inline; unknown tiers must take the Approvals review path.
     const controls = item.tier === "tier2"
-      ? '<button class="btn" data-action="inbox-deny" data-item-id="' + escHtml(item.item_id) + '"' + approvalDecisionDisabled(item) + '>Deny</button><button class="btn btn-primary" data-action="inbox-approve" data-item-id="' + escHtml(item.item_id) + '"' + approvalDecisionDisabled(item) + '>Allow once</button>' + renderDecisionInline(item)
+      ? '<button class="btn" data-action="inbox-deny" data-item-id="' + escHtml(item.item_id) + '"' + approvalDecisionDisabled(item, "deny") + '>Deny</button><button class="btn btn-primary" data-action="inbox-approve" data-item-id="' + escHtml(item.item_id) + '"' + approvalDecisionDisabled(item) + '>Allow once</button>' + renderDecisionInline(item)
       : '<a class="btn" href="#approvals">Review in Approvals</a>';
     return '<div class="approval-row"><div class="what">' + overviewChip("warn", "WAITING") + ' <span>' + (item.tier === "tier1" ? "Tier 1" : item.tier === "tier2" ? "Tier 2" : "Tier Unknown") + '</span> ' +
       renderTemplateHtml(item.display_template_id, item.display_template_args, item.operation_truncated) + approvalCountdownHtml(item) + '<span class="muted"> · ' + escHtml(item.created_at ? relTimeFromIso(item.created_at) : "age Unknown") + '</span></div><div class="actions">' + controls + '</div></div>';
@@ -3664,8 +3667,7 @@ function setInboxRedacted(marker) {
 }
 
 function applyInboxPayload(data) {
-  // Must match listInboxWithHistory in hub/hub-service.ts and the envelope in hub/api-router.ts.
-  // Must match listInboxWithHistory in hub/hub-service.ts: loading, verified and unverified carry the read start time.
+  // Must match listInboxWithHistory in hub/hub-service.ts and hub/api-router.ts: checked_at is the last completed check, started_at is the running check.
   state.decisionHistory = data && data.decision_history || null;
   // server_now must match the inbox envelope in hub/api-router.ts. Client wall-clock skew never decides expiry.
   const serverNow = parseEvidenceTimestamp(data && data.server_now);
@@ -3681,6 +3683,16 @@ function applyInboxPayload(data) {
   }
   const confirmedTimeoutIds = new Set(state.inbox.filter(function (item) { return item.timeoutConfirmed; }).map(function (item) { return item.item_id; }));
   state.inbox = (data && data.items) || [];
+  const result = state.approvals.result;
+  if (result && result.status === "acknowledged" && result.recordingLine) {
+    const card = state.inbox.find(function (item) { return item.approval_audit_id === result.approvalId && item.decision === result.action; });
+    if (card) {
+      const line = card.decision_history && card.decision_history.source === "verified" ? " Recorded in your audit log." : decisionRecordLine(card, result.action);
+      result.message = result.message.replace(result.recordingLine, line);
+      result.recordingLine = line;
+      announceDecision(result);
+    }
+  }
   // An older in-flight read cannot erase a timeout frame already observed for a visible or retained selected hold.
   state.inbox.forEach(function (item) {
     if (confirmedTimeoutIds.has(item.item_id) || expiredApprovalSelection && expiredApprovalSelection.item_id === item.item_id && expiredApprovalSelection.timeoutConfirmed) item.timeoutConfirmed = true;
@@ -4805,7 +4817,7 @@ function overviewDecisionRow(item) {
   // Invariant: inline decisions are a positive Tier 2 affordance only; every other served tier stays on the full Approvals path.
   const actions = item.tier === "tier2"
     ? '<div class="actions"><button class="btn btn-sm at-approve" data-action="inbox-approve" data-item-id="' + escHtml(item.item_id) + '"' + approvalDecisionDisabled() + '>Allow once</button>' +
-      '<button class="btn btn-sm" data-action="inbox-deny" data-item-id="' + escHtml(item.item_id) + '"' + approvalDecisionDisabled() + '>Deny</button></div>' + renderDecisionInline(item)
+      '<button class="btn btn-sm" data-action="inbox-deny" data-item-id="' + escHtml(item.item_id) + '"' + approvalDecisionDisabled(item, "deny") + '>Deny</button></div>' + renderDecisionInline(item)
     : '<a class="btn btn-sm" href="#approvals" data-overview-review="' + escHtml(item.item_id) + '">Review in Approvals</a>';
   const agentCell = agentId
     ? '<a href="#agent-detail" data-action="open-agent" data-agent-id="' + escHtml(agentId) + '">' + escHtml(agentId) + '</a>'
@@ -5556,6 +5568,7 @@ function approvalHoldReasonHtml(item) {
 // (HubService.resolveInboxItem); it labels who decided what, never what the held call then did. Absent, the
 // row says only that it was decided.
 function approvalDecisionLabel(item) {
+  if (item && item.decision_history && item.decision_history.not_applied) return "Approved, not applied";
   // Must match HubApprovalPendingItem.decision_history in contracts/v1.1/hub-events.ts; absent attribution never implies a human.
   if (item && item.decision_history) {
     const by = item.decision_history.decided_by;
@@ -5580,7 +5593,9 @@ function approvalRecordLine(item) {
 
 function approvalOutcomeLine(item) {
   // Must match HubApprovalPendingItem.decision_recording in contracts/v1.1/hub-events.ts.
-  if (item.decision_recording === "not_recorded") return "Decision was not recorded. This session only";
+  if (item.decision_recording === "failed") return "Decision was not recorded";
+  if (item.decision_recording === "pending") return "Not yet confirmed in your audit log";
+  if (item.decision_recording === "recorded") return "Recorded in your audit log";
   if (item.decision_history) return item.decision_history.source === "verified" ? "Verified audit history" : "This session only";
   return isCharterApprovalItem(item) ? "outcome in your audit log" : "outcome not reported by the inbox";
 }
@@ -5716,7 +5731,14 @@ function scheduleApprovalDeadlineTick() {
   approvalDeadlineTimer = setTimeout(function () { approvalDeadlineTimer = null; checkApprovalDeadlines(); scheduleApprovalDeadlineTick(); }, 1000); // One-second precision for m:ss.
 }
 
-function approvalDecisionDisabled(item) {
+function canRefuseInFlight(item) {
+  const lock = state.approvals.lock;
+  // Must match dashboard-approval- in requestAuditedApproval in principal-policy/dashboard.ts: gate-owned holds keep their original queue semantics.
+  return !!(lock && lock.status === "pending" && lock.action === "approve" && !exitRekeyActive && item && item.approval_audit_id && !item.resolved && lock.itemId === item.item_id &&
+    (!isCharterApprovalItem(item) || item.approval_audit_id.indexOf("dashboard-approval-") === 0));
+}
+function approvalDecisionDisabled(item, action) {
+  if (action === "deny" && canRefuseInFlight(item)) return "";
   if (approvalExpired(item)) return ' disabled title="This request expired."';
   // Invariant: every decision control on every screen reads the one decision lock, so while a decision is in
   // flight no second request can be clicked anywhere, and each paused control says why.
@@ -5749,7 +5771,7 @@ function renderApprovalRow(item, selectedId) {
   const disabled = approvalDecisionDisabled(item);
   const decisionCell = item.tier === "tier1"
     ? '<button class="btn btn-sm" data-action="approval-select" data-item-id="' + escHtml(item.item_id) + '">Review in drawer</button><div class="muted">' + escHtml(approvalRecordLine(item)) + '</div>'
-    : '<button class="btn btn-sm btn-primary" data-action="inbox-approve" data-item-id="' + escHtml(item.item_id) + '"' + disabled + '>Allow once</button> <button class="btn btn-sm" data-action="inbox-deny" data-item-id="' + escHtml(item.item_id) + '"' + disabled + '>Deny</button><div class="muted">' + escHtml(approvalRecordLine(item)) + '</div>';
+    : '<button class="btn btn-sm btn-primary" data-action="inbox-approve" data-item-id="' + escHtml(item.item_id) + '"' + disabled + '>Allow once</button> <button class="btn btn-sm" data-action="inbox-deny" data-item-id="' + escHtml(item.item_id) + '"' + approvalDecisionDisabled(item, "deny") + '>Deny</button><div class="muted">' + escHtml(approvalRecordLine(item)) + '</div>';
   // The queue row echoes its own decision as the drawer does, since the drawer may be showing another request.
   const echo = item.tier === "tier1" ? "" : renderDecisionInline(item);
   return '<tr class="' + (selected ? "sel" : "") + '" data-approval-row="' + escHtml(item.item_id) + '">' +
@@ -5795,7 +5817,7 @@ function renderApprovalDrawer(item, empty) {
   const primaryButton = item.resolved ? "" : item.tier === "tier1"
     ? (tier1Confirming || tier1Cancelled ? cancelButton : startButton)
     : '<button class="btn btn-primary" data-approval-primary="' + escHtml(item.item_id) + '" data-action="' + primaryAction + '" data-item-id="' + escHtml(item.item_id) + '"' + disabled + '>' + primaryLabel + '</button>';
-  const denyButton = item.resolved ? "" : '<button class="btn" data-action="inbox-deny" data-item-id="' + escHtml(item.item_id) + '"' + disabled + '>Deny</button>';
+  const denyButton = item.resolved ? "" : '<button class="btn" data-action="inbox-deny" data-item-id="' + escHtml(item.item_id) + '"' + approvalDecisionDisabled(item, "deny") + '>Deny</button>';
   // Confirm occupies a separate row so the second click in the first-step slot can only cancel.
   const confirmRow = !item.resolved && tier1Confirming
     ? '<div class="approval-confirm-row"><button class="btn btn-primary" data-action="approval-confirm-tier1-allow" data-item-id="' + escHtml(item.item_id) + '"' + disabled + '>Yes, allow ' + opHtml + '</button><p>This sends the approval</p></div>' : "";
@@ -5911,7 +5933,8 @@ function renderApprovalsScreen() {
       filterBar,
       '<p class="muted">Agent scope applies to waiting requests. Decided history is not filtered by agent.</p>',
       pageFullNotice,
-      state.decisionHistory && state.decisionHistory.state === "loading" ? '<p role="status">History is loading</p>' : state.decisionHistory && state.decisionHistory.state === "verified" ? '<p role="status">History checked ' + escHtml(state.decisionHistory.checked_at) + '</p>' : state.decisionHistory ? '<p role="status">Decision history could not be verified. In-memory decisions are marked this session only.</p>' : "",
+      state.decisionHistory && state.decisionHistory.state === "loading" ? '<p role="status">History is loading' + (state.decisionHistory.checked_at ? '; last checked ' + escHtml(state.decisionHistory.checked_at) : '') + '</p>' : state.decisionHistory && state.decisionHistory.state === "verified" ? '<p role="status">History checked ' + escHtml(state.decisionHistory.checked_at) + '</p>' : state.decisionHistory ? '<p role="status">Decision history could not be verified. In-memory decisions are marked this session only.</p>' : "",
+      state.decisionHistory && state.decisionHistory.started_at ? '<p role="status">History check started ' + escHtml(state.decisionHistory.started_at) + '</p>' : "",
       state.decisionHistory && state.decisionHistory.omitted ? '<p class="muted">' + escHtml(state.decisionHistory.omitted) + ' older decisions not shown.</p>' : "",
       evidence.warning,
       '<div class="approval-layout"><section class="card"><h3>Queue <span class="count-age">showing ' + capped.length + ' of ' + all.length + '</span></h3>' + body + '</section>' + renderApprovalDrawer(selected, { filteredOut: noFilterMatch, waiting: allWaitingCount, total: all.length }) + '</div>',
@@ -7254,9 +7277,9 @@ function state_NOTADMITTEDDecision(fields, reason) {
   rerender();
 }
 async function onInboxAction(itemId, action) {
-  // Invariant: a second decision is never admitted while one holds the lock, so a stale or repeated click
-  // sends nothing and the retained result keeps naming the first request only.
-  if (decisionInFlight()) return false;
+  // A refusal of the same owned card may supersede its waiting grant; the old result cannot settle the new lock.
+  const selected = state.inbox.find(function (item) { return item.item_id === itemId; });
+  if (decisionInFlight() && !(action === "deny" && canRefuseInFlight(selected))) return false;
   const fields = { kind: "item", action: action, itemId: itemId, ids: [itemId], subject: decisionSubject(itemId), heldOperation: decisionHeldOperation(itemId) };
   const blocked = decisionNotAdmissible([itemId]);
   if (blocked) { state_NOTADMITTEDDecision(fields, blocked); return false; }
@@ -7264,6 +7287,8 @@ async function onInboxAction(itemId, action) {
   let acknowledged = false;
   await runDecision(result, async function () {
     const outcome = await performInboxAction(itemId, action, result.subject);
+    result.approvalId = outcome.approvalId;
+    result.recordingLine = outcome.recordingLine;
     settleDecision(result, outcome.status, outcome.message);
     acknowledged = outcome.status === "acknowledged";
   });
@@ -7437,7 +7462,11 @@ function decisionAcknowledges(body, itemId) {
 }
 function decisionRecordLine(item, action) {
   if (!item || (action !== "approve" && action !== "deny")) return "";
-  return item.decision_recording === "not_recorded" ? " Decision was not recorded." : " Decision recorded in your audit log when available.";
+  // Must match HubApprovalPendingItem.decision_recording in contracts/v1.1/hub-events.ts.
+  if (item.decision_recording === "failed") return " Decision was not recorded.";
+  if (item.decision_recording === "pending") return " Not yet confirmed in your audit log.";
+  if (item.decision_recording === "recorded") return " Recorded in your audit log.";
+  return isCharterApprovalItem(item) ? " Recorded in your audit log." : " Marked decided in this inbox.";
 }
 // The host id must match decision-feedback-result in html.ts. Clear uses this
 // patch directly so it does not replace route nodes or restore input focus.
@@ -7541,6 +7570,8 @@ async function state_APPROVINGAlwaysAllow(itemId) {
   const result = state_ADMITTEDDecision(fields);
   await runDecision(result, async function () {
     const outcome = await performInboxAction(itemId, "approve", result.subject);
+    result.approvalId = outcome.approvalId;
+    result.recordingLine = outcome.recordingLine;
     settleDecision(result, outcome.status, outcome.message);
     // Invariant: a refused or unconfirmed approval never grants a standing rule; only an acknowledged approval reaches compile.
     if (outcome.status !== "acknowledged") { extendDecision(result, "No standing rule was requested.", "refused"); return; }
@@ -7642,7 +7673,7 @@ async function performInboxAction(itemId, action, subject) {
   ) {
     void onAgentInspectOpen(boundAgentId);
   }
-  return { status: "acknowledged", message: decisionDone(action) + ": " + subject + "." + decisionRecordLine(item, action) + effect };
+  return { status: "acknowledged", approvalId: item.approval_audit_id, recordingLine: decisionRecordLine(item, action), message: decisionDone(action) + ": " + subject + "." + decisionRecordLine(item, action) + effect };
 }
 
 // Tunability UX: promote a pending approval into a durable standing rule.
@@ -7787,6 +7818,8 @@ function settleUnifiedBatch(result, ids, answer) {
     const error = new Error(body && (body.error || body.detail) ? (body.error || body.detail) : "HTTP " + answer.status);
     error.status = answer.status;
     const outcome = decisionOutcomeFromError(result.action, result.subject, error);
+    result.approvalId = outcome.approvalId;
+    result.recordingLine = outcome.recordingLine;
     settleDecision(result, outcome.status, outcome.message);
     return;
   }

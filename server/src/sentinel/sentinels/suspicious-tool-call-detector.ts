@@ -682,11 +682,7 @@ export class SuspiciousToolCallDetector extends Sentinel {
     entry: AuditEntry,
   ): ToolCallObservation | null {
     // Hub controls record decisions, not agent tool calls; must match decision_source in hub/hub-service.ts.
-    const approvalId = entry.details?.approval_audit_id;
-    // Legacy hub rows predate decision_source; their hub-minted request ids distinguish them from gate-approval ids.
-    // Must match enqueueAuditedTier1 in hub/hub-service.ts: legacy tier1.* and task.review.* ids are the item ids.
-    if (entry.details?.decision_source === "hub" || typeof approvalId === "string" &&
-        (approvalId.startsWith("tier1.") || approvalId.startsWith("task.review."))) return null;
+    if (entry.details?.decision_source === "hub") return null;
     const op = entry.operation;
     let tool: string | null = null;
     let proxy = false;

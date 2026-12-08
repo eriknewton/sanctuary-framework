@@ -1,3 +1,4 @@
+import { DecisionNotAppliedError, DECISION_NOT_APPLIED_MESSAGES } from "../principal-policy/decision-audit.js";
 /**
  * Sanctuary v1.1. Operator Hub API Router
  *
@@ -538,6 +539,11 @@ export async function handleHubRoute(
             }
             throw scrubbedDecisionError(writeError);
           }
+          return true;
+        }
+        // Must match DECISION_NOT_APPLIED_MESSAGES in principal-policy/decision-audit.ts: disclose fixed metadata only, never a caught message.
+        if (error instanceof DecisionNotAppliedError && Object.hasOwn(DECISION_NOT_APPLIED_MESSAGES, error.reason)) {
+          writeJSON(res, 409, { ok: false, error: "approval_not_applied", detail: DECISION_NOT_APPLIED_MESSAGES[error.reason] });
           return true;
         }
         // All other approve failures retain status-only diagnostics and the generic global envelope.

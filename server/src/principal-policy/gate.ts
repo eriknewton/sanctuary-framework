@@ -1,4 +1,3 @@
-import { runAuditedDecision } from "./decision-audit.js";
 /**
  * Sanctuary MCP Server — Approval Gate
  *
@@ -467,7 +466,7 @@ export class ApprovalGate {
    * Record a refusal the router decided before this gate ran (argument
    * preparation refused the call). Must match the pre-gate stage in router.ts's
    * runBoundedCall: it writes the same one critical `gate_deny:<operation>` row
-   * an automatic gate denial writes, so every refused call attempts exactly one
+   * an automatic gate denial writes, so every refused call leaves exactly one
    * gate decision row whichever stage refused it. The refusing row prefixes
    * (`gate_deny:` here and in evaluate, `gate_injection_block:`) must match
    * REFUSING_GATE_ROW_PREFIXES in
@@ -477,13 +476,13 @@ export class ApprovalGate {
    *   (`approvalTargetToolName ?? name`).
    */
   async recordPreGateRefusal(operation: string): Promise<void> {
-    await runAuditedDecision("deny", () => this.auditLog.appendCritical({
+    await this.auditLog.appendCritical({
       layer: "l2",
       operation: `gate_deny:${extractOperationName(operation)}`,
       identity_id: "system",
       result: "failure",
       details: { decided_by: "pre_gate" },
-    }), async () => undefined);
+    });
   }
 
   /**
@@ -555,8 +554,7 @@ export class ApprovalGate {
     // ── Pre-check: Prompt injection detection ────────────────────────
     const injectionResult = this.injectionDetector.scan(toolName, args);
     if (injectionResult.flagged) {
-      // Observational logging cannot hold up a protective refusal.
-      void this.auditLog.append("l2", `injection_detected:${operation}`, "system", {
+      await this.auditLog.append("l2", `injection_detected:${operation}`, "system", {
         confidence: injectionResult.confidence,
         signals: injectionResult.signals.map(s => ({
           type: s.type,
@@ -564,7 +562,7 @@ export class ApprovalGate {
           severity: s.severity,
         })),
         recommendation: injectionResult.recommendation,
-      }).catch(() => {});
+      });
 
       // Notify dashboard if callback is registered
       if (this.onInjectionAlert) {
@@ -576,7 +574,7 @@ export class ApprovalGate {
       }
 
       if (injectionResult.recommendation === "block") {
-        const audit = await runAuditedDecision("deny", () => this.auditLog.appendCritical({
+        await this.auditLog.appendCritical({
           layer: "l2",
           operation: `gate_injection_block:${operation}`,
           identity_id: "system",
@@ -587,9 +585,8 @@ export class ApprovalGate {
             injection_confidence: injectionResult.confidence,
             signal_count: injectionResult.signals.length,
           },
-        }), async () => undefined);
+        });
         return {
-          decision_recording: audit.recording,
           allowed: false,
           tier: 1,
           reason: AGENT_VISIBLE_DENY_REASONS.NOT_PERMITTED,
@@ -962,7 +959,7 @@ export class ApprovalGate {
     args: Record<string, unknown>,
     tier: RiskTier
   ): Promise<GateResult> {
-    const audit = await runAuditedDecision("deny", () => this.auditLog.appendCritical({
+    await this.auditLog.appendCritical({
       layer: "l2",
       operation: `gate_deny:${extractOperationName(toolName)}`,
       identity_id: "system",
@@ -972,9 +969,8 @@ export class ApprovalGate {
         approval_proof: "invalid",
         args_hash: normalizedArgsHash(args),
       },
-    }), async () => undefined);
+    });
     return {
-      decision_recording: audit.recording,
       allowed: false,
       tier,
       reason: AGENT_VISIBLE_DENY_REASONS.NOT_PERMITTED,
@@ -1195,7 +1191,7 @@ export class ApprovalGate {
     } catch (err) {
       const errMessage = err instanceof Error ? err.message : String(err);
       const decidedAt = new Date().toISOString();
-      const audit = await runAuditedDecision("deny", () => this.auditLog.appendCritical({
+      await this.auditLog.appendCritical({
         layer: "l2",
         operation: `gate_deny:${operation}`,
         identity_id: "system",
@@ -1208,7 +1204,7 @@ export class ApprovalGate {
           approval_audit_id: approvalAuditId,
           ...(binding ? { normalized_args_hash: binding.argsHash } : {}),
         },
-      }), async () => undefined);
+      });
       if (this.onApprovalEvent) {
         try {
           this.onApprovalEvent({
@@ -1234,7 +1230,6 @@ export class ApprovalGate {
         }
       }
       return {
-        decision_recording: audit.recording,
         allowed: false,
         tier,
         reason: AGENT_VISIBLE_DENY_REASONS.REQUIRES_APPROVAL,
@@ -1248,9 +1243,9 @@ export class ApprovalGate {
       };
     }
 
-    // Decision details must match requestAuditedApproval in principal-policy/dashboard.ts.
+    // Decision details must match recordOwnedApproval in principal-policy/dashboard.ts.
     // Audit log the decision
-    const audit = await runAuditedDecision(response.decision === "deny" ? "deny" : "other", () => this.auditLog.appendCritical({
+    await this.auditLog.appendCritical({
       layer: "l2",
       operation: `gate_${response.decision}:${operation}`,
       identity_id: "system",
@@ -1265,7 +1260,7 @@ export class ApprovalGate {
         approval_audit_id: approvalAuditId,
         ...(binding ? { normalized_args_hash: binding.argsHash } : {}),
       },
-    }), async () => undefined);
+    });
 
     // Fire `resolved` lifecycle to the aggregator. Castle-walking: the
     // gate's deny/accept logic is unchanged; this hook adds visibility,
@@ -1312,7 +1307,6 @@ export class ApprovalGate {
     // log and the out-of-band approval channel for the human reviewer; the
     // value returned to the caller becomes a generic string.
     return {
-      decision_recording: audit.recording,
       allowed: response.decision === "approve",
       tier,
       reason: response.decision === "approve"

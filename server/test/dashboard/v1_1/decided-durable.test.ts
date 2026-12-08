@@ -1,3 +1,4 @@
+import { AUDIT_CHAIN_VERIFIED_MAX_AGE_MS } from "../../../src/principal-policy/posture-home-types.js";
 /** Durable decisions exercised through the MCP factory, standalone boot, HTTP and the served client script. */
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mkdir, readFile, writeFile, readdir } from "node:fs/promises";
@@ -16,7 +17,7 @@ import { generateDefaultPolicyYaml } from "../../../src/principal-policy/loader.
 import { createTempHome, TEST_PASSPHRASE } from "../../helpers/temp-fortress.js";
 import { getFreePort } from "../../helpers/free-port.js";
 import { CHARTER_DECIDED_HISTORY_LIMIT } from "../../../src/hub/constants.js";
-import type { HubServiceDeps } from "../../../src/hub/index.js";
+import type { HubServiceDeps, InMemoryLocalAgentRegistry } from "../../../src/hub/index.js";
 import type { V11Bindings } from "../../../src/dashboard/v1_1/wiring.js";
 import type { LocalAgentRecord } from "../../../src/contracts/v1.1/local-agent-records.js";
 import { readLockdownStatus } from "../../../src/lockdown/status.js";
@@ -98,7 +99,7 @@ async function restart() {
     discoveryOptions: { root: home.home, home: home.home, env: {} } });
   return standalone;
 }
-async function render(dashboard: DashboardEndpoint, data: Awaited<ReturnType<typeof inbox>>, scope = "") {
+async function render(dashboard: DashboardEndpoint, data: Awaited<ReturnType<typeof inbox>>, scope = "", expression?: string) {
   const response = await fetch(base(dashboard) + "/v1.1", { headers });
   expect(response.status).toBe(200);
   const html = await response.text();
@@ -113,14 +114,20 @@ async function render(dashboard: DashboardEndpoint, data: Awaited<ReturnType<typ
     data, scope,
   });
   runInContext(script!, context);
-  return runInContext('applyInboxPayload(data); state.agentScope.selectedAgentId = scope; sourceLoaded = function () { return true; }; renderApprovalsScreen()', context) as string;
+  return runInContext('applyInboxPayload(data); state.agentScope.selectedAgentId = scope; sourceLoaded = function () { return true; }; ' + (expression ?? 'renderApprovalsScreen()'), context) as string;
 }
 
 it.each(["approve", "deny", "timeout"] as const)("MCP %s survives standalone restart and renders without decision controls", async decision => {
   await bootMcp();
   const call = client!.callTool({ name: "state_delete", arguments: { namespace: "fixture", key: "secret-argument" } });
   const pending = await hold("state_delete");
-  if (decision !== "timeout") expect((await decide(pending, decision)).status).toBe(200);
+  if (decision !== "timeout") {
+    const response = await decide(pending, decision);
+    expect(response.status).toBe(200);
+    const item = (await response.json() as { data: { item: HubApprovalPendingItem } }).data.item;
+    expect(item.decision_recording).toBeUndefined();
+    expect(await render(channel!, { ...(await inbox()), items: [item] }, "", `decisionRecordLine(data.items[0], "${decision}")`)).toBe(" Recorded in your audit log.");
+  }
   await call;
   const before = await inbox();
   const records = before.items.filter(i => i.resolved);
@@ -148,7 +155,13 @@ it.each(["approve", "deny", "timeout"] as const)("dashboard template %s is durab
   const mutation = fetch(base() + "/api/templates/research-assistant/init", { method: "POST", headers,
     body: JSON.stringify({ agent_name: "fixture-agent" }) });
   const pending = await hold("template_init");
-  if (decision !== "timeout") expect((await decide(pending, decision)).status).toBe(200);
+  if (decision !== "timeout") {
+    const response = await decide(pending, decision);
+    expect(response.status).toBe(200);
+    const item = (await response.json() as { data: { item: HubApprovalPendingItem } }).data.item;
+    expect(item.decision_recording).toBe("recorded");
+    expect(await render(channel!, { ...(await inbox()), items: [item] }, "", `decisionRecordLine(data.items[0], "${decision}")`)).toBe(" Recorded in your audit log.");
+  }
   expect((await mutation).status).toBe(decision === "approve" ? 200 : 403);
   expect((await inbox()).items.filter(i => i.resolved)).toHaveLength(1);
   const dashboard = await restart();
@@ -172,7 +185,7 @@ it("retains distinct ids at identical operation/time, legacy sequences, newest c
   const dashboard = await restart();
   const data = await inbox(dashboard);
   expect(data.items).toHaveLength(CHARTER_DECIDED_HISTORY_LIMIT);
-  expect(data.decision_history).toEqual({ state: "verified", checked_at: expect.any(String), verified: true, omitted: 2 });
+  expect(data.decision_history).toEqual({ state: "verified", checked_at: expect.any(String), started_at: null, verified: true, omitted: 2 });
   expect(data.items[0]!.approval_audit_id).toBeUndefined();
   expect(data.items[1]!.approval_audit_id).toBe(`distinct-${count - 2}`);
   expect(new Set(data.items.map(i => i.item_id)).size).toBe(CHARTER_DECIDED_HISTORY_LIMIT);
@@ -247,8 +260,11 @@ it("dashboard approval cannot proceed when its critical decision write fails", a
   });
   const mutation = fetch(base() + "/api/templates/research-assistant/init", { method: "POST", headers,
     body: JSON.stringify({ agent_name: "fixture-agent" }) });
-  expect((await decide(await hold("template_init"), "approve")).status).toBe(200);
-  expect((await mutation).status).toBe(503);
+  const card = await hold("template_init");
+  expect((await decide(card, "approve")).status).toBe(409);
+  expect((await inbox()).items.find(item => item.item_id === card.item_id)?.resolved).toBe(false);
+  expect((await decide(card, "deny")).status).toBe(200);
+  expect((await mutation).status).toBe(403);
 }, BOOT_BUDGET_MS);
 
 it("hub-owned holds persist their refusal and merge only once in the deciding server", async () => {
@@ -491,15 +507,15 @@ it.each(["full disk", "strict integrity", "lock timeout", "stuck"])("%s decision
     const response = await decide(held, "approve");
     expect(response.status).toBe(200);
     const data = await response.json() as { data: { item: HubApprovalPendingItem } };
-    expect(data.data.item).toMatchObject({ resolved: true, decision: "approve", decision_recording: "not_recorded" });
-    expect(await render(channel!, { items: [data.data.item], decision_history: { state: "loading", checked_at: null, verified: false, omitted: 0 } })).toContain("Decision was not recorded");
+    expect(data.data.item).toMatchObject({ resolved: true, decision: "approve", decision_recording: fault === "stuck" ? "pending" : "failed" });
+    expect(await render(channel!, { items: [data.data.item], decision_history: { state: "loading", checked_at: null, verified: false, omitted: 0 } })).toContain(fault === "stuck" ? "Not yet confirmed in your audit log" : "Decision was not recorded");
   }
   expect(fixture.lockdown).toHaveBeenCalledTimes(2);
   expect((await readLockdownStatus(home.defaultFortressPath))?.active).toBe(true);
   const refusal = await enqueue("fortress/lockdown");
   const denied = await decide(refusal, "deny");
   expect(denied.status).toBe(200);
-  expect((await denied.json() as { data: { item: HubApprovalPendingItem } }).data.item).toMatchObject({ resolved: true, decision: "deny", decision_recording: "not_recorded" });
+  expect((await denied.json() as { data: { item: HubApprovalPendingItem } }).data.item).toMatchObject({ resolved: true, decision: "deny", decision_recording: fault === "stuck" ? "pending" : "failed" });
   expect(fixture.lockdown).toHaveBeenCalledTimes(2);
   const grants = [
     ["agents/fixture-agent/lockdown_lift", {}, fixture.lift],
@@ -585,8 +601,229 @@ it("a task refusal returns it for revision even when every critical audit write 
   const review = await fixture.service.updateTaskStatus(task.id, { status: "ready_for_review", actor: fixture.deps.identityId });
   vi.spyOn(fixture.deps.activitySources.auditLog, "appendCritical").mockImplementation(() => new Promise(() => {}));
   const response = await fetch(base() + `/api/hub/inbox/${encodeURIComponent(review.approval_request_id!)}/deny`,
-    { method: "POST", headers, signal: AbortSignal.timeout(SECOND_MS) });
+    { method: "POST", headers, signal: AbortSignal.timeout(SECOND_MS * 2) });
   expect(response.status).toBe(200);
-  expect((await response.json() as { data: { item: HubApprovalPendingItem } }).data.item).toMatchObject({ decision: "deny", decision_recording: "not_recorded" });
+  expect((await response.json() as { data: { item: HubApprovalPendingItem } }).data.item).toMatchObject({ decision: "deny", decision_recording: "pending" });
   expect((await fixture.service.getTask(task.id)).status).toBe("in_progress");
+}, BOOT_BUDGET_MS);
+
+it.each(["approve", "deny"] as const)("healthy hub lockdown %s reports the real recording sentence and row", async decision => {
+  await bootMcp();
+  controlFixture();
+  const held = await enqueue("fortress/lockdown");
+  const response = await decide(held, decision);
+  expect(response.status).toBe(200);
+  const item = (await response.json() as { data: { item: HubApprovalPendingItem } }).data.item;
+  expect(item.decision_recording).toBe("recorded");
+  expect(await render(channel!, { ...(await inbox()), items: [item] }, "", `decisionRecordLine(data.items[0], "${decision}")`)).toBe(" Recorded in your audit log.");
+  const rows = (await app!.auditLog.query({ limit: CHARTER_DECIDED_HISTORY_LIMIT })).entries;
+  expect(rows.filter(row => row.operation === `gate_${decision}:lockdown` && row.details?.approval_audit_id === held.item_id)).toHaveLength(1);
+}, BOOT_BUDGET_MS);
+
+it.each(["late", "failed"] as const)("protective recording %s updates the stored card and served page without another decision", async outcome => {
+  await bootMcp();
+  const fixture = controlFixture();
+  const audit = app!.auditLog;
+  const append = audit.appendCritical.bind(audit);
+  let release!: () => void;
+  const barrier = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(audit, "appendCritical").mockImplementation(async input => {
+    if (input.operation === "gate_approve:lockdown") {
+      if (outcome === "failed") throw new Error("private fixture content");
+      await barrier;
+    }
+    return append(input);
+  });
+  const stderr = vi.spyOn(process.stderr, "write");
+  const held = await enqueue("agents/fixture-agent/lockdown");
+  const start = Date.now();
+  try {
+    const response = await decide(held, "approve");
+    expect(response.status).toBe(200);
+    expect(fixture.lockdown).toHaveBeenCalledTimes(1);
+    const item = (await response.json() as { data: { item: HubApprovalPendingItem } }).data.item;
+    expect(item.decision_recording).toBe(outcome === "late" ? "pending" : "failed");
+    const sentence = outcome === "late" ? " Not yet confirmed in your audit log." : " Decision was not recorded.";
+    expect(await render(channel!, { ...(await inbox()), items: [item] }, "", 'decisionRecordLine(data.items[0], "approve")')).toBe(sentence);
+    if (outcome === "late") {
+      // Three seconds exceeds the one-second acknowledgement wait and exercises late storage completion.
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, 3 * SECOND_MS - (Date.now() - start))));
+      release();
+      await vi.waitFor(() => expect(fixture.service.listInbox().find(card => card.item_id === held.item_id)).toMatchObject({ decision_recording: "recorded" }));
+    }
+    // Keep history unavailable so the assertion proves the stored-card update, not a verified-history replacement.
+    vi.spyOn(audit, "query").mockImplementation(() => new Promise(() => {}));
+    const later = await inbox();
+    const finalCard = later.items.find(card => card.approval_audit_id === held.item_id)!;
+    expect(finalCard.decision_recording).toBe(outcome === "late" ? "recorded" : "failed");
+    const expression = `state.approvals.result = {kind:"item", status:"acknowledged", records:[], action:"approve", approvalId:${JSON.stringify(held.item_id)}, recordingLine:${JSON.stringify(sentence)}, message:"Allowed." + ${JSON.stringify(sentence)}}; applyInboxPayload(data); state.approvals.result.message`;
+    expect(await render(channel!, later, "", expression)).toBe("Allowed." + (outcome === "late" ? " Recorded in your audit log." : sentence));
+    if (outcome === "failed") {
+      const lines = stderr.mock.calls.map(call => String(call[0])).filter(line => line.includes("Protective decision audit write failed"));
+      expect(lines).toEqual(["[Sanctuary] Protective decision audit write failed.\n"]);
+      expect(JSON.stringify(lines)).not.toContain("private fixture content");
+      expect((await inbox()).items.find(card => card.approval_audit_id === held.item_id)?.decision_recording).toBe("failed");
+    }
+  } finally { release(); }
+}, BOOT_BUDGET_MS);
+
+const grantSchedules = ["lockdown_lift", "unwrap", "policy"] as const;
+it.each(grantSchedules.flatMap(action => [false, true].flatMap(refuse => [false, true].map(fortress => ({ action, refuse, fortress })))))
+("queued $action loses to newer protection (refusal=$refuse, fortress=$fortress)", async ({ action, refuse, fortress }) => {
+  await bootMcp();
+  const fixture = controlFixture();
+  fixture.deps.agentRegistry.updateStatus(fixture.record.agent_id, "locked_down");
+  const held = await enqueue(`agents/fixture-agent/${action}`, action === "policy" ? { policy_id: "next-policy" } : {});
+  const audit = app!.auditLog;
+  const queue = audit as unknown as { appendQueue: Promise<void> };
+  let release!: () => void;
+  const barrier = new Promise<void>(resolve => { release = resolve; });
+  queue.appendQueue = queue.appendQueue.then(() => barrier);
+  const append = vi.spyOn(audit, "appendCritical");
+  const approving = decide(held, "approve");
+  try {
+    await vi.waitFor(() => expect(append.mock.calls.some(([row]) => row.operation.startsWith("gate_approve:"))).toBe(true));
+    const repeat = await decide(held, "approve");
+    expect(repeat.status).toBe(409);
+    expect(await repeat.text()).toContain("An earlier approval is still waiting for its audit row");
+    const waitingData = await inbox();
+    expect(await render(channel!, waitingData, "", `state.approvals.lock = {status:"pending",action:"approve",itemId:${JSON.stringify(held.item_id)}}; approvalDecisionDisabled(data.items.find(item => item.item_id === ${JSON.stringify(held.item_id)}), "deny")`)).toBe("");
+    if (refuse) expect((await decide(held, "deny")).status).toBe(200);
+    expect((await decide(await enqueue(fortress ? "fortress/lockdown" : "agents/fixture-agent/lockdown"), "approve")).status).toBe(200);
+    expect(fixture.lockdown).toHaveBeenCalledTimes(1);
+    release();
+    expect((await approving).status).toBe(409);
+    await audit.flush();
+    expect(fixture.lift).not.toHaveBeenCalled();
+    expect(fixture.unwrap).not.toHaveBeenCalled();
+    expect(fixture.policy).not.toHaveBeenCalled();
+    expect(fixture.deps.agentRegistry.get(fixture.record.agent_id)?.status).toBe("locked_down");
+    const rows = (await audit.query({ limit: CHARTER_DECIDED_HISTORY_LIMIT })).entries;
+    expect(rows.filter(row => row.operation === "approval_not_applied" && row.details?.approval_audit_id === held.item_id)).toHaveLength(1);
+    const data = await inbox();
+    expect(data.items.find(card => card.approval_audit_id === held.item_id && card.decision === "approve")?.decision_history?.not_applied).toBe(true);
+    expect(await render(channel!, data)).toContain("Approved, not applied");
+    expect(await render(channel!, data, "", 'renderTemplate("activity.approval.approval_not_applied", [])')).toBe("Approved, not applied.");
+  } finally { release(); await approving; }
+}, BOOT_BUDGET_MS);
+
+it("a grant deadline reopens its card and a late row records not applied without an effect", async () => {
+  await bootMcp();
+  const fixture = controlFixture();
+  const held = await enqueue("agents/fixture-agent/unwrap");
+  const audit = app!.auditLog;
+  const queue = audit as unknown as { appendQueue: Promise<void> };
+  let release!: () => void;
+  queue.appendQueue = queue.appendQueue.then(() => new Promise<void>(resolve => { release = resolve; }));
+  try {
+    const response = await decide(held, "approve");
+    expect(response.status).toBe(409);
+    expect(await response.text()).toContain("The approval could not be recorded and nothing was changed");
+    expect(fixture.service.listInbox().find(card => card.item_id === held.item_id)?.resolved).toBe(false);
+    const retry = await decide(held, "approve");
+    expect(retry.status).toBe(409);
+    expect(await retry.text()).toContain("An earlier approval is still waiting for its audit row");
+    release();
+    await audit.flush();
+    await vi.waitFor(async () => expect((await inbox()).items.find(card => card.decision === "approve")?.decision_history?.not_applied).toBe(true));
+    expect(fixture.unwrap).not.toHaveBeenCalled();
+    expect(fixture.service.listInbox().find(card => card.item_id === held.item_id)?.resolved).toBe(false);
+    expect(await render(channel!, await inbox())).toContain("Approved, not applied");
+  } finally { release?.(); }
+}, BOOT_BUDGET_MS);
+
+it("a started export failure closes its card and permits a new export without reminting", async () => {
+  await bootMcp();
+  const fixture = controlFixture();
+  fixture.exportBundle.mockRejectedValue(new Error("private export failure"));
+  const held = await enqueue("fortress/exit-bundle/export");
+  expect((await decide(held, "approve")).status).toBe(500);
+  expect(fixture.service.listInbox().find(card => card.item_id === held.item_id)).toMatchObject({ resolved: true, resolution_payload: { outcome: "failed" } });
+  expect((await decide(held, "approve")).status).toBe(409);
+  await enqueue("fortress/exit-bundle/export");
+  expect(fixture.exportBundle).toHaveBeenCalledTimes(1);
+}, BOOT_BUDGET_MS);
+
+it("a history check stuck beyond ten minutes expires verified evidence and shows both check times", async () => {
+  await bootMcp();
+  const fixture = controlFixture();
+  let now = Date.now();
+  fixture.deps.now = () => new Date(now);
+  const completed = await inbox();
+  expect(completed.decision_history.state).toBe("verified");
+  now += SECOND_MS;
+  const query = vi.spyOn(app!.auditLog, "query").mockImplementation(() => new Promise(() => {}));
+  const reading = await inbox();
+  expect(reading.decision_history).toMatchObject({ state: "verified", checked_at: completed.decision_history.checked_at, started_at: new Date(now).toISOString() });
+  now += AUDIT_CHAIN_VERIFIED_MAX_AGE_MS;
+  const expired = await inbox();
+  expect(expired.decision_history).toMatchObject({ state: "loading", verified: false, checked_at: completed.decision_history.checked_at, started_at: new Date(now - AUDIT_CHAIN_VERIFIED_MAX_AGE_MS).toISOString() });
+  expect(query).toHaveBeenCalledTimes(1);
+  const page = await render(channel!, expired);
+  expect(page).toContain("History is loading; last checked " + completed.decision_history.checked_at);
+  expect(page).toContain("History check started " + new Date(now - AUDIT_CHAIN_VERIFIED_MAX_AGE_MS).toISOString());
+}, BOOT_BUDGET_MS);
+
+it("300 sequential refused calls leave every critical row settled before the last reply", async () => {
+  await bootMcp();
+  const audit = app!.auditLog;
+  const append = audit.appendCritical.bind(audit);
+  let unsettled = 0;
+  let maximum = 0;
+  let completed = 0;
+  vi.spyOn(audit, "appendCritical").mockImplementation(async input => {
+    if (!input.operation.startsWith("gate_deny:")) return append(input);
+    maximum = Math.max(maximum, ++unsettled);
+    try { return await append(input); } finally { unsettled--; completed++; }
+  });
+  const calls = CHARTER_DECIDED_HISTORY_LIMIT * 15; // Fifteen full displays exercise 300 sequential refusals.
+  for (let i = 0; i < calls; i++) await client!.callTool({ name: "state_delete", arguments: { namespace: "fixture", key: "unused", approval_ref: "invalid" } });
+  expect(maximum).toBe(1);
+  expect(unsettled).toBe(0);
+  expect(completed).toBe(calls);
+  expect((await audit.query({ limit: calls * 2 })).entries.filter(row => row.operation === "gate_deny:state_delete")).toHaveLength(calls);
+}, BOOT_BUDGET_MS);
+
+it("protective counters prune departed agents across repeated roster waves", async () => {
+  await bootMcp();
+  const fixture = controlFixture();
+  const registry = fixture.deps.agentRegistry as InMemoryLocalAgentRegistry;
+  const counters = (fixture.service as unknown as { agentProtection: Map<string, bigint> }).agentProtection;
+  let previous = fixture.record.agent_id;
+  // Three full displays of identities churn through a roster of one, without retaining departed subjects.
+  for (let i = 0; i < CHARTER_DECIDED_HISTORY_LIMIT * 3; i++) {
+    registry.remove(previous);
+    const id = `churn-agent-${i}`;
+    fixture.deps.agentRegistry.put({ ...fixture.record, agent_id: id });
+    expect((await decide(await enqueue(`agents/${id}/lockdown`), "approve")).status).toBe(200);
+    expect([...counters.keys()]).toEqual([id]);
+    previous = id;
+  }
+  const held = await enqueue(`agents/${previous}/unwrap`);
+  const queue = app!.auditLog as unknown as { appendQueue: Promise<void> };
+  let release!: () => void;
+  const barrier = new Promise<void>(resolve => { release = resolve; });
+  queue.appendQueue = queue.appendQueue.then(() => barrier);
+  const append = vi.spyOn(app!.auditLog, "appendCritical");
+  const approving = decide(held, "approve");
+  try {
+    await vi.waitFor(() => expect(append.mock.calls.some(([row]) => row.operation === "gate_approve:unwrap")).toBe(true));
+    registry.remove(previous);
+    fixture.deps.agentRegistry.put({ ...fixture.record, agent_id: "temporary-agent" });
+    expect((await decide(await enqueue("agents/temporary-agent/lockdown"), "approve")).status).toBe(200);
+    expect([...counters.keys()]).toEqual(["temporary-agent"]);
+    registry.remove("temporary-agent");
+    fixture.deps.agentRegistry.put({ ...fixture.record, agent_id: previous });
+    expect((await decide(await enqueue(`agents/${previous}/lockdown`), "approve")).status).toBe(200);
+    release();
+    expect((await approving).status).toBe(409);
+    expect(fixture.unwrap).not.toHaveBeenCalled();
+    expect(fixture.deps.agentRegistry.get(previous)?.status).toBe("locked_down");
+  } finally { release(); await approving; }
+  const generation = counters.get(previous);
+  expect((await decide(await enqueue(`agents/${previous}/policy`, { policy_id: "next-policy" }), "approve")).status).toBe(200);
+  expect([...counters.entries()]).toEqual([[previous, generation]]);
+  registry.remove(previous);
+  expect((await decide(await enqueue("fortress/lockdown"), "approve")).status).toBe(200);
+  expect(counters.size).toBe(0);
 }, BOOT_BUDGET_MS);

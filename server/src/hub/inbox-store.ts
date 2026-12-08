@@ -63,6 +63,8 @@ export type Tier1ResolutionHandler = (
   item: HubApprovalPendingItem,
   decision: "approve" | "deny",
   receiver?: HubExportDeliveryReceiver,
+  /** Mark actual execution so export failure is terminal; must match enqueueAuditedTier1 in hub-service.ts. */
+  startEffect?: () => void,
 ) => Promise<Tier1HandlerResult | void>;
 
 export interface Tier1HandlerResult {
@@ -72,9 +74,7 @@ export interface Tier1HandlerResult {
 interface StoredEntry {
   item: HubInboxItem;
   resolved: boolean;
-  resolving?: boolean;
-  /** An export with uncertain delivery cannot mint again, even while awaiting a refusal. */
-  exportAttemptFailed?: boolean;
+  resolving?: symbol;
   resolved_at?: string;
   cleared?: boolean;
   /** Set when the entry is a hub-enqueued Tier 1 control action. */
@@ -213,6 +213,21 @@ export class HubInboxStore {
     return this.entries.get(itemId)?.item ?? null;
   }
 
+  /** Update the current stored card by approval identity, then publish its ordinary change notification. */
+  setDecisionRecording(approvalId: string, recording: NonNullable<HubApprovalPendingItem["decision_recording"]>): void {
+    const entry = this.entries.get(approvalId);
+    if (entry?.item.kind !== "approval_pending" || entry.item.approval_audit_id !== approvalId) return;
+    entry.item.decision_recording = recording;
+    // Before resolution its response carries the current value; only a later settlement needs another card frame.
+    if (entry.resolved) this.notify(entry.item);
+  }
+
+  /** Release a cancelled pre-effect invocation so a refusal can run immediately. */
+  interruptWaiting(itemId: string): void {
+    const entry = this.entries.get(itemId);
+    if (entry) entry.resolving = undefined;
+  }
+
   /**
    * Mark an item resolved. For Tier 1 hub-enqueued items, invokes the
    * registered handler with the operator decision before flipping state.
@@ -239,30 +254,22 @@ export class HubInboxStore {
         );
       }
       const isExport = entry.item.operation_category === "exit_bundle_export";
-      // Uncertain export delivery forbids another grant, while leaving the failed decision open to refusal.
-      if (isExport && decision === "approve" && entry.exportAttemptFailed) throw new HubConflictError("Export approval already attempted.");
       if (isExport && decision === "approve" && !receiver?.isLive()) {
         throw new HubConflictError("Export delivery unavailable.");
       }
       // Claim execution before awaiting so concurrent decisions cannot mint twice or share the winning response.
-      entry.resolving = true;
+      const invocation = Symbol();
+      entry.resolving = invocation;
+      let effectStarted = !entry.item.approval_audit_id;
       try {
         // The delivery context is invocation-local, never stored in the item, handler closure, or a replayable promise.
-        handlerResult = await entry.tier1Handler(entry.item, decision, receiver);
+        handlerResult = await entry.tier1Handler(entry.item, decision, receiver, () => { effectStarted = true; });
         if (isExport && handlerResult?.resolution_payload) {
           // Completion assignment uses the same metadata schema as the service in hub-service.ts.
           handlerResult = { resolution_payload: projectHubExportResult(handlerResult.resolution_payload as import("./types.js").HubFortressExportResult) };
         }
       } catch (error) {
-        if (isExport && entry.item.approval_audit_id) {
-          // A recorded grant may have minted before failing; retain the open card without permitting a second mint.
-          entry.exportAttemptFailed = entry.item.decision_recording === "recorded";
-          entry.item = { ...entry.item, decision: undefined, resolution_payload: { outcome: "failed" } };
-          this.notify(entry.item);
-          // eslint-disable-next-line preserve-caught-error -- the cause may contain the one-time key
-          throw new Error("Export approval failed.");
-        }
-        if (isExport) {
+        if (isExport && effectStarted) {
           // Once export execution starts, failure stays terminal because replay could mint again after uncertain delivery.
           entry.resolved = true;
           entry.resolved_at = nowIso;
@@ -275,7 +282,8 @@ export class HubInboxStore {
         }
         throw error;
       } finally {
-        entry.resolving = false;
+        // A cancelled invocation must not release the newer refusal's execution claim.
+        if (entry.resolving === invocation) entry.resolving = undefined;
       }
     }
 

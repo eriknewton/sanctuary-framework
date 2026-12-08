@@ -365,7 +365,7 @@ describe("dashboard-fold PR-2: folded wrap-surface routes on the main dashboard"
     expect(initRes.status).toBe(403);
     const body = (await initRes.json()) as Record<string, unknown>;
     // Generic denial (invariant 7) and NO signed-event material.
-    expect(body).toEqual({ error: "approval_denied", decision_recording: "not_recorded" });
+    expect(body).toEqual({ error: "approval_denied" });
   });
 
   it("cheap validation rejects BEFORE the Tier-1 gate: unknown template and orphan agent enqueue nothing", async () => {

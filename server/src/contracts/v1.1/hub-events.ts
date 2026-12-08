@@ -223,10 +223,10 @@ export interface HubApprovalPendingItem extends HubInboxItemHeader {
    * The gate's gate_approve:* / gate_deny:* audit row remains the record.
    */
   decision?: "approve" | "deny";
-  /** Whether the critical decision row has landed; not_recorded also covers a write still pending at response time.
+  /** Whether this hub-owned decision row landed, remains unsettled, or failed.
    * Must match approvalOutcomeLine in dashboard/v1_1/client.ts.
    */
-  decision_recording?: "recorded" | "not_recorded";
+  decision_recording?: "recorded" | "pending" | "failed";
   /** Stable decision identity; must match ApprovalRequest.approval_audit_id in principal-policy/types.ts. */
   approval_audit_id?: string;
   /** Decision facts only, verified from this fortress's audit log or explicitly limited to this session.
@@ -236,6 +236,8 @@ export interface HubApprovalPendingItem extends HubInboxItemHeader {
     source: "verified" | "session";
     decided_by: "human" | "timeout" | "auto" | "stderr:non-interactive" | "channel_failure" | "unknown";
     tier: number | null;
+    /** A verified activity row for this approval id confirms the grant was abandoned before its effect. */
+    not_applied?: true;
   };
 }
 

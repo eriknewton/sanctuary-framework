@@ -617,11 +617,13 @@ it("hub decision rows are not tool observations, while tool refusals still are",
   const hubDetector = new SuspiciousToolCallDetector();
   await subscribe(hubDetector, { auditLog: stubAuditLog([
     { ...row, details: { ...row.details, decision_source: "hub" } },
-    { ...row, details: { ...row.details, approval_audit_id: "tier1.lockdown.fixture" } },
-    { ...row, details: { ...row.details, approval_audit_id: "task.review.fixture" } },
   ]), now: () => NOW });
   expect(await hubDetector.evaluate()).toEqual([]);
-  const toolDetector = new SuspiciousToolCallDetector();
-  await subscribe(toolDetector, { auditLog: stubAuditLog([row]), now: () => NOW });
-  expect((await toolDetector.evaluate()).length).toBeGreaterThan(0);
+  for (const approval_audit_id of [undefined, "tier1.lockdown.fixture", "task.review.fixture"]) {
+    const toolDetector = new SuspiciousToolCallDetector();
+    await subscribe(toolDetector, { auditLog: stubAuditLog([
+      { ...row, details: { ...row.details, approval_audit_id } },
+    ]), now: () => NOW });
+    expect((await toolDetector.evaluate()).length, String(approval_audit_id)).toBeGreaterThan(0);
+  }
 });

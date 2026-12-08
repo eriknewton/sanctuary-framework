@@ -109,7 +109,9 @@ export interface CharterApprovalBridge {
   get(approvalId: string): CharterApprovalRecord | null;
   /** Must match DashboardApprovalChannel.closedApproval in principal-policy/dashboard.ts. Null after bounded retention. */
   closed?(approvalId: string): ClosedCharterApproval | null;
-  resolve(approvalId: string, decision: "approve" | "deny"): boolean;
+  /** Dashboard-owned decisions wait for their bounded writer; gate-owned decisions remain queue acknowledgements. */
+  resolve(approvalId: string, decision: "approve" | "deny",
+    recording?: (value: NonNullable<HubApprovalPendingItem["decision_recording"]>) => void): boolean | Promise<boolean>;
 }
 
 /**

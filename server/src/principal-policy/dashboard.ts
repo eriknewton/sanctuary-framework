@@ -1,4 +1,4 @@
-import { runAuditedDecision } from "./decision-audit.js";
+import { DecisionAudit } from "./decision-audit.js";
 import { FederationWork } from "../dashboard/federation-work.js";
 import { createPosturePanelStore, POSTURE_PRELUDE_BUDGET_MS } from "./panel-producer.js";
 /**
@@ -1738,8 +1738,8 @@ export class DashboardApprovalChannel implements ApprovalChannel {
       list: (limit) => this.listCharterApprovals(limit),
       get: (approvalId) => this.getCharterApproval(approvalId),
       closed: (approvalId) => this.closedApproval(approvalId),
-      resolve: (approvalId, decision) =>
-        this.resolveApprovalDecision(approvalId, decision),
+      resolve: (approvalId, decision, recording) =>
+        this.resolveApprovalDecision(approvalId, decision, recording),
     });
   }
 
@@ -6178,26 +6178,49 @@ export class DashboardApprovalChannel implements ApprovalChannel {
     });
   }
 
-  /** Dashboard-owned holds must land the same critical decision record as gate-owned holds before returning consent. */
+  // Weak ownership follows pending request lifetime; completed holds do not retain request content.
+  private readonly auditedRequests = new WeakSet<ApprovalRequest>();
+  private readonly decisionAudit = new DecisionAudit();
+
+  /** Dashboard-owned holds record at resolution so a waiting grant remains open to refusal. */
   private async requestAuditedApproval(request: ApprovalRequest): Promise<ApprovalResponse> {
-    // Missing audit custody cannot authorize a mutation; gate.ts also propagates a failed critical write.
     if (!this.auditLog) throw new Error("Approval audit unavailable");
+    // Must match canRefuseInFlight in dashboard/v1_1/client.ts: this prefix identifies dashboard-owned holds.
     const approvalAuditId = `dashboard-approval-${randomBytes(16).toString("hex")}`; // Same 128-bit identity strength as gate.ts.
     Object.defineProperty(request, "approval_audit_id", { value: approvalAuditId });
-    let response: ApprovalResponse;
-    try {
-      response = await this.requestApproval(request);
-    } catch {
-      response = { decision: "deny", decided_by: "channel_failure", decided_at: new Date().toISOString() };
-    }
-    // Must match the decision details in principal-policy/gate.ts and enqueueAuditedTier1 in hub/hub-service.ts; never persist request arguments or policy text here.
-    const result = await runAuditedDecision(response.decision === "deny" ? "deny" : "other", () => this.auditLog!.appendCritical({
-      layer: "l2", operation: `gate_${response.decision}:${request.operation}`, identity_id: "system",
-      result: response.decision === "approve" ? "success" : "failure",
-      details: { tier: request.tier, decided_by: response.decided_by, approval_audit_id: approvalAuditId },
-    }), async () => response);
-    this.v11Bindings?.hubService.setDecisionRecording(approvalAuditId, result.recording);
-    return { ...response, decision_recording: result.recording };
+    this.auditedRequests.add(request);
+    return this.requestApproval(request);
+  }
+
+  private async recordOwnedApproval(id: string, decision: "approve" | "deny", by: ApprovalResponse["decided_by"],
+    recording?: (value: "recorded" | "pending" | "failed") => void,
+  ): Promise<boolean> {
+    const pending = this.pending.get(id);
+    if (!pending) return false;
+    const auditId = pending.request.approval_audit_id!;
+    const response: ApprovalResponse = { decision, decided_by: by, decided_at: new Date().toISOString() };
+    // Must match decision details in principal-policy/gate.ts and enqueueAuditedTier1 in hub/hub-service.ts.
+    const write = () => this.auditLog!.appendCritical({ layer: "l2", operation: `gate_${decision}:${pending.request.operation}`,
+      identity_id: "system", result: decision === "approve" ? "success" : "failure",
+      details: { tier: pending.request.tier, decided_by: by, approval_audit_id: auditId } });
+    const effect = async () => {
+      // A timeout or another surface may have settled the hold while consent was recording.
+      if (this.pending.get(id) !== pending) return false;
+      clearTimeout(pending.timer);
+      this.pending.delete(id);
+      this.rememberClosedApproval(id, decision, by === "timeout" ? "timeout" : "human", response.decided_at);
+      this.broadcastSSE("request-resolved", { request_id: id, decision, decided_by: by });
+      pending.resolve(response);
+      return true;
+    };
+    const service = this.v11Bindings?.hubService;
+    const action = decision === "deny" ? "deny" : "other";
+    if (service) return (await service.runOwnedDecision(auditId, action,
+      typeof pending.request.context.agent_name === "string" ? pending.request.context.agent_name : undefined, write, effect, recording)).value;
+    if (decision === "deny") this.decisionAudit.refuse(auditId);
+    return (await this.decisionAudit.run(action, write, effect, { id: auditId, recording,
+      notApplied: () => this.auditLog!.append("l2", "approval_not_applied", "system", { approval_audit_id: auditId }),
+    })).value;
   }
 
   // ── Authentication ──────────────────────────────────────────────────
@@ -8936,7 +8959,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
       if (approval.decision !== "approve") {
         // Generic denial (invariant 7): no oracle about which rule/tier/actor
         // produced the denial.
-        this.writeFoldedJSON(res, 403, { error: "approval_denied", decision_recording: approval.decision_recording });
+        this.writeFoldedJSON(res, 403, { error: "approval_denied" });
         return;
       }
 
@@ -9004,6 +9027,11 @@ export class DashboardApprovalChannel implements ApprovalChannel {
 
   /** Deny a hold at its server-owned deadline even if the timer callback is delayed. */
   private expireApproval(id: string): void {
+    const owned = this.pending.get(id);
+    if (owned && this.auditedRequests.has(owned.request)) {
+      void this.recordOwnedApproval(id, "deny", "timeout").catch(() => {});
+      return;
+    }
     // This and resolveApprovalDecision are synchronous; deleting pending before resolve prevents their close paths from interleaving.
     const pending = this.pending.get(id);
     if (!pending) return;
@@ -9034,11 +9062,14 @@ export class DashboardApprovalChannel implements ApprovalChannel {
   private resolveApprovalDecision(
     id: string,
     decision: "approve" | "deny",
-  ): boolean {
+    recording?: (value: "recorded" | "pending" | "failed") => void,
+  ): boolean | Promise<boolean> {
     const pending = this.pending.get(id);
     if (!pending) return false;
     // Continuing paths: only a live pre-deadline hold may approve or deny as human; delayed timers never extend consent.
     if (Date.now() >= (parseIsoInstantWithOffset(pending.expires_at) ?? 0)) { this.expireApproval(id); return false; }
+
+    if (this.auditedRequests.has(pending.request)) return this.recordOwnedApproval(id, decision, "human", recording);
 
     // Clear timeout
     clearTimeout(pending.timer);
@@ -9067,7 +9098,13 @@ export class DashboardApprovalChannel implements ApprovalChannel {
   }
 
   private handleDecision(id: string, decision: "approve" | "deny", res: ServerResponse): void {
-    if (!this.resolveApprovalDecision(id, decision)) {
+    // The synchronous dispatcher transfers response ownership and consumes transport failures without leaking request data.
+    void this.sendDecision(id, decision, res).catch(() => { if (!res.destroyed) res.destroy(); });
+  }
+
+  private async sendDecision(id: string, decision: "approve" | "deny", res: ServerResponse): Promise<void> {
+    try {
+    if (!await this.resolveApprovalDecision(id, decision)) {
       res.writeHead(404, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: "Request not found or already resolved" }));
       return;
@@ -9075,6 +9112,9 @@ export class DashboardApprovalChannel implements ApprovalChannel {
 
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ success: true, decision }));
+    } catch {
+      this.writeFoldedJSON(res, 409, { error: "The approval could not be recorded and nothing was changed." });
+    }
   }
 
   // ── Sovereignty Data Routes ─────────────────────────────────────────

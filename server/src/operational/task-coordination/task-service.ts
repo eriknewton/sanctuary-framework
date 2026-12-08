@@ -1,4 +1,3 @@
-import { runAuditedDecision } from "../../principal-policy/decision-audit.js";
 import type { EncryptedPayload } from "../../core/encryption.js";
 import { hashToString } from "../../core/hashing.js";
 import { randomBytes } from "../../core/random.js";
@@ -170,9 +169,11 @@ export class TaskService {
     if (auditDecision === "deny") {
       // Only a review refusal may bypass write-before-effect; this option can never complete or grant a task.
       if (prior.status !== "ready_for_review" || next !== "in_progress") throw new TaskValidationError("audit refusal requires a review returned for revision");
-      await runAuditedDecision("deny", () => this.auditLifecycle("task.update_status", updated, {
+      await this.writeTask(updated);
+      // The hub owns the bounded critical decision row; this lifecycle annotation cannot delay a completed refusal.
+      void this.auditLifecycle("task.update_status", updated, {
         prev_status: prior.status, new_status: next, actor,
-      }), () => this.writeTask(updated));
+      }).catch(() => {});
       return updated;
     }
     await this.auditLifecycle("task.update_status", updated, {
