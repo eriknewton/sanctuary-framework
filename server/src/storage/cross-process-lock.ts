@@ -2369,11 +2369,13 @@ async function acquireKernelLock(
         if (errorCode(cause) === "ENOENT") return null;
         throw cause;
       });
+      // Only the latest look may name the refusal: a socket that is gone is ordinary contention, not a broad one.
+      unsettledSocketPath = null;
       if (observed === null) continue;
       const settled = await settleOwnedSocketPermissions(socketPath, observed);
-      unsettledSocketPath = settled === "state_UNSETTLED" ? socketPath : null;
       if (settled === null) continue;
       if (settled === "state_UNSETTLED") {
+        unsettledSocketPath = socketPath;
         // Another process bound this socket and has not secured it yet: that is a live contender, so wait within the caller's bound.
         unknownOwner = false;
         contentions += 1;
