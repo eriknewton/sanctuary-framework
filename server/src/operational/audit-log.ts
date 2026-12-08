@@ -20,6 +20,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type {
   FilesystemStorageCapabilities,
   StorageBackend,
+  StorageEntryMeta,
 } from "../storage/interface.js";
 import * as custodyLocks from "../storage/cross-process-lock.js";
 import { isProcessStartToken, ownProcessStartToken, readProcessStartToken } from "./process-start-token.js";
@@ -502,6 +503,24 @@ function compareAuditKeys(a: string, b: string): number {
 // sequential read time at 2 in flight and 0.41 at 4.
 // Must match P in audit-log-checkpoint-read-schedule.test.ts.
 export const AUDIT_CHECKPOINT_READ_CONCURRENCY = 3;
+
+/** Maximum record bodies in flight or awaiting consumption in one verification pass. */
+// 16 is empirical, from scripts/measure-audit-reads.ts over 26,000 records of
+// about 4 KiB. On an Apple laptop a repeat pass took about 2.6 s one read at a
+// time, 1.4 s at 8 and 1.3 s at 16, against a 1.6 s panel budget; on a small
+// Linux server it fell from about 10 s to 6 s and no window met the budget.
+// It exceeds the default libuv pool of 4 on purpose: each read is several short
+// pool operations, so other pool work still interleaves with the queue.
+// Must match P in test/operational/audit-log-entry-read-schedule.test.ts.
+export const AUDIT_ENTRY_READ_CONCURRENCY = 16;
+
+/** Listed bytes one pass may hold in its read window before it stops reading ahead. */
+// 64 KiB a slot is sixteen times a typical 4 KiB record, so ordinary logs never reach it.
+export const AUDIT_ENTRY_READ_WINDOW_BYTES = AUDIT_ENTRY_READ_CONCURRENCY * 64 * 1024;
+
+// Reads ahead of the record being verified, across every AuditLog in the process.
+// The module owns the count so parallel queries cannot multiply the window.
+let auditEntryReadsAhead = 0;
 
 type AuditBodyReadOutcome =
   | { state: "read"; raw: Uint8Array | null }
@@ -3411,14 +3430,15 @@ export class AuditLog {
         // relies on this same freshen step today, never a per-append full
         // reload, so this is the existing steady-state guarantee, not a
         // weaker one.
-        appendKeys = await this.freshenChainStateFromDisk(signal);
+        const position = await this.freshenChainStateFromDisk(signal);
+        appendKeys = position.keys;
         this.assertAuditWriteLockActive(signal);
         const observed = appendKeys.filter((key) => this.aboveSealedFloor(key, this.cachedSealedTip));
         if (this.retentionSignature(observed) !== this.retainedSignatureExpected) {
           this.bytesProvenance = "unknown";
         }
-        const sequence = this.nextSequence;
-        const prevHash = this.lastEntryHash;
+        // Never re-read nextSequence / lastEntryHash here: a reload that finished since discovery can have moved them back.
+        const { sequence, prevHash } = position;
         // Hash-chain invariant: the entry hash covers the previous hash and the
         // encrypted payload bytes, so changing either content or position in the
         // append-only chain changes the digest checked on every reload.
@@ -6214,7 +6234,9 @@ export class AuditLog {
     }
   }
 
-  private async freshenChainStateFromDisk(signal: AuditWriteLockAbortSignal): Promise<string[]> {
+  private async freshenChainStateFromDisk(signal: AuditWriteLockAbortSignal): Promise<{
+    keys: string[]; sequence: number; prevHash: string;
+  }> {
     const outcome = await this.readLatestPersistedChainState(signal);
     // A late evidence read has no authority to publish allocation, history or a sealed floor.
     this.assertAuditWriteLockActive(signal);
@@ -6245,7 +6267,9 @@ export class AuditLog {
     }
     // Every continuing outcome preserves the lifetime trusted floor, including a usable tail.
     this.cachedSealedTip = Math.max(this.cachedSealedTip, outcome.sealedFloor);
-    return outcome.keys;
+    // Capture the position here, with no await after it is settled: a lock-free reload may publish an older one
+    // before the caller resumes, and an entry must be chained from the tip this discovery established.
+    return { keys: outcome.keys, sequence: this.nextSequence, prevHash: this.lastEntryHash };
   }
 
   /**
@@ -6438,6 +6462,49 @@ export class AuditLog {
     }
   }
 
+  private async *readPersistedEntryBodies(metas: readonly StorageEntryMeta[]): AsyncGenerator<{
+    meta: StorageEntryMeta; outcome: AuditBodyReadOutcome;
+  }> {
+    const slots: Array<Promise<AuditBodyReadOutcome> | undefined> = new Array(AUDIT_ENTRY_READ_CONCURRENCY);
+    let issued = 0;
+    let consumed = 0;
+    let windowBytes = 0;
+    const capture = async (key: string, ahead: boolean): Promise<AuditBodyReadOutcome> => {
+      if (ahead) auditEntryReadsAhead++;
+      // Capture rejection immediately so a consumer throw cannot orphan an in-flight failure.
+      try { return { state: "read", raw: await this.storage.read(AUDIT_NAMESPACE, key) }; }
+      catch (error) { return { state: "faulted", error }; }
+      // The count follows the read itself, so an abandoned pass keeps its share until its reads settle.
+      finally { if (ahead) auditEntryReadsAhead--; }
+    };
+    const mayReadAhead = (): boolean =>
+      issued - consumed < AUDIT_ENTRY_READ_CONCURRENCY &&
+      auditEntryReadsAhead < AUDIT_ENTRY_READ_CONCURRENCY &&
+      windowBytes + metas[issued]!.size_bytes <= AUDIT_ENTRY_READ_WINDOW_BYTES;
+    try {
+      while (consumed < metas.length) {
+        // Bound pending and ready bodies to one window: reads may be one window early because this pass verifies captured bytes and the next pass rereads them.
+        // The record due next is always read: a full shared budget or one huge record slows a pass to one at a time and never stops it.
+        while (issued < metas.length && (issued === consumed || mayReadAhead())) {
+          windowBytes += metas[issued]!.size_bytes;
+          slots[issued % AUDIT_ENTRY_READ_CONCURRENCY] = capture(metas[issued]!.key, issued !== consumed);
+          issued++;
+        }
+        const slot = consumed % AUDIT_ENTRY_READ_CONCURRENCY;
+        const outcome = await slots[slot]!;
+        slots[slot] = undefined; // Evict consumed bytes before admitting a replacement to keep the fixed window bound.
+        yield { meta: metas[consumed]!, outcome };
+        // Refill only after the caller finishes its fold; a throwing consumer never resumes this generator.
+        windowBytes -= metas[consumed]!.size_bytes;
+        consumed++;
+      }
+    } finally {
+      // No read is admitted during teardown and no body reaches a later pass. After a consumer throw, reads already
+      // issued may still settle; they write only to their own dropped promise, so the pass does not wait for a hung one.
+      slots.length = 0;
+    }
+  }
+
   /**
    * Decrypt + strict-verify the full surviving chain.
    *
@@ -6579,10 +6646,12 @@ export class AuditLog {
               return seq === null || seq > effectiveSealedTip;
             })
           : storedEntriesRaw;
-      for (const meta of storedEntries) {
+      // Admission follows the head and listing samples so every captured body belongs to this pass.
+      for await (const { meta, outcome } of this.readPersistedEntryBodies(storedEntries)) {
         let raw: Uint8Array | null;
         try {
-          raw = await this.storage.read(AUDIT_NAMESPACE, meta.key);
+          if (outcome.state === "faulted") throw outcome.error;
+          raw = outcome.raw;
         } catch (err) {
           findings.push({
             kind: "entry_unreadable",
@@ -8442,7 +8511,7 @@ export class AuditLog {
         await write(held.keys, held.signal);
       } else {
         await this.withAuditWriteLock(async (signal) => {
-          const keys = await this.freshenChainStateFromDisk(signal);
+          const { keys } = await this.freshenChainStateFromDisk(signal);
           await write(keys, signal);
         });
       }
