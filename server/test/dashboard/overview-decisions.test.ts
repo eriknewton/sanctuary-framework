@@ -221,25 +221,26 @@ it("keeps the Overview, the seal and the rail when a second decision supersedes 
     expect(p.rail.innerHTML).toContain('<span class="n">Unknown</span><span class="l">Federation</span>');
   } finally { first.release(); second.release(); paths.forEach(path => { p.hold(undefined, path); p.fail(path, false); }); await p.settle(); }
 });
-it("never shows Protected between an approved lockdown and the reads that confirm it", async () => {
+it.each([["armed", "Protected", "Unknown"], ["degraded", "Attention", "Attention"]])(
+  "claims no protection between an approved lockdown and the reads that confirm it (wall %s: %s, then %s)", async (arm, earlier, pending) => {
   const { h } = await ready(); const AGENTS = "/api/hub/agents";
   const p = await page(h.base, (path, body, now) => {
     if (path === SOVEREIGNTY) return JSON.stringify({ ...JSON.parse(body),
-      live_enforcement: { castle_wall_arm_state: "armed", last_enforcement_evidence_at: new Date(now).toISOString(), freshness_window_ms: ROUND } });
+      live_enforcement: { castle_wall_arm_state: arm, last_enforcement_evidence_at: new Date(now).toISOString(), freshness_window_ms: ROUND } });
     if (!path.endsWith("/approve")) return body;
     const answer = JSON.parse(body); answer.data.item.resolution_payload = { outcome: "engaged" }; return JSON.stringify(answer);
   });
   const inbox = deferred(); const agents = deferred();
-  expect(p.read("deriveSeal().word")).toBe("Protected");
+  expect(p.read("deriveSeal().word")).toBe(earlier);
   const agentsBefore = p.calls.filter(path => path === AGENTS).length;
   p.hold(inbox.promise, INBOX); p.hold(agents.promise, AGENTS);
   try {
     const decision = p.read('state.tier1.lockdown.inboxItemId = state.inbox.find(item => !item.resolved).item_id, onInboxAction(state.tier1.lockdown.inboxItemId, "approve")') as Promise<boolean>;
     await vi.waitFor(() => expect(p.read("state.tier1.lockdown.state")).toBe("engaged"));
-    expect(p.read("deriveSeal().word")).not.toBe("Protected");
+    expect(p.read("deriveSeal().word")).toBe(pending);
     inbox.release(); expect(await decision).toBe(true);
     await vi.waitFor(() => expect(p.calls.filter(path => path === AGENTS).length).toBeGreaterThan(agentsBefore));
-    expect(p.read("deriveSeal().word")).toBe("Unknown");
+    expect(p.read("deriveSeal().word")).toBe(pending);
     agents.release(); await p.settle();
     expect(p.read("deriveSeal().word")).toBe("Locked");
   } finally { inbox.release(); agents.release(); p.hold(undefined, INBOX); p.hold(undefined, AGENTS); await p.settle(); }

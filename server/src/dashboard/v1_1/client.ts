@@ -7062,11 +7062,11 @@ function deriveSeal() {
     const qualifier = freshness.inline.charAt(0).toUpperCase() + freshness.inline.slice(1);
     return word + ". " + qualifier + ".";
   };
-  if (t1 === "engaged") {
-    if (sourceLoaded(HUB + "/agents") && sourceLoaded(HUB + "/inbox")) {
-      return { tone: "locked", word: "Locked", arm: "locked_down", freshness: freshness, title: title("Locked") };
-    }
-    // Wall evidence from before the lockdown cannot vouch for a locked fortress: until both reads confirm it, nothing is claimed.
+  if (t1 === "engaged" && sourceLoaded(HUB + "/agents") && sourceLoaded(HUB + "/inbox")) {
+    return { tone: "locked", word: "Locked", arm: "locked_down", freshness: freshness, title: title("Locked") };
+  }
+  if (t1 === "engaged" && arm === "armed" && freshness.current) {
+    // Wall evidence from before the lockdown cannot vouch for a locked fortress until both reads confirm it. A known warning still shows below.
     return { tone: "unknown", word: "Unknown", arm: null, freshness: freshness, title: title("Unknown") };
   }
   if (arm === "armed" && freshness.current) {
