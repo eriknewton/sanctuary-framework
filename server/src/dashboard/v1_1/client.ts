@@ -3687,7 +3687,7 @@ function applyInboxPayload(data) {
   if (result && result.status === "acknowledged" && result.recordingLine) {
     const card = state.inbox.find(function (item) { return item.approval_audit_id === result.approvalId && item.decision === result.action; });
     if (card) {
-      const line = card.decision_history && card.decision_history.source === "verified" ? " Recorded in your audit log." : decisionRecordLine(card, result.action);
+      const line = card.decision_history && card.decision_history.source === "verified" ? (card.decision_history.not_applied ? " Recorded, but not applied." : " Recorded in your audit log.") : decisionRecordLine(card, result.action);
       result.message = result.message.replace(result.recordingLine, line);
       result.recordingLine = line;
       announceDecision(result);

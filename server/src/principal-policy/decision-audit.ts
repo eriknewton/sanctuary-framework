@@ -80,9 +80,10 @@ export class DecisionAudit {
    * Duplicate unsettled grant / full pool     | never starts              | no new write; card remains open
    * Grant row fails or ten-second deadline    | never starts              | card open; late row gets not-applied activity
    * Refusal while grant waits                 | grant never starts        | refusal starts immediately
-   * Recorded grant, newer protective counter  | never starts              | not-applied activity; card open
+   * Recorded grant, newer lockdown anywhere   | never starts              | not-applied activity; card open
    * Recorded grant, current intent/counter    | starts after final check  | handler completion closes card
-   * Preparation await, counter changed        | controller never starts   | final check emits not-applied activity
+   * Lift or task review prepared, newer lockdown | controller never starts | final check emits not-applied activity
+   * Task transition already started          | completes                 | its own lifecycle row precedes the task write
    * Started handler throws                   | no retry inside this call | open card, except started export closes failed
    * Late settlement of abandoned grant       | never starts              | activity only, admission released on settlement
    */
@@ -117,7 +118,10 @@ export class DecisionAudit {
     if (this.grants.size >= MAX_UNSETTLED_DECISIONS) throw new DecisionNotAppliedError();
     let cancel!: () => void;
     const cancelled = new Promise<"abandoned">(resolve => { cancel = () => resolve("abandoned"); });
-    const attempt: GrantAttempt = { abandoned: false, waiting: true, cancel: () => { attempt.abandoned = true; cancel(); } };
+    const attempt: GrantAttempt = { abandoned: false, waiting: true, cancel: () => {
+      // Cancelling ends the wait once: a second cancel would report a grant that no longer holds the card and free the refusal's own claim.
+      attempt.abandoned = true; attempt.waiting = false; cancel();
+    } };
     this.grants.set(options.id, attempt);
     let landed = false;
     let reported = false;

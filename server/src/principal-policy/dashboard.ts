@@ -1,4 +1,4 @@
-import { DecisionAudit } from "./decision-audit.js";
+import { DecisionAudit, DecisionNotAppliedError } from "./decision-audit.js";
 import { FederationWork } from "../dashboard/federation-work.js";
 import { createPosturePanelStore, POSTURE_PRELUDE_BUDGET_MS } from "./panel-producer.js";
 /**
@@ -6202,7 +6202,9 @@ export class DashboardApprovalChannel implements ApprovalChannel {
     // Must match decision details in principal-policy/gate.ts and enqueueAuditedTier1 in hub/hub-service.ts.
     const write = () => this.auditLog!.appendCritical({ layer: "l2", operation: `gate_${decision}:${pending.request.operation}`,
       identity_id: "system", result: decision === "approve" ? "success" : "failure",
-      details: { tier: pending.request.tier, decided_by: by, approval_audit_id: auditId } });
+      details: { tier: pending.request.tier, decided_by: by, approval_audit_id: auditId,
+        // Must match observationFromEntry in sentinel/sentinels/suspicious-tool-call-detector.ts: an operator's form is not a tool call.
+        decision_source: "hub" } });
     const effect = async () => {
       // A timeout or another surface may have settled the hold while consent was recording.
       if (this.pending.get(id) !== pending) return false;
@@ -6215,8 +6217,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
     };
     const service = this.v11Bindings?.hubService;
     const action = decision === "deny" ? "deny" : "other";
-    if (service) return (await service.runOwnedDecision(auditId, action,
-      typeof pending.request.context.agent_name === "string" ? pending.request.context.agent_name : undefined, write, effect, recording)).value;
+    if (service) return (await service.runOwnedDecision(auditId, action, write, effect, recording)).value;
     if (decision === "deny") this.decisionAudit.refuse(auditId);
     return (await this.decisionAudit.run(action, write, effect, { id: auditId, recording,
       notApplied: () => this.auditLog!.append("l2", "approval_not_applied", "system", { approval_audit_id: auditId }),
@@ -9112,8 +9113,10 @@ export class DashboardApprovalChannel implements ApprovalChannel {
 
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ success: true, decision }));
-    } catch {
-      this.writeFoldedJSON(res, 409, { error: "The approval could not be recorded and nothing was changed." });
+    } catch (error) {
+      // Only a grant that never reached its effect may say that nothing was changed; a duplicate names the earlier one.
+      this.writeFoldedJSON(res, 409, { error: error instanceof DecisionNotAppliedError ? error.message
+        : "The decision could not be completed. Reload to see its current state." });
     }
   }
 

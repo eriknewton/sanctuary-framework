@@ -7,7 +7,6 @@ import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { createContext, runInContext } from "node:vm";
-import { AuditLog } from "../../../src/operational/audit-log.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createSanctuaryServer, type SanctuaryServer } from "../../../src/index.js";
@@ -26,6 +25,7 @@ import type { HubApprovalPendingItem } from "../../../src/contracts/v1.1/hub-eve
 const TOKEN = "durable-history-test-token";
 const SECOND_MS = 1000;
 const BOOT_BUDGET_MS = 60 * SECOND_MS; // Includes real custody derivation and both production graphs.
+const HOLD_SECONDS = 3; // Long enough to read and decide a hold on a slow machine, short enough to let one expire.
 const POLL_MS = SECOND_MS / 50; // Fifty small HTTP polling opportunities per second.
 const headers = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
 let home: Awaited<ReturnType<typeof createTempHome>>;
@@ -44,7 +44,7 @@ beforeEach(async () => {
   vi.stubEnv("SANCTUARY_RECOVERY_OUT", join(home.home, "recovery.txt"));
   await writeFile(join(home.defaultFortressPath, "principal-policy.yaml"),
     generateDefaultPolicyYaml().replace(/approval_channel:\n  type: \w+/, "approval_channel:\n  type: dashboard")
-      .replace(/timeout_seconds: \d+/, "timeout_seconds: 1"), { mode: 0o600 });
+      .replace(/timeout_seconds: \d+/, "timeout_seconds: " + HOLD_SECONDS), { mode: 0o600 });
 });
 afterEach(async () => {
   try {
@@ -784,46 +784,122 @@ it("300 sequential refused calls leave every critical row settled before the las
   expect((await audit.query({ limit: calls * 2 })).entries.filter(row => row.operation === "gate_deny:state_delete")).toHaveLength(calls);
 }, BOOT_BUDGET_MS);
 
-it("protective counters prune departed agents across repeated roster waves", async () => {
+/** Hold each named critical row until its own release; every other write goes straight through. Install once per test. */
+function holdRows(...operations: string[]) {
+  const audit = app!.auditLog;
+  // A second install would capture the first one's mock and call itself for ever.
+  expect(vi.isMockFunction(audit.appendCritical)).toBe(false);
+  const append = audit.appendCritical.bind(audit);
+  const waiting: string[] = [];
+  const written: string[] = [];
+  const gates = new Map(operations.map(operation => {
+    let open!: () => void;
+    const barrier = new Promise<void>(resolve => { open = resolve; });
+    return [operation, { open, barrier }];
+  }));
+  vi.spyOn(audit, "appendCritical").mockImplementation(async input => {
+    const gate = gates.get(input.operation);
+    if (gate !== undefined) { waiting.push(input.operation); await gate.barrier; }
+    const row = await append(input);
+    written.push(input.operation);
+    return row;
+  });
+  return { waiting, written, release: (operation?: string) => {
+    for (const [name, gate] of gates) if (operation === undefined || operation === name) gate.open();
+  } };
+}
+
+it("a refused card stays refused when a second approval arrives while the refusal is being recorded", async () => {
+  await bootMcp();
+  const fixture = controlFixture();
+  fixture.deps.agentRegistry.updateStatus(fixture.record.agent_id, "locked_down");
+  const held = await enqueue("agents/fixture-agent/lockdown_lift");
+  const [approval, denial] = ["gate_approve:lockdown_lift", "gate_deny:lockdown_lift"];
+  const rows = holdRows(approval, denial);
+  const first = decide(held, "approve");
+  let refusal: Promise<Response> | undefined;
+  try {
+    await vi.waitFor(() => expect(rows.waiting).toEqual([approval]));
+    refusal = decide(held, "deny");
+    await vi.waitFor(() => expect(rows.waiting).toEqual([approval, denial]));
+    rows.release(approval);
+    expect((await first).status).toBe(409);
+    // Once the first row is written, only the refusal's claim on the card can turn a second approval away.
+    await vi.waitFor(() => expect(rows.written).toContain(approval), { interval: 1 });
+    expect((await decide(held, "approve")).status).toBe(409);
+    rows.release(denial);
+    const answer = await refusal;
+    expect(answer.status).toBe(200);
+    expect((await answer.json() as { data: { item: HubApprovalPendingItem } }).data.item.decision).toBe("deny");
+    await app!.auditLog.flush();
+    expect(fixture.lift).not.toHaveBeenCalled();
+    expect(fixture.deps.agentRegistry.get(fixture.record.agent_id)?.status).toBe("locked_down");
+  } finally { rows.release(); await first; await refusal; }
+}, BOOT_BUDGET_MS);
+
+it("an applied retry is shown beside an earlier approval that was not applied", async () => {
+  await bootMcp();
+  const fixture = controlFixture();
+  fixture.deps.agentRegistry.updateStatus(fixture.record.agent_id, "locked_down");
+  const held = await enqueue("agents/fixture-agent/lockdown_lift");
+  const rows = holdRows("gate_approve:lockdown_lift");
+  const first = decide(held, "approve");
+  try {
+    await vi.waitFor(() => expect(rows.waiting).toHaveLength(1));
+    expect((await decide(await enqueue("agents/fixture-agent/lockdown"), "approve")).status).toBe(200);
+  } finally { rows.release(); }
+  expect((await first).status).toBe(409);
+  await vi.waitFor(async () => expect((await inbox()).items.find(card => card.resolved && card.approval_audit_id === held.item_id)?.decision_history?.not_applied).toBe(true));
+  // The next check never finishes, so the page has the older verified history and this session's own cards.
+  vi.spyOn(app!.auditLog, "query").mockImplementation(() => new Promise(() => {}));
+  expect((await decide(held, "approve")).status).toBe(200);
+  expect(fixture.lift).toHaveBeenCalledTimes(1);
+  const cards = (await inbox()).items.filter(card => card.resolved && card.approval_audit_id === held.item_id);
+  expect(cards.map(card => [card.decision, card.decision_history?.source, card.decision_history?.not_applied ?? false])).toEqual([
+    ["approve", "session", false], ["approve", "verified", true],
+  ]);
+}, BOOT_BUDGET_MS);
+
+it.each(["another agent", "an agent that was removed and added again"] as const)("a waiting grant loses to a newer lockdown of %s", async subject => {
   await bootMcp();
   const fixture = controlFixture();
   const registry = fixture.deps.agentRegistry as InMemoryLocalAgentRegistry;
-  const counters = (fixture.service as unknown as { agentProtection: Map<string, bigint> }).agentProtection;
-  let previous = fixture.record.agent_id;
-  // Three full displays of identities churn through a roster of one, without retaining departed subjects.
-  for (let i = 0; i < CHARTER_DECIDED_HISTORY_LIMIT * 3; i++) {
-    registry.remove(previous);
-    const id = `churn-agent-${i}`;
-    fixture.deps.agentRegistry.put({ ...fixture.record, agent_id: id });
-    expect((await decide(await enqueue(`agents/${id}/lockdown`), "approve")).status).toBe(200);
-    expect([...counters.keys()]).toEqual([id]);
-    previous = id;
-  }
-  const held = await enqueue(`agents/${previous}/unwrap`);
-  const queue = app!.auditLog as unknown as { appendQueue: Promise<void> };
-  let release!: () => void;
-  const barrier = new Promise<void>(resolve => { release = resolve; });
-  queue.appendQueue = queue.appendQueue.then(() => barrier);
-  const append = vi.spyOn(app!.auditLog, "appendCritical");
+  const other = subject === "another agent" ? "other-agent" : fixture.record.agent_id;
+  registry.put({ ...fixture.record, agent_id: other });
+  const held = await enqueue("agents/fixture-agent/unwrap");
+  const rows = holdRows("gate_approve:unwrap");
   const approving = decide(held, "approve");
   try {
-    await vi.waitFor(() => expect(append.mock.calls.some(([row]) => row.operation === "gate_approve:unwrap")).toBe(true));
-    registry.remove(previous);
-    fixture.deps.agentRegistry.put({ ...fixture.record, agent_id: "temporary-agent" });
-    expect((await decide(await enqueue("agents/temporary-agent/lockdown"), "approve")).status).toBe(200);
-    expect([...counters.keys()]).toEqual(["temporary-agent"]);
-    registry.remove("temporary-agent");
-    fixture.deps.agentRegistry.put({ ...fixture.record, agent_id: previous });
-    expect((await decide(await enqueue(`agents/${previous}/lockdown`), "approve")).status).toBe(200);
-    release();
-    expect((await approving).status).toBe(409);
-    expect(fixture.unwrap).not.toHaveBeenCalled();
-    expect(fixture.deps.agentRegistry.get(previous)?.status).toBe("locked_down");
-  } finally { release(); await approving; }
-  const generation = counters.get(previous);
-  expect((await decide(await enqueue(`agents/${previous}/policy`, { policy_id: "next-policy" }), "approve")).status).toBe(200);
-  expect([...counters.entries()]).toEqual([[previous, generation]]);
-  registry.remove(previous);
-  expect((await decide(await enqueue("fortress/lockdown"), "approve")).status).toBe(200);
-  expect(counters.size).toBe(0);
+    await vi.waitFor(() => expect(rows.waiting).toHaveLength(1));
+    expect((await decide(await enqueue(`agents/${other}/lockdown`), "approve")).status).toBe(200);
+    registry.remove(other);
+    registry.put({ ...fixture.record, agent_id: other });
+  } finally { rows.release(); }
+  const answer = await approving;
+  expect(answer.status).toBe(409);
+  expect(await answer.text()).toContain("This approval was abandoned and nothing was changed");
+  expect(fixture.unwrap).not.toHaveBeenCalled();
+  // The card stays open, so the operator can simply approve again.
+  expect((await decide(held, "approve")).status).toBe(200);
+  expect(fixture.unwrap).toHaveBeenCalledTimes(1);
+}, BOOT_BUDGET_MS);
+
+it("the direct decision route tells a duplicate approver that the first one is still waiting", async () => {
+  await bootMcp();
+  (channel! as unknown as { templateInitDeps: { isAgentWrapped: () => Promise<boolean> } }).templateInitDeps.isAgentWrapped = async () => true;
+  const rows = holdRows("gate_approve:template_init");
+  const mutation = fetch(base() + "/api/templates/research-assistant/init", { method: "POST", headers,
+    body: JSON.stringify({ agent_name: "fixture-agent" }) });
+  await hold("template_init");
+  const id = [...(channel! as unknown as { pending: Map<string, unknown> }).pending.keys()][0]!;
+  const approve = () => fetch(base() + `/api/approve/${id}`, { method: "POST", headers });
+  const first = approve();
+  try {
+    await vi.waitFor(() => expect(rows.waiting).toHaveLength(1));
+    const repeat = await approve();
+    expect(repeat.status).toBe(409);
+    expect(await repeat.text()).toContain("An earlier approval is still waiting for its audit row");
+  } finally { rows.release(); }
+  expect((await first).status).toBe(200);
+  expect((await mutation).status).not.toBe(403);
 }, BOOT_BUDGET_MS);

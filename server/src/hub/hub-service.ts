@@ -332,13 +332,9 @@ export class HubService {
   }
 
   private readonly decisionAudit = new DecisionAudit();
-  // Unsigned 64-bit saturation fails grants closed instead of wrapping to an old generation.
-  private readonly protectionMax = (1n << 64n) - 1n;
-  // A single bounded sequence prevents a pruned agent id from reusing an earlier protection generation.
-  private protectionSequence = 0n;
-  private fortressProtection = 0n;
-  // One counter per current roster member; pruning before capture and protection prevents churn from retaining ids.
-  private readonly agentProtection = new Map<string, bigint>();
+  // One count for every accepted lockdown, whichever agent or the whole fortress: a waiting grant loses to any of them.
+  // Naming the subject here would need every surface to spell it alike; a needless retry is the cheaper mistake.
+  private lockdownsStarted = 0;
 
   /** Settle a hub-owned row on its current card, never on an obsolete resolution copy. */
   setDecisionRecording(approvalAuditId: string, recording: NonNullable<HubApprovalPendingItem["decision_recording"]>): void {
@@ -349,32 +345,16 @@ export class HubService {
     this.publishInboxChange(item);
   }
 
-  private incrementProtection(value: bigint): bigint { return value < this.protectionMax ? value + 1n : this.protectionMax; }
-
-  private protectionCounter(agentId?: string): { fortress: bigint; agent: bigint } {
-    const roster = new Set(this.deps.agentRegistry.list({ identity_id: this.deps.identityId }).map(record => record.agent_id));
-    for (const id of this.agentProtection.keys()) if (!roster.has(id)) this.agentProtection.delete(id);
-    return { fortress: this.fortressProtection, agent: agentId ? this.agentProtection.get(agentId) ?? 0n : 0n };
-  }
-
   /** Share the same bounded decision writer and last-moment protective check with dashboard-owned holds. */
-  async runOwnedDecision<T>(id: string, action: string, agentId: string | undefined,
+  async runOwnedDecision<T>(id: string, action: string,
     write: () => Promise<unknown>, effect: (check: () => void) => Promise<T>, recording?: (value: NonNullable<HubApprovalPendingItem["decision_recording"]>) => void,
   ): Promise<{ value: T; recording: NonNullable<HubApprovalPendingItem["decision_recording"]> }> {
     if (action === "deny" && this.decisionAudit.refuse(id)) this.inboxStore.interruptWaiting(id);
-    const counter = this.protectionCounter(agentId);
-    if (action === "lockdown") {
-      // Only accepted protective actions advance the generation; a status check cannot distinguish a newer lockdown.
-      this.protectionSequence = this.incrementProtection(this.protectionSequence);
-      if (agentId && this.deps.agentRegistry.get(agentId)) this.agentProtection.set(agentId, this.protectionSequence);
-      else this.fortressProtection = this.protectionSequence;
-    }
+    // Only accepted protective actions advance the count; a status check cannot distinguish a newer lockdown.
+    if (action === "lockdown") this.lockdownsStarted++;
+    const seen = this.lockdownsStarted;
     return this.decisionAudit.run(action, write, effect, { id,
-      current: () => {
-        const current = this.protectionCounter(agentId);
-        // Compare both counters separately so roster pruning cannot offset a newer fortress lockdown.
-        return counter.fortress < this.protectionMax && counter.agent < this.protectionMax && current.fortress === counter.fortress && current.agent === counter.agent;
-      },
+      current: () => this.lockdownsStarted === seen,
       recording: value => { this.setDecisionRecording(id, value); recording?.(value); },
       // Must match activity.approval.approval_not_applied in dashboard/v1_1/client.ts and templates.ts.
       notApplied: () => this.deps.activitySources.auditLog.append("l2", "approval_not_applied", "system", { approval_audit_id: id }),
@@ -463,7 +443,7 @@ export class HubService {
   // One read includes the sealed-region verdict; completion replaces the only cached generation.
   private historyRead?: Promise<void>;
   private historyWait: Promise<void> = Promise.resolve();
-  private historyResult?: { items: HubApprovalPendingItem[]; seen: Set<string>; checked_at: string };
+  private historyResult?: { items: HubApprovalPendingItem[]; seen: Set<string>; settled: Set<string>; checked_at: string };
   private historyState: "loading" | "verified" | "unverified" = "loading";
   private historyCheckedAt: string | null = null;
   private historyStartedAt: string | null = null;
@@ -497,11 +477,14 @@ export class HubService {
       const others: HubApprovalPendingItem[] = [];
       // At most the audit retention cap; replaced on completion and discarded on any failed read.
       const seen = new Set<string>();
+      // The part of seen that may replace a session card; same bound and lifetime.
+      const settled = new Set<string>();
       // Bounded by the same retained audit generation; only verified activity can attest non-application.
       const notApplied = new Set<string>();
       for (let i = rows.entries.length - 1; i >= 0; i--) {
         const row = rows.entries[i]!;
-        if (row.operation === "approval_not_applied" && typeof row.details?.approval_audit_id === "string") {
+        // Must match the notApplied writers here and in principal-policy/dashboard.ts: only the server's own l2 row counts.
+        if (row.operation === "approval_not_applied" && row.layer === "l2" && row.identity_id === "system" && typeof row.details?.approval_audit_id === "string") {
           notApplied.add(row.details.approval_audit_id);
           continue;
         }
@@ -515,6 +498,9 @@ export class HubService {
         const key = id ? JSON.stringify([id, decision]) : `audit:${JSON.stringify(rows.sequences[i])}`;
         if (seen.has(key)) continue;
         seen.add(key);
+        const unapplied = decision === "approve" && id !== undefined && notApplied.has(id);
+        // A later approval of the same card may have been applied since this read: its session card must stay visible.
+        if (!unapplied) settled.add(key);
         const group = by === "human" ? people : others;
         // Each group retains at most the entire display cap, allowing unused places to transfer to the other group.
         if (group.length >= CHARTER_DECIDED_HISTORY_LIMIT) continue;
@@ -523,9 +509,9 @@ export class HubService {
         const card = projectCharterApproval({ id: `audit:${key}`, operation: row.operation.slice(`gate_${decision}:`.length),
           tier: tier === 2 ? 2 : 1, created_at: row.timestamp, approval_audit_id: id }, this.deps.identityId);
         group.push({ ...card, tier: tier === null ? "unknown" : card.tier, resolved: true, resolved_at: row.timestamp,
-          decision, decision_history: { source: "verified", decided_by: decidedBy, tier, ...(decision === "approve" && id && notApplied.has(id) ? { not_applied: true as const } : {}) } });
+          decision, decision_history: { source: "verified", decided_by: decidedBy, tier, ...(unapplied ? { not_applied: true as const } : {}) } });
       }
-      this.historyResult = { items: [...people, ...others], seen, checked_at: checkedAt };
+      this.historyResult = { items: [...people, ...others], seen, settled, checked_at: checkedAt };
       this.historyState = "verified";
     } catch {
       // A failed generation immediately revokes the previous verified projection.
@@ -553,7 +539,7 @@ export class HubService {
     const live = current.filter(item => item.kind !== "approval_pending" || !item.resolved);
     const session = [...this.charterDecisions, ...current.filter((item): item is HubApprovalPendingItem =>
       item.kind === "approval_pending" && item.resolved === true && !isCharterApprovalItemId(item.item_id))]
-      .filter(item => !item.approval_audit_id || !this.historyResult?.seen.has(JSON.stringify([item.approval_audit_id, item.decision])))
+      .filter(item => !item.approval_audit_id || !this.historyResult?.settled.has(JSON.stringify([item.approval_audit_id, item.decision])))
       .map(item => ({
         ...projectCharterApproval({ id: charterApprovalIdFromItemId(item.item_id) ?? item.item_id,
           operation: item.display_template_args.find(arg => arg.kind === "operation")?.value as string ?? item.operation_category,
@@ -622,10 +608,8 @@ export class HubService {
       };
       if (!record) throw missed();
       let recording: HubApprovalPendingItem["decision_recording"];
-      if (!await this.charterApprovals.resolve(charterApprovalId, action, value => {
-        recording = value;
-        if (record.approval_audit_id) this.setDecisionRecording(record.approval_audit_id, value);
-      })) {
+      // runOwnedDecision updates the stored card itself; this callback only fills the answer built below.
+      if (!await this.charterApprovals.resolve(charterApprovalId, action, value => { recording = value; })) {
         // Lost a race with another surface or with the queue's own timeout.
         throw missed();
       }
@@ -660,7 +644,7 @@ export class HubService {
     const selected = this.inboxStore.get(itemId);
     // Refusal can cancel a waiting grant immediately; a repeat grant cannot enqueue a second unsettled row.
     if (action === "deny" && this.decisionAudit.refuse(itemId)) this.inboxStore.interruptWaiting(itemId);
-    if (action === "approve" && selected?.kind === "approval_pending" && !isProtectiveDecision(selected.operation_category)) this.decisionAudit.assertGrantAvailable(itemId);
+    if (action === "approve" && selected?.kind === "approval_pending" && !selected.resolved && !isProtectiveDecision(selected.operation_category)) this.decisionAudit.assertGrantAvailable(itemId);
     return this.inboxStore.resolve(itemId, action, this.nowIso(), receiver);
   }
 
@@ -671,7 +655,7 @@ export class HubService {
     this.inboxStore.enqueueTier1(item, async (selected, decision, receiver, startEffect) => {
       const operation = selected.display_template_id.endsWith(".task.ready_for_review") ? "task_review" : selected.operation_category;
       // Must match recordOwnedApproval in principal-policy/dashboard.ts: grants require a critical row before their effect.
-      const result = await this.runOwnedDecision(selected.item_id, decision === "deny" ? "deny" : selected.operation_category, selected.agent_id,
+      const result = await this.runOwnedDecision(selected.item_id, decision === "deny" ? "deny" : selected.operation_category,
         async () => { await this.deps.activitySources.auditLog.appendCritical({
           layer: "l2", operation: `gate_${decision}:${operation}`, identity_id: "system",
           result: decision === "approve" ? "success" : "failure",
@@ -761,7 +745,7 @@ export class HubService {
       operation_category: "other",
     };
 
-    this.enqueueAuditedTier1(item, async (_item, decision) => {
+    this.enqueueAuditedTier1(item, async (_item, decision, _receiver, check) => {
       const taskService = this.requireTaskService();
       const matchingTask = (await taskService.list()).find(
         (candidate) => candidate.approval_request_id === item.item_id,
@@ -770,6 +754,8 @@ export class HubService {
         throw new HubNotFoundError(`task for inbox item ${item.item_id}`);
       }
 
+      // Last point at which a newer lockdown or refusal can stop the review; a started transition completes.
+      check?.();
       // A denied review means the task needs revision, so return it to work.
       const nextStatus = decision === "approve" ? "completed" : "in_progress";
       // Must match updateStatus in operational/task-coordination/task-service.ts: refusal cannot wait on its lifecycle row.
