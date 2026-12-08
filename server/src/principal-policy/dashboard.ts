@@ -6215,11 +6215,13 @@ export class DashboardApprovalChannel implements ApprovalChannel {
       pending.resolve(response);
       return true;
     };
+    // Recording may outlast the hold, and its timer callback may be late: consent ends at the published deadline either way.
+    const withinHold = () => Date.now() < (parseIsoInstantWithOffset(pending.expires_at) ?? 0);
     const service = this.v11Bindings?.hubService;
     const action = decision === "deny" ? "deny" : "other";
-    if (service) return (await service.runOwnedDecision(auditId, action, write, effect, recording)).value;
+    if (service) return (await service.runOwnedDecision(auditId, action, write, effect, recording, withinHold)).value;
     if (decision === "deny") this.decisionAudit.refuse(auditId);
-    return (await this.decisionAudit.run(action, write, effect, { id: auditId, recording,
+    return (await this.decisionAudit.run(action, write, effect, { id: auditId, recording, current: withinHold,
       notApplied: () => this.auditLog!.append("l2", "approval_not_applied", "system", { approval_audit_id: auditId }),
     })).value;
   }

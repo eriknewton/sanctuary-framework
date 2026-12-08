@@ -19,13 +19,15 @@ import { CHARTER_DECIDED_HISTORY_LIMIT } from "../../../src/hub/constants.js";
 import type { HubServiceDeps, InMemoryLocalAgentRegistry } from "../../../src/hub/index.js";
 import type { V11Bindings } from "../../../src/dashboard/v1_1/wiring.js";
 import type { LocalAgentRecord } from "../../../src/contracts/v1.1/local-agent-records.js";
+import { PROTECTIVE_RECORD_WAIT_MS } from "../../../src/principal-policy/decision-audit.js";
 import { readLockdownStatus } from "../../../src/lockdown/status.js";
 import type { HubApprovalPendingItem } from "../../../src/contracts/v1.1/hub-events.js";
 
 const TOKEN = "durable-history-test-token";
 const SECOND_MS = 1000;
 const BOOT_BUDGET_MS = 60 * SECOND_MS; // Includes real custody derivation and both production graphs.
-const HOLD_SECONDS = 3; // Long enough to read and decide a hold on a slow machine, short enough to let one expire.
+const HOLD_SECONDS = 60; // A whole test's budget: no hold expires by itself unless the test asks for it.
+const EXPIRING_HOLD_SECONDS = 1; // For a hold that nobody decides.
 const POLL_MS = SECOND_MS / 50; // Fifty small HTTP polling opportunities per second.
 const headers = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
 let home: Awaited<ReturnType<typeof createTempHome>>;
@@ -58,7 +60,7 @@ afterEach(async () => {
     }
   }
 });
-async function bootMcp() {
+async function bootMcp(holdSeconds = HOLD_SECONDS) {
   const start = DashboardApprovalChannel.prototype.start;
   vi.spyOn(DashboardApprovalChannel.prototype, "start").mockImplementation(async function (this: DashboardApprovalChannel) {
     channel = this;
@@ -69,6 +71,7 @@ async function bootMcp() {
   const [a, b] = InMemoryTransport.createLinkedPair();
   await app.server.connect(b); await client.connect(a);
   expect(channel).toBeDefined();
+  (channel! as unknown as { config: { timeout_seconds: number } }).config.timeout_seconds = holdSeconds;
 }
 type DashboardEndpoint = Pick<DashboardApprovalChannel, "getBaseUrl">;
 function base(dashboard: DashboardEndpoint = channel!) { return dashboard.getBaseUrl(); }
@@ -118,7 +121,7 @@ async function render(dashboard: DashboardEndpoint, data: Awaited<ReturnType<typ
 }
 
 it.each(["approve", "deny", "timeout"] as const)("MCP %s survives standalone restart and renders without decision controls", async decision => {
-  await bootMcp();
+  await bootMcp(decision === "timeout" ? EXPIRING_HOLD_SECONDS : HOLD_SECONDS);
   const call = client!.callTool({ name: "state_delete", arguments: { namespace: "fixture", key: "secret-argument" } });
   const pending = await hold("state_delete");
   if (decision !== "timeout") {
@@ -149,7 +152,7 @@ it.each(["approve", "deny", "timeout"] as const)("MCP %s survives standalone res
 }, BOOT_BUDGET_MS);
 
 it.each(["approve", "deny", "timeout"] as const)("dashboard template %s is durable", async decision => {
-  await bootMcp();
+  await bootMcp(decision === "timeout" ? EXPIRING_HOLD_SECONDS : HOLD_SECONDS);
   // Only the wrapped-agent discovery dependency is a fixture; admission, queue, audit and HTTP are production.
   (channel! as unknown as { templateInitDeps: { isAgentWrapped: () => Promise<boolean> } }).templateInitDeps.isAgentWrapped = async () => true;
   const mutation = fetch(base() + "/api/templates/research-assistant/init", { method: "POST", headers,
@@ -818,15 +821,21 @@ it("a refused card stays refused when a second approval arrives while the refusa
   const rows = holdRows(approval, denial);
   const first = decide(held, "approve");
   let refusal: Promise<Response> | undefined;
+  let refusalAnswered = false;
+  // Without its one-second acknowledgement the refusal stays in flight until its row is released, however slow the machine is.
+  const schedule = globalThis.setTimeout;
+  const timers = vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, delay?: number, ...args: unknown[]) =>
+    Reflect.apply(schedule, globalThis, [run, delay === PROTECTIVE_RECORD_WAIT_MS ? BOOT_BUDGET_MS : delay, ...args])) as typeof setTimeout);
   try {
     await vi.waitFor(() => expect(rows.waiting).toEqual([approval]));
-    refusal = decide(held, "deny");
+    refusal = decide(held, "deny").finally(() => { refusalAnswered = true; });
     await vi.waitFor(() => expect(rows.waiting).toEqual([approval, denial]));
     rows.release(approval);
     expect((await first).status).toBe(409);
     // Once the first row is written, only the refusal's claim on the card can turn a second approval away.
     await vi.waitFor(() => expect(rows.written).toContain(approval), { interval: 1 });
     expect((await decide(held, "approve")).status).toBe(409);
+    expect(refusalAnswered).toBe(false);
     rows.release(denial);
     const answer = await refusal;
     expect(answer.status).toBe(200);
@@ -834,7 +843,7 @@ it("a refused card stays refused when a second approval arrives while the refusa
     await app!.auditLog.flush();
     expect(fixture.lift).not.toHaveBeenCalled();
     expect(fixture.deps.agentRegistry.get(fixture.record.agent_id)?.status).toBe("locked_down");
-  } finally { rows.release(); await first; await refusal; }
+  } finally { timers.mockRestore(); rows.release(); await first; await refusal; }
 }, BOOT_BUDGET_MS);
 
 it("an applied retry is shown beside an earlier approval that was not applied", async () => {
@@ -902,4 +911,24 @@ it("the direct decision route tells a duplicate approver that the first one is s
   } finally { rows.release(); }
   expect((await first).status).toBe(200);
   expect((await mutation).status).not.toBe(403);
+}, BOOT_BUDGET_MS);
+
+it("an approval recorded after its hold expired is not applied, even when the expiry timer is late", async () => {
+  await bootMcp();
+  (channel! as unknown as { templateInitDeps: { isAgentWrapped: () => Promise<boolean> } }).templateInitDeps.isAgentWrapped = async () => true;
+  const rows = holdRows("gate_approve:template_init");
+  const mutation = fetch(base() + "/api/templates/research-assistant/init", { method: "POST", headers,
+    body: JSON.stringify({ agent_name: "fixture-agent" }) });
+  const held = await hold("template_init");
+  const approving = decide(held, "approve");
+  try {
+    await vi.waitFor(() => expect(rows.waiting).toHaveLength(1));
+    // The published deadline passes while the row is being written; the sixty-second timer has not fired yet.
+    for (const pending of (channel! as unknown as { pending: Map<string, { expires_at: string }> }).pending.values())
+      pending.expires_at = new Date(Date.now() - 1).toISOString();
+  } finally { rows.release(); }
+  expect((await approving).status).toBe(409);
+  // The next decision finds the hold expired and refuses it as timed out; the template was never started.
+  expect((await decide(held, "approve")).status).toBeGreaterThanOrEqual(400);
+  expect((await mutation).status).toBe(403);
 }, BOOT_BUDGET_MS);

@@ -348,13 +348,14 @@ export class HubService {
   /** Share the same bounded decision writer and last-moment protective check with dashboard-owned holds. */
   async runOwnedDecision<T>(id: string, action: string,
     write: () => Promise<unknown>, effect: (check: () => void) => Promise<T>, recording?: (value: NonNullable<HubApprovalPendingItem["decision_recording"]>) => void,
+    withinHold: () => boolean = () => true,
   ): Promise<{ value: T; recording: NonNullable<HubApprovalPendingItem["decision_recording"]> }> {
     if (action === "deny" && this.decisionAudit.refuse(id)) this.inboxStore.interruptWaiting(id);
     // Only accepted protective actions advance the count; a status check cannot distinguish a newer lockdown.
     if (action === "lockdown") this.lockdownsStarted++;
     const seen = this.lockdownsStarted;
     return this.decisionAudit.run(action, write, effect, { id,
-      current: () => this.lockdownsStarted === seen,
+      current: () => this.lockdownsStarted === seen && withinHold(),
       recording: value => { this.setDecisionRecording(id, value); recording?.(value); },
       // Must match activity.approval.approval_not_applied in dashboard/v1_1/client.ts and templates.ts.
       notApplied: () => this.deps.activitySources.auditLog.append("l2", "approval_not_applied", "system", { approval_audit_id: id }),

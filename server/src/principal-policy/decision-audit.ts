@@ -81,6 +81,7 @@ export class DecisionAudit {
    * Grant row fails or ten-second deadline    | never starts              | card open; late row gets not-applied activity
    * Refusal while grant waits                 | grant never starts        | refusal starts immediately
    * Recorded grant, newer lockdown anywhere   | never starts              | not-applied activity; card open
+   * Recorded grant, its hold has expired      | never starts              | not-applied activity; the hold is refused as timed out
    * Recorded grant, current intent/counter    | starts after final check  | handler completion closes card
    * Lift or task review prepared, newer lockdown | controller never starts | final check emits not-applied activity
    * Task transition already started          | completes                 | its own lifecycle row precedes the task write
