@@ -22,6 +22,8 @@ const PATIENT_TIMEOUT_MS = 20_000;
 // Long enough to prove a refusal waited for the budget, short enough for a unit test.
 const SPENT_TIMEOUT_MS = 600;
 const RETRY_MS = 20;
+// Longer than the whole budget, and a value no other timer uses, so an unclamped pause is recognisable.
+const RETRY_LONGER_THAN_BUDGET_MS = 1_973;
 // Must match the loop in settleOwnedSocketPermissions in src/storage/cross-process-lock.ts.
 const SETTLE_LOOKS = 4;
 const SETTLE_SLEEP_MS = 10;
@@ -72,6 +74,15 @@ async function settleThenRelease(server: Server, path: string, events: string[])
   await close(server);
 }
 
+/** Run a refusal and report how often it asked to pause for the full, over-long retry interval. */
+async function fullRetryPauses(run: () => Promise<unknown>): Promise<number> {
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  try {
+    await expect(run()).rejects.toMatchObject({ kind: "io", message: expect.stringContaining("permissions are too broad") });
+    return timers.mock.calls.filter(([, delay]) => delay === RETRY_LONGER_THAN_BUDGET_MS).length;
+  } finally { timers.mockRestore(); }
+}
+
 describe.runIf(process.platform === "darwin" || process.platform === "linux")("a socket seen before its mode is secured", () => {
   describe("path lock", () => {
     let target: string;
@@ -108,6 +119,26 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("a
       expect(performance.now() - started).toBeGreaterThanOrEqual(SPENT_TIMEOUT_MS - 1);
       expect(callback).not.toHaveBeenCalled();
       expect((await readdir(runtimeRoot)).filter(name => name.endsWith(".sock"))).toHaveLength(1);
+    });
+
+    it("never pauses for longer than the budget it has left", async () => {
+      await bindUnsettled(socketPath);
+      expect(await fullRetryPauses(() => withPathLock(target, ".test", async () => undefined, {
+        kernelBacked: true, runtimeRoot, timeoutMs: SPENT_TIMEOUT_MS, retryMs: RETRY_LONGER_THAN_BUDGET_MS,
+      }))).toBe(0);
+    });
+
+    it("does not blame an earlier socket when the budget ends after its own was secured", async () => {
+      const server = await bindUnsettled(socketPath);
+      let skippedMs = 0;
+      const callback = vi.fn(async () => undefined);
+      await expect(withPathLock(target, ".test", callback, {
+        kernelBacked: true, runtimeRoot, timeoutMs: PATIENT_TIMEOUT_MS, retryMs: RETRY_MS,
+        onContended: () => { void close(server); },
+        __testMonotonicNow: () => performance.now() + skippedMs,
+        __testAfterKernelSocketAcquired: () => { skippedMs = PATIENT_TIMEOUT_MS; },
+      })).rejects.toMatchObject({ kind: "contention", message: expect.stringContaining("budget exhausted") });
+      expect(callback).not.toHaveBeenCalled();
     });
 
     it("a zero-wait call still refuses without retrying", async () => {
@@ -188,6 +219,17 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("a
       await expect(acquireMasterWriteBarrier(storage, "_meta", BARRIER, {
         timeoutMs: SPENT_TIMEOUT_MS, retryMs: RETRY_MS,
       })).rejects.toMatchObject({ kind: "io", message: expect.stringContaining("permissions are too broad") });
+    });
+
+    it("neither a writer nor a rotation pauses for longer than the budget it has left", async () => {
+      const bounds = { timeoutMs: SPENT_TIMEOUT_MS, retryMs: RETRY_LONGER_THAN_BUDGET_MS };
+      const reader = await readerSocketPath();
+      const rotator = await bindUnsettled(await exclusiveSocketPath());
+      expect(await fullRetryPauses(() => acquireMasterWriteBarrier(storage, "_meta", BARRIER, bounds))).toBe(0);
+      await close(rotator);
+      await bindUnsettled(reader);
+      expect(await fullRetryPauses(() =>
+        withExclusiveMasterRotationBarrier(storage, "_meta", BARRIER, async () => undefined, bounds))).toBe(0);
     });
 
     it("a rotation waits for a writer that has not secured its socket", async () => {

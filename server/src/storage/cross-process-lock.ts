@@ -817,6 +817,11 @@ async function closeAndRemoveAbortedPathLock(
   }
 }
 
+/** A retry pause never outlasts the wait the caller allowed, however long its retry interval is. */
+function retryWithinBudget(retryMs: number, remainingMs: number): number {
+  return Math.max(0, Math.min(retryMs, remainingMs));
+}
+
 async function sleepLockRetry(
   ms: number,
   signal: AbortSignal | undefined,
@@ -1354,7 +1359,7 @@ export async function acquireMasterWriteBarrier(
           "contention",
         );
       }
-      await sleep(retryMs);
+      await sleep(retryWithinBudget(retryMs, timeoutMs - (Date.now() - started)));
       continue;
     }
     const readerSocketPath = join(
@@ -1385,7 +1390,7 @@ export async function acquireMasterWriteBarrier(
             "contention",
           );
         }
-        await sleep(retryMs);
+        await sleep(retryWithinBudget(retryMs, timeoutMs - (Date.now() - started)));
         continue;
       }
       assertKernelListenerAdmission(acquired);
@@ -1825,7 +1830,7 @@ async function waitForMasterBarrierReaders(
         "contention",
       );
     }
-    await sleep(retryMs);
+    await sleep(retryWithinBudget(retryMs, timeoutMs - (Date.now() - started)));
   }
 }
 
@@ -2339,6 +2344,8 @@ async function acquireKernelLock(
     try {
       await listenOnSocket(acquired);
       secureKernelListener(acquired);
+      // This call now owns and has secured the path, so an earlier look at someone else's socket no longer explains a refusal.
+      unsettledSocketPath = null;
       // The hook is test-only scheduling control; no hook means no await and no yield.
       const hook = options.__testAfterKernelSocketAcquired;
       if (hook !== undefined) await hook(socketPath);
@@ -2384,7 +2391,8 @@ async function acquireKernelLock(
         contentions += 1;
         options.onContended?.(contentions);
         if (monotonicNow() >= deadline) throw unsettledSocketRefusal(socketPath);
-        await sleepLockRetry(options.retryMs ?? CROSS_PROCESS_LOCK_RETRY_MS, abortSignal, socketPath);
+        await sleepLockRetry(retryWithinBudget(options.retryMs ?? CROSS_PROCESS_LOCK_RETRY_MS, deadline - monotonicNow()),
+          abortSignal, socketPath);
         continue;
       }
       observed = settled;
