@@ -1170,22 +1170,24 @@ function assertMasterBarrierCoordinatesHeld(
   }
 }
 
-async function exclusiveMasterBarrierIsAbsent(
+async function observeExclusiveMasterBarrier(
   coordinates: MasterBarrierCoordinates,
-): Promise<boolean> {
-  let observed = await lstat(coordinates.exclusiveSocketPath, { bigint: true })
+): Promise<"state_ABSENT" | "state_HELD" | "state_UNSETTLED"> {
+  const initial = await lstat(coordinates.exclusiveSocketPath, { bigint: true })
     .catch((error) => {
       if (errorCode(error) === "ENOENT") return null;
       throw error;
     });
-  if (observed === null) return true;
-  observed = await settleOwnedSocketPermissions(
+  if (initial === null) return "state_ABSENT";
+  const observed = await settleOwnedSocketPermissions(
     coordinates.exclusiveSocketPath,
-    observed,
+    initial,
   );
-  if (observed === null) return true;
+  if (observed === null) return "state_ABSENT";
+  // A rotator between bind and chmod already holds the barrier; never admit a writer past it.
+  if (observed === "state_UNSETTLED") return "state_UNSETTLED";
   const probe = await probeSocketOwner(coordinates.exclusiveSocketPath);
-  if (probe === "live") return false;
+  if (probe === "live") return "state_HELD";
   if (probe === "unknown") {
     throw new CrossProcessLockError(
       `master-rotation barrier liveness is indeterminate (${coordinates.exclusiveSocketPath})`,
@@ -1199,7 +1201,7 @@ async function exclusiveMasterBarrierIsAbsent(
     coordinates.exclusiveReaperScaffoldPath,
     coordinates.host,
   );
-  return outcome === "reaped";
+  return outcome === "reaped" ? "state_ABSENT" : "state_HELD";
 }
 
 function inertMasterWriteBarrierLease(): MasterWriteBarrierLease {
@@ -1342,9 +1344,11 @@ export async function acquireMasterWriteBarrier(
   const afterContention = options.__testAfterSharedBarrierContention;
   const started = Date.now();
   for (;;) {
-    if (!(await exclusiveMasterBarrierIsAbsent(coordinates))) {
+    const beforeBind = await observeExclusiveMasterBarrier(coordinates);
+    if (beforeBind !== "state_ABSENT") {
       if (afterContention !== undefined) await afterContention();
       if (Date.now() - started >= timeoutMs) {
+        if (beforeBind === "state_UNSETTLED") throw unsettledSocketRefusal(coordinates.exclusiveSocketPath);
         throw new CrossProcessLockError(
           `master rotation barrier remained exclusive for ${timeoutMs}ms`,
           "contention",
@@ -1370,10 +1374,12 @@ export async function acquireMasterWriteBarrier(
     try {
       await listenOnSocket(acquired);
       secureKernelListener(acquired);
-      if (!(await exclusiveMasterBarrierIsAbsent(coordinates))) {
+      const afterBind = await observeExclusiveMasterBarrier(coordinates);
+      if (afterBind !== "state_ABSENT") {
         await releaseKernelLock(acquired, options.__testReleaseTimeoutMs);
         if (afterContention !== undefined) await afterContention();
         if (Date.now() - started >= timeoutMs) {
+          if (afterBind === "state_UNSETTLED") throw unsettledSocketRefusal(coordinates.exclusiveSocketPath);
           throw new CrossProcessLockError(
             `master rotation barrier remained exclusive for ${timeoutMs}ms`,
             "contention",
@@ -1749,6 +1755,7 @@ async function waitForMasterBarrierReaders(
     let liveReaders = 0;
     let reapsThisPass = 0;
     let deferredStale = false;
+    let unsettledReaderPath: string | null = null;
     const names = await readdir(coordinates.runtimeDir);
     const readerNames = names.filter(
       (name) =>
@@ -1767,13 +1774,19 @@ async function waitForMasterBarrierReaders(
     }
     for (const name of readerNames) {
       const path = join(coordinates.runtimeDir, name);
-      let stats = await lstat(path, { bigint: true }).catch((error) => {
+      const initial = await lstat(path, { bigint: true }).catch((error) => {
         if (errorCode(error) === "ENOENT") return null;
         throw error;
       });
+      if (initial === null) continue;
+      const stats = await settleOwnedSocketPermissions(path, initial);
       if (stats === null) continue;
-      stats = await settleOwnedSocketPermissions(path, stats);
-      if (stats === null) continue;
+      if (stats === "state_UNSETTLED") {
+        // A reader between bind and chmod may still be admitted, so this pass cannot conclude "drained".
+        // End the pass here: settling every such socket in turn would let a full directory outlast the caller's bound.
+        unsettledReaderPath = path;
+        break;
+      }
       const probe = await probeSocketOwner(path);
       if (probe === "live") {
         liveReaders += 1;
@@ -1803,8 +1816,9 @@ async function waitForMasterBarrierReaders(
     }
     // Only conclude "drained" when no live readers remain AND no stale sockets
     // were deferred past the per-pass cap (those must still be reaped).
-    if (liveReaders === 0 && !deferredStale) return;
+    if (liveReaders === 0 && !deferredStale && unsettledReaderPath === null) return;
     if (Date.now() - started >= timeoutMs) {
+      if (unsettledReaderPath !== null) throw unsettledSocketRefusal(unsettledReaderPath);
       throw new CrossProcessLockError(
         `master rotation waited ${timeoutMs}ms for ${liveReaders} active writer session(s) to close` +
           (deferredStale ? " (plus a stale-reader backlog still draining under the per-pass cap)" : ""),
@@ -1878,10 +1892,11 @@ async function evictStaleBarrierReaders(
     if (evictions >= MAX_EVICTIONS_PER_SWEEP) return;
     const path = join(coordinates.runtimeDir, name);
     if (path === selfSocketPath) continue;
-    let stats = await lstat(path, { bigint: true }).catch(() => null);
-    if (stats === null) continue;
-    stats = await settleOwnedSocketPermissions(path, stats);
-    if (stats === null) continue;
+    const initial = await lstat(path, { bigint: true }).catch(() => null);
+    if (initial === null) continue;
+    const stats = await settleOwnedSocketPermissions(path, initial);
+    // An unsettled socket is not positively stale, so this best-effort sweep leaves it alone.
+    if (stats === null || stats === "state_UNSETTLED") continue;
     // Only a positively-stale (dead-owner) socket is reaped; a "live" or
     // "unknown" probe is left untouched so an active reader is never disturbed.
     const probe = await probeSocketOwner(path);
@@ -2255,9 +2270,11 @@ async function acquireKernelLock(
   const monotonicNow = options.__testMonotonicNow ?? (() => performance.now());
   let deadline = options.monotonicDeadlineMs ?? Infinity;
   let unknownOwner = false;
+  let unsettledSocketPath: string | null = null;
   const assertBudget = () => {
     // A timed-out acquisition must never enter its callback; retain the last refusal's meaning across retry delays.
     if (monotonicNow() >= deadline) {
+      if (unsettledSocketPath !== null) throw unsettledSocketRefusal(unsettledSocketPath);
       throw new CrossProcessLockError(
         unknownOwner
           ? `kernel custody lock owner liveness is indeterminate (${lockIdentity}); refusing to unlink`
@@ -2351,8 +2368,19 @@ async function acquireKernelLock(
         throw cause;
       });
       if (observed === null) continue;
-      observed = await settleOwnedSocketPermissions(socketPath, observed);
-      if (observed === null) continue;
+      const settled = await settleOwnedSocketPermissions(socketPath, observed);
+      unsettledSocketPath = settled === "state_UNSETTLED" ? socketPath : null;
+      if (settled === null) continue;
+      if (settled === "state_UNSETTLED") {
+        // Another process bound this socket and has not secured it yet: that is a live contender, so wait within the caller's bound.
+        unknownOwner = false;
+        contentions += 1;
+        options.onContended?.(contentions);
+        if (monotonicNow() >= deadline) throw unsettledSocketRefusal(socketPath);
+        await sleepLockRetry(options.retryMs ?? CROSS_PROCESS_LOCK_RETRY_MS, abortSignal, socketPath);
+        continue;
+      }
+      observed = settled;
       const probe = options.__testForceKernelProbeUnknown?.() === true
         ? "unknown"
         : await probeSocketOwner(socketPath);
@@ -3244,18 +3272,27 @@ function assertOwnedSocket(
       "io",
     );
   }
-  if ((Number(stats.mode) & 0o077) !== 0) {
-    throw new CrossProcessLockError(
-      `custody lock socket permissions are too broad (${path})`,
-      "io",
-    );
-  }
+  if ((Number(stats.mode) & 0o077) !== 0) throw unsettledSocketRefusal(path);
 }
 
+/** Permanent form of state_UNSETTLED: thrown only once the caller's own wait budget is spent. */
+function unsettledSocketRefusal(path: string): CrossProcessLockError {
+  return new CrossProcessLockError(
+    `custody lock socket permissions are too broad (${path})`,
+    "io",
+  );
+}
+
+/**
+ * Returns the secured socket, null when it disappeared, or state_UNSETTLED when
+ * it still has its bind-time mode. The bind-to-chmod gap belongs to another
+ * process's scheduler, so no constant here can bound it: the caller spends its
+ * own budget. An unsettled socket is never probed, reaped or treated as absent.
+ */
 async function settleOwnedSocketPermissions(
   path: string,
   initial: BigIntStats,
-): Promise<BigIntStats | null> {
+): Promise<BigIntStats | null | "state_UNSETTLED"> {
   let current = initial;
   for (let attempt = 0; attempt < 4; attempt++) {
     if ((Number(current.mode) & 0o077) === 0) {
@@ -3277,6 +3314,10 @@ async function settleOwnedSocketPermissions(
     });
     if (next === null) return null;
     current = next;
+  }
+  if (current.isSocket() && Number(current.uid) === process.getuid?.() &&
+      (Number(current.mode) & 0o077) !== 0) {
+    return "state_UNSETTLED";
   }
   assertOwnedSocket(path, current);
   return current;
