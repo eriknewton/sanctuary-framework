@@ -300,12 +300,13 @@ it("finds one changed byte at every record position with unchanged size and mtim
       const before = await file.stat();
       const changed = Buffer.from(raw); const offset = changed.indexOf('"entry_hash":"') + '"entry_hash":"'.length;
       changed[offset] = changed[offset] === 97 ? 98 : 97;
-      await file.write(changed, 0, changed.length, 0); await file.utimes(before.atime, before.mtime);
+      // Only the changed byte is written: a one-byte write cannot be short, so the record is never left half changed.
+      await file.write(changed, offset, 1, offset); await file.utimes(before.atime, before.mtime);
       const after = await file.stat();
       expect(after.size).toBe(before.size); expect(after.mtime.toISOString()).toBe(before.mtime.toISOString());
       const result = await pass(log);
       expect(result.findings, "byte changes must invalidate warm cached verification").toEqual(expect.arrayContaining([expect.objectContaining({ kind: "entry_hash_mismatch", key: meta.key })]));
-      await file.write(raw, 0, raw.length, 0); await file.utimes(before.atime, before.mtime);
+      await file.write(raw, offset, 1, offset); await file.utimes(before.atime, before.mtime);
     } finally { await file.close(); }
   }
 });
