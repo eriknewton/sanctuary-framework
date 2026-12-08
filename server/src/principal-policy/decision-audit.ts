@@ -86,6 +86,7 @@ export class DecisionAudit {
    * Recorded grant, current intent/counter    | starts after final check  | handler completion closes card
    * Lift or task review prepared, newer lockdown | controller never starts | final check emits not-applied activity
    * Task transition already started          | completes                 | its own lifecycle row precedes the task write
+   * Protective handler throws                | no retry inside this call | open card; its late row no longer updates that card
    * Started handler throws                   | no retry inside this call | open card, except started export closes failed
    * Late settlement of abandoned grant       | never starts              | activity only, admission released on settlement
    */
@@ -94,7 +95,9 @@ export class DecisionAudit {
       // Protection starts before admission and storage so even a saturated or stuck writer cannot stop it.
       const effectResult = effect(() => {});
       let recording: Recording = "pending";
-      const update = (value: Recording) => { recording = value; options.recording?.(value); };
+      // A failed effect leaves its card open for another decision; from then on this row says nothing about that card.
+      let ownsCard = true;
+      const update = (value: Recording) => { recording = value; if (ownsCard) options.recording?.(value); };
       const fail = () => {
         update("failed");
         // No request data or exception text belongs in the protective-write diagnostic.
@@ -108,7 +111,7 @@ export class DecisionAudit {
         row = Promise.resolve().then(write).then(() => update("recorded"), fail)
           .finally(() => { this.protective--; });
       }
-      const value = await effectResult;
+      const value = await effectResult.catch((error: unknown) => { ownsCard = false; throw error; });
       let timer: ReturnType<typeof setTimeout> | undefined;
       // A caller waits only after protection settles; later recording changes use the ordinary card notification path.
       await Promise.race([row, new Promise<void>(resolve => { timer = setTimeout(resolve, PROTECTIVE_RECORD_WAIT_MS); })])

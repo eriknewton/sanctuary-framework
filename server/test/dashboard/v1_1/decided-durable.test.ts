@@ -932,3 +932,25 @@ it("an approval recorded after its hold expired is not applied, even when the ex
   expect((await mutation).status).toBe(403);
   expect((await inbox()).items.some(card => !card.resolved && card.approval_audit_id === held.approval_audit_id)).toBe(false);
 }, BOOT_BUDGET_MS);
+
+it("the late row of a failed lockdown never marks the refusal that followed it as recorded", async () => {
+  await bootMcp();
+  const fixture = controlFixture();
+  fixture.lockdown.mockRejectedValue(new Error("fixture cannot lock down"));
+  const held = await enqueue("agents/fixture-agent/lockdown");
+  const [approval, denial] = ["gate_approve:lockdown", "gate_deny:lockdown"];
+  const rows = holdRows(approval, denial);
+  const recording = () => (fixture.service.listInbox().find(card => card.item_id === held.item_id) as HubApprovalPendingItem).decision_recording;
+  try {
+    expect((await decide(held, "approve")).status).toBe(500);
+    const answer = await decide(held, "deny");
+    expect(answer.status).toBe(200);
+    expect((await answer.json() as { data: { item: HubApprovalPendingItem } }).data.item).toMatchObject({ decision: "deny", decision_recording: "pending" });
+    rows.release(approval);
+    await vi.waitFor(() => expect(rows.written).toEqual([approval]));
+    await new Promise(resolve => setImmediate(resolve)); // Lets the settled row's own callbacks run first.
+    expect(recording()).toBe("pending");
+    rows.release(denial);
+    await vi.waitFor(() => expect(recording()).toBe("recorded"));
+  } finally { rows.release(); }
+}, BOOT_BUDGET_MS);
