@@ -627,7 +627,7 @@ describe("slice 2 shell wired consumers", () => {
     const main = h.el.main!.innerHTML;
     expect(main).not.toContain("signed policy");
     expect(main).not.toContain("Allow always writes");
-    expect(main).toContain("Decisions are recorded in your audit log. A decision records what was approved or refused, not the outcome of the operation.");
+    expect(main).toContain("Decisions go to your audit log; a card says when its own decision is not recorded. A decision records what was approved or refused, not the outcome of the operation.");
   });
 
   it("Approvals names Charter and hub decision records without inferring an operator outcome", async () => {
@@ -643,7 +643,7 @@ describe("slice 2 shell wired consumers", () => {
     await settle();
     h.navigate("approvals");
     let main = h.el.main!.innerHTML;
-    expect(main).toContain("Decisions are recorded in your audit log. A decision records what was approved or refused, not the outcome of the operation.");
+    expect(main).toContain("Decisions go to your audit log; a card says when its own decision is not recorded. A decision records what was approved or refused, not the outcome of the operation.");
     expect(main).toContain("Waiting on you · 2 of 2");
     expect(main).toMatch(/data-approval-row="charter\.approval\.wait"[\s\S]*?recorded in your audit log/);
     expect(main).toMatch(/data-approval-row="hub-wait"[\s\S]*?recorded in your audit log when available/);
