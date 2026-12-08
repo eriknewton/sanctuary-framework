@@ -20,6 +20,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type {
   FilesystemStorageCapabilities,
   StorageBackend,
+  StorageEntryMeta,
 } from "../storage/interface.js";
 import * as custodyLocks from "../storage/cross-process-lock.js";
 import { isProcessStartToken, ownProcessStartToken, readProcessStartToken } from "./process-start-token.js";
@@ -502,6 +503,13 @@ function compareAuditKeys(a: string, b: string): number {
 // sequential read time at 2 in flight and 0.41 at 4.
 // Must match P in audit-log-checkpoint-read-schedule.test.ts.
 export const AUDIT_CHECKPOINT_READ_CONCURRENCY = 3;
+
+/** Maximum record bodies in flight or awaiting consumption in one verification pass. */
+// Sixteen typical 4 KiB bodies make a 64 KiB read window. Of the measured
+// candidates (3, 8, 16), sixteen has desktop evidence below the panel budget;
+// Linux measurements and competing pool work use scripts/measure-audit-reads.ts.
+// Must match P in test/operational/audit-log-entry-read-schedule.test.ts.
+export const AUDIT_ENTRY_READ_CONCURRENCY = 16;
 
 type AuditBodyReadOutcome =
   | { state: "read"; raw: Uint8Array | null }
@@ -6438,6 +6446,37 @@ export class AuditLog {
     }
   }
 
+  private async *readPersistedEntryBodies(metas: readonly StorageEntryMeta[]): AsyncGenerator<{
+    meta: StorageEntryMeta; outcome: AuditBodyReadOutcome;
+  }> {
+    const slots: Array<Promise<AuditBodyReadOutcome> | undefined> = new Array(AUDIT_ENTRY_READ_CONCURRENCY);
+    let issued = 0;
+    let consumed = 0;
+    const capture = async (key: string): Promise<AuditBodyReadOutcome> => {
+      // Capture rejection immediately so a consumer throw cannot orphan an in-flight failure.
+      try { return { state: "read", raw: await this.storage.read(AUDIT_NAMESPACE, key) }; }
+      catch (error) { return { state: "faulted", error }; }
+    };
+    try {
+      while (consumed < metas.length) {
+        // Bound pending and ready bodies to one window: reads may be one window early because this pass verifies captured bytes and the next pass rereads them.
+        while (issued < metas.length && issued - consumed < AUDIT_ENTRY_READ_CONCURRENCY) {
+          slots[issued % AUDIT_ENTRY_READ_CONCURRENCY] = capture(metas[issued]!.key);
+          issued++;
+        }
+        const slot = consumed % AUDIT_ENTRY_READ_CONCURRENCY;
+        const outcome = await slots[slot]!;
+        slots[slot] = undefined; // Evict consumed bytes before admitting a replacement to keep the fixed window bound.
+        yield { meta: metas[consumed]!, outcome };
+        // Refill only after the caller finishes its fold; a throwing consumer never resumes this generator.
+        consumed++;
+      }
+    } finally {
+      // No read is admitted during teardown, and settled or pending bodies never survive into a later pass.
+      slots.length = 0;
+    }
+  }
+
   /**
    * Decrypt + strict-verify the full surviving chain.
    *
@@ -6579,10 +6618,12 @@ export class AuditLog {
               return seq === null || seq > effectiveSealedTip;
             })
           : storedEntriesRaw;
-      for (const meta of storedEntries) {
+      // Admission follows the head and listing samples so every captured body belongs to this pass.
+      for await (const { meta, outcome } of this.readPersistedEntryBodies(storedEntries)) {
         let raw: Uint8Array | null;
         try {
-          raw = await this.storage.read(AUDIT_NAMESPACE, meta.key);
+          if (outcome.state === "faulted") throw outcome.error;
+          raw = outcome.raw;
         } catch (err) {
           findings.push({
             kind: "entry_unreadable",
