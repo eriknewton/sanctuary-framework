@@ -1,3 +1,4 @@
+// fail-before-exempt: only the sandbox gains the stubs that the extracted inbox handler now calls; no assertion changes, so it passes on pre-fix source.
 /**
  * Sanctuary v1.1 Dashboard — Exit drill client rendering tests (defect A7).
  *
@@ -10,7 +11,6 @@
  * static CLIENT_SCRIPT string into a sandboxed Function so it can be called
  * against synthetic state objects without a real browser.
  */
-// fail-before-exempt: this change includes the response-only view helpers in the existing extracted decision-handler sandbox; its metadata assertions are unchanged. The new delivery and lifecycle assertions are in exit-rekey-delivery.test.ts and exit-rekey-secret-boundaries.test.ts, which fail against pre-fix source.
 import { describe, expect, it } from "vitest";
 import { getClientScript } from "../../../src/dashboard/v1_1/client.js";
 

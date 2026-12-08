@@ -1,3 +1,4 @@
+// fail-before-exempt: the added cases test this file's own source reader on inline snippets, not product source, so they pass on pre-fix source by construction.
 /** Panel inputs and audit readers stay explicit across the complete producer table. */
 import { expect, it } from "vitest";
 import ts from "typescript";
