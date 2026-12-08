@@ -291,7 +291,12 @@ describe("response-only export delivery", () => {
     expect((await f.call(`/api/hub/inbox/${id}/approve`)).statusCode).toBe(409);
     expect((f.bindings.hubService.listInbox().find(i => i.item_id === id && i.kind === "approval_pending") as any)?.resolution_payload).toEqual({ outcome: "failed" });
     expect(mint).toHaveBeenCalledTimes(2 * DRAWS_PER_EXPORT);
-    fail.mockRestore(); await approved(f); expect(mint).toHaveBeenCalledTimes(3 * DRAWS_PER_EXPORT);
+    const failed = f.bindings.hubService.listInbox().find(i => i.item_id === id) as HubApprovalPendingItem;
+    expect(failed.resolved).toBe(false);
+    expect(failed.decision).toBeUndefined();
+    fail.mockRestore();
+    expect((await f.call(`/api/hub/inbox/${id}/deny`)).statusCode).toBe(200);
+    await approved(f); expect(mint).toHaveBeenCalledTimes(3 * DRAWS_PER_EXPORT);
   });
 
   it("disconnect-and-late-completion-never-rehome-key", async () => {
@@ -365,11 +370,15 @@ describe("response-only export delivery", () => {
         expect(JSON.stringify(value)).not.toContain(unlabelled);
         secretFree(value);
       }
-      expect(f.bindings.hubService.listInbox().find(item => item.item_id === id)?.resolved).toBe(true);
+      const handlerFailed = phase === "export" || phase === "sink" || phase === "audit";
+      const item = f.bindings.hubService.listInbox().find(item => item.item_id === id) as HubApprovalPendingItem;
+      expect(item.resolved).toBe(!handlerFailed);
+      expect(item.decision).toBe(handlerFailed ? undefined : "approve");
       const draws = mint.mock.calls.length;
       for (const undo of restore) undo();
       expect((await f.call(`/api/hub/inbox/${id}/approve`)).statusCode).toBe(409);
       expect(mint).toHaveBeenCalledTimes(draws);
+      if (handlerFailed) expect((await f.call(`/api/hub/inbox/${id}/deny`)).statusCode).toBe(200);
     }
   });
 

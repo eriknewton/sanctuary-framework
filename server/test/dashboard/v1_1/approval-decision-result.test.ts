@@ -206,11 +206,11 @@ describe("one retained decision result", () => {
       await settle();
       expect(h.posts()).toEqual(["/api/hub/inbox/wait-1/approve"]);
       expect(h.result()).toContain('data-decision-status="acknowledged"');
-      expect(h.result()).toContain("Allowed once: state export by fixture-agent (request wait-1). Marked decided in this inbox. " + REREAD);
+      expect(h.result()).toContain("Allowed once: state export by fixture-agent (request wait-1). Decision recorded in your audit log when available. " + REREAD);
       expect(h.result()).not.toMatch(/refused|failed/);
       // Only the reads the refresh issued after the decision count, so boot traffic cannot satisfy this.
       if (failing === "every read") expect(h.requests.slice(requestsBeforeDecision).filter((r) => r.init?.method !== "POST" && r.url.startsWith("/api/") && !r.url.startsWith("/api/hub/inbox")).length, "the refresh issued reads beyond the inbox, and every one failed").toBeGreaterThan(1);
-      expect(h.el["decision-announcement"]!.textContent).toBe("Decision taken. Allowed once: state export by fixture-agent (request wait-1). Marked decided in this inbox. " + REREAD);
+      expect(h.el["decision-announcement"]!.textContent).toBe("Decision taken. Allowed once: state export by fixture-agent (request wait-1). Decision recorded in your audit log when available. " + REREAD);
       expect(h.el["toast-host"]!.innerHTML).toBe("");
       expect(h.read("state.approvals.lock")).toBeNull();
       expect(h.read("state.approvals.result.refresh")).toBe("unavailable");
@@ -242,7 +242,7 @@ describe("one retained decision result", () => {
     expect(h.posts()).toEqual(["/api/hub/inbox/wait-1/deny"]);
     expect(threw, "the armed repaint threw").toBe(true);
     expect(h.result()).toContain('data-decision-status="acknowledged"');
-    expect(h.result()).toContain("Denied: state export by fixture-agent (request wait-1). Marked decided in this inbox. " + REREAD);
+    expect(h.result()).toContain("Denied: state export by fixture-agent (request wait-1). Decision recorded in your audit log when available. " + REREAD);
     expect(h.result()).not.toMatch(/refused|failed|repaint/);
     expect(h.read("state.approvals.lock")).toBeNull();
     expect(h.read("state.approvals.result.refresh")).toBe("unavailable");
@@ -757,7 +757,7 @@ describe("one retained decision result", () => {
       await settle();
       expect(h.posts()).toEqual(["/api/hub/inbox/wait-1/approve", "/api/policy/compile", "/api/policy/drafts/rule/activate"]);
       expect(h.result()).toContain('data-decision-status="acknowledged"');
-      expect(h.result()).toContain("Allowed once: state export by fixture-agent (request wait-1). Marked decided in this inbox. " + text);
+      expect(h.result()).toContain("Allowed once: state export by fixture-agent (request wait-1). Decision recorded in your audit log when available. " + text);
       expect(h.read("state.approvals.result.rule")).toBe(rule);
       expect(h.el["toast-host"]!.innerHTML).toBe("");
     });

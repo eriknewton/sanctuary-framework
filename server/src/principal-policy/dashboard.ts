@@ -1,3 +1,4 @@
+import { runAuditedDecision } from "./decision-audit.js";
 import { FederationWork } from "../dashboard/federation-work.js";
 import { createPosturePanelStore, POSTURE_PRELUDE_BUDGET_MS } from "./panel-producer.js";
 /**
@@ -6190,12 +6191,13 @@ export class DashboardApprovalChannel implements ApprovalChannel {
       response = { decision: "deny", decided_by: "channel_failure", decided_at: new Date().toISOString() };
     }
     // Must match the decision details in principal-policy/gate.ts and enqueueAuditedTier1 in hub/hub-service.ts; never persist request arguments or policy text here.
-    await this.auditLog.appendCritical({
+    const result = await runAuditedDecision(response.decision === "deny" ? "deny" : "other", () => this.auditLog!.appendCritical({
       layer: "l2", operation: `gate_${response.decision}:${request.operation}`, identity_id: "system",
       result: response.decision === "approve" ? "success" : "failure",
       details: { tier: request.tier, decided_by: response.decided_by, approval_audit_id: approvalAuditId },
-    });
-    return response;
+    }), async () => response);
+    this.v11Bindings?.hubService.setDecisionRecording(approvalAuditId, result.recording);
+    return { ...response, decision_recording: result.recording };
   }
 
   // ── Authentication ──────────────────────────────────────────────────
@@ -8934,7 +8936,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
       if (approval.decision !== "approve") {
         // Generic denial (invariant 7): no oracle about which rule/tier/actor
         // produced the denial.
-        this.writeFoldedJSON(res, 403, { error: "approval_denied" });
+        this.writeFoldedJSON(res, 403, { error: "approval_denied", decision_recording: approval.decision_recording });
         return;
       }
 

@@ -172,6 +172,8 @@ export interface ApprovalRequest {
 
 /** Approval response from the human */
 export interface ApprovalResponse {
+  /** Whether the critical decision row landed before this result; pending protective writes say not_recorded. */
+  decision_recording?: "recorded" | "not_recorded";
   decision: "approve" | "deny";
   decided_at: string;
   decided_by: "human" | "timeout" | "auto" | "stderr:non-interactive" | "channel_failure";
@@ -179,6 +181,8 @@ export interface ApprovalResponse {
 
 /** Result of the approval gate evaluation */
 export interface GateResult {
+  /** Whether the critical decision row landed before returning this refusal or grant. */
+  decision_recording?: "recorded" | "not_recorded";
   allowed: boolean;
   tier: 1 | 2 | 3;
   reason: string;

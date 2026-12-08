@@ -73,6 +73,8 @@ interface StoredEntry {
   item: HubInboxItem;
   resolved: boolean;
   resolving?: boolean;
+  /** An export with uncertain delivery cannot mint again, even while awaiting a refusal. */
+  exportAttemptFailed?: boolean;
   resolved_at?: string;
   cleared?: boolean;
   /** Set when the entry is a hub-enqueued Tier 1 control action. */
@@ -237,6 +239,8 @@ export class HubInboxStore {
         );
       }
       const isExport = entry.item.operation_category === "exit_bundle_export";
+      // Uncertain export delivery forbids another grant, while leaving the failed decision open to refusal.
+      if (isExport && decision === "approve" && entry.exportAttemptFailed) throw new HubConflictError("Export approval already attempted.");
       if (isExport && decision === "approve" && !receiver?.isLive()) {
         throw new HubConflictError("Export delivery unavailable.");
       }
@@ -250,6 +254,14 @@ export class HubInboxStore {
           handlerResult = { resolution_payload: projectHubExportResult(handlerResult.resolution_payload as import("./types.js").HubFortressExportResult) };
         }
       } catch (error) {
+        if (isExport && entry.item.approval_audit_id) {
+          // A recorded grant may have minted before failing; retain the open card without permitting a second mint.
+          entry.exportAttemptFailed = entry.item.decision_recording === "recorded";
+          entry.item = { ...entry.item, decision: undefined, resolution_payload: { outcome: "failed" } };
+          this.notify(entry.item);
+          // eslint-disable-next-line preserve-caught-error -- the cause may contain the one-time key
+          throw new Error("Export approval failed.");
+        }
         if (isExport) {
           // Once export execution starts, failure stays terminal because replay could mint again after uncertain delivery.
           entry.resolved = true;

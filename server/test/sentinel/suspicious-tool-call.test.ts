@@ -610,3 +610,18 @@ describe("WP-V1.3-1 Phi-4 SuspiciousToolCallDetector — pure helpers", () => {
     expect(longestBase64Run("hello world")).toBe(0);
   });
 });
+
+it("hub decision rows are not tool observations, while tool refusals still are", async () => {
+  const argsSummary = { encoded: "%41".repeat(100) }; // A hundred encoded bytes exercise the existing payload signal.
+  const row = gateEntry({ ts: NOW, operation: "gate_deny:lockdown", argsSummary });
+  const hubDetector = new SuspiciousToolCallDetector();
+  await subscribe(hubDetector, { auditLog: stubAuditLog([
+    { ...row, details: { ...row.details, decision_source: "hub" } },
+    { ...row, details: { ...row.details, approval_audit_id: "tier1.lockdown.fixture" } },
+    { ...row, details: { ...row.details, approval_audit_id: "task.review.fixture" } },
+  ]), now: () => NOW });
+  expect(await hubDetector.evaluate()).toEqual([]);
+  const toolDetector = new SuspiciousToolCallDetector();
+  await subscribe(toolDetector, { auditLog: stubAuditLog([row]), now: () => NOW });
+  expect((await toolDetector.evaluate()).length).toBeGreaterThan(0);
+});

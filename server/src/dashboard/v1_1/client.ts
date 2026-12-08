@@ -124,6 +124,7 @@ let homeFreshnessTimer = null;
 // Must match DASHBOARD_CLIENT_READ_DEADLINE_MS in server/src/dashboard/read-response.ts.
 const DASHBOARD_MILLISECONDS_PER_SECOND = 1000;
 const DASHBOARD_READ_DEADLINE_SECONDS = 5;
+// Must match historyWaitMs in hub/hub-service.ts: the inbox history wait is one twentieth of this five-second deadline.
 const DASHBOARD_READ_DEADLINE_MS = DASHBOARD_READ_DEADLINE_SECONDS * DASHBOARD_MILLISECONDS_PER_SECOND;
 // Ten evenly spaced reads in the ten-minute seal window cap each panel at one refetch per minute.
 const STEADY_REFETCH_INTERVAL_DIVISOR = 10;
@@ -3664,6 +3665,7 @@ function setInboxRedacted(marker) {
 
 function applyInboxPayload(data) {
   // Must match listInboxWithHistory in hub/hub-service.ts and the envelope in hub/api-router.ts.
+  // Must match listInboxWithHistory in hub/hub-service.ts: loading, verified and unverified carry the read start time.
   state.decisionHistory = data && data.decision_history || null;
   // server_now must match the inbox envelope in hub/api-router.ts. Client wall-clock skew never decides expiry.
   const serverNow = parseEvidenceTimestamp(data && data.server_now);
@@ -3753,8 +3755,8 @@ function heldApprovalItems(scope) {
   return state.inbox.filter(function (i) {
     if (i.resolved) return false;
     if (i.kind !== "approval_pending") return false;
-    if (i.tier !== "tier1" && i.tier !== "tier2") return false;
-    if (scope && (i.agent_id || "") !== scope) return false;
+    if (i.tier !== "tier1" && i.tier !== "tier2" && !i.decision_history) return false;
+    if (scope && !i.decision_history && (i.agent_id || "") !== scope) return false;
     return true;
   });
 }
@@ -5449,8 +5451,8 @@ function approvalItemsForScreen() {
   const scope = state.agentScope.selectedAgentId;
   return state.inbox.filter(function (i) {
     if (i.kind !== "approval_pending") return false;
-    if (i.tier !== "tier1" && i.tier !== "tier2") return false;
-    if (scope && (i.agent_id || "") !== scope) return false;
+    if (i.tier !== "tier1" && i.tier !== "tier2" && !i.decision_history) return false;
+    if (scope && !i.decision_history && (i.agent_id || "") !== scope) return false;
     return true;
   });
 }
@@ -5465,7 +5467,7 @@ function approvalArg(item, names, fallback) {
 }
 
 function approvalAgentId(item) {
-  return item.agent_id || approvalArg(item, ["agent_id"], "this fortress");
+  return item.agent_id || approvalArg(item, ["agent_id"], item.decision_history ? "Not recorded" : "this fortress");
 }
 
 function approvalOperation(item) {
@@ -5573,10 +5575,12 @@ function isCharterApprovalItem(item) {
 }
 
 function approvalRecordLine(item) {
-  return isCharterApprovalItem(item) ? "recorded in your audit log" : "marked decided in this inbox";
+  return "recorded in your audit log when available";
 }
 
 function approvalOutcomeLine(item) {
+  // Must match HubApprovalPendingItem.decision_recording in contracts/v1.1/hub-events.ts.
+  if (item.decision_recording === "not_recorded") return "Decision was not recorded. This session only";
   if (item.decision_history) return item.decision_history.source === "verified" ? "Verified audit history" : "This session only";
   return isCharterApprovalItem(item) ? "outcome in your audit log" : "outcome not reported by the inbox";
 }
@@ -5774,7 +5778,7 @@ function renderApprovalDrawer(item, empty) {
   const opHtml = approvalOperationHtml(item);
   const tier = item.decision_history && item.decision_history.tier === null ? "Tier unknown" : item.tier === "tier1" ? "Tier 1" : "Tier 2";
   // A historical row carries only decision facts and never offers a new decision or a pending argument preview.
-  if (item.decision_history) return '<aside class="card approval-drawer"><h3>Decided operation</h3><p>' + opHtml + '</p><p>' + escHtml(tier) + ' · ' + escHtml(approvalDecisionLabel(item)) + '</p><p>Decided at ' + escHtml(item.resolved_at || "Unknown") + '</p><p>' + escHtml(approvalOutcomeLine(item)) + '</p></aside>';
+  if (item.decision_history) return '<aside class="card approval-drawer"><h3>Decided operation</h3><p>This records the decision, not the outcome of the operation.</p><p>' + opHtml + '</p><p>' + escHtml(tier) + ' · ' + escHtml(approvalDecisionLabel(item)) + '</p><p>Decided at ' + escHtml(item.resolved_at || "Unknown") + '</p><p>' + escHtml(approvalOutcomeLine(item)) + '</p></aside>';
   const standing = approvalStandingState(item);
   const checked = state.approvals.alwaysAllow && standing.enabled && !item.resolved;
   const disabled = approvalDecisionDisabled(item);
@@ -5840,7 +5844,7 @@ function filterApprovalItems(items) {
   return items.filter(function (item) {
     if (f.state === "waiting" && item.resolved) return false;
     if (f.state === "decided" && !item.resolved) return false;
-    if (f.agent && approvalAgentId(item) !== f.agent) return false;
+    if (f.agent && !item.decision_history && approvalAgentId(item) !== f.agent) return false;
     if (f.tier === "tier1" && (item.tier !== "tier1" || item.decision_history && item.decision_history.tier !== 1)) return false;
     if (f.tier === "tier2" && (item.tier !== "tier2" || item.decision_history && item.decision_history.tier !== 2)) return false;
     if (f.category && approvalOperationText(item) !== f.category) return false;
@@ -5902,12 +5906,12 @@ function renderApprovalsScreen() {
       '<div class="page-head"><div>',
         '<p class="eyebrow">Approvals</p>',
         '<h1>Held operations waiting on you.</h1>',
-        '<p class="sub">A decision on a Charter hold is recorded in your audit log; a decision on any other held item is marked decided in this inbox.</p>',
+        '<p class="sub">Decisions are recorded in your audit log. A decision records what was approved or refused, not the outcome of the operation.</p>',
       '</div></div>',
       filterBar,
-      '<p class="muted">Left rail agent scope applies first; these controls then narrow that scoped queue.</p>',
+      '<p class="muted">Agent scope applies to waiting requests. Decided history is not filtered by agent.</p>',
       pageFullNotice,
-      state.decisionHistory && !state.decisionHistory.verified ? '<p role="status">Decision history could not be verified. In-memory decisions are marked this session only.</p>' : "",
+      state.decisionHistory && state.decisionHistory.state === "loading" ? '<p role="status">History is loading</p>' : state.decisionHistory && state.decisionHistory.state === "verified" ? '<p role="status">History checked ' + escHtml(state.decisionHistory.checked_at) + '</p>' : state.decisionHistory ? '<p role="status">Decision history could not be verified. In-memory decisions are marked this session only.</p>' : "",
       state.decisionHistory && state.decisionHistory.omitted ? '<p class="muted">' + escHtml(state.decisionHistory.omitted) + ' older decisions not shown.</p>' : "",
       evidence.warning,
       '<div class="approval-layout"><section class="card"><h3>Queue <span class="count-age">showing ' + capped.length + ' of ' + all.length + '</span></h3>' + body + '</section>' + renderApprovalDrawer(selected, { filteredOut: noFilterMatch, waiting: allWaitingCount, total: all.length }) + '</div>',
@@ -7433,7 +7437,7 @@ function decisionAcknowledges(body, itemId) {
 }
 function decisionRecordLine(item, action) {
   if (!item || (action !== "approve" && action !== "deny")) return "";
-  return isCharterApprovalItem(item) ? " Recorded in your audit log." : " Marked decided in this inbox.";
+  return item.decision_recording === "not_recorded" ? " Decision was not recorded." : " Decision recorded in your audit log when available.";
 }
 // The host id must match decision-feedback-result in html.ts. Clear uses this
 // patch directly so it does not replace route nodes or restore input focus.
@@ -7638,7 +7642,7 @@ async function performInboxAction(itemId, action, subject) {
   ) {
     void onAgentInspectOpen(boundAgentId);
   }
-  return { status: "acknowledged", message: decisionDone(action) + ": " + subject + "." + decisionRecordLine(item0, action) + effect };
+  return { status: "acknowledged", message: decisionDone(action) + ": " + subject + "." + decisionRecordLine(item, action) + effect };
 }
 
 // Tunability UX: promote a pending approval into a durable standing rule.

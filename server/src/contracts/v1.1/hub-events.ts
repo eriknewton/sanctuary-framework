@@ -124,8 +124,9 @@ export interface HubApprovalPendingItem extends HubInboxItemHeader {
   /** Must match ApprovalRequest.operator_preview in principal-policy/types.ts and CharterApprovalRecord.operator_preview in hub/charter-approval-bridge.ts. */
   operator_preview?: HubApprovalPreviewArg[];
   /** Policy tier the underlying operation falls under. */
-  tier: "tier1" | "tier2";
+  tier: "tier1" | "tier2" | "unknown";
   /**
+   * Must match DECISION_AUDIT_ORDER in principal-policy/decision-audit.ts.
    * Coarse operation category. Stable enum so the UI can group consistently;
    * does not reveal underlying tool args. Names align with the canonical
    * Tier 1 / Tier 2 sets in `server/src/principal-policy/loader.ts`. Names
@@ -222,6 +223,10 @@ export interface HubApprovalPendingItem extends HubInboxItemHeader {
    * The gate's gate_approve:* / gate_deny:* audit row remains the record.
    */
   decision?: "approve" | "deny";
+  /** Whether the critical decision row has landed; not_recorded also covers a write still pending at response time.
+   * Must match approvalOutcomeLine in dashboard/v1_1/client.ts.
+   */
+  decision_recording?: "recorded" | "not_recorded";
   /** Stable decision identity; must match ApprovalRequest.approval_audit_id in principal-policy/types.ts. */
   approval_audit_id?: string;
   /** Decision facts only, verified from this fortress's audit log or explicitly limited to this session.

@@ -301,15 +301,18 @@ describe("structured hold reasons", () => {
     invokedToolName?: string,
   ): Promise<{ request: ApprovalRequest; reason: HubHoldReason }> {
     const seen: ApprovalRequest[] = [];
+    const audit = new AuditLog(storage, masterKey);
     const gate = new ApprovalGate(
       policy,
       new BaselineTracker(storage, masterKey),
       capturingChannel(seen),
-      new AuditLog(storage, masterKey),
+      audit,
       undefined, undefined, undefined, options,
     );
     await setup?.(gate);
     await gate.evaluate(toolName, args, undefined, undefined, invokedToolName);
+    // Refusals no longer wait on audit; drain this writer before the next fixture opens the same chain.
+    await audit.flush();
     const request = seen.at(-1);
     expect(request, `${toolName} was held`).toBeDefined();
     return {
