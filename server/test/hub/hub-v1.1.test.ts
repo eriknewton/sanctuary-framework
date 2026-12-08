@@ -332,7 +332,7 @@ interface TestRig {
 }
 
 interface RigOptions {
-  authConfig?: AuthConfig;
+  authConfig?: AuthConfig & { authToken?: string }; // HTTP fixture presents a raw token.
   policySummaries?: HubPolicySummary[];
   budgetSummaries?: HubBudgetSummary[];
   pinnedProducerKeyB64url?: string | null;

@@ -1576,13 +1576,6 @@
       "path": "server/src/cli.ts",
       "rule": "@typescript-eslint/no-floating-promises",
       "kind": "floating",
-      "fingerprint": "2aca3e9fce6ca96b18bfb8463c29e2f2627f31be9a2469488e4b7cccb33e3ed7",
-      "preimage": "{\"context\":[[\"named\",\"FunctionDeclaration\",[[\"Identifier\",\"runStandaloneDashboard\"]]],[\"branch\",[[\"Identifier\",\"multi\"],[\"BarBarToken\",\"||\"],[\"Identifier\",\"process\"],[\"DotToken\",\".\"],[\"Identifier\",\"env\"],[\"DotToken\",\".\"],[\"Identifier\",\"SANCTUARY_MULTI_DASHBOARD\"],[\"EqualsEqualsEqualsToken\",\"===\"],[\"StringLiteral\",\"\\\"true\\\"\"]],\"then\"],[\"named\",\"VariableDeclaration\",[[\"Identifier\",\"shutdown\"]]]],\"statement\":[\"statement\",[[\"VoidKeyword\",\"void\"],[\"Identifier\",\"handle\"],[\"DotToken\",\".\"],[\"Identifier\",\"stop\"],[\"OpenParenToken\",\"(\"],[\"CloseParenToken\",\")\"],[\"DotToken\",\".\"],[\"Identifier\",\"finally\"],[\"OpenParenToken\",\"(\"],[\"OpenParenToken\",\"(\"],[\"CloseParenToken\",\")\"],[\"EqualsGreaterThanToken\",\"=>\"],[\"Identifier\",\"process\"],[\"DotToken\",\".\"],[\"Identifier\",\"exit\"],[\"OpenParenToken\",\"(\"],[\"FirstLiteralToken\",\"0\"],[\"CloseParenToken\",\")\"],[\"CloseParenToken\",\")\"],[\"SemicolonToken\",\";\"]]],\"tokenPosition\":0}"
-    },
-    {
-      "path": "server/src/cli.ts",
-      "rule": "@typescript-eslint/no-floating-promises",
-      "kind": "floating",
       "fingerprint": "3c735c02a56a05afc6e6664e6b3080e5e27ef687c0611bb124de4de61bd8e307",
       "preimage": "{\"context\":[[\"named\",\"FunctionDeclaration\",[[\"Identifier\",\"runCastleWallCommand\"]]],[\"branch\",[[\"Identifier\",\"command\"],[\"EqualsEqualsEqualsToken\",\"===\"],[\"StringLiteral\",\"\\\"egress-gate-daemon\\\"\"]],\"then\"],[\"call\",[[\"Identifier\",\"process\"],[\"DotToken\",\".\"],[\"Identifier\",\"on\"]],[[[\"StringLiteral\",\"\\\"SIGTERM\\\"\"]],[\"callback\"]]]],\"statement\":[\"statement\",[[\"VoidKeyword\",\"void\"],[\"Identifier\",\"stop\"],[\"OpenParenToken\",\"(\"],[\"CloseParenToken\",\")\"],[\"SemicolonToken\",\";\"]]],\"tokenPosition\":0}"
     },

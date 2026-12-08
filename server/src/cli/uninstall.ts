@@ -36,6 +36,8 @@ export interface UninstallCommandContext {
 }
 
 export interface UninstallOps {
+  /** Remove the per-user approval dashboard while preserving fortress data and logs. */
+  uninstallDashboardService(fortressPath: string): Promise<void>;
   disarm(fortressPath: string): Promise<DisableNePreferenceOutcome>;
   uninstallHarnessDaemon(): Promise<void>;
   scrubProvisionedEgressRules(fortressPath: string, harnessId: string): Promise<ScrubProvisionedEgressResult>;
@@ -234,6 +236,12 @@ function realUninstallOps(ctx: UninstallCommandContext): UninstallOps {
   const getuid = ctx.getuid ?? process.getuid?.bind(process);
   const env = ctx.env ?? process.env;
   return {
+    uninstallDashboardService: async (fortressPath) => {
+      if (platform !== "darwin") return;
+      const { runDashboardServiceCommand } = await import("./dashboard-service.js");
+      const code = await runDashboardServiceCommand("uninstall-service", ["--fortress", fortressPath], { env, platform, euid: getuid?.(), out: nullWritable(), err: nullWritable() });
+      if (code !== 0) throw new Error("Dashboard service removal was not confirmed; run dashboard uninstall-service in its installing user session.");
+    },
     disarm: async (fortressPath) => {
       if (platform !== "darwin") return "corroborated_off";
       const { runDisable } = await import("./castle-wall.js");
@@ -379,6 +387,15 @@ export async function runUninstallCommand(ctx: UninstallCommandContext = {}): Pr
       status: "failed",
       detail: (error as Error).message,
     });
+  }
+
+  if (platform === "darwin") {
+    try {
+      await ops.uninstallDashboardService(fortressPath);
+      rows.push({ label: "dashboard-service", status: "removed", detail: "per-user dashboard and credential removed; logs preserved" });
+    } catch {
+      rows.push({ label: "dashboard-service", status: "cannot-remove", detail: "run dashboard uninstall-service in its installing user session; removal was not confirmed" });
+    }
   }
 
   let daemonRemoved = false;

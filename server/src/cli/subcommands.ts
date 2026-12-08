@@ -71,3 +71,8 @@ export const TOP_LEVEL_SUBCOMMANDS = [
   "verify-transparency",
   "wrap",
 ] as const;
+
+/** Dashboard service verbs; must match isDashboardServiceVerb in dashboard-service.ts. */
+export const DASHBOARD_SERVICE_VERBS = ["install-service", "service-status", "uninstall-service", "rotate-token"] as const;
+/** One of the public per-user dashboard lifecycle commands. */
+export type DashboardServiceVerb = typeof DASHBOARD_SERVICE_VERBS[number];

@@ -154,7 +154,7 @@ interface TestRig {
 interface RigOptions {
   agentIds?: string[];
   fortressExportImpl?: () => Promise<HubFortressExportResult>;
-  authConfig?: AuthConfig;
+  authConfig?: AuthConfig & { authToken?: string }; // HTTP fixture presents a raw token.
 }
 
 async function startRig(options: RigOptions = {}): Promise<TestRig> {

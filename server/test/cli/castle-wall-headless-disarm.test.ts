@@ -395,6 +395,7 @@ describe("headless (no-GUI-session) disarm fallback", () => {
     // formerly-swallowed stderr.
     const missingHostApp = join(fortressPath, "no-such-CastleWallHostApp");
     const hermeticOps: Partial<UninstallOps> = {
+      uninstallDashboardService: async () => {},
       uninstallHarnessDaemon: async () => {},
       scrubProvisionedEgressRules: async () => ({ removedRuleIds: [], reloadOk: true }),
       bootServiceStatus: async () => "absent",

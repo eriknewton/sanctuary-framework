@@ -1,3 +1,4 @@
+import { OperatorCredential, type OperatorCredentialInput } from "../http/operator-credential.js";
 /**
  * Sanctuary Dashboard — HTTP API + SSE
  *
@@ -40,7 +41,7 @@ import type { TemplateName } from "../templates/registry.js";
 import { findTenant } from "../cli/agents/discovery.js";
 import { dispatchV11Request } from "./v1_1/dispatch.js";
 import type { V11Bindings } from "./v1_1/wiring.js";
-import { constantTimeEquals } from "../http/auth.js";
+
 import { getProcessInstance, getProcessSince } from "./process-identity.js";
 import { logCaughtError } from "../http/error-envelope.js";
 import { renderPostureHomeHTML } from "../principal-policy/posture-home-html.js";
@@ -66,7 +67,7 @@ import { surfaceSourceFor, type LivenessSurfaceSource } from "../castle-wall/liv
 import { productionHostClock, livenessFortressId } from "../cli/castle-wall-liveness-status.js";
 
 
-export { constantTimeEquals };
+export { constantTimeEquals } from "../http/auth.js";
 
 export interface ApprovalHandlers {
   allow: (id: string) => Promise<boolean>;
@@ -86,7 +87,7 @@ export interface APIDeps {
    */
   readFlightMap: DashboardReadFlightMap;
   panelStore: PosturePanelStore;
-  authToken?: string;
+  authToken?: OperatorCredentialInput;
   sessions?: DashboardSessionStore;
   approvals?: ApprovalHandlers;
   /** Register a listener; returns an unsubscribe fn. */
@@ -238,7 +239,7 @@ function resolveOperatorCredentialAdmission(
 ): DashboardReadAdmission | null {
   if (!deps.authToken) return "auth_disabled";
   const token = extractToken(req, url);
-  if (token && constantTimeEquals(token, deps.authToken)) {
+  if (token && OperatorCredential.from(deps.authToken)!.matches(token)) {
     return "operator_credential";
   }
 
@@ -262,7 +263,7 @@ export function isAuthorized(deps: APIDeps, req: IncomingMessage, url: URL): boo
 function isAuthorizedWithBearerToken(deps: APIDeps, req: IncomingMessage, url: URL): boolean {
   if (!deps.authToken) return false;
   const token = extractToken(req, url);
-  return token !== null && constantTimeEquals(token, deps.authToken);
+  return token !== null && OperatorCredential.from(deps.authToken)!.matches(token);
 }
 
 function isLoopbackRequest(req: IncomingMessage): boolean {
@@ -453,7 +454,7 @@ export async function handleRequest(
       return true;
     }
     const token = extractToken(req, url);
-    if (!token || !constantTimeEquals(token, deps.authToken)) {
+    if (!token || !OperatorCredential.from(deps.authToken)!.matches(token)) {
       writeJSON(res, 401, { error: "unauthorized" });
       return true;
     }

@@ -5,7 +5,7 @@
  */
 
 import { Writable } from "node:stream";
-import { TOP_LEVEL_SUBCOMMANDS } from "./subcommands.js";
+import { TOP_LEVEL_SUBCOMMANDS, DASHBOARD_SERVICE_VERBS } from "./subcommands.js";
 import { argvTokenForDisplay } from "./argv.js";
 
 export interface CompletionCommandArgs {
@@ -56,6 +56,7 @@ Emit a shell completion script for the sanctuary CLI.
 
 function completionFor(shell: Shell, commands: readonly string[]): string {
   const words = commands.join(" ");
+  const dashboardWords = DASHBOARD_SERVICE_VERBS.join(" ");
   if (shell === "bash") {
     return `# sanctuary bash completion
 _sanctuary_completion() {
@@ -63,6 +64,8 @@ _sanctuary_completion() {
   cur="\${COMP_WORDS[COMP_CWORD]}"
   if [[ \${COMP_CWORD} -eq 1 ]]; then
     COMPREPLY=( $(compgen -W "${words}" -- "\${cur}") )
+  elif [[ \${COMP_CWORD} -eq 2 && \${COMP_WORDS[1]} == dashboard ]]; then
+    COMPREPLY=( $(compgen -W "${dashboardWords}" -- "\${cur}") )
   else
     COMPREPLY=()
   fi
@@ -78,7 +81,13 @@ complete -F _sanctuary_completion sanctuary sanctuary-mcp-server
 _sanctuary() {
   local -a commands
   commands=(${zshWords})
-  _describe 'sanctuary command' commands
+  if [[ \${words[2]} == dashboard ]]; then
+    local -a dashboard_commands
+    dashboard_commands=(${dashboardWords})
+    _describe 'dashboard service' dashboard_commands
+  else
+    _describe 'sanctuary command' commands
+  fi
 }
 compdef _sanctuary sanctuary sanctuary-mcp-server
 `;
@@ -86,6 +95,8 @@ compdef _sanctuary sanctuary sanctuary-mcp-server
 
   return `# sanctuary fish completion
 set -l sanctuary_commands ${words}
+complete -c sanctuary -f -n "__fish_seen_subcommand_from dashboard" -a "${dashboardWords}"
+complete -c sanctuary-mcp-server -f -n "__fish_seen_subcommand_from dashboard" -a "${dashboardWords}"
 complete -c sanctuary -f -n "__fish_use_subcommand" -a "$sanctuary_commands"
 complete -c sanctuary-mcp-server -f -n "__fish_use_subcommand" -a "$sanctuary_commands"
 `;

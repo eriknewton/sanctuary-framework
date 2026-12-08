@@ -1290,12 +1290,14 @@ export async function writeDefaultPrincipalPolicyFile(
 
 /**
  * Load the Principal Policy from disk.
- * If no policy file exists, generate the default and save it.
+ * If no policy file exists, generate the default and save it unless persistMissingDefault is false.
+ * Managed service boot uses false so a failed installation cannot leave an unrelated policy file.
  * If the file exists but is malformed, throw MalformedPrincipalPolicyError.
  * The returned policy is frozen -- immutable at runtime.
  */
 export async function loadPrincipalPolicy(
-  storagePath: string
+  storagePath: string,
+  options: { persistMissingDefault?: boolean } = {}
 ): Promise<PrincipalPolicy> {
   const policyPath = principalPolicyPath(storagePath);
 
@@ -1308,6 +1310,8 @@ export async function loadPrincipalPolicy(
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === "ENOENT") {
+      // Must match managed loadPrincipalPolicy in dashboard-standalone.ts: startup may not create untracked installation artifacts.
+      if (options.persistMissingDefault === false) return Object.freeze({ ...DEFAULT_POLICY });
       // Expected on first boot; generate default. `sanctuary init` calls the
       // SAME writer (writeDefaultPrincipalPolicyFile) so a fresh fortress
       // already carries the file `sanctuary doctor` checks for; this branch

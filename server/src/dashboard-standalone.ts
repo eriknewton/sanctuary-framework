@@ -1,3 +1,6 @@
+import { readDashboardCredential } from "./cli/dashboard-credential.js";
+import { publishDashboardServiceState } from "./cli/dashboard-service-state.js";
+import { type OperatorCredentialInput } from "./http/operator-credential.js";
 /**
  * Sanctuary MCP Server - Standalone Dashboard
  *
@@ -25,7 +28,7 @@ import { ConstructionWork } from "./dashboard/construction-work.js";
 import { mkdir } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { loadConfig, SANCTUARY_VERSION } from "./config.js";
 import { FilesystemStorage } from "./storage/filesystem.js";
 import { AuditLog } from "./operational/audit-log.js";
@@ -323,6 +326,10 @@ function assertStandaloneTestHookAllowed(name: string): void {
 }
 
 export interface StandaloneDashboardOptions {
+  /** Installed service: require the saved credential, suppress token output, and pin the listener. */
+  serviceMode?: boolean;
+  /** Disable browser opening for an unattended process. */
+  noOpen?: boolean;
   // This contract must match the protect starter's processLifecycle in cli.ts.
   processLifecycle?: { registerCleanup(cleanup: () => Promise<void>): () => void };
   passphrase?: string;
@@ -534,6 +541,8 @@ export function renderTenantDiscoveryHint(tenants: TenantDescriptor[]): string {
 export async function startStandaloneDashboard(
   options: StandaloneDashboardOptions = {}
 ): Promise<DashboardApprovalChannel> {
+  // Root admission must precede configuration loading, which may quarantine a malformed file.
+  if (options.serviceMode && process.geteuid?.() === 0) throw new Error("Dashboard service refuses root.");
   // A hosted dashboard leaves signals to its host so each exit has one owner.
   if (!options.processLifecycle) installStandaloneProcessListeners();
 
@@ -573,6 +582,17 @@ export async function startStandaloneDashboard(
   }
   if (options.authToken !== undefined) {
     config.dashboard.auth_token = options.authToken;
+  }
+
+  // Service admission precedes storage creation, so a missing credential cannot mint new state.
+  const storedCredential = readDashboardCredential(config.storage_path);
+  if (options.serviceMode) {
+    // A service must run as its operator and on the explicitly pinned loopback address.
+    if (process.geteuid?.() === 0 || options.host !== "127.0.0.1" || !options.port || (!options.storagePath || !isAbsolute(options.storagePath)) || !options.allowPark || !options.noOpen) throw new Error("Dashboard service requires a non-root user, pinned fortress and port, loopback, --allow-park and --no-open.");
+    // Missing service credentials are never replaced by a newly minted or disabled credential.
+    if (!storedCredential) throw new Error("Dashboard service credential is missing; run install-service.");
+    // Auto explicitly requests a fresh token on each boot and cannot supply a persistent service credential.
+    if (config.dashboard.auth_token === "auto") throw new Error("Dashboard service cannot use auth_token=auto; remove it before installing the persistent service.");
   }
 
   // 2. Ensure storage directory exists
@@ -956,7 +976,8 @@ export async function startStandaloneDashboard(
   // config (timeouts) is valid and the unlock/login UI can serve (Q1).
   let policy: PrincipalPolicy;
   try {
-    policy = await loadPrincipalPolicy(config.storage_path);
+    // Must match persistMissingDefault in principal-policy/loader.ts: managed boot keeps missing defaults in memory for rollback.
+    policy = await loadPrincipalPolicy(config.storage_path, { persistMissingDefault: !options.serviceMode });
     // Boot must not resume after stop has finalized the session.
     cancellation.signal.throwIfAborted();
   } catch (err) {
@@ -972,7 +993,7 @@ export async function startStandaloneDashboard(
   const dashboardPort = options.port ?? config.dashboard.port;
   const dashboardHost = options.host ?? config.dashboard.host;
 
-  let authToken = config.dashboard.auth_token;
+  let authToken: OperatorCredentialInput | undefined = config.dashboard.auth_token || storedCredential;
   let generatedParkAuthToken = false;
   if (
     authToken === "auto" ||
@@ -995,7 +1016,8 @@ export async function startStandaloneDashboard(
     timeout_seconds: policy.approval_channel.timeout_seconds,
     auth_token: authToken,
     tls: config.dashboard.tls,
-    auto_open: config.dashboard.auto_open ?? true, // Default to auto-open in standalone mode
+    service_mode: options.serviceMode,
+    auto_open: options.noOpen ? false : config.dashboard.auto_open ?? true, // Default to auto-open in standalone mode
     allow_plaintext_remote:
       options.allowPlaintextRemote ?? config.dashboard.allow_plaintext_remote,
   });
@@ -1066,6 +1088,7 @@ export async function startStandaloneDashboard(
           }
           if (stopping) return false;
           dashboard.setParked(false);
+          if (options.serviceMode) publishDashboardServiceState(config.storage_path, false);
           return true;
         } catch (error) {
           if (attemptSession.attached || attemptSession.exitCode !== undefined) {
@@ -1097,19 +1120,19 @@ export async function startStandaloneDashboard(
     await binding;
     cancellation.signal.throwIfAborted();
     if (dashboard.addrInUse()) {
-      // Single-owner: another instance already holds the port. Exit 0 so
-      // KeepAlive treats this as a successful run (no churn). The owning
-      // process serves the dashboard.
+      // The installed service uses SuccessfulExit=false; a clean port-race exit stops it.
+      // An unconditional KeepAlive=true job would restart even after exit zero.
       await stop();
       return dashboard;
     }
 
+    if (options.serviceMode) publishDashboardServiceState(config.storage_path, true);
     // SAFETY: stderr / stdout is the operator-facing CLI channel for this subcommand.
     console.error(`Sanctuary Dashboard v${SANCTUARY_VERSION} (standalone mode, PARKED)`);
     console.error(`Storage: ${config.storage_path}`);
     console.error(`State: LOCKED (awaiting operator unlock; no master key held).`);
     console.error(`Listening: http://${dashboardHost}:${dashboardPort}`);
-    if (generatedParkAuthToken && authToken) {
+    if (!options.serviceMode && generatedParkAuthToken && typeof authToken === "string") {
       // SAFETY: stderr is the operator-facing CLI channel for this generated unlock token.
       console.error(`Operator token: ${authToken}`);
     }
@@ -1163,7 +1186,7 @@ export async function startStandaloneDashboard(
   }
   // Outside the bind-failure catch, so cancellation never clears a runtime record this bind did not fail on.
   cancellation.signal.throwIfAborted();
-  if (generatedParkAuthToken && authToken) {
+  if (!options.serviceMode && generatedParkAuthToken && typeof authToken === "string") {
     // Fix round 1, F1: a minted token must reach the operator on the
     // UNLOCKED boot path too (the park path already prints it). Loopback
     // auto-auth keeps the browser one-click after unlock; this full token is
@@ -1171,6 +1194,7 @@ export async function startStandaloneDashboard(
     // SAFETY: stderr is the operator-facing CLI channel for this generated token.
     console.error(`Operator token: ${authToken}`);
   }
+  if (options.serviceMode) publishDashboardServiceState(config.storage_path, false);
   return dashboard;
   } catch (error) {
     const errors: unknown[] = [error];
@@ -1880,7 +1904,8 @@ async function wireUnlockedDeps(args: {
   dashboard.setDependencies({ ...deps, stateStore });
   dashboard.setV11Bindings(v11Bindings);
   dashboard.setDistressInbox(distressInbox);
-  if (enableLoopbackAutoAuth) {
+  // An unattended service requires the operator credential even after a host-local unlock.
+  if (enableLoopbackAutoAuth && !options.serviceMode) {
     dashboard.setAutoAuthLocalhost(true);
   }
   // ── end ATTACH TAIL ──────────────────────────────────────────────────────

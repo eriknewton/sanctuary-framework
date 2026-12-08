@@ -58,7 +58,7 @@ describe("the local task in the production graph", () => {
     delete process.env.SANCTUARY_DASHBOARD_PORT;
     process.env.SANCTUARY_DASHBOARD_HOST = "127.0.0.1";
     // The local routes admit only an operator credential, so the operator configures a token.
-    process.env.SANCTUARY_DASHBOARD_AUTH_TOKEN = `wired-${process.pid}-${Date.now()}`;
+    const operatorToken = process.env.SANCTUARY_DASHBOARD_AUTH_TOKEN = `wired-${process.pid}-${Date.now()}`;
     const dashboards: DashboardApprovalChannel[] = [];
     const start = DashboardApprovalChannel.prototype.start;
     vi.spyOn(DashboardApprovalChannel.prototype, "start").mockImplementation(function (this: DashboardApprovalChannel, ...args) {
@@ -107,13 +107,13 @@ describe("the local task in the production graph", () => {
     expect(sized).toHaveBeenCalled();
 
     const dashboard = dashboards.at(-1)!;
-    const internals = dashboard as unknown as { httpServer: { address(): { port: number } } | null; authToken?: string };
+    const internals = dashboard as unknown as { httpServer: { address(): { port: number } } | null; credential?: import("../../src/http/operator-credential.js").OperatorCredential };
     const port = internals.httpServer!.address().port;
     const status = await fetch(`http://127.0.0.1:${port}/api/local/status`, {
-      headers: internals.authToken ? { Authorization: `Bearer ${internals.authToken}` } : {},
+      headers: { Authorization: `Bearer ${operatorToken}` },
     });
     expect(status.status).toBe(200);
-    expect(internals.authToken).toBeDefined();
+    expect(internals.credential?.matches(operatorToken)).toBe(true);
     expect((await fetch(`http://127.0.0.1:${port}/api/local/status`)).status).toBe(401);
     expect(await status.json()).toMatchObject({ armed: true, cause: null, worker_alive: true, model_tag: "qwen2.5:1.5b" });
   }, WIRED_TIMEOUT_MS);

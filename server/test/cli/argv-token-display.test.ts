@@ -260,6 +260,10 @@ const ALLOWLIST: Record<string, AllowEntry> = {
   // to its current use count so a new use is a new decision.
   "cli/auto-trigger.ts|token": { reason: "Authorization request header, never printed", count: 1 },
   "cli/concierge.ts|token": { reason: "Authorization request header, never printed", count: 1 },
+  "cli/dashboard-service.ts|token": {
+    reason: "one HTTP Authorization header and the two attended one-time install/rotation outputs; never a refusal or service log",
+    count: 3,
+  },
   "cli/dashboard-request.ts|token": { reason: "Authorization request header, never printed", count: 1 },
   "cli/policy.ts|token": { reason: "Authorization request header, never printed", count: 2 },
   "cli/castle-wall-boot.ts|bootTokenPath": { reason: "file path of the boot token, not its bytes", count: 4 },
