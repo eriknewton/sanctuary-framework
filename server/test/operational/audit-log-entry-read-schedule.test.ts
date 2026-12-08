@@ -1,6 +1,6 @@
 /** Captured-read equivalence, bounded admission and fresh bytes on every pass. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AuditLog, AUDIT_ENTRY_READ_CONCURRENCY, AUDIT_ENTRY_READ_WINDOW_BYTES, writeAuditStoreSplitBoundary, deriveAuditStoreSplitBoundaryMacKey } from "../../src/operational/audit-log.js";
@@ -294,15 +294,19 @@ it("finds one changed byte at every record position with unchanged size and mtim
   for (const meta of metas) {
     const log = reader(storage); await pass(log);
     const raw = (await storage.read("_audit", meta.key))!;
-    const file = join(path, "_audit", `${meta.key}.enc`); const before = await stat(file);
-    const changed = Buffer.from(raw); const offset = changed.indexOf('"entry_hash":"') + '"entry_hash":"'.length;
-    changed[offset] = changed[offset] === 97 ? 98 : 97;
-    await writeFile(file, changed); await utimes(file, before.atime, before.mtime);
-    expect((await stat(file)).size).toBe(before.size);
-    expect((await stat(file)).mtime.toISOString()).toBe(before.mtime.toISOString());
-    const result = await pass(log);
-    expect(result.findings, "byte changes must invalidate warm cached verification").toEqual(expect.arrayContaining([expect.objectContaining({ kind: "entry_hash_mismatch", key: meta.key })]));
-    await writeFile(file, raw); await utimes(file, before.atime, before.mtime);
+    // One descriptor for the whole record, so the size and times checked belong to the file that was changed.
+    const file = await open(join(path, "_audit", `${meta.key}.enc`), "r+");
+    try {
+      const before = await file.stat();
+      const changed = Buffer.from(raw); const offset = changed.indexOf('"entry_hash":"') + '"entry_hash":"'.length;
+      changed[offset] = changed[offset] === 97 ? 98 : 97;
+      await file.write(changed, 0, changed.length, 0); await file.utimes(before.atime, before.mtime);
+      const after = await file.stat();
+      expect(after.size).toBe(before.size); expect(after.mtime.toISOString()).toBe(before.mtime.toISOString());
+      const result = await pass(log);
+      expect(result.findings, "byte changes must invalidate warm cached verification").toEqual(expect.arrayContaining([expect.objectContaining({ kind: "entry_hash_mismatch", key: meta.key })]));
+      await file.write(raw, 0, raw.length, 0); await file.utimes(before.atime, before.mtime);
+    } finally { await file.close(); }
   }
 });
 
