@@ -90,16 +90,19 @@ describe.each([false, true])("captured oracle streaming=%s", stream => {
       const makeStore = (delayed: boolean) => {
         let active = 0, peak = 0;
         const starts: string[] = [], completions: string[] = [];
+        // The head of each window is held until the record after it has finished, so the order differs from the start order on any machine.
+        const heads = new Map<string, () => void>();
         const store = wrap(storage, async (ns, key) => {
           if (ns !== "_audit") return storage.read(ns, key);
           starts.push(key); active++; peak = Math.max(peak, active);
           try {
-            // The head of each window finishes last, forcing a nontrivial completion permutation.
-            if (delayed) await new Promise(resolve => setTimeout(resolve, listed.findIndex(m => m.key === key) % P === 0 ? P * 2 : 0));
+            const index = listed.findIndex(m => m.key === key), after = listed[index + 1]?.key;
+            if (delayed && index % P === 0 && after !== undefined) { const held = gate(); heads.set(after, held.release); await held.wait; }
+            else if (delayed) await new Promise(resolve => setImmediate(resolve));
             const outcome = outcomes.get(key);
             if (outcome?.state === "faulted") throw outcome.error;
             return outcome?.raw ?? null;
-          } finally { active--; completions.push(key); }
+          } finally { active--; completions.push(key); heads.get(key)?.(); heads.delete(key); }
         });
         if (shape === "pruned") {
           const original = store.list.bind(store);

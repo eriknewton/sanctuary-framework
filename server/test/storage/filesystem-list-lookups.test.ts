@@ -6,7 +6,7 @@ import { FILESYSTEM_LIST_STAT_CONCURRENCY, FilesystemStorage } from "../../src/s
 
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof import("node:fs/promises")>();
-  return { ...actual, stat: vi.fn(actual.stat) };
+  return { ...actual, stat: vi.fn(actual.stat), readdir: vi.fn(actual.readdir) };
 });
 
 // Must match FILESYSTEM_LIST_STAT_CONCURRENCY in src/storage/filesystem.ts.
@@ -27,6 +27,8 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.mocked(fs.stat).mockReset();
   vi.mocked(fs.stat).mockImplementation(actual.stat as typeof fs.stat);
+  vi.mocked(fs.readdir).mockReset();
+  vi.mocked(fs.readdir).mockImplementation(actual.readdir as typeof fs.readdir);
   vi.unstubAllEnvs();
   await fs.rm(root, { recursive: true, force: true });
 });
@@ -77,15 +79,55 @@ describe("file lookups of a listing", () => {
   it("rejects with the failed lookup's error and starts no lookup after it", async () => {
     const lookups = holdLookups();
     const failure = Object.assign(new Error("lookup failed"), { code: "EIO" });
-    const listing = storage.list("_audit");
-    const outcome = expect(listing).rejects.toBe(failure);
+    const outcome = expect(storage.list("_audit")).rejects.toBe(failure);
     await vi.waitFor(() => expect(lookups.held).toHaveLength(P));
     lookups.held.shift()!.fail(failure);
-    await outcome;
-    // A second late failure in the same window has no one left to tell and must not surface as unhandled.
-    lookups.held.shift()!.fail(new Error("late"));
     for (const lookup of lookups.held.splice(0)) lookup.release();
-    await new Promise((resolve) => setImmediate(resolve));
+    await outcome;
     expect(lookups.started()).toBe(P);
+  });
+
+  /** Directory order is the file system's own, so the competing-failure cases fix it. */
+  function fixDirectoryOrder(files: string[]): void {
+    vi.mocked(fs.readdir).mockImplementation((async () => files) as unknown as typeof fs.readdir);
+  }
+  const filesInOrder = (): string[] => Array.from({ length: COUNT }, (_, index) => `${name(index)}.enc`);
+  const lookupOf = (lookups: { held: Held[] }, index: number): Held =>
+    lookups.held.find(({ file }) => file.endsWith(`/${name(index)}.enc`))!;
+
+  it("reports the first failure in directory order when a later lookup fails sooner", async () => {
+    fixDirectoryOrder(filesInOrder());
+    const lookups = holdLookups();
+    const earlier = Object.assign(new Error("earlier file"), { code: "EIO" });
+    const later = Object.assign(new Error("later file"), { code: "EACCES" });
+    const outcome = expect(storage.list("_audit")).rejects.toBe(earlier);
+    await vi.waitFor(() => expect(lookups.held).toHaveLength(P));
+    lookupOf(lookups, P - 1).fail(later);
+    await new Promise((resolve) => setImmediate(resolve));
+    lookupOf(lookups, 2).fail(earlier);
+    for (const lookup of lookups.held) lookup.release();
+    await outcome;
+    expect(lookups.started()).toBe(P);
+  });
+
+  it("reports a failed lookup before an undecodable name that follows it", async () => {
+    const files = filesInOrder();
+    files.splice(3, 0, "%zz.enc");
+    fixDirectoryOrder(files);
+    const lookups = holdLookups();
+    const failure = Object.assign(new Error("lookup failed"), { code: "EIO" });
+    const outcome = expect(storage.list("_audit")).rejects.toBe(failure);
+    await vi.waitFor(() => expect(lookups.held).toHaveLength(3));
+    lookupOf(lookups, 1).fail(failure);
+    for (const lookup of lookups.held) lookup.release();
+    await outcome;
+    expect(lookups.started()).toBe(3);
+  });
+
+  it("reports an undecodable name when every lookup before it succeeds", async () => {
+    const files = filesInOrder();
+    files.splice(3, 0, "%zz.enc");
+    fixDirectoryOrder(files);
+    await expect(storage.list("_audit")).rejects.toThrow(/key/i);
   });
 });
