@@ -113,6 +113,13 @@ type HubServiceTaskDeps = HubServiceDeps & {
   taskService?: TaskService;
 };
 
+/** One entry per recorded attempt: attempts on one card share its approval id and can differ in whether they were applied.
+ * Gate-owned holds are decided once and carry no attempt id, so their approval id and decision identify the row.
+ */
+function decisionKey(approvalId: string, decision: HubApprovalPendingItem["decision"], attempt: string | undefined): string {
+  return JSON.stringify(attempt ? [approvalId, decision, attempt] : [approvalId, decision]);
+}
+
 function isTier1ControlAction(
   action: HubAgentControlAction,
 ): action is HubTier1AgentControlAction {
@@ -371,7 +378,7 @@ export class HubService {
    * queue accepted, never by agent call volume, and the list is still capped
    * with oldest-first eviction so it cannot grow without bound. This is a
    * session fallback for decisions made through this hub. listInboxWithHistory
-   * merges it by approval_audit_id with verified durable rows, including
+   * merges it by decisionKey with verified durable rows, including
    * decisions made on other surfaces and by timeout.
    */
   private rememberCharterDecision(item: HubApprovalPendingItem): void {
@@ -446,7 +453,7 @@ export class HubService {
   // One read includes the sealed-region verdict; completion replaces the only cached generation.
   private historyRead?: Promise<void>;
   private historyWait: Promise<void> = Promise.resolve();
-  private historyResult?: { items: HubApprovalPendingItem[]; seen: Set<string>; attempts: Set<string>; checked_at: string };
+  private historyResult?: { items: HubApprovalPendingItem[]; seen: Set<string>; checked_at: string };
   private historyState: "loading" | "verified" | "unverified" = "loading";
   private historyCheckedAt: string | null = null;
   private historyStartedAt: string | null = null;
@@ -480,8 +487,6 @@ export class HubService {
       const others: HubApprovalPendingItem[] = [];
       // At most the audit retention cap; replaced on completion and discarded on any failed read.
       const seen = new Set<string>();
-      // The attempts whose own row was read; same bound and lifetime as seen.
-      const attempts = new Set<string>();
       // Bounded by the same retained audit generation; only verified activity can attest non-application.
       const notApplied = new Set<string>();
       for (let i = rows.entries.length - 1; i >= 0; i--) {
@@ -497,10 +502,8 @@ export class HubService {
         // These calls never reached a person or approval channel and cannot consume history places or omitted counts.
         if (by === "pre_gate" || row.details?.approval_proof === "invalid" || decision === "approve" && by === "auto") continue;
         const id = typeof row.details?.approval_audit_id === "string" ? row.details.approval_audit_id : undefined;
-        // An opposite decision is a separate fact even when an earlier effect failed under the same request id.
         const attempt = typeof row.details?.decision_attempt_id === "string" ? row.details.decision_attempt_id : undefined;
-        if (attempt) attempts.add(attempt);
-        const key = id ? JSON.stringify([id, decision]) : `audit:${JSON.stringify(rows.sequences[i])}`;
+        const key = id ? decisionKey(id, decision, attempt) : `audit:${JSON.stringify(rows.sequences[i])}`;
         if (seen.has(key)) continue;
         seen.add(key);
         const unapplied = decision === "approve" && attempt !== undefined && notApplied.has(attempt);
@@ -514,7 +517,7 @@ export class HubService {
         group.push({ ...card, tier: tier === null ? "unknown" : card.tier, resolved: true, resolved_at: row.timestamp,
           decision, ...(attempt ? { decision_attempt_id: attempt } : {}), decision_history: { source: "verified", decided_by: decidedBy, tier, ...(unapplied ? { not_applied: true as const } : {}) } });
       }
-      this.historyResult = { items: [...people, ...others], seen, attempts, checked_at: checkedAt };
+      this.historyResult = { items: [...people, ...others], seen, checked_at: checkedAt };
       this.historyState = "verified";
     } catch {
       // A failed generation immediately revokes the previous verified projection.
@@ -544,8 +547,7 @@ export class HubService {
       item.kind === "approval_pending" && item.resolved === true && !isCharterApprovalItemId(item.item_id))]
       // A session card gives way only to its own row: an older attempt on the same card proves nothing about this one.
       // Gate-owned holds are decided once, so their approval id and decision identify that row.
-      .filter(item => item.decision_attempt_id ? !this.historyResult?.attempts.has(item.decision_attempt_id)
-        : !item.approval_audit_id || !this.historyResult?.seen.has(JSON.stringify([item.approval_audit_id, item.decision])))
+      .filter(item => !item.approval_audit_id || !this.historyResult?.seen.has(decisionKey(item.approval_audit_id, item.decision, item.decision_attempt_id)))
       .map(item => ({
         ...projectCharterApproval({ id: charterApprovalIdFromItemId(item.item_id) ?? item.item_id,
           operation: item.display_template_args.find(arg => arg.kind === "operation")?.value as string ?? item.operation_category,
@@ -660,6 +662,14 @@ export class HubService {
     item.approval_audit_id = item.item_id;
     this.inboxStore.enqueueTier1(item, async (selected, decision, receiver, startEffect) => {
       const operation = selected.display_template_id.endsWith(".task.ready_for_review") ? "task_review" : selected.operation_category;
+      const isExport = decision === "approve" && selected.operation_category === "exit_bundle_export";
+      const close = (recording: HubApprovalPendingItem["decision_recording"], attempt: string) => {
+        selected.decision = decision;
+        selected.decision_recording = recording;
+        selected.decision_attempt_id = attempt;
+        selected.decision_history = { source: "session", decided_by: "human", tier: selected.tier === "tier1" ? 1 : 2 };
+      };
+      let closeFailedExport = () => {};
       // Must match recordOwnedApproval in principal-policy/dashboard.ts: grants require a critical row before their effect.
       const result = await this.runOwnedDecision(selected.item_id, decision === "deny" ? "deny" : selected.operation_category,
         async attempt => { await this.deps.activitySources.auditLog.appendCritical({
@@ -668,18 +678,17 @@ export class HubService {
           details: { tier: selected.tier === "tier1" ? 1 : 2, decided_by: "human", approval_audit_id: selected.approval_audit_id,
             // Must match observationFromEntry in sentinel/sentinels/suspicious-tool-call-detector.ts: this is not a tool call.
             decision_source: "hub", decision_attempt_id: attempt },
-        }); }, check => {
+        }); }, async check => {
           // A disconnected export receiver means the export itself never started, so the card stays open.
-          if (decision === "approve" && selected.operation_category === "exit_bundle_export" && !receiver?.isLive()) throw new HubConflictError("Export delivery unavailable.");
+          if (isExport && !receiver?.isLive()) throw new HubConflictError("Export delivery unavailable.");
           // Must match startEffect in inbox-store.ts: only execution makes an export failure terminal.
           startEffect?.();
-          return handler(selected, decision, receiver, check);
-        });
-      // Only a completed handler puts a decision on the live card; the audit row records intent, not outcome.
-      selected.decision = decision;
-      selected.decision_recording = result.recording;
-      selected.decision_attempt_id = result.attempt;
-      selected.decision_history = { source: "session", decided_by: "human", tier: selected.tier === "tier1" ? 1 : 2 };
+          try { return await handler(selected, decision, receiver, check); }
+          catch (error) { closeFailedExport(); throw error; }
+        }, (value, attempt) => { if (isExport) closeFailedExport = () => close(value, attempt); });
+      // Only a closed card carries a decision: a completed handler, or a started export, whose failure is terminal in
+      // inbox-store.ts and whose card must still match its own audit row. The row records intent, not outcome.
+      close(result.recording, result.attempt);
       return result.value;
     });
   }

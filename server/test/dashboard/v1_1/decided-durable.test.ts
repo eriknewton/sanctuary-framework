@@ -743,6 +743,11 @@ it("a started export failure closes its card and permits a new export without re
   expect((await decide(held, "approve")).status).toBe(500);
   expect(fixture.service.listInbox().find(card => card.item_id === held.item_id)).toMatchObject({ resolved: true, resolution_payload: { outcome: "failed" } });
   expect((await decide(held, "approve")).status).toBe(409);
+  // The closed card and its audit row are one decision, so the page lists it once.
+  await vi.waitFor(async () => {
+    const cards = (await inbox()).items.filter(card => card.approval_audit_id === held.item_id);
+    expect(cards.map(card => [card.decision, card.decision_history?.source, card.decision_history?.decided_by])).toEqual([["approve", "verified", "human"]]);
+  });
   await enqueue("fortress/exit-bundle/export");
   expect(fixture.exportBundle).toHaveBeenCalledTimes(1);
 }, BOOT_BUDGET_MS);
@@ -860,13 +865,21 @@ it("an applied retry is shown beside an earlier approval that was not applied", 
   expect((await first).status).toBe(409);
   await vi.waitFor(async () => expect((await inbox()).items.find(card => card.resolved && card.approval_audit_id === held.item_id)?.decision_history?.not_applied).toBe(true));
   // The next check never finishes, so the page has the older verified history and this session's own cards.
-  vi.spyOn(app!.auditLog, "query").mockImplementation(() => new Promise(() => {}));
+  const stuck = vi.spyOn(app!.auditLog, "query").mockImplementation(() => new Promise(() => {}));
   expect((await decide(held, "approve")).status).toBe(200);
   expect(fixture.lift).toHaveBeenCalledTimes(1);
   const cards = (await inbox()).items.filter(card => card.resolved && card.approval_audit_id === held.item_id);
   expect(cards.map(card => [card.decision, card.decision_history?.source, card.decision_history?.not_applied ?? false])).toEqual([
     ["approve", "session", false], ["approve", "verified", true],
   ]);
+  // Once both rows are verified, as after a restart, the two attempts are still two entries and nothing counts as omitted.
+  stuck.mockRestore();
+  const after = await inbox(await restart());
+  expect(after.items.filter(card => card.approval_audit_id === held.item_id).map(card => [card.decision, card.decision_history?.source, card.decision_history?.not_applied ?? false])).toEqual([
+    ["approve", "verified", false], ["approve", "verified", true],
+  ]);
+  expect(new Set(after.items.map(card => card.item_id)).size).toBe(after.items.length);
+  expect(after.decision_history).toMatchObject({ verified: true, omitted: 0 });
 }, BOOT_BUDGET_MS);
 
 it.each(["another agent", "an agent that was removed and added again"] as const)("a waiting grant loses to a newer lockdown of %s", async subject => {
