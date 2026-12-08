@@ -64,10 +64,10 @@ export async function boot(seed?: (storage: FilesystemStorage, key: Uint8Array, 
   dashboard.setAutoAuthLocalhost(false);
   const address = (dashboard as unknown as { httpServer: Server }).httpServer.address();
   if (!address || typeof address === "string") throw new Error("No HTTP address");
-  return { dashboard, stop, base: `http://127.0.0.1:${address.port}`, audit: new AuditLog(storage, key) };
+  return { dashboard, stop, storage, key, base: `http://127.0.0.1:${address.port}`, audit: new AuditLog(storage, key) };
 }
 /** Execute the HTTP-served script with real HTTP reads and only the page clock replaced. */
-export async function page(base: string) {
+export async function page(base: string, transform?: (path: string, body: string, now: number) => string) {
   const html = await (await fetch(base + "/", { headers: { Authorization: `Bearer ${TOKEN}` } })).text();
   const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)?.[1];
   if (!script) throw new Error("Served page omitted client");
@@ -79,7 +79,7 @@ export async function page(base: string) {
   const statuses: Array<{ path: string; status: number }> = [];
   const calls: string[] = [];
   const active = new Map<string, number>(); const peak = new Map<string, number>();
-  let holdHome: Promise<void> | undefined;
+  const holds = new Map<string, Promise<void>>();
   class PageDate extends Date { constructor(value?: string | number) { super(value ?? now); } static now() { return now; } }
   class Stream {
     static OPEN = 1; readyState = 1; onopen?: () => void;
@@ -98,13 +98,14 @@ export async function page(base: string) {
     setTimeout: (fn: () => void, delay = 0) => { const id = ++nextId; timers.set(id, { at: now + Math.max(0, delay), fn }); return id; },
     clearTimeout: (id: number) => timers.delete(id), setInterval: () => 0, clearInterval() {},
     fetch: async (url: string, init?: RequestInit) => {
-      const path = new URL(url, base).pathname; calls.push(path);
+      const parsed = new URL(url, base); parsed.searchParams.delete("_t"); parsed.searchParams.delete("session");
+      const path = parsed.pathname + parsed.search; calls.push(path);
       active.set(path, (active.get(path) ?? 0) + 1); peak.set(path, Math.max(peak.get(path) ?? 0, active.get(path)!));
       try {
-        if (path === "/api/posture/home" && holdHome) await holdHome;
+        if (holds.has(path)) await holds.get(path);
         const response = await fetch(new URL(url, base), init);
         const body = await response.text(); statuses.push({ path, status: response.status });
-        return new Response(body, { status: response.status, headers: response.headers });
+        return new Response(transform ? transform(path, body, now) : body, { status: response.status, headers: response.headers });
       } finally { active.set(path, active.get(path)! - 1); }
     },
   });
@@ -123,14 +124,15 @@ export async function page(base: string) {
     for (;;) {
       const due = [...timers].filter(([, timer]) => timer.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
       if (!due) break;
-      now = due[1].at; timers.delete(due[0]); due[1].fn();
+      now = Math.max(now, due[1].at); timers.delete(due[0]); due[1].fn();
       if (drain) await settle(); else for (let i = 0; i < 100; i++) await Promise.resolve(); // Bounded promise drain.
     }
     now = end;
   }
   runInContext(script, context); await settle();
   return { main, read, statuses, calls, peak, advance, settle,
-    hold(promise?: Promise<void>) { holdHome = promise; },
+    hold(promise?: Promise<void>, path = "/api/posture/home") { if (promise) holds.set(path, promise); else holds.delete(path); },
+    jump(ms: number) { now += ms; },
     visibility(hidden: boolean) { document.hidden = hidden; document.visibilityState = hidden ? "hidden" : "visible"; listeners.visibilitychange.forEach(fn => fn()); },
   };
 }

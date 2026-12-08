@@ -119,7 +119,7 @@ describe("connected dashboard bounded hub refetch", () => {
     expect(h.count(TARGETS[0])).toBe(2);
     expect(h.count(TARGETS[1])).toBe(4);
     slow.resolve(response()); await settle();
-    const idle = INTERVAL_MS * 2 * 9; // Nine idle durations keep a slow read at one tenth occupancy.
+    const idle = DEADLINE_MS * 9; // Sleep duration is capped at the read deadline before computing nine idle durations.
     await vi.advanceTimersByTimeAsync(idle - EDGE_MS);
     expect(h.count(TARGETS[0])).toBe(2);
     await vi.advanceTimersByTimeAsync(EDGE_MS);
@@ -312,10 +312,10 @@ describe("connected dashboard bounded hub refetch", () => {
       slow.resolve(response()); await settle();
     } else {
       await vi.advanceTimersByTimeAsync(DEADLINE_MS - SECOND_MS);
-      await mutation; await settle();
+      await settle();
       expect(h.count(TARGETS[0])).toBe(2); // No queued read can overlap the abort-ignoring transport.
       slow.resolve(response()); await settle();
-      await h.read('fetchAll(true, jobsForPaths(["/api/hub/inbox"]))');
+      // The queued read now waits for its own transport and follows settlement without another explicit request.
     }
     await mutation; await settle();
     expect(h.calls.length).toBeGreaterThan(before);

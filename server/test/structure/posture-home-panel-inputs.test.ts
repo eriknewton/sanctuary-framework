@@ -20,7 +20,7 @@ it("every store read supplies its input key", () => {
   expect(ids.sort()).toEqual([...POSTURE_PANEL_IDS].sort());
 });
 
-/** Resolve local helpers by argument position; unknown log escapes fail the inventory closed. */
+/** Resolve local helpers by argument position; must match AUDIT_READING_HOME_PANELS in src/principal-policy/posture-routes.ts. */
 function deriveAuditReaders(source: string): string[] {
   const ast = ts.createSourceFile("posture-routes.ts", source, ts.ScriptTarget.Latest, true);
   const functions = new Map<string, ts.FunctionDeclaration>();
@@ -64,6 +64,22 @@ function deriveAuditReaders(source: string): string[] {
     }
     let reads = false;
     function visit(node: ts.Node) {
+      // Must match recordInstalledHarnesses in src/principal-policy/posture-routes.ts: only a void async task
+      // whose rejection is caught internally is independent of the panel's answer.
+      if (ts.isVoidExpression(node) && ts.isCallExpression(node.expression)) {
+        let call = node.expression;
+        if (ts.isPropertyAccessExpression(call.expression) && call.expression.name.text === "catch" && ts.isCallExpression(call.expression.expression)) {
+          const handler = call.arguments[0];
+          if (!handler || !ts.isArrowFunction(handler) || !ts.isBlock(handler.body) || handler.body.statements.length) throw new Error("Detached rejection handler must not throw");
+          call = call.expression.expression;
+        }
+        if (!ts.isIdentifier(call.expression)) throw new Error("Unmodelled detached task");
+        const detached = functions.get(call.expression.text);
+        if (!detached?.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword)) throw new Error("Detached task must be async");
+        const guarded = detached.body?.statements.find(ts.isTryStatement);
+        if (!guarded?.catchClause || guarded.catchClause.block.statements.some(ts.isThrowStatement)) throw new Error("Detached task must catch rejection");
+        return;
+      }
       if (kind(node) === "log" && unwrap(node.parent) !== node) {
         // Inspect the outermost cast/parenthesis once, so no recognized use silently falls through.
         let use = node;
@@ -193,4 +209,15 @@ it("rejects parameter aliases and normalizes store receivers with another reader
   for (const parameters of ["{ query }", "...log", "log, alias = log"]) {
     expect.soft(() => deriveAuditReaders(source("store", `function inspect(${parameters}) { return 0; }`))).toThrow("Unmodelled audit parameter");
   }
+});
+it("counts awaited audit tasks but excludes only detached tasks with rejection handling", () => {
+  const source = (call: string, task: string) => `function buildHome() {
+    store.read("digest", 0, () => digestFrom(deps), "");
+    store.read("unwrapped", 0, () => scan(deps.auditLog), "");
+  } function digestFrom(deps) { return deps.auditLog.query(); }
+  async function scan(log) { ${call} record(log); return []; } ${task}`;
+  const guarded = "async function record(log) { try { await log.query(); } catch {} }";
+  expect(deriveAuditReaders(source("void", guarded))).toEqual(["digest"]);
+  expect(deriveAuditReaders(source("await", guarded))).toEqual(["digest", "unwrapped"]);
+  expect(() => deriveAuditReaders(source("void", "async function record(log) { await log.query(); }"))).toThrow("Detached task must catch rejection");
 });

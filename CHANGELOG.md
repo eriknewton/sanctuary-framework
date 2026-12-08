@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
-- Overview refreshes while visible, describes unset agent fields clearly, and identifies feeds unavailable in standalone mode.
+- Overview stays visible while refreshing, describes daily and monthly budgets clearly, and identifies feeds unavailable in standalone mode.
 - Unchanged dashboard reads no longer add harness-scan audit entries.
 
 ### Next Castle Wall Linux package (not in 0.1.0-1)

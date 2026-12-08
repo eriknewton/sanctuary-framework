@@ -99,6 +99,15 @@ function makeInboxActionSandbox(): {
       var sourceLoaded = function() { return false; };
       var decisionNotAdmissible = function() { return ""; };
       var HUB = "/api/hub";
+      // The extracted handler shares the production queue/other-panel split; only I/O is stubbed here.
+      var loadInboxPrefs = function() {};
+      var panelJobs = [
+        { paths: [HUB + "/inbox"], load: function() {} },
+        { paths: [HUB + "/activity"], load: function() {} }
+      ];
+      var jobsForPaths = function(paths) {
+        return panelJobs.filter(function(job) { return job.paths.some(function(path) { return paths.indexOf(path) >= 0; }); });
+      };
       ${deliveryHelpers}
       ${fnText}
       await onInboxAction(itemId, action);
