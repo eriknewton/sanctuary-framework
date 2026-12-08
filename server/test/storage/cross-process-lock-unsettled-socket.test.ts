@@ -22,6 +22,11 @@ const PATIENT_TIMEOUT_MS = 20_000;
 // Long enough to prove a refusal waited for the budget, short enough for a unit test.
 const SPENT_TIMEOUT_MS = 600;
 const RETRY_MS = 20;
+// Must match the loop in settleOwnedSocketPermissions in src/storage/cross-process-lock.ts.
+const SETTLE_LOOKS = 4;
+const SETTLE_SLEEP_MS = 10;
+// Above BARRIER_READER_EVICTION_THRESHOLD (16) in src/storage/cross-process-lock.ts, so the sweep runs.
+const READERS_ABOVE_SWEEP_THRESHOLD = 20;
 
 let root: string;
 let runtimeRoot: string;
@@ -119,10 +124,10 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("a
       const controller = new AbortController();
       const callback = vi.fn(async () => undefined);
       const outcome = withPathLock(target, ".test", callback, {
-        kernelBacked: true, runtimeRoot, timeoutMs: PATIENT_TIMEOUT_MS, retryMs: RETRY_MS, signal: controller.signal,
+        kernelBacked: true, runtimeRoot, timeoutMs: PATIENT_TIMEOUT_MS, retryMs: RETRY_MS, abortSignal: controller.signal,
         onContended: () => controller.abort(),
       });
-      await expect(outcome).rejects.toBeDefined();
+      await expect(outcome).rejects.toMatchObject({ kind: "operation_aborted" });
       expect(callback).not.toHaveBeenCalled();
     });
   });
@@ -176,6 +181,20 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("a
       await settleThenRelease(server, path, events);
       await rotation;
       expect(events).toEqual(["released", "entered"]);
+    });
+
+    it("a writer's cleanup of old sockets waits out one unsettled socket, not each of them", async () => {
+      const first = await readerSocketPath();
+      const marker = first.lastIndexOf("reader-") + "reader-".length;
+      for (let index = 0; index < READERS_ABOVE_SWEEP_THRESHOLD; index += 1) {
+        await bindUnsettled(`${first.slice(0, marker)}${index.toString(16).padStart(24, "0")}.sock`);
+      }
+      const timers = vi.spyOn(globalThis, "setTimeout");
+      const lease = await acquireMasterWriteBarrier(storage, "_meta", BARRIER);
+      const settleSleeps = timers.mock.calls.filter(([, delay]) => delay === SETTLE_SLEEP_MS).length;
+      timers.mockRestore();
+      await lease.release();
+      expect(settleSleeps).toBe(SETTLE_LOOKS);
     });
 
     it("a rotation never starts while a writer's socket stays broad", async () => {

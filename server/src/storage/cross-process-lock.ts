@@ -1895,8 +1895,10 @@ async function evictStaleBarrierReaders(
     const initial = await lstat(path, { bigint: true }).catch(() => null);
     if (initial === null) continue;
     const stats = await settleOwnedSocketPermissions(path, initial);
-    // An unsettled socket is not positively stale, so this best-effort sweep leaves it alone.
-    if (stats === null || stats === "state_UNSETTLED") continue;
+    if (stats === null) continue;
+    // Not positively stale, so never reaped. End the sweep: waiting out each such
+    // socket in turn would delay an admitted caller by the size of the directory.
+    if (stats === "state_UNSETTLED") return;
     // Only a positively-stale (dead-owner) socket is reaped; a "live" or
     // "unknown" probe is left untouched so an active reader is never disturbed.
     const probe = await probeSocketOwner(path);
