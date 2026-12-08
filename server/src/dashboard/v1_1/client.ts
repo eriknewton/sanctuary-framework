@@ -6796,6 +6796,8 @@ async function fetchSovereignty(deadlineAt, refreshing) {
     state.posture.error = null;
     scheduleSealFreshnessRefresh("/api/sovereignty", deriveSealFreshness(body.live_enforcement));
   } catch (e) {
+    // The refresh that superseded this read owns the next snapshot. The evidence on screen keeps its own expiry until then.
+    if (e && e.supersededByRefresh === true) return;
     state.posture.data = null;
     state.posture.error = e && e.message ? e.message : String(e);
     clearSealFreshnessTimer("/api/sovereignty");
@@ -6852,6 +6854,8 @@ async function fetchPostureHome(deadlineAt, refreshing) {
       state.posture.homeError = null;
     }
   } catch (e) {
+    // As in fetchSovereignty: a superseded read is not a failed one and clears nothing.
+    if (e && e.supersededByRefresh === true) return;
     state.posture.home = null;
     state.posture.homeError = e && e.message ? e.message : String(e);
     clearSealFreshnessTimer("/api/posture/home");
@@ -7058,8 +7062,12 @@ function deriveSeal() {
     const qualifier = freshness.inline.charAt(0).toUpperCase() + freshness.inline.slice(1);
     return word + ". " + qualifier + ".";
   };
-  if (t1 === "engaged" && sourceLoaded(HUB + "/agents") && sourceLoaded(HUB + "/inbox")) {
-    return { tone: "locked", word: "Locked", arm: "locked_down", freshness: freshness, title: title("Locked") };
+  if (t1 === "engaged") {
+    if (sourceLoaded(HUB + "/agents") && sourceLoaded(HUB + "/inbox")) {
+      return { tone: "locked", word: "Locked", arm: "locked_down", freshness: freshness, title: title("Locked") };
+    }
+    // Wall evidence from before the lockdown cannot vouch for a locked fortress: until both reads confirm it, nothing is claimed.
+    return { tone: "unknown", word: "Unknown", arm: null, freshness: freshness, title: title("Unknown") };
   }
   if (arm === "armed" && freshness.current) {
     return { tone: "protected", word: "Protected", arm: arm, freshness: freshness, title: title("Protected") };

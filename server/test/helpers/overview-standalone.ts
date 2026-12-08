@@ -76,6 +76,7 @@ export async function page(base: string, transform?: (path: string, body: string
   const timers = new Map<number, { at: number; fn: () => void }>();
   const listeners: Record<string, Array<() => void>> = {};
   const main = { innerHTML: "", querySelector: () => null, querySelectorAll: () => [] };
+  const rail = { innerHTML: "", querySelector: () => null, querySelectorAll: () => [] };
   const statuses: Array<{ path: string; status: number }> = [];
   const calls: string[] = [];
   const active = new Map<string, number>(); const peak = new Map<string, number>();
@@ -111,7 +112,7 @@ export async function page(base: string, transform?: (path: string, body: string
     emit(event: string, data: unknown) { this.listeners.get(event)?.forEach(fn => fn({ data: JSON.stringify(data) })); }
   }
   const document = { visibilityState: "visible", hidden: false,
-    getElementById: (id: string) => id === "main" ? main : id === "dashboard-config" ? { textContent: JSON.stringify(config) } : null,
+    getElementById: (id: string) => id === "main" ? main : id === "fortress" ? rail : id === "dashboard-config" ? { textContent: JSON.stringify(config) } : null,
     addEventListener: (event: string, fn: () => void) => { (listeners[event] ??= []).push(fn); }, querySelectorAll: () => [],
     documentElement: { setAttribute() {}, removeAttribute() {} } };
   const context = createContext({ document, window: { addEventListener() {} },
@@ -155,7 +156,7 @@ export async function page(base: string, transform?: (path: string, body: string
     now = end;
   }
   runInContext(script, context); await settle();
-  return { main, read, statuses, calls, peak, advance, settle,
+  return { main, rail, read, statuses, calls, peak, advance, settle,
     emit(event: string, data: unknown = {}) { stream.emit(event, data); },
     reconnecting() { stream.readyState = Stream.CONNECTING; },
     reopen() { stream.readyState = Stream.OPEN; stream.onopen?.(); },

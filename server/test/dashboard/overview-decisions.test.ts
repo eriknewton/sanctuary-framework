@@ -191,3 +191,56 @@ it("coalesces quick decisions into one running and one trailing home read", asyn
   } finally { hold.release(); p.hold(); await p.settle(); }
   expect(p.calls.filter(path => path === HOME)).toHaveLength(3);
 });
+
+it("keeps the Overview, the seal and the rail when a second decision supersedes the first one's posture reads", async () => {
+  const { h } = await ready();
+  void h.dashboard.requestApproval({ operation: "fixture_second", tier: 2, reason: "fixture", context: {}, timestamp: new Date().toISOString() });
+  const p = await page(h.base, (path, body, now) => path !== SOVEREIGNTY ? body : JSON.stringify({ ...JSON.parse(body), federation: { operator_cloud_nodes: 1 },
+    live_enforcement: { castle_wall_arm_state: "armed", last_enforcement_evidence_at: new Date(now).toISOString(), freshness_window_ms: ROUND } }));
+  const first = deferred(); const second = deferred(); const paths = [HOME, SOVEREIGNTY];
+  const calls = (path: string) => p.calls.filter(call => call === path).length;
+  const unchanged = () => {
+    expect(p.main.innerHTML).not.toContain("Protection status unavailable");
+    expect(p.read("deriveSeal().word")).toBe("Protected");
+    expect(p.rail.innerHTML).toContain('<span class="n">On</span><span class="l">Federation</span>');
+  };
+  unchanged();
+  const before = paths.map(calls);
+  paths.forEach(path => p.hold(first.promise, path));
+  try {
+    expect(await decide(p)).toBe(true);
+    await vi.waitFor(() => expect(paths.map(calls)).toEqual(before.map(count => count + 1)));
+    expect(await decide(p)).toBe(true); // Supersedes both posture reads while they are still held.
+    paths.forEach(path => p.hold(second.promise, path));
+    first.release();
+    await vi.waitFor(() => expect(paths.map(calls)).toEqual(before.map(count => count + 2)));
+    p.read("rerender()"); unchanged();
+    paths.forEach(path => p.fail(path)); second.release(); await p.settle(); // A read that really fails still clears both.
+    expect(p.main.innerHTML).toContain("Protection status unavailable");
+    expect(p.read("deriveSeal().word")).toBe("Unknown");
+    expect(p.rail.innerHTML).toContain('<span class="n">Unknown</span><span class="l">Federation</span>');
+  } finally { first.release(); second.release(); paths.forEach(path => { p.hold(undefined, path); p.fail(path, false); }); await p.settle(); }
+});
+it("never shows Protected between an approved lockdown and the reads that confirm it", async () => {
+  const { h } = await ready(); const AGENTS = "/api/hub/agents";
+  const p = await page(h.base, (path, body, now) => {
+    if (path === SOVEREIGNTY) return JSON.stringify({ ...JSON.parse(body),
+      live_enforcement: { castle_wall_arm_state: "armed", last_enforcement_evidence_at: new Date(now).toISOString(), freshness_window_ms: ROUND } });
+    if (!path.endsWith("/approve")) return body;
+    const answer = JSON.parse(body); answer.data.item.resolution_payload = { outcome: "engaged" }; return JSON.stringify(answer);
+  });
+  const inbox = deferred(); const agents = deferred();
+  expect(p.read("deriveSeal().word")).toBe("Protected");
+  const agentsBefore = p.calls.filter(path => path === AGENTS).length;
+  p.hold(inbox.promise, INBOX); p.hold(agents.promise, AGENTS);
+  try {
+    const decision = p.read('state.tier1.lockdown.inboxItemId = state.inbox.find(item => !item.resolved).item_id, onInboxAction(state.tier1.lockdown.inboxItemId, "approve")') as Promise<boolean>;
+    await vi.waitFor(() => expect(p.read("state.tier1.lockdown.state")).toBe("engaged"));
+    expect(p.read("deriveSeal().word")).not.toBe("Protected");
+    inbox.release(); expect(await decision).toBe(true);
+    await vi.waitFor(() => expect(p.calls.filter(path => path === AGENTS).length).toBeGreaterThan(agentsBefore));
+    expect(p.read("deriveSeal().word")).toBe("Unknown");
+    agents.release(); await p.settle();
+    expect(p.read("deriveSeal().word")).toBe("Locked");
+  } finally { inbox.release(); agents.release(); p.hold(undefined, INBOX); p.hold(undefined, AGENTS); await p.settle(); }
+});
