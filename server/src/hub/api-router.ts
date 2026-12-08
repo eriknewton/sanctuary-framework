@@ -447,13 +447,13 @@ export async function handleHubRoute(
       // slice still pays for every live Charter hold projected into a card
       // before the truncation discards it, so a page read would cost
       // O(live holds) rather than O(limit).
-      const items = deps.service.listInbox({ limit });
+      const { items, decision_history } = await deps.service.listInboxWithHistory(limit);
       writeJSON(res, 200, {
         ok: true,
         data:
           authAdmission === "loopback_position"
             ? redactApprovalPendingItemsForPositionOnly(items)
-            : { items, server_now: new Date().toISOString() }, // Must match applyInboxPayload in dashboard/v1_1/client.ts: the server clock owns hold deadlines.
+            : { items, decision_history, server_now: new Date().toISOString() }, // Must match applyInboxPayload in dashboard/v1_1/client.ts: the server clock owns hold deadlines.
       });
       return true;
     }

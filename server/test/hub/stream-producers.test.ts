@@ -1,10 +1,12 @@
+import { MemoryStorage } from "../../src/storage/memory.js";
+import { generateRandomKey } from "../../src/core/random.js";
 /** Inbox and registry mutations publish bounded dashboard invalidations. IC-12. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HubService, HubInboxStore, InMemoryLocalAgentRegistry, createHubInboxSources,
   type HubStreamPublisher } from "../../src/hub/index.js";
 import type { HubApprovalPendingItem, HubInboxItem } from "../../src/contracts/v1.1/hub-events.js";
 import type { LocalAgentRecord } from "../../src/contracts/v1.1/local-agent-records.js";
-import type { AuditLog } from "../../src/operational/audit-log.js";
+import { AuditLog } from "../../src/operational/audit-log.js";
 
 const NOW = "2026-10-26T12:00:00.000Z";
 const IDENTITY = "operator-stream";
@@ -31,7 +33,7 @@ function setup(publisher?: HubStreamPublisher) {
   const sources = createHubInboxSources({ identityId: IDENTITY, agentRegistry: registry });
   const service = new HubService({ identityId: IDENTITY, fortressId: FORTRESS, agentRegistry: registry,
     streamPublisher: publisher, inboxSources: sources, now: () => new Date(),
-    activitySources: { identityId: IDENTITY, auditLog: { append: vi.fn(async () => {}) } as unknown as AuditLog },
+    activitySources: { identityId: IDENTITY, auditLog: new AuditLog(new MemoryStorage(), generateRandomKey()) },
     policyBudgetSources: { listPolicySummaries: () => [], listBudgetSummaries: () => [] },
     agentController: { supports: () => true, pause: async () => "paused", resume: async () => "active",
       restart: async () => "active", unwrap: async () => "unwrapping", lockdown: async () => "locked_down",

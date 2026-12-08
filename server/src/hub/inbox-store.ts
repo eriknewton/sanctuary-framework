@@ -185,6 +185,8 @@ export class HubInboxStore {
     const pendingItem: HubApprovalPendingItem = item.operation_category === "exit_bundle_export" ? {
       version: "1.1", item_id: item.item_id, kind: "approval_pending",
       created_at: item.created_at, identity_id: item.identity_id,
+      // Must match enqueueAuditedTier1 in hub-service.ts: export metadata projection retains only the non-secret decision identity.
+      ...(item.approval_audit_id ? { approval_audit_id: item.approval_audit_id } : {}),
       display_template_id: "approval_pending.tier1.fortress_exit_bundle_export",
       display_template_args: [{ kind: "identity_id", value: item.identity_id }, { kind: "tier", value: "tier1" }],
       tier: "tier1", operation_category: "exit_bundle_export", resolved: false,

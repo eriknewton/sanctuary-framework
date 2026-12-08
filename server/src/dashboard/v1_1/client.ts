@@ -256,6 +256,7 @@ const state = {
   agentTab: "overview",
   agentReach: { state: "state_UNREAD", agentId: null, data: null, readAt: 0 },
   inbox: [],
+  decisionHistory: null,
   inboxRedacted: false,
   inboxRedactedCount: 0,
   inboxOps: {
@@ -3662,6 +3663,8 @@ function setInboxRedacted(marker) {
 }
 
 function applyInboxPayload(data) {
+  // Must match listInboxWithHistory in hub/hub-service.ts and the envelope in hub/api-router.ts.
+  state.decisionHistory = data && data.decision_history || null;
   // server_now must match the inbox envelope in hub/api-router.ts. Client wall-clock skew never decides expiry.
   const serverNow = parseEvidenceTimestamp(data && data.server_now);
   if (Number.isFinite(serverNow)) {
@@ -5524,6 +5527,7 @@ const HOLD_REASON_SENTENCES = {
 // structured code (classifyHoldReason in server/src/hub/charter-approval-bridge.ts), never the gate's free text,
 // so an identifier the agent chose cannot pose as guidance, and an unrecognised reason gets a fixed sentence.
 function approvalHoldReasonHtml(item) {
+  if (item.decision_history) return "Not included in decision history";
   const tier = item.tier === "tier1" ? "Tier 1" : "Tier 2";
   // A served hold_reason that is not the structured object (free text from an older or foreign producer) is never
   // shown; it reads as unrecognised and takes the fixed sentence below.
@@ -5550,6 +5554,15 @@ function approvalHoldReasonHtml(item) {
 // (HubService.resolveInboxItem); it labels who decided what, never what the held call then did. Absent, the
 // row says only that it was decided.
 function approvalDecisionLabel(item) {
+  // Must match HubApprovalPendingItem.decision_history in contracts/v1.1/hub-events.ts; absent attribution never implies a human.
+  if (item && item.decision_history) {
+    const by = item.decision_history.decided_by;
+    if (by === "timeout") return "TIMED OUT";
+    if (by === "channel_failure") return "CHANNEL FAILED";
+    if (by === "auto") return item.decision === "approve" ? "AUTOMATIC APPROVAL" : "AUTOMATIC REFUSAL";
+    if (by !== "human") return (item.decision === "approve" ? "APPROVED" : item.decision === "deny" ? "REFUSED" : "DECIDED") + " · DECIDING PARTY UNKNOWN";
+    return item.decision === "approve" ? "APPROVED BY OPERATOR" : "REFUSED BY OPERATOR";
+  }
   if (item && item.decision === "approve") return "ALLOWED";
   if (item && item.decision === "deny") return "DENIED";
   return "DECIDED";
@@ -5564,6 +5577,7 @@ function approvalRecordLine(item) {
 }
 
 function approvalOutcomeLine(item) {
+  if (item.decision_history) return item.decision_history.source === "verified" ? "Verified audit history" : "This session only";
   return isCharterApprovalItem(item) ? "outcome in your audit log" : "outcome not reported by the inbox";
 }
 
@@ -5713,7 +5727,7 @@ function renderApprovalRow(item, selectedId) {
   const opHtml = approvalOperationHtml(item);
   const created = item.created_at || "";
   const age = created ? relTimeFromIso(created) : "age unknown";
-  const tier = item.tier === "tier1" ? "Tier 1" : "Tier 2";
+  const tier = item.decision_history && item.decision_history.tier === null ? "Tier unknown" : item.tier === "tier1" ? "Tier 1" : "Tier 2";
   if (item.resolved) {
     // Allowed or denied comes only from the served decision field, never inferred
     // from agent-control result fields; without it the row says only DECIDED.
@@ -5758,7 +5772,9 @@ function renderApprovalDrawer(item, empty) {
   const agent = approvalAgentId(item);
   // The held operation name is untrusted, so every drawer line that names it uses the delimited element.
   const opHtml = approvalOperationHtml(item);
-  const tier = item.tier === "tier1" ? "Tier 1" : "Tier 2";
+  const tier = item.decision_history && item.decision_history.tier === null ? "Tier unknown" : item.tier === "tier1" ? "Tier 1" : "Tier 2";
+  // A historical row carries only decision facts and never offers a new decision or a pending argument preview.
+  if (item.decision_history) return '<aside class="card approval-drawer"><h3>Decided operation</h3><p>' + opHtml + '</p><p>' + escHtml(tier) + ' · ' + escHtml(approvalDecisionLabel(item)) + '</p><p>Decided at ' + escHtml(item.resolved_at || "Unknown") + '</p><p>' + escHtml(approvalOutcomeLine(item)) + '</p></aside>';
   const standing = approvalStandingState(item);
   const checked = state.approvals.alwaysAllow && standing.enabled && !item.resolved;
   const disabled = approvalDecisionDisabled(item);
@@ -5825,8 +5841,8 @@ function filterApprovalItems(items) {
     if (f.state === "waiting" && item.resolved) return false;
     if (f.state === "decided" && !item.resolved) return false;
     if (f.agent && approvalAgentId(item) !== f.agent) return false;
-    if (f.tier === "tier1" && item.tier !== "tier1") return false;
-    if (f.tier === "tier2" && item.tier !== "tier2") return false;
+    if (f.tier === "tier1" && (item.tier !== "tier1" || item.decision_history && item.decision_history.tier !== 1)) return false;
+    if (f.tier === "tier2" && (item.tier !== "tier2" || item.decision_history && item.decision_history.tier !== 2)) return false;
     if (f.category && approvalOperationText(item) !== f.category) return false;
     return true;
   });
@@ -5891,6 +5907,8 @@ function renderApprovalsScreen() {
       filterBar,
       '<p class="muted">Left rail agent scope applies first; these controls then narrow that scoped queue.</p>',
       pageFullNotice,
+      state.decisionHistory && !state.decisionHistory.verified ? '<p role="status">Decision history could not be verified. In-memory decisions are marked this session only.</p>' : "",
+      state.decisionHistory && state.decisionHistory.omitted ? '<p class="muted">' + escHtml(state.decisionHistory.omitted) + ' older decisions not shown.</p>' : "",
       evidence.warning,
       '<div class="approval-layout"><section class="card"><h3>Queue <span class="count-age">showing ' + capped.length + ' of ' + all.length + '</span></h3>' + body + '</section>' + renderApprovalDrawer(selected, { filteredOut: noFilterMatch, waiting: allWaitingCount, total: all.length }) + '</div>',
     '</section>'

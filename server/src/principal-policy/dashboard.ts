@@ -496,6 +496,8 @@ function charterApprovalRecord(pending: PendingRequest): CharterApprovalRecord {
   const requestingAgentId = pending.request.requesting_agent_id;
   return {
     id: pending.id,
+    // Must match CharterApprovalRecord.approval_audit_id in hub/charter-approval-bridge.ts.
+    ...(pending.request.approval_audit_id ? { approval_audit_id: pending.request.approval_audit_id } : {}),
     operation: pending.request.operation,
     tier: pending.request.tier,
     created_at: pending.created_at,
@@ -6175,6 +6177,27 @@ export class DashboardApprovalChannel implements ApprovalChannel {
     });
   }
 
+  /** Dashboard-owned holds must land the same critical decision record as gate-owned holds before returning consent. */
+  private async requestAuditedApproval(request: ApprovalRequest): Promise<ApprovalResponse> {
+    // Missing audit custody cannot authorize a mutation; gate.ts also propagates a failed critical write.
+    if (!this.auditLog) throw new Error("Approval audit unavailable");
+    const approvalAuditId = `dashboard-approval-${randomBytes(16).toString("hex")}`; // Same 128-bit identity strength as gate.ts.
+    Object.defineProperty(request, "approval_audit_id", { value: approvalAuditId });
+    let response: ApprovalResponse;
+    try {
+      response = await this.requestApproval(request);
+    } catch {
+      response = { decision: "deny", decided_by: "channel_failure", decided_at: new Date().toISOString() };
+    }
+    // Must match the decision details in principal-policy/gate.ts and enqueueAuditedTier1 in hub/hub-service.ts; never persist request arguments or policy text here.
+    await this.auditLog.appendCritical({
+      layer: "l2", operation: `gate_${response.decision}:${request.operation}`, identity_id: "system",
+      result: response.decision === "approve" ? "success" : "failure",
+      details: { tier: request.tier, decided_by: response.decided_by, approval_audit_id: approvalAuditId },
+    });
+    return response;
+  }
+
   // ── Authentication ──────────────────────────────────────────────────
 
   private denyAuth(res: ServerResponse): false {
@@ -8890,7 +8913,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
       // auto-denies inside requestApproval (SEC-002).
       let approval: ApprovalResponse;
       try {
-        approval = await this.requestApproval({
+        approval = await this.requestAuditedApproval({
           operation: "template_init",
           tier: 1,
           reason:

@@ -16,6 +16,7 @@
 
 import { projectHubExportResult, type HubExportDeliveryReceiver } from "./types.js";
 import { randomUUID } from "node:crypto";
+import { auditChainVerdictClaimsClean } from "../operational/audit-log.js";
 
 import type {
   HubAgentStatusSnapshot,
@@ -327,9 +328,9 @@ export class HubService {
    * Rule 8: each entry is admitted only by an operator decision that the
    * queue accepted, never by agent call volume, and the list is still capped
    * with oldest-first eviction so it cannot grow without bound. This is a
-   * convenience view of recent decisions made through this hub in this server
-   * process; the gate's decision audit row is the record, and decisions made
-   * on another surface or by timeout are not listed here.
+   * session fallback for decisions made through this hub. listInboxWithHistory
+   * merges it by approval_audit_id with verified durable rows, including
+   * decisions made on other surfaces and by timeout.
    */
   private rememberCharterDecision(item: HubApprovalPendingItem): void {
     this.charterDecisions.unshift(item);
@@ -398,6 +399,75 @@ export class HubService {
       ? scopedItems.filter((i) => i.resolved !== true)
       : scopedItems;
     return projectedItems.slice(0, limit);
+  }
+
+  /**
+   * Operator page projection with durable decision facts. Uses the posture reader's verified cache;
+   * the audit retention cap bounds each fold, and only the existing history cap survives the read.
+   * Must match decision_history in hub/api-router.ts and dashboard/v1_1/client.ts.
+   */
+  async listInboxWithHistory(limit: number): Promise<{
+    items: HubInboxItem[];
+    decision_history: { verified: boolean; omitted: number };
+  }> {
+    const current = this.listInbox({ limit });
+    const live = current.filter(item => item.kind !== "approval_pending" || !item.resolved);
+    const session = [...this.charterDecisions, ...current.filter((item): item is HubApprovalPendingItem =>
+      item.kind === "approval_pending" && item.resolved === true && !isCharterApprovalItemId(item.item_id))].map(item => ({
+      // Re-project only operation and decision facts: pending previews and policy reasons never enter history.
+      ...projectCharterApproval({ id: charterApprovalIdFromItemId(item.item_id) ?? item.item_id,
+        operation: item.display_template_args.find(arg => arg.kind === "operation")?.value as string ?? item.operation_category,
+        tier: item.tier === "tier1" ? 1 : 2, created_at: item.resolved_at!,
+        approval_audit_id: item.approval_audit_id }, this.deps.identityId),
+      item_id: item.item_id, resolved: true, resolved_at: item.resolved_at, decision: item.decision,
+      decision_history: { source: "session" as const, decided_by: item.decision ? "human" as const : "unknown" as const,
+        tier: item.tier === "tier1" ? 1 : 2 },
+    })).sort((a, b) => (b.resolved_at ?? "").localeCompare(a.resolved_at ?? ""));
+    try {
+      const audit = this.deps.activitySources.auditLog;
+      const rows = await audit.runEagerReads(async () => {
+        const result = await audit.query({ limit: audit.getRetentionConfig().maxEntries, with_sequences: true });
+        // Routine suffix findings alone cannot verify sealed history; use the same full verdict as posture.ts.
+        if (!auditChainVerdictClaimsClean(await audit.getAuditChainVerdict())) throw new Error("Unverified history");
+        return result;
+      });
+      // A partial or unverified read cannot support durable history, even in warn-mode audit configurations.
+      if (rows.integrity_findings.length || !rows.sequences || rows.entries.length !== rows.total) throw new Error("Unverified history");
+      const merged = new Map<string, HubApprovalPendingItem>();
+      // This per-read set is bounded by audit retention and discarded after the fold; ids are never inferred from time or operation.
+      const seen = new Set<string>();
+      for (let i = rows.entries.length - 1; i >= 0; i--) {
+        const row = rows.entries[i]!;
+        const match = /^gate_(approve|deny):(.+)$/.exec(row.operation);
+        if (!match) continue; // gate_allow never asked a person and is not a decided approval.
+        // An automatic allowance carries no human review, even when an embedding channel used the approval response shape.
+        if (match[1] === "approve" && row.details?.decided_by === "auto") continue;
+        const id = typeof row.details?.approval_audit_id === "string" ? row.details.approval_audit_id : undefined;
+        const key = id ? `id:${id}` : `audit:${JSON.stringify(rows.sequences[i])}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        // Durable rows win an exact-id match, including a match older than the displayed window.
+        const memoryIndex = id ? session.findIndex(item => item.approval_audit_id === id) : -1;
+        if (memoryIndex >= 0) session.splice(memoryIndex, 1);
+        if (merged.size >= CHARTER_DECIDED_HISTORY_LIMIT) continue; // Evict oldest audit rows by retaining only this newest-first prefix.
+        const by = row.details?.decided_by;
+        const decidedBy = by === "pre_gate" || by === "stderr:non-interactive" ? "auto" : by === "human" || by === "timeout" || by === "channel_failure" || by === "auto" ? by : "unknown";
+        const tier = row.details?.tier === 1 || row.details?.tier === 2 ? row.details.tier : null;
+        const card = projectCharterApproval({ id: key, operation: match[2]!, tier: tier === 2 ? 2 : 1,
+          created_at: row.timestamp, approval_audit_id: id }, this.deps.identityId);
+        merged.set(key, { ...card, resolved: true, resolved_at: row.timestamp,
+          decision: match[1] as "approve" | "deny", decision_history: { source: "verified", decided_by: decidedBy, tier } });
+      }
+      const decisions = [...merged.values(), ...session].sort((a, b) =>
+        (b.resolved_at ?? "").localeCompare(a.resolved_at ?? ""));
+      const available = Math.min(CHARTER_DECIDED_HISTORY_LIMIT, Math.max(0, limit - live.length));
+      return { items: [...live, ...decisions.slice(0, available)],
+        decision_history: { verified: true, omitted: Math.max(0, seen.size + session.length - available) } };
+    } catch {
+      const available = Math.min(CHARTER_DECIDED_HISTORY_LIMIT, Math.max(0, limit - live.length));
+      return { items: [...live, ...session.slice(0, available)],
+        decision_history: { verified: false, omitted: Math.max(0, session.length - available) } };
+    }
   }
 
   /** Resolve the selected item; a synchronous observer lets the router bind refusal disclosure to its stored category. */
@@ -475,6 +545,22 @@ export class HubService {
     return this.inboxStore.resolve(itemId, action, this.nowIso(), receiver);
   }
 
+  /** Admit a hub-owned hold whose human decision is durable before its effect may run. */
+  private enqueueAuditedTier1(...[item, handler]: Parameters<HubInboxStore["enqueueTier1"]>): void {
+    // The store owns unique item ids and serializes resolution; must match approval_audit_id preservation in inbox-store.ts.
+    item.approval_audit_id = item.item_id;
+    this.inboxStore.enqueueTier1(item, async (selected, decision, receiver) => {
+      // Must match requestAuditedApproval in principal-policy/dashboard.ts: failed critical writes never release consent.
+      await this.deps.activitySources.auditLog.appendCritical({
+        layer: "l2", operation: `gate_${decision}:${selected.operation_category}`, identity_id: "system",
+        result: decision === "approve" ? "success" : "failure",
+        details: { tier: selected.tier === "tier1" ? 1 : 2, decided_by: "human", approval_audit_id: selected.approval_audit_id },
+      });
+      selected.decision = decision;
+      return handler(selected, decision, receiver);
+    });
+  }
+
   // ── Tasks ──────────────────────────────────────────────────────────
 
   setTaskService(taskService: TaskService): void {
@@ -536,7 +622,7 @@ export class HubService {
       operation_category: "other",
     };
 
-    this.inboxStore.enqueueTier1(item, async (_item, decision) => {
+    this.enqueueAuditedTier1(item, async (_item, decision) => {
       const taskService = this.requireTaskService();
       const matchingTask = (await taskService.list()).find(
         (candidate) => candidate.approval_request_id === item.item_id,
@@ -780,7 +866,7 @@ export class HubService {
       operation_category: operationCategory,
     };
 
-    this.inboxStore.enqueueTier1(item, async (approvedItem, decision) => {
+    this.enqueueAuditedTier1(item, async (approvedItem, decision) => {
       if (decision === "deny") return;
       switch (action) {
         case "unwrap": {
@@ -792,7 +878,7 @@ export class HubService {
             status,
             "operator_lockdown",
           );
-          void this.deps.activitySources.auditLog.append(
+          await this.deps.activitySources.auditLog.append(
             "l2",
             "agent_unwrap_engaged",
             this.deps.identityId,
@@ -826,7 +912,7 @@ export class HubService {
             }
           } catch (err) {
             if (err instanceof HubCapabilityError) {
-              void this.deps.activitySources.auditLog.append(
+              await this.deps.activitySources.auditLog.append(
                 "l2",
                 "agent_lockdown_lift_refused",
                 this.deps.identityId,
@@ -851,7 +937,7 @@ export class HubService {
             reload_confirmed: result.reload_confirmed === true,
             ...(result.reason_code ? { reason_code: result.reason_code } : {}),
           };
-          void this.deps.activitySources.auditLog.append(
+          await this.deps.activitySources.auditLog.append(
             "l2",
             restored ? "agent_lockdown_lifted" : "agent_lockdown_lift_partial",
             this.deps.identityId,
@@ -872,7 +958,7 @@ export class HubService {
             );
           } catch (err) {
             if (err instanceof HubCapabilityError) {
-              void this.deps.activitySources.auditLog.append(
+              await this.deps.activitySources.auditLog.append(
                 "l2",
                 "agent_lockdown_refused",
                 this.deps.identityId,
@@ -895,7 +981,7 @@ export class HubService {
             );
           }
           const payload = lockdownPayloadFromResult(result);
-          void this.deps.activitySources.auditLog.append(
+          await this.deps.activitySources.auditLog.append(
             "l2",
             payload.outcome === "partial"
               ? "agent_lockdown_partial"
@@ -952,11 +1038,11 @@ export class HubService {
       operation_category: "policy_change",
     };
 
-    this.inboxStore.enqueueTier1(item, async (_approvedItem, decision) => {
+    this.enqueueAuditedTier1(item, async (_approvedItem, decision) => {
       if (decision === "deny") return;
       await this.deps.agentController.bindPolicy(record.agent_id, policyId);
       this.deps.agentRegistry.updatePolicyBinding(record.agent_id, policyId);
-      void this.deps.activitySources.auditLog.append(
+      await this.deps.activitySources.auditLog.append(
         "l2",
         "agent_policy_change_engaged",
         this.deps.identityId,
@@ -1018,9 +1104,9 @@ export class HubService {
       operation_category: "policy_change",
     };
 
-    this.inboxStore.enqueueTier1(item, async (_approvedItem, decision) => {
+    this.enqueueAuditedTier1(item, async (_approvedItem, decision) => {
       if (decision === "deny") {
-        void this.deps.activitySources.auditLog.append(
+        await this.deps.activitySources.auditLog.append(
           "l2",
           "agent_policy_change_denied",
           this.deps.identityId,
@@ -1038,7 +1124,7 @@ export class HubService {
       this.deps.agentRegistry.updateChannelTemplateBinding(record.agent_id, templateId);
       this.deps.agentRegistry.updatePolicyBinding(record.agent_id, compiledPolicyId);
       this.deps.writePersistedLocalAgents?.(this.deps.agentRegistry.list());
-      void this.deps.activitySources.auditLog.append(
+      await this.deps.activitySources.auditLog.append(
         "l2",
         "agent_policy_change_engaged",
         this.deps.identityId,
@@ -1094,7 +1180,7 @@ export class HubService {
       operation_category: "lockdown",
     };
 
-    this.inboxStore.enqueueTier1(item, async (_approvedItem, decision) => {
+    this.enqueueAuditedTier1(item, async (_approvedItem, decision) => {
       if (decision === "deny") return;
       const records = this.deps.agentRegistry.list({
         identity_id: this.deps.identityId,
@@ -1144,7 +1230,7 @@ export class HubService {
       // One fortress-level activity entry, regardless of partial-failure
       // count. Per-agent failures surface as individual agent_error items
       // below.
-      void this.deps.activitySources.auditLog.append(
+      await this.deps.activitySources.auditLog.append(
         "l2",
         operation,
         this.deps.identityId,
@@ -1231,7 +1317,7 @@ export class HubService {
     };
 
     const fortressExportBundle = this.deps.fortressExportBundle;
-    this.inboxStore.enqueueTier1(item, async (_approvedItem, decision, receiver) => {
+    this.enqueueAuditedTier1(item, async (_approvedItem, decision, receiver) => {
       if (decision === "deny") return;
       if (!receiver?.isLive()) throw new HubConflictError("Export delivery unavailable.");
       const result = projectHubExportResult(await fortressExportBundle(itemId, receiver));

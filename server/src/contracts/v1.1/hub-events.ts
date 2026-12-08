@@ -217,12 +217,21 @@ export interface HubApprovalPendingItem extends HubInboxItemHeader {
    */
   operation_truncated?: true;
   /**
-   * The operator decision the hub delivered for a decided Charter card, set
-   * only by `HubService.resolveInboxItem` after the approval queue accepted that
-   * decision. Absent on open cards and on cards decided anywhere else; the
-   * gate's `gate_approve:*` / `gate_deny:*` audit row remains the record.
+   * The recorded approve/refuse decision. decision_history identifies its source
+   * and deciding party; a decision alone must not imply human consent.
+   * The gate's gate_approve:* / gate_deny:* audit row remains the record.
    */
   decision?: "approve" | "deny";
+  /** Stable decision identity; must match ApprovalRequest.approval_audit_id in principal-policy/types.ts. */
+  approval_audit_id?: string;
+  /** Decision facts only, verified from this fortress's audit log or explicitly limited to this session.
+   * Must match approvalDecisionLabel in dashboard/v1_1/client.ts and listInboxWithHistory in hub/hub-service.ts.
+   */
+  decision_history?: {
+    source: "verified" | "session";
+    decided_by: "human" | "timeout" | "auto" | "stderr:non-interactive" | "channel_failure" | "unknown";
+    tier: number | null;
+  };
 }
 
 /**
