@@ -124,7 +124,7 @@ let homeFreshnessTimer = null;
 // Must match DASHBOARD_CLIENT_READ_DEADLINE_MS in server/src/dashboard/read-response.ts.
 const DASHBOARD_MILLISECONDS_PER_SECOND = 1000;
 const DASHBOARD_READ_DEADLINE_SECONDS = 5;
-// Must match DEADLINE in test/dashboard/overview-review.test.ts.
+// Must match DEADLINE in test/dashboard/overview-review.test.ts and test/dashboard/overview-decisions.test.ts.
 const DASHBOARD_READ_DEADLINE_MS = DASHBOARD_READ_DEADLINE_SECONDS * DASHBOARD_MILLISECONDS_PER_SECOND;
 // Twenty reads in the ten-minute seal window keep each visible source within thirty seconds.
 const STEADY_REFETCH_INTERVAL_DIVISOR = 20;
@@ -4919,7 +4919,7 @@ function renderOverviewFindingsPanel() {
   const list = unknown && sourceNotServed(ANOMALY_FEED_PATH)
     ? '<div class="overview-empty"><h3>Anomaly feed not part of this mode</h3></div>' + (sourceNotServed(SENTINEL_FEED_PATH) ? sentinelFeedUnknownHtml() : "")
     : unknown
-    ? '<div class="overview-empty"><h3>' + (sourceNotServed(SENTINEL_FEED_PATH) ? "Anomaly findings Unknown" : "Sentinel findings Unknown") + '</h3><p>' + escHtml(sentenceCase(overviewSourceReason("/api/anomaly/findings", "Anomaly findings"))) + '. This is not a confirmation of zero findings.</p><button class="btn" data-action="retry-panel" data-read="/api/anomaly/findings">Retry Anomaly findings</button></div>'
+    ? '<div class="overview-empty"><h3>Anomaly findings Unknown</h3><p>' + escHtml(sentenceCase(overviewSourceReason("/api/anomaly/findings", "Anomaly findings"))) + '. This is not a confirmation of zero findings.</p><button class="btn" data-action="retry-panel" data-read="/api/anomaly/findings">Retry Anomaly findings</button></div>'
     : shown.length
       ? '<div class="overview-list">' + shown.map(function (f) {
           const sev = severityClass(f.severity);
@@ -5070,9 +5070,10 @@ function renderPostureScreen() {
     ? '<p class="muted">This vault is not on ${LOCAL_CASTLE_WALL_SUBJECT_PLACEHOLDER}\'s Castle Wall yet, so the wall state above is the machine\'s, not this vault\'s.</p>'
     : "";
   const findings = home.anomaly_findings || [];
-  const anomalyUnknown = !sourceLoaded("/api/anomaly/findings") || home.anomaly_findings_unknown === true;
+  const anomalyNotServed = sourceNotServed(ANOMALY_FEED_PATH);
+  const anomalyUnknown = !anomalyNotServed && (!sourceLoaded(ANOMALY_FEED_PATH) || home.anomaly_findings_unknown === true);
   // An empty anomaly answer shows 0 open only beside a Sentinel feed that loaded empty (sentinelFeedState).
-  const feed = !anomalyUnknown && !findings.length ? sentinelFeedState() : null;
+  const feed = !anomalyUnknown && !anomalyNotServed && !findings.length ? sentinelFeedState() : null;
   const feedUnavailable = !!feed && feed.state === SENTINEL_FEED.UNAVAILABLE;
   const feedListed = !!feed && feed.state === SENTINEL_FEED.LISTED;
   const wallEvidenceAt = home.castle_wall && home.castle_wall.last_enforcement_evidence_at;
@@ -5128,8 +5129,8 @@ function renderPostureScreen() {
       // the Sentinel queue instead (sentinelFeedState over /api/sentinels/findings, the same source and total as the
       // Findings screen's Sentinel queue), and its evidence line says which feed it is reading.
       overviewTile("Open Sentinel findings",
-        findings.length ? escHtml(findings.length) : sourceNotServed(SENTINEL_FEED_PATH) ? overviewChip("neutral", "Feed not part of this mode") : anomalyUnknown || feedUnavailable ? overviewChip("unknown", "Not evaluated") : feedListed ? overviewChip("unknown", sentinelFindingsCount(feed.total).toUpperCase(), "status unknown") : escHtml(findings.length),
-        findings.length ? "anomaly detector findings" : sourceNotServed(SENTINEL_FEED_PATH) ? "Sentinel feed not part of this mode" : anomalyUnknown ? escHtml(overviewSourceReason("/api/anomaly/findings", "Sentinels")) : feedUnavailable ? escHtml(overviewSourceReason(SENTINEL_FEED_PATH, "Sentinel findings")) + ' · <a href="#findings">findings</a>' : feedListed ? 'Sentinel queue returned ' + escHtml(sentinelFindingsCount(feed.total)) + '; lifecycle is not served · <a href="#findings">findings</a>'
+        anomalyUnknown ? overviewChip("unknown", "Anomaly findings Unknown") : anomalyNotServed ? overviewChip("neutral", "Anomaly feed not part of this mode") : findings.length ? escHtml(findings.length) : sourceNotServed(SENTINEL_FEED_PATH) ? overviewChip("neutral", "Feed not part of this mode") : feedUnavailable ? overviewChip("unknown", "Not evaluated") : feedListed ? overviewChip("unknown", sentinelFindingsCount(feed.total).toUpperCase(), "status unknown") : escHtml(findings.length),
+        anomalyUnknown ? escHtml(sentenceCase(overviewSourceReason(ANOMALY_FEED_PATH, "Anomaly findings"))) : anomalyNotServed ? "Anomaly feed not part of this mode" : findings.length ? "anomaly detector findings" : sourceNotServed(SENTINEL_FEED_PATH) ? "Sentinel feed not part of this mode" : feedUnavailable ? escHtml(overviewSourceReason(SENTINEL_FEED_PATH, "Sentinel findings")) + ' · <a href="#findings">findings</a>' : feedListed ? 'Sentinel queue returned ' + escHtml(sentinelFindingsCount(feed.total)) + '; lifecycle is not served · <a href="#findings">findings</a>'
           : feed ? "anomaly detector and Sentinel queue answered empty; oldest read " + escHtml(earnedZeroReadAge() || "now") + ' · <a href="#findings">findings</a>'
           : "anomaly detector answered " + escHtml(loadedSourceReadAge(ANOMALY_FEED_PATH) || "now") + ' · <a href="#findings">findings</a>', "#findings") +
       // A failed chain stays visibly failed beside its stale note; a stale note never restores a verified badge.
@@ -6678,12 +6679,15 @@ function settlePanelRead(pending) {
   // Admission waits for ownership to end, even when a renderer or transport rejects.
   return Promise.resolve(pending).then(function (value) { return value; }, function () { return false; });
 }
-function queuePanel(job, wave) {
+function queuePanel(job, wave, refreshing) {
   // One queued read per fixed panel coalesces bursts; every event invalidates older admitted bytes.
   job.paths.forEach(function (path) {
     sourceReads.forEach(function (read, key) {
       if (key === readKey(path) || key.indexOf(readKey(path) + "/") === 0) {
-        read.revision++; read.refreshing = false; read.state = "state_LOADING"; read.nextReadAt = 0;
+        // Decision posture reads preserve current evidence under the same expiry and deadline as steady reads.
+        read.revision++; read.refreshing = !!refreshing;
+        if (!refreshing || read.state !== "state_LOADED") read.state = "state_LOADING";
+        read.nextReadAt = 0;
       }
     });
   });
@@ -6694,7 +6698,7 @@ function queuePanel(job, wave) {
     job.paths.forEach(function (path) {
       sourceReads.forEach(function (read, key) { if (key === readKey(path) || key.indexOf(readKey(path) + "/") === 0) read.nextReadAt = 0; });
     });
-    return loadPanel(job);
+    return loadPanel(job, refreshing);
   });
   trailingPanels.set(job, queued);
   return queued;
@@ -6705,7 +6709,7 @@ function orderedPanelJobs(jobs) {
 }
 async function fetchAll(afterMutation, selectedJobs, refreshing) {
   const jobs = selectedJobs || panelJobs.filter(function (job) { return job.load !== loadInboxPrefs; });
-  const pending = orderedPanelJobs(jobs).map(function (job) { return afterMutation ? queuePanel(job, selectedJobs ? undefined : steadyRefetch) : loadPanel(job, refreshing); });
+  const pending = orderedPanelJobs(jobs).map(function (job) { return afterMutation ? queuePanel(job, selectedJobs ? undefined : steadyRefetch, refreshing && (job.load === fetchPostureHome || job.load === fetchSovereignty)) : loadPanel(job, refreshing); });
   if (afterMutation) rerender();
   const results = await Promise.all(pending);
   return results.some(Boolean);
@@ -6753,7 +6757,7 @@ async function refreshPanel(path) {
   return retryPanel(path);
 }
 function refreshAutoTriggerPanels() {
-  return Promise.all(panelJobs.filter(function (job) { return job.paths[0].indexOf(AUTO_TRIGGER) === 0; }).map(queuePanel));
+  return Promise.all(panelJobs.filter(function (job) { return job.paths[0].indexOf(AUTO_TRIGGER) === 0; }).map(function (job) { return queuePanel(job); }));
 }
 
 async function fetchHoneypotState() {
@@ -7386,15 +7390,23 @@ function extendDecision(result, text, rule) {
   rerender();
 }
 async function refreshAfterDecision(result) {
-  // Invariant: the refresh never changes the status. A false return, an inbox read that did not load, or a
-  // thrown repaint all become the plain-English re-read note, so an acknowledged decision cannot read as
-  // refused and a stale list cannot read as current.
+  // The refresh never changes the decision status; only current inbox evidence can confirm the re-read.
   let loaded = false;
-  // Other panels still reflect the decision, but their reads never own the queue's completion.
-  void fetchAll(true, panelJobs.filter(function (job) { return job.load !== loadInboxPrefs && job.paths.indexOf(HUB + "/inbox") < 0; })).catch(function () { /* Each panel reports its own failure. */ });
-  // Only queue evidence gates decision completion; independent posture reads cannot hold the decision lock.
-  try { loaded = !!(await fetchAll(true, jobsForPaths([HUB + "/inbox"]))) && sourceLoaded(HUB + "/inbox"); }
-  catch (e) { loaded = false; }
+  const inboxJob = jobsForPaths([HUB + "/inbox"])[0];
+  try {
+    const initial = queuePanel(inboxJob);
+    rerender();
+    if (!(await initial)) {
+      const replacement = trailingPanels.get(inboxJob) || pendingPanels.get(inboxJob);
+      // One replacement bounds lock ownership even when more stream frames keep invalidating the queue.
+      if (replacement && replacement !== initial) await settlePanelRead(replacement);
+    }
+    loaded = sourceLoaded(HUB + "/inbox");
+  } catch (e) { loaded = false; }
+  finally {
+    // Inbox settlement frees the browser connection before independent panels can occupy its limited pool.
+    void fetchAll(true, panelJobs.filter(function (job) { return job.load !== loadInboxPrefs && job !== inboxJob; }), true).catch(function () { /* Each panel reports its own failure. */ });
+  }
   if (state.approvals.lock !== result) return;
   result.refresh = loaded ? "loaded" : "unavailable";
   if (!loaded) announceDecision(result);
@@ -8146,11 +8158,13 @@ function schedulePolling() {
       pollTimer = null;
       if (!pollingStarted || liveUpdatesStopped) return;
       if (document.visibilityState === "hidden") { poll(); return; }
+      const catchUpWave = pollCatchUp;
       pollCatchUp = false; pollInFlight = true;
       let refreshed = false;
       try { refreshed = await fetchAll(true); } catch (error) { /* The next bounded wave retries. */ }
       pollInFlight = false;
-      failedWaves = refreshed ? 0 : failedWaves + 1;
+      // Visibility catch-up is extra work and must not consume the scheduled retry allowance.
+      failedWaves = refreshed ? 0 : failedWaves + (catchUpWave ? 0 : 1);
       rerender();
       if (pollCatchUp) { poll(0); return; }
       if (refreshed && typeof EventSource !== "undefined") { pollingStarted = false; connectStream(); return; }

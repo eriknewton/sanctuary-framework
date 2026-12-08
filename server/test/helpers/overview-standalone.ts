@@ -1,5 +1,5 @@
 /** Production standalone boot and the exact served script, with page-only virtual time. */
-import { afterEach, beforeEach, vi } from "vitest";
+import { afterEach, beforeEach, expect, vi } from "vitest";
 import { createContext, runInContext } from "node:vm";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -80,12 +80,35 @@ export async function page(base: string, transform?: (path: string, body: string
   const calls: string[] = [];
   const active = new Map<string, number>(); const peak = new Map<string, number>();
   const holds = new Map<string, Promise<void>>();
+  const failures = new Set<string>();
+  // HTTP/1.1 browsers admit six connections per origin, including the persistent event stream.
+  const CONNECTION_LIMIT = 6;
+  let connections = 0;
+  const waiting: Array<() => void> = [];
+  async function acquire() {
+    if (connections >= CONNECTION_LIMIT) await new Promise<void>(resolve => waiting.push(resolve));
+    else connections++;
+  }
+  function releaseConnection() { const next = waiting.shift(); if (next) next(); else connections--; }
+  let stream: Stream;
+
   class PageDate extends Date { constructor(value?: string | number) { super(value ?? now); } static now() { return now; } }
   class Stream {
-    static OPEN = 1; readyState = 1; onopen?: () => void;
-    constructor() { queueMicrotask(() => this.onopen?.()); }
-    close() { this.readyState = 2; }
-    addEventListener() {}
+    static CONNECTING = 0; static OPEN = 1; readyState = Stream.CONNECTING; onopen?: () => void; onerror?: () => void;
+    private ownsConnection = false;
+    private listeners = new Map<string, Array<(frame: { data: string }) => void>>();
+    constructor() {
+      stream = this;
+      void acquire().then(() => {
+        if (this.readyState === 2) { releaseConnection(); return; }
+        this.ownsConnection = true; this.readyState = Stream.OPEN; this.onopen?.();
+      });
+    }
+    close() { this.readyState = 2; if (this.ownsConnection) { this.ownsConnection = false; releaseConnection(); } }
+    addEventListener(event: string, fn: (frame: { data: string }) => void) {
+      this.listeners.set(event, [...(this.listeners.get(event) ?? []), fn]);
+    }
+    emit(event: string, data: unknown) { this.listeners.get(event)?.forEach(fn => fn({ data: JSON.stringify(data) })); }
   }
   const document = { visibilityState: "visible", hidden: false,
     getElementById: (id: string) => id === "main" ? main : id === "dashboard-config" ? { textContent: JSON.stringify(config) } : null,
@@ -99,21 +122,23 @@ export async function page(base: string, transform?: (path: string, body: string
     clearTimeout: (id: number) => timers.delete(id), setInterval: () => 0, clearInterval() {},
     fetch: async (url: string, init?: RequestInit) => {
       const parsed = new URL(url, base); parsed.searchParams.delete("_t"); parsed.searchParams.delete("session");
-      const path = parsed.pathname + parsed.search; calls.push(path);
+      const path = parsed.pathname + parsed.search;
+      await acquire(); calls.push(path);
       active.set(path, (active.get(path) ?? 0) + 1); peak.set(path, Math.max(peak.get(path) ?? 0, active.get(path)!));
       try {
         if (holds.has(path)) await holds.get(path);
+        if (failures.has(path) || failures.has("*")) throw new Error("fixture read unavailable");
         const response = await fetch(new URL(url, base), init);
         const body = await response.text(); statuses.push({ path, status: response.status });
         return new Response(transform ? transform(path, body, now) : body, { status: response.status, headers: response.headers });
-      } finally { active.set(path, active.get(path)! - 1); }
+      } finally { active.set(path, active.get(path)! - 1); releaseConnection(); }
     },
   });
   const read = (expression: string) => runInContext(expression, context);
   async function settle() {
     // Bound real HTTP settlement to two client deadlines, without advancing the page's clock.
     const deadline = Date.now() + 10 * SECOND;
-    while (read("pendingPanels.size") || [...active.values()].some(Boolean)) {
+    while (read("pendingPanels.size + trailingPanels.size") || waiting.length || [...active.values()].some(Boolean)) {
       if (Date.now() > deadline) throw new Error("HTTP reads did not settle");
       await new Promise(resolve => setTimeout(resolve, 5)); // Yield I/O in five-millisecond slices.
     }
@@ -131,8 +156,36 @@ export async function page(base: string, transform?: (path: string, body: string
   }
   runInContext(script, context); await settle();
   return { main, read, statuses, calls, peak, advance, settle,
+    emit(event: string, data: unknown = {}) { stream.emit(event, data); },
+    reconnecting() { stream.readyState = Stream.CONNECTING; },
+    reopen() { stream.readyState = Stream.OPEN; stream.onopen?.(); },
+    streamError() { stream.onerror?.(); },
+    fail(path: string, failed = true) { if (failed) failures.add(path); else failures.delete(path); },
+
     hold(promise?: Promise<void>, path = "/api/posture/home") { if (promise) holds.set(path, promise); else holds.delete(path); },
     jump(ms: number) { now += ms; },
     visibility(hidden: boolean) { document.hidden = hidden; document.visibilityState = hidden ? "hidden" : "visible"; listeners.visibilitychange.forEach(fn => fn()); },
   };
+}
+
+/** Observe the detached task's awaited audit calls through their real promise settlements. */
+export function observeAuditIdle(h: Awaited<ReturnType<typeof boot>>) {
+  const log = (h.dashboard as unknown as { auditLog: AuditLog }).auditLog;
+  const query = vi.spyOn(log, "runEagerReads");
+  const append = vi.spyOn(log, "append");
+  return async () => {
+    // Scan admission is synchronous; after HTTP settlement every admitted await is observable here.
+    await vi.waitFor(() => {
+      for (const spy of [query, append]) {
+        expect(spy.mock.settledResults).toHaveLength(spy.mock.calls.length);
+        expect(spy.mock.settledResults.every(result => result.type !== "incomplete")).toBe(true);
+      }
+    });
+    // The task's continuation runs before this barrier returns, and durable writes must also have drained.
+    await log.flush();
+  };
+}
+/** Wait for the expected persisted scan rows before counting them. */
+export async function scanRecords(h: Awaited<ReturnType<typeof boot>>, count: number) {
+  await vi.waitFor(async () => expect((await h.audit.query({ operation_type: "posture_unwrapped_scan" })).total).toBe(count));
 }

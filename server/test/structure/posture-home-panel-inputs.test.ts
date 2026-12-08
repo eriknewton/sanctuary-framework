@@ -76,8 +76,25 @@ function deriveAuditReaders(source: string): string[] {
         if (!ts.isIdentifier(call.expression)) throw new Error("Unmodelled detached task");
         const detached = functions.get(call.expression.text);
         if (!detached?.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword)) throw new Error("Detached task must be async");
-        const guarded = detached.body?.statements.find(ts.isTryStatement);
-        if (!guarded?.catchClause || guarded.catchClause.block.statements.some(ts.isThrowStatement)) throw new Error("Detached task must catch rejection");
+        // Only precomputed arguments are detached; evaluating an argument can still block the panel.
+        if (!call.arguments.every(argument => ts.isIdentifier(argument) || ts.isLiteralExpression(argument) ||
+            [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(argument.kind)))
+          throw new Error("Detached arguments must be precomputed");
+        const guarded = detached.body?.statements.length === 1 && detached.body.statements[0];
+        if (!guarded || !ts.isTryStatement(guarded) || !guarded.catchClause)
+          throw new Error("Detached task must catch rejection");
+        const tryBlock = guarded.tryBlock;
+        function checkGuard(node: ts.Node) {
+          // A nested rethrow also escapes the task, and awaits in catch/finally lack the guard.
+          if (ts.isThrowStatement(node)) throw new Error("Detached task must not rethrow");
+          if (ts.isAwaitExpression(node)) {
+            let parent: ts.Node | undefined = node.parent;
+            while (parent && parent !== tryBlock) parent = parent.parent;
+            if (!parent) throw new Error("Detached await must be inside try");
+          }
+          ts.forEachChild(node, checkGuard);
+        }
+        checkGuard(guarded);
         return;
       }
       if (kind(node) === "log" && unwrap(node.parent) !== node) {
@@ -220,4 +237,17 @@ it("counts awaited audit tasks but excludes only detached tasks with rejection h
   expect(deriveAuditReaders(source("void", guarded))).toEqual(["digest"]);
   expect(deriveAuditReaders(source("await", guarded))).toEqual(["digest", "unwrapped"]);
   expect(() => deriveAuditReaders(source("void", "async function record(log) { await log.query(); }"))).toThrow("Detached task must catch rejection");
+});
+
+it("rejects blocking arguments, unguarded awaits and nested throws in detached tasks", () => {
+  const source = (call: string, task: string) => `function buildHome() {
+    store.read("digest", 0, () => digestFrom(deps), "");
+    store.read("unwrapped", 0, () => scan(deps.auditLog), "");
+  } function digestFrom(deps) { return deps.auditLog.query(); }
+  async function scan(log) { ${call}; return []; } ${task}`;
+  const guarded = "async function record(log) { try { await log.query(); } catch {} }";
+  expect(() => deriveAuditReaders(source("void record(await log.query()).catch(() => {})", guarded))).toThrow("Detached arguments must be precomputed");
+  expect(() => deriveAuditReaders(source("void record(log)", "async function record(log) { await log.query(); try {} catch {} }"))).toThrow("Detached task must catch rejection");
+  expect(() => deriveAuditReaders(source("void record(log)", "async function record(log) { try { await log.query(); } catch (e) { if (e) { throw e; } } }"))).toThrow("Detached task must not rethrow");
+  expect(() => deriveAuditReaders(source("void record(log)", "async function record(log) { try {} catch { await log.query(); } }"))).toThrow("Detached await must be inside try");
 });

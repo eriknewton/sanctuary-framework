@@ -1,6 +1,6 @@
 /** Production boot, actual served page, and a page-only fake clock. */
 import { expect, it, vi } from "vitest";
-import { boot, page, ROUND, SECOND, setDetected } from "../helpers/overview-standalone.js";
+import { boot, page, ROUND, SECOND, setDetected, observeAuditIdle, scanRecords } from "../helpers/overview-standalone.js";
 import * as C from "../../src/castle-wall/constants.js";
 import { STANDALONE_OPTIONAL_PANEL_PATHS } from "../../src/dashboard/standalone-mode-signal.js";
 import { ed25519 } from "@noble/curves/ed25519";
@@ -48,9 +48,11 @@ it("shows another AuditLog writer's block within thirty seconds without reload",
 });
 
 it("twenty idle steady rounds append no audit rows and a changed detected set appends once", async () => {
-  const h = await boot(); const p = await page(h.base);
+  const h = await boot(); const idle = observeAuditIdle(h); const p = await page(h.base);
+  await scanRecords(h, 1); await idle();
   const before = (await h.audit.query({ include_outcome_markers: true })).total;
   for (let round = 0; round < 20; round++) await p.advance(ROUND);
+  await idle();
   expect((await h.audit.query({ include_outcome_markers: true })).total).toBe(before);
   const reader = (h.dashboard as unknown as { auditLog: AuditLog }).auditLog;
   const query = reader.query.bind(reader);
@@ -61,15 +63,18 @@ it("twenty idle steady rounds append no audit rows and a changed detected set ap
   });
   await new Promise(resolve => setTimeout(resolve, 2 * SECOND));
   await p.advance(ROUND);
-  expect((await h.audit.query({ operation_type: "posture_unwrapped_scan" })).total).toBe(1);
+  await idle();
+  await scanRecords(h, 1);
   setDetected(true);
   // Expire server panel reuse; the browser clock cannot change the production server's clock.
   await new Promise(resolve => setTimeout(resolve, 2 * SECOND));
   await p.advance(ROUND);
-  expect((await h.audit.query({ operation_type: "posture_unwrapped_scan" })).total).toBe(2);
+  await idle();
+  await scanRecords(h, 2);
   await new Promise(resolve => setTimeout(resolve, 2 * SECOND));
   await p.advance(ROUND);
-  expect((await h.audit.query({ operation_type: "posture_unwrapped_scan" })).total).toBe(2);
+  await idle();
+  await scanRecords(h, 2);
 });
 
 it("never stacks a slow home transport and performs no hidden steady reads", async () => {
@@ -121,16 +126,16 @@ it("distinguishes unset fields from unreadable roster data without changing enfo
 });
 
 it("compares with the last recorded set after a standalone restart and coalesces concurrent scans", async () => {
-  const first = await boot(); await page(first.base);
-  expect((await first.audit.query({ operation_type: "posture_unwrapped_scan" })).total).toBe(1);
+  const first = await boot(); const firstIdle = observeAuditIdle(first); await page(first.base);
+  await scanRecords(first, 1); await firstIdle();
   await first.stop();
-  const second = await boot(); await page(second.base);
-  expect((await second.audit.query({ operation_type: "posture_unwrapped_scan" })).total).toBe(1);
+  const second = await boot(); const secondIdle = observeAuditIdle(second); await page(second.base);
+  await secondIdle(); await scanRecords(second, 1);
   setDetected(true);
   const headers = { Authorization: "Bearer overview-fixture-token" };
   await Promise.all(["/api/posture/unwrapped", "/api/posture/home", "/api/posture/unwrapped"].map(async path => {
     const response = await fetch(second.base + path, { headers }); await response.text();
     expect(response.status).toBe(200);
   }));
-  expect((await second.audit.query({ operation_type: "posture_unwrapped_scan" })).total).toBe(2);
+  await secondIdle(); await scanRecords(second, 2);
 });

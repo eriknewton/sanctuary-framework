@@ -7,6 +7,7 @@ import type { Server } from "node:net";
 import { startStandaloneDashboard } from "../src/dashboard-standalone.js";
 import { establishMaster } from "../src/core/master-custody.js";
 import { FilesystemStorage } from "../src/storage/filesystem.js";
+import { setTimeout as wait } from "node:timers/promises";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 const SECOND = 1000;
 const TOKEN = "overview-measurement-token";
@@ -53,26 +54,47 @@ async function main() {
     if (Date.now() > warmupDeadline) throw new Error("Initial harness scan did not settle before measurement");
     await new Promise(resolve => setTimeout(resolve, SECOND));
   }
-  const times: number[] = []; const blocks: number[] = []; const states: unknown[] = [];
+  const INTERVAL = 30 * SECOND; // The requested spacing uses the real log clock.
+  const WRITE_INTERVAL = 60 * SECOND / 15; // The operator's fifteen new records per minute.
+  const paths = ["/api/posture/home", "/api/sovereignty"];
+  const samples = new Map(paths.map(path => [path, { times: [] as number[], states: [] as unknown[] }]));
+  const blocks: number[] = []; const starts: string[] = [];
   const loop = monitorEventLoopDelay({ resolution: 1 }); // One-millisecond sampling of event-loop stalls.
+  const writerStop = new AbortController();
+  let writes = 0;
+  // A second AuditLog keeps the persisted chain moving during reads as well as between them.
+  const writer = (async () => {
+    while (!writerStop.signal.aborted) {
+      await h.audit.append("l2", "overview_cost_change", "fixture", { n: writes++ }, "success");
+      try { await wait(WRITE_INTERVAL, undefined, { signal: writerStop.signal }); }
+      catch (error) { if (!writerStop.signal.aborted) throw error; }
+    }
+  })();
+  // Observe a writer failure immediately and propagate it when the foreground drill joins the writer.
+  void writer.catch(() => writerStop.abort());
   loop.enable();
   try {
+    const firstReadAt = Date.now() + WRITE_INTERVAL;
     for (let n = 0; n < READS; n++) {
-      await h.audit.append("l2", "overview_cost_change", "fixture", { n }, "success");
-      // Let the existing two-second eager byte sentinel become due; no verifier is replaced or budget raised.
-      await new Promise(resolve => setTimeout(resolve, 2 * SECOND));
-      loop.reset(); const start = performance.now();
-      const response = await fetch(h.base + "/api/posture/home", { headers: { Authorization: `Bearer ${TOKEN}` } });
-      const body = await response.json() as { panels?: { digest?: unknown }; audit_verification?: unknown }; times.push(performance.now() - start);
-      await new Promise(resolve => setTimeout(resolve, 0));
-      blocks.push(loop.max / 1e6); // Histogram nanoseconds to milliseconds.
-      states.push({ status: response.status, digest: body.panels?.digest, verification: body.audit_verification });
+      await wait(Math.max(0, firstReadAt + n * INTERVAL - Date.now()));
+      starts.push(new Date().toISOString()); loop.reset();
+      await Promise.all(paths.map(async path => {
+        const start = performance.now();
+        const response = await fetch(h.base + path, { headers: { Authorization: `Bearer ${TOKEN}` } });
+        const body = await response.json() as { panels?: unknown; audit_verification?: unknown; error?: unknown };
+        const sample = samples.get(path)!; sample.times.push(performance.now() - start);
+        sample.states.push({ status: response.status, panels: body.panels, verification: body.audit_verification, error: body.error });
+      }));
+      await wait(0); blocks.push(loop.max / 1e6); // Histogram nanoseconds to milliseconds.
+      process.stdout.write("OVERVIEW_SAMPLE " + JSON.stringify({ n, start: starts[n], endpoints: Object.fromEntries(paths.map(path => [path, { ms: samples.get(path)!.times[n], state: samples.get(path)!.states[n] }])) }) + "\n");
     }
-  } finally { loop.disable(); }
-  const sorted = [...times].sort((a, b) => a - b);
-  const measurement = { entries: ENTRIES, reads: READS, times_ms: times,
-    median_ms: (sorted[READS / 2 - 1] + sorted[READS / 2]) / 2,
-    worst_ms: sorted.at(-1), event_loop_max_ms: Math.max(...blocks), states };
+  } finally { loop.disable(); writerStop.abort(); await writer; }
+  const measurement = { entries: ENTRIES, reads: READS, interval_ms: INTERVAL, starts, external_writes: writes,
+    event_loop_max_ms: Math.max(...blocks), endpoints: Object.fromEntries(paths.map(path => {
+      const sample = samples.get(path)!; const sorted = [...sample.times].sort((a, b) => a - b);
+      return [path, { times_ms: sample.times, median_ms: (sorted[READS / 2 - 1] + sorted[READS / 2]) / 2,
+        worst_ms: sorted.at(-1), states: sample.states }];
+    })) };
   process.stdout.write("OVERVIEW_COST " + JSON.stringify(measurement) + "\n");
   if (process.env.SANCTUARY_OVERVIEW_MEASUREMENT_OUT) {
     await writeFile(process.env.SANCTUARY_OVERVIEW_MEASUREMENT_OUT, JSON.stringify(measurement, null, 2));
