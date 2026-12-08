@@ -1,0 +1,136 @@
+/** Production standalone boot and the exact served script, with page-only virtual time. */
+import { afterEach, beforeEach, vi } from "vitest";
+import { createContext, runInContext } from "node:vm";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Server } from "node:net";
+import { startStandaloneDashboard } from "../../src/dashboard-standalone.js";
+import { establishMaster } from "../../src/core/master-custody.js";
+import { FilesystemStorage } from "../../src/storage/filesystem.js";
+import { writePersistedLocalAgents } from "../../src/hub/agent-registry-persistence.js";
+import { AuditLog } from "../../src/operational/audit-log.js";
+import * as configs from "../../src/wrap/config-reader.js";
+
+export const SECOND = 1000;
+export const ROUND = 30 * SECOND; // Operator freshness bound.
+export const TOKEN = "overview-fixture-token";
+const PASSPHRASE = "overview-fixture-passphrase";
+let root: string;
+let cleanups: Array<() => Promise<void>>;
+let key: Uint8Array;
+let detected = false;
+/** Change the installed-harness fixture without replacing the production scan. */
+export function setDetected(value: boolean) { detected = value; }
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "ov-")); cleanups = []; detected = false;
+  vi.spyOn(configs, "detectAgentConfigWithDiagnostics").mockImplementation(async (platform) => ({
+    config: detected && platform === "claude-code" ? { configPath: join(root, "agent.json"), platform, servers: [], rawConfig: {} } : null,
+    pathsChecked: [], errors: [],
+  }));
+});
+afterEach(async () => {
+  const failures: unknown[] = [];
+  try {
+    for (const cleanup of cleanups.reverse()) {
+      try { await cleanup(); } catch (error) { failures.push(error); }
+    }
+  } finally { key?.fill(0); vi.restoreAllMocks(); await rm(root, { recursive: true, force: true }); }
+  if (failures.length) throw new AggregateError(failures, "Standalone fixture cleanup failed");
+});
+/** Boot the shipping standalone composition with isolated custody and optional persisted audit fixtures. */
+export async function boot(seed?: (storage: FilesystemStorage, key: Uint8Array, statePath: string) => Promise<void>) {
+  const fortress = join(root, "fortress");
+  const storage = new FilesystemStorage(join(fortress, "state"));
+  await mkdir(join(fortress, "state"), { recursive: true });
+  const custody = await establishMaster({ storage, passphrase: PASSPHRASE,
+    firstRun: { installMode: "headless", mintRecoveryKey: false }, storagePathHint: fortress });
+  key = new Uint8Array(custody.masterKey);
+  cleanups.push(async () => { await custody.masterWriteBarrier?.release(); custody.masterKey.fill(0); });
+  writePersistedLocalAgents(fortress, [{ version: "1.1", agent_id: "fixture-agent", identity_id: `fortress:${fortress}`,
+    harness: "generic_mcp", model_provider: { vendor: "local", model_id: "fixture", runs_locally: true },
+    policy_id: "fixture-policy", status: "active", budget_summary: { last_refreshed_at: new Date().toISOString() },
+    last_activity_at: new Date().toISOString(), wrapped_at: new Date().toISOString(),
+    capabilities: { can_pause: false, can_resume: false, can_restart: false, can_unwrap: false,
+      can_lockdown: false, can_chat: false, can_change_template: false } }]);
+  if (seed) await seed(storage, key, join(fortress, "state"));
+  let stop!: () => Promise<void>;
+  const dashboard = await startStandaloneDashboard({ storagePath: fortress, passphrase: PASSPHRASE,
+    authToken: TOKEN, host: "127.0.0.1", port: 0, distressPort: 0,
+    discoveryOptions: { root, home: root, env: {} },
+    processLifecycle: { registerCleanup(cleanup) { stop = cleanup; cleanups.push(cleanup); return () => {}; } },
+  });
+  // Disable only the optional localhost bypass so every test exercises operator credentials.
+  dashboard.setAutoAuthLocalhost(false);
+  const address = (dashboard as unknown as { httpServer: Server }).httpServer.address();
+  if (!address || typeof address === "string") throw new Error("No HTTP address");
+  return { dashboard, stop, base: `http://127.0.0.1:${address.port}`, audit: new AuditLog(storage, key) };
+}
+/** Execute the HTTP-served script with real HTTP reads and only the page clock replaced. */
+export async function page(base: string) {
+  const html = await (await fetch(base + "/", { headers: { Authorization: `Bearer ${TOKEN}` } })).text();
+  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)?.[1];
+  if (!script) throw new Error("Served page omitted client");
+  const config = JSON.parse(html.match(/<script id="dashboard-config" type="application\/json">([\s\S]*?)<\/script>/)![1]);
+  let now = Date.now(); let nextId = 0;
+  const timers = new Map<number, { at: number; fn: () => void }>();
+  const listeners: Record<string, Array<() => void>> = {};
+  const main = { innerHTML: "", querySelector: () => null, querySelectorAll: () => [] };
+  const statuses: Array<{ path: string; status: number }> = [];
+  const calls: string[] = [];
+  const active = new Map<string, number>(); const peak = new Map<string, number>();
+  let holdHome: Promise<void> | undefined;
+  class PageDate extends Date { constructor(value?: string | number) { super(value ?? now); } static now() { return now; } }
+  class Stream {
+    static OPEN = 1; readyState = 1; onopen?: () => void;
+    constructor() { queueMicrotask(() => this.onopen?.()); }
+    close() { this.readyState = 2; }
+    addEventListener() {}
+  }
+  const document = { visibilityState: "visible", hidden: false,
+    getElementById: (id: string) => id === "main" ? main : id === "dashboard-config" ? { textContent: JSON.stringify(config) } : null,
+    addEventListener: (event: string, fn: () => void) => { (listeners[event] ??= []).push(fn); }, querySelectorAll: () => [],
+    documentElement: { setAttribute() {}, removeAttribute() {} } };
+  const context = createContext({ document, window: { addEventListener() {} },
+    location: { hash: "", search: "", origin: base, host: new URL(base).host },
+    sessionStorage: { getItem: () => TOKEN, setItem() {} }, URLSearchParams, URL, AbortController, TextDecoder,
+    Date: PageDate, EventSource: Stream,
+    setTimeout: (fn: () => void, delay = 0) => { const id = ++nextId; timers.set(id, { at: now + Math.max(0, delay), fn }); return id; },
+    clearTimeout: (id: number) => timers.delete(id), setInterval: () => 0, clearInterval() {},
+    fetch: async (url: string, init?: RequestInit) => {
+      const path = new URL(url, base).pathname; calls.push(path);
+      active.set(path, (active.get(path) ?? 0) + 1); peak.set(path, Math.max(peak.get(path) ?? 0, active.get(path)!));
+      try {
+        if (path === "/api/posture/home" && holdHome) await holdHome;
+        const response = await fetch(new URL(url, base), init);
+        const body = await response.text(); statuses.push({ path, status: response.status });
+        return new Response(body, { status: response.status, headers: response.headers });
+      } finally { active.set(path, active.get(path)! - 1); }
+    },
+  });
+  const read = (expression: string) => runInContext(expression, context);
+  async function settle() {
+    // Bound real HTTP settlement to two client deadlines, without advancing the page's clock.
+    const deadline = Date.now() + 10 * SECOND;
+    while (read("pendingPanels.size") || [...active.values()].some(Boolean)) {
+      if (Date.now() > deadline) throw new Error("HTTP reads did not settle");
+      await new Promise(resolve => setTimeout(resolve, 5)); // Yield I/O in five-millisecond slices.
+    }
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
+  async function advance(ms: number, drain = true) {
+    const end = now + ms;
+    for (;;) {
+      const due = [...timers].filter(([, timer]) => timer.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+      if (!due) break;
+      now = due[1].at; timers.delete(due[0]); due[1].fn();
+      if (drain) await settle(); else for (let i = 0; i < 100; i++) await Promise.resolve(); // Bounded promise drain.
+    }
+    now = end;
+  }
+  runInContext(script, context); await settle();
+  return { main, read, statuses, calls, peak, advance, settle,
+    hold(promise?: Promise<void>) { holdHome = promise; },
+    visibility(hidden: boolean) { document.hidden = hidden; document.visibilityState = hidden ? "hidden" : "visible"; listeners.visibilitychange.forEach(fn => fn()); },
+  };
+}

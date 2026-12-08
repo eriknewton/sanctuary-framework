@@ -25,6 +25,16 @@ function deriveAuditReaders(source: string): string[] {
   const ast = ts.createSourceFile("posture-routes.ts", source, ts.ScriptTarget.Latest, true);
   const functions = new Map<string, ts.FunctionDeclaration>();
   ast.forEachChild(node => { if (ts.isFunctionDeclaration(node) && node.name) functions.set(node.name.text, node); });
+  const weakMaps = new Set<string>();
+  ast.forEachChild(node => {
+    if (!ts.isVariableStatement(node) || !(node.declarationList.flags & ts.NodeFlags.Const)) return;
+    for (const declaration of node.declarationList.declarations) {
+      const value = declaration.initializer;
+      if (ts.isIdentifier(declaration.name) && value && ts.isNewExpression(value) &&
+          ts.isIdentifier(value.expression) && value.expression.text === "WeakMap" && !value.arguments?.length)
+        weakMaps.add(declaration.name.text);
+    }
+  });
   type Input = "log" | "deps" | undefined;
   function unwrap(node: ts.Node): ts.Node {
     while (ts.isAsExpression(node) || ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node)) node = node.expression;
@@ -63,9 +73,17 @@ function deriveAuditReaders(source: string): string[] {
           if (!ts.isCallExpression(parent.parent) || parent.parent.expression !== parent) throw new Error("Unmodelled audit method reference: " + parent.getText(ast));
           if (!["append", "appendCritical"].includes(parent.name.text)) reads = true;
         } else if (ts.isCallExpression(parent) && parent.arguments.includes(use as ts.Expression)) {
-          if (!ts.isIdentifier(parent.expression)) throw new Error("Unmodelled audit argument call: " + parent.getText(ast));
-          // Non-local readers are conservatively counted; their internal semantics are not followed.
-          if (!functions.has(parent.expression.text)) reads = true;
+          const callee = parent.expression;
+          if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && weakMaps.has(callee.expression.text) &&
+              ["get", "set", "delete"].includes(callee.name.text) && parent.arguments[0] === use &&
+              parent.arguments.length === (callee.name.text === "set" ? 2 : 1)) {
+            // A log used as a flight key is conservatively an audit dependency, never an unexamined escape.
+            reads = true;
+          } else {
+            if (!ts.isIdentifier(callee)) throw new Error("Unmodelled audit argument call: " + parent.getText(ast));
+            // Non-local readers are conservatively counted; their internal semantics are not followed.
+            if (!functions.has(callee.text)) reads = true;
+          }
         } else if (ts.isPropertyAssignment(parent) && parent.initializer === use && ts.isObjectLiteralExpression(parent.parent) && ts.isCallExpression(parent.parent.parent)) {
           const call = parent.parent.parent;
           if (!ts.isIdentifier(call.expression) || functions.has(call.expression.text)) throw new Error("Unmodelled audit object argument: " + call.getText(ast));
@@ -151,6 +169,10 @@ it("follows renamed local producers and bare log parameters and rejects unknown 
   expect(deriveAuditReaders('function buildHome() { store.read("digest", 0, () => inspect(deps.auditLog), ""); } function inspect(log) { return log.query(); }')).toEqual(["digest"]);
   expect(() => deriveAuditReaders(source("const saved = deps.auditLog; return saved.query();", ""))).toThrow("Unmodelled audit use");
   expect(() => deriveAuditReaders(source("return unknown.inspect(deps.auditLog);", ""))).toThrow("Unmodelled audit argument call");
+  const flights = "const flights = new WeakMap(); ";
+  expect(deriveAuditReaders(flights + source("return inspect(deps.auditLog);", "function inspect(log) { return flights.get(log); }"))).toEqual(["custody_exit"]);
+  expect(() => deriveAuditReaders(flights + source("return inspect(deps.auditLog);", "function inspect(log) { return flights.inspect(log); }"))).toThrow("Unmodelled audit argument call");
+  expect(() => deriveAuditReaders(flights + source("return inspect(deps.auditLog);", "function inspect(log) { return flights.set(other, log); }"))).toThrow("Unmodelled audit argument call");
   const appendOnly = source("return inspect(deps.auditLog);", "function inspect(log) { return log.append(); }");
   // Keep one actual reader so the non-empty guard does not mask append-only classification.
   const withReader = appendOnly.replace('function buildHome() {', 'function buildHome() { store.read("digest", 0, () => readDigest(deps), "");') + ' function readDigest(deps) { return deps.auditLog.query(); }';

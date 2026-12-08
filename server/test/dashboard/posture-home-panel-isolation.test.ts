@@ -23,6 +23,7 @@ import { createPosturePanelStore, POSTURE_PANEL_IDS, POSTURE_PANEL_REUSE_MS, POS
 import { DASHBOARD_READ_RESPONSE_DEADLINE_MS } from "../../src/dashboard/read-response.js";
 import * as routes from "../../src/principal-policy/posture-routes.js";
 import * as posture from "../../src/principal-policy/posture.js";
+import * as configs from "../../src/wrap/config-reader.js";
 import type { PostureHome } from "../../src/principal-policy/posture-home-types.js";
 
 vi.mock("../../src/wrap/config-reader.js", async importOriginal => ({
@@ -165,6 +166,8 @@ describe("production posture home panel isolation", () => {
       const second = wave(); fixture.controls.unwrapped.release();
       expect((await second).every(r => r.status === 200)).toBe(true);
       fixture.advance();
+      // A second scan write requires a changed detected set; keep the previous cursor row for the stale assertion.
+      vi.spyOn(configs, "getPlatformPaths").mockReturnValue({ ...configs.getPlatformPaths(), "claude-code": [] });
       await fixture.auditLog.appendCritical({ layer: "l1", operation: "wave", identity_id: "fixture", result: "success" });
       const third = await wave();
       expect(third.every(r => r.status === 200 && r.body.panels.unwrapped.state === "stale")).toBe(true);
@@ -303,6 +306,8 @@ it("measures the production route on a 10000-entry chain with a separate one-sec
       panels: unstalled.map(response => response.body.panels) }) + "\n");
     measured.mockRestore();
     await fixture.stop();
+    // The stalled append must represent a changed set; an unchanged scan correctly does not write.
+    vi.spyOn(configs, "detectAgentConfigWithDiagnostics").mockResolvedValue({ config: null, pathsChecked: [], errors: [] });
     fixture = await rig(["enforcement_availability", "exclusive_egress", "producer_keys", "unwrapped"], { auditLog: reader, realTimers: true, homeDirectory: directory });
     let appends = 0;
     const worker = `

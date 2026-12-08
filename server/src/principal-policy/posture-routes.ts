@@ -1204,7 +1204,7 @@ function withDerivedKeyRestriction(deps: PostureRouteDeps): PostureRouteDeps {
 }
 
 // Must match the audit readers in buildHome's producer table below; query_privacy reads header-strip evidence and federation enters runEagerReads through buildFleet.
-export const AUDIT_READING_HOME_PANELS = ["castle_wall", "digest", "feature_health", "query_privacy", "custody_exit", "federation"] as const;
+export const AUDIT_READING_HOME_PANELS = ["castle_wall", "digest", "unwrapped", "feature_health", "query_privacy", "custody_exit", "federation"] as const;
 
 /** Reconcile a route-flight follower against the audit state at its own arrival. */
 export function reconcilePostureHomeJoiner(home: PostureHome, admissionSequence: number, arrivalSequence: number): PostureHome {
@@ -1403,14 +1403,26 @@ async function buildFederationSummary(
 
 // ── Real-data sourcing ───────────────────────────────────────────────
 
+// One active scan per AuditLog; settlement evicts it and weak keys retain no stopped server.
+const installedHarnessScans = new WeakMap<AuditLog, Promise<DetectedHarness[]>>();
+// One last recorded set per live log, replaced on change and evicted with the log; retention cannot turn idle scans into writes.
+const recordedHarnessSets = new WeakMap<AuditLog, { originMachine: string; detectedSet: string }>();
+function scanInstalledHarnesses(auditLog: AuditLog, originMachine: string): Promise<DetectedHarness[]> {
+  const pending = installedHarnessScans.get(auditLog);
+  // Concurrent page and roster reads must share the comparison and append to avoid duplicate change records.
+  if (pending) return pending;
+  const scan = performInstalledHarnessScan(auditLog, originMachine).finally(() => { installedHarnessScans.delete(auditLog); });
+  installedHarnessScans.set(auditLog, scan);
+  return scan;
+}
+
 /**
  * Scan for installed harnesses by config-file presence (review finding M1:
  * config detection of installed products, NOT live process inspection). Each
  * detected harness is recorded against the platform paths the config-reader
- * already knows. The scan itself is audit-logged (open question 5: the scan is
- * a local-machine read worth recording).
+ * already knows. Changes in the detected harness set are audit-logged; an idle page read is not a change.
  */
-async function scanInstalledHarnesses(
+async function performInstalledHarnessScan(
   auditLog: AuditLog,
   originMachine: string,
 ): Promise<DetectedHarness[]> {
@@ -1428,18 +1440,32 @@ async function scanInstalledHarnesses(
     }
   }
 
-  // Audit-log the scan (best-effort; never block the response on the write).
+  // The existing eager reader reuses the verified view and returns one latest matching row, including after restart.
+  const previous = await auditLog.runEagerReads(() =>
+    auditLog.query({ operation_type: "posture_unwrapped_scan", identity_id: originMachine, limit: 1 }));
+  const canonicalSet = (values: string[]) => JSON.stringify([...new Set(values)].sort());
+  const detectedHarnesses = [...new Set(detected.map(d => d.harness))].sort();
+  const last = previous.entries[0]?.details?.detected_harnesses;
+  const remembered = recordedHarnessSets.get(auditLog);
+  const recordedSet = Array.isArray(last) && last.every(value => typeof value === "string") ? canonicalSet(last)
+    : remembered?.originMachine === originMachine ? remembered.detectedSet : undefined;
+  const detectedSet = canonicalSet(detectedHarnesses);
+  // Compare the persisted set, not enumeration order, so reading unchanged state never amplifies audit writes.
+  if (recordedSet !== undefined) recordedHarnessSets.set(auditLog, { originMachine, detectedSet: recordedSet });
+  if (recordedSet === detectedSet) return detected;
+  // Preserve the existing best-effort write behavior; failure remains retryable on the next scan.
   try {
     await auditLog.append(
       "l2",
       "posture_unwrapped_scan",
       originMachine,
       {
-        detected_harnesses: detected.map((d) => d.harness),
+        detected_harnesses: detectedHarnesses,
         detection_method: "config_file_presence",
       },
       "success",
     );
+    recordedHarnessSets.set(auditLog, { originMachine, detectedSet });
   } catch {
     // A failed audit write must not deny the operator the roster.
   }

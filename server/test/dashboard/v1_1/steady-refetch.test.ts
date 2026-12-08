@@ -10,11 +10,12 @@ import { getClientScript } from "../../../src/dashboard/v1_1/client.js";
 
 const SECOND_MS = 1000;
 const MINUTE_MS = 60 * SECOND_MS;
-const INTERVAL_MS = MINUTE_MS; // At most one automatic read per panel per minute.
+const INTERVAL_MS = MINUTE_MS / 2; // Two steady reads per minute.
 const DEADLINE_MS = 5 * SECOND_MS; // Existing dashboard read budget.
 const EDGE_MS = 1; // Adjacent fake-clock tick before a timer is due.
 const REPEATED_WAVES = 5; // Five failures reach the existing backoff ceiling.
 const TARGETS = ["/api/hub/inbox", "/api/hub/agents"];
+const STEADY_TARGETS = [...TARGETS, "/api/posture/home", "/api/sovereignty"];
 const emptyData = { data: { configured: false, surfaces: [], agents: [], items: [], traps: [], entries: [], policies: [], findings: [], rules: [], recommendations: [], messages: [] } };
 const response = (body: unknown = emptyData) => ({
   ok: true, status: 200, json: async () => body, // HTTP OK fixture.
@@ -93,12 +94,12 @@ beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date("2026-10-24T12:
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
 describe("connected dashboard bounded hub refetch", () => {
-  it("waits one minute, then refreshes only inbox and agents on each healthy interval", async () => {
+  it("waits thirty seconds, then refreshes all four steady sources", async () => {
     const h = await connected(); const before = h.calls.length;
     await vi.advanceTimersByTimeAsync(INTERVAL_MS - EDGE_MS);
     expect(h.calls).toHaveLength(before);
     await vi.advanceTimersByTimeAsync(EDGE_MS);
-    expect(h.calls.slice(before).map(call => call.path).sort()).toEqual([...TARGETS].sort());
+    expect(h.calls.slice(before).map(call => call.path).sort()).toEqual([...STEADY_TARGETS].sort());
     expect(h.read("DASHBOARD_STEADY_REFETCH_INTERVAL_MS")).toBe(INTERVAL_MS);
     await vi.advanceTimersByTimeAsync(INTERVAL_MS);
     TARGETS.forEach(path => expect(h.count(path)).toBe(3)); // Boot and two steady waves.
@@ -107,20 +108,22 @@ describe("connected dashboard bounded hub refetch", () => {
     const h = harness(); await settle(); const before = h.calls.length;
     await vi.advanceTimersByTimeAsync(INTERVAL_MS * REPEATED_WAVES);
     expect(h.calls).toHaveLength(before);
-    h.streams[0].open(); await vi.advanceTimersByTimeAsync(INTERVAL_MS);
+    h.streams[0].open(); await vi.advanceTimersByTimeAsync(0);
     TARGETS.forEach(path => expect(h.count(path)).toBe(2)); // Boot and one connected wave.
   });
-  it("keeps one wave in flight across later intervals with delayed deadline delivery", async () => {
+  it("keeps one request per source in flight while due siblings continue, then backs off the slow source", async () => {
     const h = await connected({ deferDeadlines: true }); const slow = deferred();
     h.overrides[TARGETS[0]] = () => slow.promise;
-    await vi.advanceTimersByTimeAsync(INTERVAL_MS); const before = h.calls.length;
-    await vi.advanceTimersByTimeAsync(INTERVAL_MS * 2); // Two further ticks before the delayed deadline.
-    expect(h.calls).toHaveLength(before);
+    await vi.advanceTimersByTimeAsync(INTERVAL_MS);
+    await vi.advanceTimersByTimeAsync(INTERVAL_MS * 2);
+    expect(h.count(TARGETS[0])).toBe(2);
+    expect(h.count(TARGETS[1])).toBe(4);
     slow.resolve(response()); await settle();
-    await vi.advanceTimersByTimeAsync(INTERVAL_MS - EDGE_MS);
-    expect(h.calls).toHaveLength(before);
+    const idle = INTERVAL_MS * 2 * 9; // Nine idle durations keep a slow read at one tenth occupancy.
+    await vi.advanceTimersByTimeAsync(idle - EDGE_MS);
+    expect(h.count(TARGETS[0])).toBe(2);
     await vi.advanceTimersByTimeAsync(EDGE_MS);
-    TARGETS.forEach(path => expect(h.count(path)).toBe(3)); // One new wave after completion.
+    expect(h.count(TARGETS[0])).toBe(3);
   });
   it.each(["mutation", "reconnect"])("serializes a %s wave arriving during a steady read", async (kind) => {
     const h = await connected(); const slow = deferred();
@@ -145,19 +148,16 @@ describe("connected dashboard bounded hub refetch", () => {
       slow.resolve(response()); await activity;
     }
   });
-  it("retries competing admission after one read budget instead of another minute", async () => {
+  it("does not let competing inbox admission delay another due source", async () => {
     const h = await connected(); const slow = deferred();
     await vi.advanceTimersByTimeAsync(INTERVAL_MS - EDGE_MS);
     h.overrides[TARGETS[0]] = () => slow.promise;
     const mutation = h.read('fetchAll(true, jobsForPaths(["/api/hub/inbox"]))'); await settle();
     await vi.advanceTimersByTimeAsync(EDGE_MS);
-    expect(h.count(TARGETS[1])).toBe(1); // The competing inbox owns the wave admission.
-    slow.resolve(response()); await mutation;
-    await vi.advanceTimersByTimeAsync(DEADLINE_MS - EDGE_MS);
-    expect(h.count(TARGETS[1])).toBe(1);
-    await vi.advanceTimersByTimeAsync(EDGE_MS);
+    expect(h.count(TARGETS[0])).toBe(2);
     expect(h.count(TARGETS[1])).toBe(2);
-    expect(h.read("DASHBOARD_STEADY_REFETCH_RETRY_MS")).toBe(DEADLINE_MS);
+    slow.resolve(response()); await mutation;
+    expect(h.read("DASHBOARD_STEADY_REFETCH_RETRY_MS")).toBe(SECOND_MS);
     const before = h.calls.length;
     await h.read('fetchAll(true, jobsForPaths(["/api/hub/inbox", "/api/hub/agents"]))');
     expect(h.calls.slice(before).map(call => call.path).sort()).toEqual([...TARGETS].sort());
@@ -167,7 +167,7 @@ describe("connected dashboard bounded hub refetch", () => {
     for (let wave = 0; wave < REPEATED_WAVES; wave++) {
       const steady = deferred(); const mutation = deferred();
       h.overrides[TARGETS[0]] = () => steady.promise;
-      await vi.advanceTimersByTimeAsync(INTERVAL_MS);
+      await vi.advanceTimersByTimeAsync(h.read('sourceRead("/api/hub/inbox").nextSteadyReadAt') - Date.now());
       const before = h.count(TARGETS[0]);
       const queued = h.read('fetchAll(true, jobsForPaths(["/api/hub/inbox"]))');
       const coalesced = h.read('fetchAll(true, jobsForPaths(["/api/hub/inbox"]))');
@@ -178,9 +178,9 @@ describe("connected dashboard bounded hub refetch", () => {
       const completedAt = Date.now(); steady.resolve(response()); await settle();
       expect(Date.now()).toBe(completedAt);
       expect(h.count(TARGETS[0])).toBe(before + 1); // Mutation starts before the next steady timer.
-      const duringMutation = h.calls.length;
+      const duringMutation = h.count(TARGETS[0]);
       await vi.advanceTimersByTimeAsync(DEADLINE_MS - EDGE_MS);
-      expect(h.calls).toHaveLength(duringMutation); // The mutation owns its read budget without overlap.
+      expect(h.count(TARGETS[0])).toBe(duringMutation); // This source keeps admission while due siblings remain independent.
       mutation.resolve(response()); await queued; await coalesced;
       expect(h.read("trailingPanels.size")).toBe(0);
       expect(h.read("pendingPanels.size")).toBe(0);
@@ -202,7 +202,7 @@ describe("connected dashboard bounded hub refetch", () => {
     expect(h.calls.filter(call => call.path !== "/api/health")).toHaveLength(before);
     if (transition === "hidden") {
       h.visibility("visible"); h.visibility("visible");
-      await vi.advanceTimersByTimeAsync(INTERVAL_MS);
+      await vi.advanceTimersByTimeAsync(0);
       TARGETS.forEach(path => expect(h.count(path)).toBe(3)); // Repeated visibility delivery admits one wave.
     }
   });
@@ -229,8 +229,8 @@ describe("connected dashboard bounded hub refetch", () => {
     await vi.advanceTimersByTimeAsync(INTERVAL_MS * REPEATED_WAVES);
     expect(h.calls).toHaveLength(before);
     h.streams[1].open(); h.streams[1].open();
-    await vi.advanceTimersByTimeAsync(INTERVAL_MS);
-    expect(h.calls.length - before).toBe(TARGETS.length);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.calls.length - before).toBe(STEADY_TARGETS.length);
   });
   it("hands refresh ownership to the fallback poller", async () => {
     const h = await connected();
@@ -266,7 +266,7 @@ describe("connected dashboard bounded hub refetch", () => {
       TARGETS.forEach(path => expect(h.read('sourceRead(' + JSON.stringify(path) + ').state')).toBe("state_FAILED"));
     }
     TARGETS.forEach(path => { delete h.overrides[path]; });
-    await vi.advanceTimersByTimeAsync(INTERVAL_MS);
+    await vi.advanceTimersByTimeAsync(failure === "timeout" ? DEADLINE_MS * 9 : INTERVAL_MS);
     TARGETS.forEach(path => expect(h.read('sourceRead(' + JSON.stringify(path) + ').failures')).toBe(0));
   });
   it("keeps approval decision controls and the Evidence batch toolbar stable through a loaded refresh", async () => {
@@ -310,7 +310,13 @@ describe("connected dashboard bounded hub refetch", () => {
       // Force loadPanel.finally to reject once, after the queued reads already captured both promises.
       h.read('const fixtureRender = rerender; rerender = function () { rerender = fixtureRender; throw new Error("Fixture render rejection"); }');
       slow.resolve(response()); await settle();
-    } else await vi.advanceTimersByTimeAsync(DEADLINE_MS - SECOND_MS);
+    } else {
+      await vi.advanceTimersByTimeAsync(DEADLINE_MS - SECOND_MS);
+      await mutation; await settle();
+      expect(h.count(TARGETS[0])).toBe(2); // No queued read can overlap the abort-ignoring transport.
+      slow.resolve(response()); await settle();
+      await h.read('fetchAll(true, jobsForPaths(["/api/hub/inbox"]))');
+    }
     await mutation; await settle();
     expect(h.calls.length).toBeGreaterThan(before);
     TARGETS.forEach(path => expect(h.count(path)).toBe(3));
@@ -363,19 +369,19 @@ describe("connected dashboard bounded hub refetch", () => {
     const before = h.calls.length;
     await h.read("fetchAll(false, [])");
     await vi.advanceTimersByTimeAsync(INTERVAL_MS);
-    expect(h.calls).toHaveLength(before);
+    expect(h.calls.slice(before).map(call => call.path).sort()).toEqual(["/api/posture/home", "/api/sovereignty"].sort());
     await vi.advanceTimersByTimeAsync(INTERVAL_MS);
-    expect(h.calls.slice(before).map(call => call.path)).toEqual([TARGETS[1]]);
+    expect(h.calls.slice(before).filter(call => TARGETS.includes(call.path)).map(call => call.path)).toEqual([TARGETS[1]]);
     expect(h.read('sourceRead("/api/hub/inbox").state')).toBe("state_NOT_SERVED");
   });
   it("caps exponential failure backoff and honors an outstanding retry deadline", async () => {
     const h = await connected();
     TARGETS.forEach(path => { h.overrides[path] = () => Promise.reject(new Error("Fixture read unavailable")); });
     for (let wave = 1; wave <= REPEATED_WAVES; wave++) {
-      await vi.advanceTimersByTimeAsync(INTERVAL_MS);
+      await vi.advanceTimersByTimeAsync(Math.max(INTERVAL_MS, wave === 1 ? 0 : Math.min(INTERVAL_MS, DEADLINE_MS * 2 ** (wave - 2))));
       TARGETS.forEach(path => {
         expect(h.read('sourceRead(' + JSON.stringify(path) + ').failures')).toBe(wave);
-        expect(h.read('sourceRead(' + JSON.stringify(path) + ').nextReadAt') - Date.now()).toBe(Math.min(MINUTE_MS, DEADLINE_MS * 2 ** (wave - 1)));
+        expect(h.read('sourceRead(' + JSON.stringify(path) + ').nextReadAt') - Date.now()).toBe(Math.min(INTERVAL_MS, DEADLINE_MS * 2 ** (wave - 1)));
       });
     }
     // A later source retry deadline must survive the automatic admission check.
@@ -386,6 +392,7 @@ describe("connected dashboard bounded hub refetch", () => {
     expect(h.count(TARGETS[1])).toBe(agentsBefore + 1);
     await vi.advanceTimersByTimeAsync(INTERVAL_MS);
     expect(h.count(TARGETS[0])).toBe(before + 1);
+    expect(h.count(TARGETS[1])).toBe(agentsBefore + 2);
   });
 });
 

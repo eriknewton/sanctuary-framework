@@ -2499,7 +2499,9 @@ describe("slice 3 Overview wired consumers", () => {
     });
     await settle();
     const html = h.el.main!.innerHTML;
-    expect(html).toContain("What needs attention now. Unknown means a source has not answered or has not proven the value.");
+    expect(html).toContain("What needs attention now.</p>");
+    expect(html).not.toContain("Unknown means a source");
+    expect(html).toContain('<a href="#agent-detail" data-action="open-agent" data-agent-id="research-agent">View reach</a>');
     expect(html).not.toContain("Each tile names the served source it reads");
     for (const label of ["Castle Wall", "Approvals waiting", "Open Sentinel findings", "Audit chain"]) {
       expect(html).toContain(label);

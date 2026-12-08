@@ -64,7 +64,7 @@ export function getClientScript(
 // server/src/dashboard/standalone-mode-signal.ts. The embedded browser client
 // cannot import server modules at runtime, so tests assert this pinned protocol
 // tuple stays in full parity.
-export const DASHBOARD_CLIENT_MODE_NOT_SERVED_STATUS = 503;
+export const DASHBOARD_CLIENT_MODE_NOT_SERVED_STATUS = 200;
 export const DASHBOARD_CLIENT_MODE_NOT_SERVED_ERROR =
   "dashboard_mode_not_served";
 export const DASHBOARD_CLIENT_MODE_NOT_SERVED_MODE = "standalone";
@@ -125,11 +125,13 @@ let homeFreshnessTimer = null;
 const DASHBOARD_MILLISECONDS_PER_SECOND = 1000;
 const DASHBOARD_READ_DEADLINE_SECONDS = 5;
 const DASHBOARD_READ_DEADLINE_MS = DASHBOARD_READ_DEADLINE_SECONDS * DASHBOARD_MILLISECONDS_PER_SECOND;
-// Ten evenly spaced reads in the ten-minute seal window cap each panel at one refetch per minute.
-const STEADY_REFETCH_INTERVAL_DIVISOR = 10;
+// Twenty reads in the ten-minute seal window keep each visible source within thirty seconds.
+const STEADY_REFETCH_INTERVAL_DIVISOR = 20;
 const DASHBOARD_STEADY_REFETCH_INTERVAL_MS = SEAL_FRESHNESS_MAX_MS / STEADY_REFETCH_INTERVAL_DIVISOR;
-// Retry deferred admission after one read budget, without increasing the successful wave rate.
-const DASHBOARD_STEADY_REFETCH_RETRY_MS = DASHBOARD_READ_DEADLINE_MS;
+// Recheck occupied slots once per second; completions reschedule their own due time.
+const DASHBOARD_STEADY_REFETCH_RETRY_MS = DASHBOARD_MILLISECONDS_PER_SECOND;
+// Nine idle durations plus one read duration limit slow-source occupancy to one tenth.
+const DASHBOARD_STEADY_IDLE_MULTIPLIER = 9;
 const SEAL_REREAD_MIN_INTERVAL_DIVISOR = 20;
 // 20 = at most one automatic seal re-read per source per 30 s of the 10-minute
 // SEAL_FRESHNESS_MAX_MS window (10m / 20 = 30 s); the 5 s read deadline is added so a
@@ -187,7 +189,9 @@ function failSource(path, error) {
   read.state = "state_FAILED";
   read.error = error.message || "The latest result is unavailable.";
   read.failures = Math.min(read.failures + 1, 5); // Five doublings already reach the one-minute ceiling.
-  read.nextReadAt = Date.now() + Math.min(READ_BACKOFF_MAX_MS, DASHBOARD_READ_DEADLINE_MS * Math.pow(2, read.failures - 1));
+  // Failed steady sources still owe a thirty-second retry; slow transport occupancy is bounded separately.
+  const backoffCap = STEADY_READ_PATHS.some(function (candidate) { return readKey(candidate) === readKey(path); }) ? DASHBOARD_STEADY_REFETCH_INTERVAL_MS : READ_BACKOFF_MAX_MS;
+  read.nextReadAt = Date.now() + Math.min(backoffCap, DASHBOARD_READ_DEADLINE_MS * Math.pow(2, read.failures - 1));
   clearSealFreshnessTimer(path);
 }
 function markSourceNotServed(path) {
@@ -201,8 +205,7 @@ function markSourceNotServed(path) {
   clearSealFreshnessTimer(path);
 }
 function isDashboardModeNotServedResponse(status, body) {
-  return status === DASHBOARD_MODE_NOT_SERVED_STATUS &&
-    !!body &&
+  return !!body &&
     body.ok === false &&
     body.error === DASHBOARD_MODE_NOT_SERVED_ERROR &&
     body.mode === DASHBOARD_MODE_NOT_SERVED_MODE &&
@@ -600,6 +603,12 @@ function readResponse(url, init, deadlineMs, generation, refreshing) {
   const key = readKey(url);
   if (generation === undefined && pendingReads.has(key)) return pendingReads.get(key);
   const source = sourceReads.get(key);
+  // A UI timeout does not release transport admission, even for an explicit retry or queued stream refresh.
+  if (source && source.transportPending && STEADY_READ_PATHS.some(function (path) { return readKey(path) === key; })) {
+    const error = new Error("The previous read is still in flight.");
+    failSource(url, error);
+    return Promise.reject(error);
+  }
   const revision = source && source.revision;
   if (source && source.state === "state_FAILED" && Date.now() < source.nextReadAt) {
     const error = new Error(source.error); error.status = source.status; return Promise.reject(error);
@@ -612,6 +621,8 @@ function readResponse(url, init, deadlineMs, generation, refreshing) {
     source.error = null; rerender();
   }
   const controller = new AbortController();
+  const startedAt = Date.now();
+  if (source) source.transportPending = true;
   let timer;
   const expired = new Promise(function (_, reject) {
     timer = setTimeout(function dashboardReadDeadline() {
@@ -632,14 +643,15 @@ function readResponse(url, init, deadlineMs, generation, refreshing) {
     try {
       body = key === readKey("/api/fleet/roster") || key === readKey("/api/sentinels/findings") || key === readKey(POLICY + "/current") ? await readMfpBody(res) : await res.json();
     } catch (_) { /* Preserve HTTP status even for proxy HTML or empty error bodies. */ }
-    if (!res.ok) {
-      if (isDashboardModeNotServedResponse(res.status, body)) {
+    // Must match dashboardModeNotServedBody in dashboard/standalone-mode-signal.ts: availability is in the body, not HTTP status.
+    if (isDashboardModeNotServedResponse(res.status, body)) {
         const error = new Error(DASHBOARD_MODE_NOT_SERVED_MESSAGE);
         error.status = res.status;
         error.body = body;
         error.dashboardModeNotServed = true;
         throw error;
-      }
+    }
+    if (!res.ok) {
       const error = new Error(res.status === 401 || res.status === 403
         ? "Operator access required (HTTP " + res.status + ")."
         : "Read failed (HTTP " + res.status + ").");
@@ -653,6 +665,15 @@ function readResponse(url, init, deadlineMs, generation, refreshing) {
     }
     return { ok: res.ok, status: res.status, json: async function () { return body; } };
   })();
+  // Transport ownership survives a UI deadline, so an abort-ignoring read cannot stack steady work.
+  void read.finally(function () {
+    if (source) {
+      source.transportPending = false;
+      source.nextSteadyReadAt = Date.now() + Math.max(DASHBOARD_STEADY_REFETCH_INTERVAL_MS,
+        (Date.now() - startedAt) * DASHBOARD_STEADY_IDLE_MULTIPLIER);
+    }
+    scheduleSteadyRefetch();
+  }).catch(function () { /* The result below reports the failure. */ });
   const result = Promise.race([read, expired]).then(function (res) {
     // Only the newest read may publish loaded state; an older success carries no current evidence.
     if (generation !== undefined && !currentMfpRead(url, generation)) throw new Error("A newer read replaced this response.");
@@ -2463,7 +2484,7 @@ function renderAgentDetail() {
     default: body = '<div class="agent-entity-grid"><div>' + renderAgentStanding(a) + renderAgentReach(a) + renderAgentIdentity(a) + '</div><div>' + renderAgentTimeline(a, false) + renderAgentApprovals(a) + renderAgentInspectPanel(a) + '</div></div>';
   }
   return '<div class="agent-entity"><nav aria-label="Breadcrumb"><a href="#agents">Agents</a> / ' + escHtml(a.agent_id) + '</nav><header class="agent-entity-header"><h1>' + escHtml(a.agent_id) + ' ' + agentStateChip(a) + ' ' + agentEnforcementChip(a) + '</h1>' +
-    '<p class="muted">' + escHtml(a.harness || "Harness Unknown") + ' · ' + escHtml(a.model_provider ? a.model_provider.vendor + " / " + a.model_provider.model_id : "Model Unknown") + ' · Policy template: ' + escHtml(a.channel_template_id || "Unknown") + ' · protection requested ' + escHtml(a.wrapped_at ? relTimeFromIso(a.wrapped_at) : "Unknown") + '</p>' +
+    '<p class="muted">' + escHtml(a.harness || "Harness Unknown") + ' · ' + escHtml(a.model_provider ? a.model_provider.vendor + " / " + a.model_provider.model_id : "Model Unknown") + ' · Policy template: ' + escHtml(a.channel_template_id || "No template") + ' · protection requested ' + escHtml(a.wrapped_at ? relTimeFromIso(a.wrapped_at) : "Unknown") + '</p>' +
     '<div class="agent-entity-actions">' + renderAgentControlButtons(a, true) + '<a class="btn" href="#policy">' + escHtml(agentControlLabel("edit_policy")) + '</a><button class="btn" disabled title="Per-agent identity rotation is not served by this dashboard.">' + escHtml(agentControlLabel("identity_rotate")) + ' <span>Tier 1</span></button></div></header>' + tabs + '<div data-agent-tab="' + tab + '">' + body + '</div></div>';
 }
 
@@ -4871,6 +4892,7 @@ function earnedZeroReadAge() {
   return oldest === null ? null : durationLabelFromMs(Date.now() - oldest) + " ago";
 }
 function sentinelFeedUnknownHtml() {
+  if (sourceNotServed(SENTINEL_FEED_PATH)) return '<div class="overview-empty"><h3>Sentinel feed not part of this mode</h3><p>Not available in this dashboard mode.</p></div>';
   return '<div class="overview-empty"><h3>Sentinel findings Unknown</h3><p>' + escHtml(sentenceCase(overviewSourceReason(SENTINEL_FEED_PATH, "Sentinel findings"))) + '. This is not a confirmation of zero findings.</p><button class="btn" data-action="retry-panel" data-read="' + SENTINEL_FEED_PATH + '">Retry Sentinel findings</button></div>';
 }
 function sentinelFindingsCount(count) {
@@ -4907,9 +4929,13 @@ function renderOverviewFindingsPanel() {
 }
 
 function agentBudgetText(agent) {
-  const daily = agent && agent.budget_summary && agent.budget_summary.daily;
-  if (!daily) return "Unknown";
-  return String(daily.used) + " of " + String(daily.cap) + " " + String(daily.unit || "");
+  const summary = agent && agent.budget_summary;
+  // An unread summary cannot prove absence; only a completed summary without a daily bucket can do that.
+  if (!sourceLoaded(HUB + "/agents") || !summary || typeof summary !== "object" || Array.isArray(summary)) return "Budget could not be read";
+  const daily = summary.daily;
+  if (daily === undefined) return "No budget set";
+  if (!daily || !Number.isFinite(daily.used) || !Number.isFinite(daily.cap) || typeof daily.unit !== "string") return "Budget could not be read";
+  return String(daily.used) + " of " + String(daily.cap) + " " + daily.unit;
 }
 
 function agentStateChip(agent) {
@@ -4937,12 +4963,12 @@ function renderOverviewAgentsTable(agents, limit, offset) {
   }
   const shown = roster.slice(offset || 0, (offset || 0) + pageLimit);
   const rows = shown.map(function (a) {
-    const owner = a.identity_id || "Unknown";
-    const template = a.channel_template_id || "Unknown";
+    const owner = a.identity_id || "No owner set";
+    const template = a.channel_template_id || "No template";
     const policyAge = loadedSourceReadAge(HUB + "/policies");
     return '<tr><td><a href="#agent-detail" data-action="open-agent" data-agent-id="' + escHtml(a.agent_id) + '">' + escHtml(a.agent_id) + '</a></td>' +
       '<td>' + escHtml(owner) + '</td><td>' + escHtml(a.harness || "Unknown") + '</td><td>' + escHtml(template) + '</td>' +
-      '<td class="mono">Unknown hosts · Unknown MCP · Unknown tools<br><span class="muted">' + escHtml((a.policy_id || "policy Unknown") + (policyAge ? " · policy read " + policyAge : "")) + '</span></td>' +
+      '<td class="mono"><a href="#agent-detail" data-action="open-agent" data-agent-id="' + escHtml(a.agent_id) + '">View reach</a><br><span class="muted">' + escHtml((a.policy_id || "policy Unknown") + (policyAge ? " · policy read " + policyAge : "")) + '</span></td>' +
       '<td>' + agentEnforcementChip(a) + '</td><td>' + agentStateChip(a) + '</td><td>' + escHtml(agentBudgetText(a)) + '</td><td class="mono muted">' + escHtml(a.last_activity_at ? relTimeFromIso(a.last_activity_at) : "no activity reported") + '</td></tr>';
   }).join("");
   return '<section class="card"><div class="card-head-row"><h3>Agents <span class="n">showing ' + escHtml(shown.length) + ' of ' + escHtml(roster.length) + ' · <a href="#agents">all agents</a></span></h3><span class="count-age">Reach (allowed of requested)' + (loadedSourceReadAge(HUB + "/policies") ? ' · policy read ' + escHtml(loadedSourceReadAge(HUB + "/policies")) : '') + '</span></div>' +
@@ -5010,7 +5036,7 @@ function renderPostureScreen() {
     '<div class="page-head"><div>' +
       '<p class="eyebrow">Overview</p>' +
       '<h1>Overview</h1>' +
-      '<p class="sub">What needs attention now. Unknown means a source has not answered or has not proven the value.</p>' +
+      '<p class="sub">What needs attention now.</p>' +
     '</div></div>';
   if (!sourceLoaded("/api/posture/home") || !home) {
     const why = state.posture.homeError
@@ -5094,8 +5120,8 @@ function renderPostureScreen() {
       // the Sentinel queue instead (sentinelFeedState over /api/sentinels/findings, the same source and total as the
       // Findings screen's Sentinel queue), and its evidence line says which feed it is reading.
       overviewTile("Open Sentinel findings",
-        anomalyUnknown || feedUnavailable ? overviewChip("unknown", "Not evaluated") : feedListed ? overviewChip("unknown", sentinelFindingsCount(feed.total).toUpperCase(), "status unknown") : escHtml(findings.length),
-        anomalyUnknown ? escHtml(overviewSourceReason("/api/anomaly/findings", "Sentinels")) : feedUnavailable ? escHtml(overviewSourceReason(SENTINEL_FEED_PATH, "Sentinel findings")) + ' · <a href="#findings">findings</a>' : feedListed ? 'Sentinel queue returned ' + escHtml(sentinelFindingsCount(feed.total)) + '; lifecycle is not served · <a href="#findings">findings</a>'
+        sourceNotServed(SENTINEL_FEED_PATH) ? overviewChip("neutral", "Feed not part of this mode") : anomalyUnknown || feedUnavailable ? overviewChip("unknown", "Not evaluated") : feedListed ? overviewChip("unknown", sentinelFindingsCount(feed.total).toUpperCase(), "status unknown") : escHtml(findings.length),
+        sourceNotServed(SENTINEL_FEED_PATH) ? "Sentinel feed not part of this mode" : anomalyUnknown ? escHtml(overviewSourceReason("/api/anomaly/findings", "Sentinels")) : feedUnavailable ? escHtml(overviewSourceReason(SENTINEL_FEED_PATH, "Sentinel findings")) + ' · <a href="#findings">findings</a>' : feedListed ? 'Sentinel queue returned ' + escHtml(sentinelFindingsCount(feed.total)) + '; lifecycle is not served · <a href="#findings">findings</a>'
           : feed ? "anomaly detector and Sentinel queue answered empty; oldest read " + escHtml(earnedZeroReadAge() || "now") + ' · <a href="#findings">findings</a>'
           : "anomaly detector answered " + escHtml(loadedSourceReadAge(ANOMALY_FEED_PATH) || "now") + ' · <a href="#findings">findings</a>', "#findings") +
       // A failed chain stays visibly failed beside its stale note; a stale note never restores a verified badge.
@@ -5112,7 +5138,7 @@ function renderPostureScreen() {
       posturePanelContent(home, "digest", renderOutboundConnections(digest, true, home.panels?.digest)),
       auditVerificationNote(home),
       posturePanelContent(home, "agents_roster", renderOverviewAgentsTable()),
-      '<p class="muted">Overview values come directly from served posture, approval, Sentinel and roster reads. Unknown remains explicit when a source has not answered.</p>',
+      '<p class="muted">Overview values come directly from served posture, approval, Sentinel and roster reads.</p>',
     '</section>'
   ].join("");
 }
@@ -6996,6 +7022,7 @@ function scheduleSealFreshnessRefresh(path, freshness) {
   }, expiryDelayMs);
   const rereadTimer = setTimeout(function () {
     sealFreshnessTimers.delete(key);
+    if (document.visibilityState === "hidden") return;
     // Invariant: the source is set loading before the network read, so expired evidence cannot keep rendering Protected while the re-read is pending.
     queueStreamRefresh([path]);
   }, rereadDelayMs);
@@ -7914,38 +7941,41 @@ function clearSteadyRefetchTimer() {
   if (steadyRefetchTimer !== null) clearTimeout(steadyRefetchTimer);
   steadyRefetchTimer = null;
 }
+// Fixed paths bound scheduler state; each source replaces its previous completion and transport flags.
+const STEADY_READ_PATHS = [HUB + "/inbox", HUB + "/agents", "/api/posture/home", "/api/sovereignty"];
 function scheduleSteadyRefetch(delay) {
-  // One timer and one wave cover the fixed panel set; reconnects and visibility changes never accumulate work.
   clearSteadyRefetchTimer();
   if (connectedStream && connectedStream.readyState !== EventSource.OPEN) connectedStream = null;
-  if (!connectedStream || liveUpdatesStopped || pollingStarted || document.visibilityState === "hidden" || steadyRefetch) return;
-  steadyRefetchTimer = setTimeout(async function () {
-    clearSteadyRefetchTimer();
+  if (!connectedStream || pollingStarted || liveUpdatesStopped || document.visibilityState === "hidden") return;
+  const now = Date.now();
+  const wait = Math.min.apply(null, STEADY_READ_PATHS.map(function (path) {
+    const read = sourceRead(path);
+    const job = jobsForPaths([path])[0];
+    if ((read && read.transportPending) || pendingPanels.has(job) || trailingPanels.has(job)) return DASHBOARD_STEADY_REFETCH_RETRY_MS;
+    if (read && read.state === "state_NOT_SERVED") return DASHBOARD_STEADY_REFETCH_INTERVAL_MS;
+    return Math.max(0, Math.max((read && read.nextReadAt) || 0,
+      (read && read.nextSteadyReadAt) || now + DASHBOARD_STEADY_REFETCH_INTERVAL_MS) - now);
+  }));
+  steadyRefetchTimer = setTimeout(function () {
+    steadyRefetchTimer = null;
     if (connectedStream && connectedStream.readyState !== EventSource.OPEN) connectedStream = null;
-    if (!connectedStream || liveUpdatesStopped || pollingStarted || document.visibilityState === "hidden") return;
-    const paths = [HUB + "/inbox", HUB + "/agents"];
-    // Only competing panels own admission first; unrelated activity cannot starve these producer-less sources.
-    const targets = jobsForPaths(paths);
-    if (targets.some(function (job) { return pendingPanels.has(job) || trailingPanels.has(job); }) || steadyRefetch) {
-      scheduleSteadyRefetch(DASHBOARD_STEADY_REFETCH_RETRY_MS); return;
-    }
-    // Retry and mode bounds belong to each source, so a deferred source cannot suppress its due sibling.
-    const duePaths = paths.filter(function (path) {
+    if (!connectedStream || pollingStarted || liveUpdatesStopped || document.visibilityState === "hidden") return;
+    STEADY_READ_PATHS.forEach(function (path) {
       const read = sourceRead(path);
-      return !read || (read.state !== "state_NOT_SERVED" && Date.now() >= read.nextReadAt);
+      const job = jobsForPaths([path])[0];
+      // Admission belongs to this path until its transport settles, including a late abort.
+      if (!job || pendingPanels.has(job) || trailingPanels.has(job) || (read && read.transportPending)) return;
+      if (read && (read.state === "state_NOT_SERVED" || Date.now() < Math.max(read.nextReadAt, read.nextSteadyReadAt || 0))) return;
+      void loadPanel(job, true).catch(function () { /* Source feedback survives renderer failures. */ });
     });
-    const jobs = jobsForPaths(duePaths);
-    steadyRefetch = (async function () {
-      try { return await fetchAll(false, jobs, true); }
-      finally {
-        // Aggregate rejection must not release queued reads while a sibling still owns a panel.
-        await Promise.all(jobs.map(function (job) { return settlePanelRead(pendingPanels.get(job)); }));
-      }
-    })();
-    try { await steadyRefetch; }
-    catch (error) { /* Read failures already carry panel feedback; renderer rejection must not stop the scheduler. */ }
-    finally { steadyRefetch = null; scheduleSteadyRefetch(); }
-  }, delay === undefined ? DASHBOARD_STEADY_REFETCH_INTERVAL_MS : delay);
+    // One aggregate waiter preserves mutation ordering without accumulating reactions on a hung transport.
+    if (!steadyRefetch) {
+      const current = Promise.all(jobsForPaths(STEADY_READ_PATHS).map(function (job) { return settlePanelRead(pendingPanels.get(job)); }));
+      steadyRefetch = current;
+      void current.finally(function () { if (steadyRefetch === current) steadyRefetch = null; });
+    }
+    scheduleSteadyRefetch();
+  }, delay === undefined ? wait : delay);
 }
 function connectStream() {
   if (disposeStream) disposeStream();
@@ -8076,6 +8106,7 @@ function schedulePolling() {
     if (failedWaves >= MAX_POLL_ATTEMPTS) { stopLiveUpdates(); return; }
     setTimeout(async function () {
       if (!pollingStarted || liveUpdatesStopped) return;
+      if (document.visibilityState === "hidden") { poll(); return; }
       let refreshed = false;
       try { refreshed = await fetchAll(true); } catch (error) { /* The next bounded wave retries. */ }
       failedWaves = refreshed ? 0 : failedWaves + 1;
@@ -8167,7 +8198,10 @@ document.addEventListener("keydown", function (ev) {
 document.addEventListener("visibilitychange", function () {
   if (document.hidden || document.visibilityState === "hidden") clearExitRekey();
   clearSteadyRefetchTimer();
-  if (document.visibilityState === "visible") scheduleSteadyRefetch();
+  if (document.visibilityState === "visible") {
+    STEADY_READ_PATHS.forEach(function (path) { const read = sourceRead(path); if (read) { read.nextSteadyReadAt = 0; read.nextReadAt = 0; } });
+    scheduleSteadyRefetch(0);
+  }
   if (document.visibilityState === "visible") rerender();
 });
 
