@@ -75,3 +75,20 @@ it.each(["hand", "protect", "demo", "mcp"].flatMap(mode => ["valid", "damaged", 
   }
   expect(fs.readFileSync(join(folder, "operator.sha256"), "utf8")).toBe(kind === "damaged" ? "malformed" : "a".repeat(64));
 }, 60_000);
+
+
+it.each(["hand", "mcp"])("%s retains baseline JSON quarantine behavior", async mode => {
+  const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "dash-json-compat-")));
+  roots.push(root);
+  const shim = dashboardSecurityShim(root);
+  shims.push(shim);
+  for (const [key, value] of Object.entries(shim.env({}))) if (value !== undefined) vi.stubEnv(key, value);
+  vi.stubEnv("HOME", root);
+  vi.stubEnv("SANCTUARY_STORAGE_PATH", root);
+  const configPath = join(root, "sanctuary.json");
+  fs.writeFileSync(configPath, '{ "dashboard": typo');
+  const boot = mode === "hand" ? startStandaloneDashboard({ storagePath: root, noOpen: true }) : createSanctuaryServer({ configPath });
+  await expect(boot).rejects.toThrow("sanctuary.json");
+  expect(fs.existsSync(configPath)).toBe(false);
+  expect(fs.readdirSync(root).filter(name => name.startsWith("sanctuary.json.corrupted."))).toHaveLength(1);
+}, 60_000);

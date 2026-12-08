@@ -12,31 +12,43 @@ export function dashboardCredentialPath(fortress: string): string {
   return join(fortress, DASHBOARD_SERVICE_DIRECTORY, "operator.sha256");
 }
 
+/** Distinguish invalid persisted custody from an operating-system read fault that may heal on retry. */
+export class DashboardCredentialDamage extends Error {}
+
 /** Absent and valid are values; every unsafe or unreadable configured file throws. */
 export function readDashboardCredential(fortress: string, uid = process.geteuid?.() ?? process.getuid?.(), io = fs): OperatorCredential | undefined {
   const path = dashboardCredentialPath(fortress);
   try {
     const parent = io.lstatSync(dirname(path));
     // Must match statusDirectorySafe in cli/dashboard-service-state.ts: owner custody and exact modes prohibit following another principal's directory.
-    if (!parent.isDirectory() || parent.uid !== uid || (parent.mode & 0o7777) !== 0o700) throw new Error("Dashboard credential parent must be an owner-owned 0700 directory, not a symlink.");
+    if (!parent.isDirectory() || parent.uid !== uid || (parent.mode & 0o7777) !== 0o700) throw new DashboardCredentialDamage("Dashboard credential parent must be an owner-owned 0700 directory, not a symlink.");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw new Error("Dashboard credential directory is unreadable or unsafe.", { cause: error });
+    throw error;
   }
   let fd: number;
   try { fd = io.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw new Error("Dashboard credential file is unreadable or a symlink.", { cause: error });
+    // A symlink is persistently unsafe; other operating-system failures remain retryable.
+    if ((error as NodeJS.ErrnoException).code === "ELOOP") throw new DashboardCredentialDamage("Dashboard credential file must not be a symlink.");
+    if (["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) {
+      let mode: number | undefined;
+      try { mode = io.lstatSync(path).mode & 0o7777; } catch { /* Preserve the original read fault when ownership cannot be inspected. */ }
+      // A proven unsafe mode is persistent damage even when it also prevents opening the file.
+      if (mode !== undefined && mode !== 0o600) throw new DashboardCredentialDamage("Dashboard credential file must be mode 0600.");
+    }
+    throw error;
   }
   try {
     const st = io.fstatSync(fd);
     // Validate the opened inode, not a separately resolved path, before trusting its bytes.
-    if (!st.isFile() || st.uid !== uid || (st.mode & 0o7777) !== 0o600 || st.size !== OPERATOR_HASH_HEX_LENGTH) throw new Error("Dashboard credential file must be owner-owned, mode 0600, and exactly a SHA-256 digest long.");
+    if (!st.isFile() || st.uid !== uid || (st.mode & 0o7777) !== 0o600 || st.size !== OPERATOR_HASH_HEX_LENGTH) throw new DashboardCredentialDamage("Dashboard credential file must be owner-owned, mode 0600, and exactly a SHA-256 digest long.");
     const bytes = Buffer.alloc(OPERATOR_HASH_HEX_LENGTH + 1); // One overflow byte detects growth during the read.
     const count = io.readSync(fd, bytes, 0, bytes.length, null);
-    if (count !== OPERATOR_HASH_HEX_LENGTH) throw new Error("Dashboard credential file has the wrong length.");
-    return OperatorCredential.fromHash(bytes.subarray(0, count).toString("utf8"));
+    if (count !== OPERATOR_HASH_HEX_LENGTH) throw new DashboardCredentialDamage("Dashboard credential file has the wrong length.");
+    try { return OperatorCredential.fromHash(bytes.subarray(0, count).toString("utf8")); }
+    catch { throw new DashboardCredentialDamage("Dashboard credential file is not a SHA-256 digest."); }
   } finally { io.closeSync(fd); }
 }
 

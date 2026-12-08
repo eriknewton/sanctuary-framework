@@ -23,6 +23,7 @@ export const DASHBOARD_SERVICE_REFUSALS = {
   "config-invalid": "The dashboard configuration is malformed. Correct sanctuary.json, then run sanctuary dashboard install-service.",
   "fortress-uninitialized": "The fortress is not initialized. Restore or initialize it in an attended session, then run sanctuary dashboard install-service.",
   "unlock-credential-wrong": "The saved unlock credential does not open this fortress. Correct the saved credential, then run sanctuary dashboard install-service.",
+  "tls-configured": "The dashboard service uses plain HTTP on loopback only. Remove dashboard.tls from sanctuary.json or use a hand-started dashboard for TLS.",
   "port-taken": "The dashboard port is occupied. Free the installed port, then run sanctuary dashboard install-service.",
 } as const;
 export type DashboardServiceRefusalCode = keyof typeof DASHBOARD_SERVICE_REFUSALS;

@@ -1,3 +1,4 @@
+import { withPathLock } from "../../src/storage/cross-process-lock.js";
 import { dashboardSecurityShim } from "../helpers/dashboard-security-shim.js";
 import { tmpdir } from "node:os";
 /** The service command boots the built production CLI with the plist's argument vector. */
@@ -5,6 +6,7 @@ import * as fs from "node:fs";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { createServer } from "node:net";
+import { createServer as createHttpServer } from "node:http";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { Writable } from "node:stream";
@@ -47,18 +49,34 @@ async function freePort() {
   } finally { await new Promise<void>(done => server.close(() => done())); }
 }
 function decode(value: string) { return value.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&apos;", "'").replaceAll("&amp;", "&"); }
-async function fixture(mintRecoveryKey = false) {
-  const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "dash-svc-"))); roots.push(root);
+async function fixture(mintRecoveryKey = false, keyringAbsent = false) {
+  // A bare mkdtemp suffix leaves room for the shared helper's hashed socket beside the injected home's plist.
+  const root = fs.realpathSync(fs.mkdtempSync(`${tmpdir()}/`)); roots.push(root);
   const shim = dashboardSecurityShim(root);
   shims.push(shim);
-  const home = join(root, "home"), fortress = join(home, "fortress");
+  const home = root, fortress = join(home, "fortress");
+  fs.mkdirSync(join(home, "Library", "LaunchAgents", ".d"), { recursive: true, mode: 0o700 });
   fs.mkdirSync(fortress, { recursive: true, mode: 0o700 });
+  // Must match runDashboardServiceCommand in src/cli/dashboard-service.ts: prepare inert lock artifacts before byte-preservation snapshots.
+  await withPathLock(join(home, "Library", "LaunchAgents", ".d"), "lifecycle", async () => {}, { kernelBacked: true, scaffold: false, timeoutMs: 0, runtimeRoot: join(home, "Library", "LaunchAgents", ".d") });
   const custody = await establishMaster({ storage: new FilesystemStorage(join(fortress, "state")), passphrase: PASSPHRASE, firstRun: { installMode: "headless", mintRecoveryKey }, storagePathHint: fortress });
   custody.masterKey.fill(0); await custody.masterWriteBarrier?.release();
   const port = await freePort();
   const plistPath = join(home, "Library", "LaunchAgents", `${DASHBOARD_LAUNCHAGENT_LABEL}.plist`);
   const out = new Capture(), err = new Capture();
+  let cli = resolve("dist/cli.js");
+  if (keyringAbsent) {
+    cli = join(root, "absent-keyring-cli.mjs");
+    // The production source entry shares its credential chokepoint with this injected, read-only absent store.
+    fs.writeFileSync(cli, `import { register } from ${JSON.stringify(resolve("node_modules/tsx/dist/esm/api/index.mjs"))};
+register();
+const { setKeychainExec } = await import(${JSON.stringify(resolve("src/wrap/keychain-exec.ts"))});
+setKeychainExec(async () => ({ code: 44, stdout: "", stderr: "" }));
+await import(${JSON.stringify(resolve("src/cli.ts"))});
+`);
+  }
   let loaded = false, child: ChildProcess | undefined, fail = "";
+  let childEnv: NodeJS.ProcessEnv = {};
   let pending: Promise<void> | undefined;
   const boot = () => {
     const plist = fs.readFileSync(plistPath, "utf8");
@@ -69,12 +87,12 @@ async function fixture(mintRecoveryKey = false) {
     expect(env.HOME).toBe(home);
     const stdout = fs.openSync(join(fortress, "logs", "dashboard.log"), "a");
     const stderr = fs.openSync(join(fortress, "logs", "dashboard.err.log"), "a");
-    try { child = spawn(args[0]!, args.slice(1), { env: shim.env({ ...env, VITEST: process.env.VITEST }), stdio: ["ignore", stdout, stderr] }); children.push(child); }
+    try { child = spawn(args[0]!, args.slice(1), { env: shim.env({ ...env, ...childEnv }), stdio: ["ignore", stdout, stderr] }); children.push(child); }
     finally { fs.closeSync(stdout); fs.closeSync(stderr); }
   };
   const ctx: DashboardServiceContext = {
     home, env: { HOME: home }, platform: "darwin", euid: process.geteuid!(), isTTY: true, out, err,
-    stableRuntime: () => ({ ok: true, node: process.execPath, cli: resolve("dist/cli.js"), nodeVersion: process.versions.node }),
+    stableRuntime: () => ({ ok: true, node: process.execPath, cli, nodeVersion: process.versions.node }),
     sleep: async () => { await pending; await new Promise(done => setTimeout(done, 100)); }, // Poll real startup within the bounded test budget.
     execFileFn: (_command, args) => {
       if (args[0] === "print") return loaded ? { code: 0, stderr: "", stdout: `gui/${process.geteuid!()}/${DASHBOARD_LAUNCHAGENT_LABEL} = {\n${child?.pid && child.exitCode === null && child.signalCode === null ? `pid = ${child.pid}\n` : ""}arguments = {\n${plistProgramArguments(fs.readFileSync(plistPath, "utf8")).map(value => JSON.stringify(value)).join("\n")}\n}\nlast exit code = 0\n}\n` } : { code: 113, stdout: "", stderr: "absent" };
@@ -90,18 +108,18 @@ async function fixture(mintRecoveryKey = false) {
   const token = () => /Operator token: ([a-f0-9]{64})/.exec(out.text)![1]!;
   const logs = () => ["dashboard.log", "dashboard.err.log"].map(name => fs.readFileSync(join(fortress, "logs", name), "utf8")).join("\n");
   const request = (path: string, bearer: string, method = "POST") => fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" }, ...(method === "GET" ? {} : { body: "{}" }), signal: AbortSignal.timeout(2000) });
-  return { recoveryKey: custody.mintedRecoveryKey, shim, root, home, fortress, port, out, err, ctx, invoke, token, logs, request, plistPath, setFailure: (value: string) => { fail = value; }, child: () => child!, startChild: boot, restart: async () => { await reap(child!); boot(); for (let n = 0; n < 30; n++) { try { if ((await request("/api/health", "", "GET")).status === 200) return; } catch { /* wait for real boot */ } await ctx.sleep!(100); } throw new Error(logs()); } };
+  return { setChildEnv: (env: NodeJS.ProcessEnv) => { childEnv = env; }, recoveryKey: custody.mintedRecoveryKey, shim, root, home, fortress, port, out, err, ctx, invoke, token, logs, request, plistPath, setFailure: (value: string) => { fail = value; }, child: () => child!, startChild: boot, restart: async () => { await reap(child!); boot(); for (let n = 0; n < 30; n++) { try { if ((await request("/api/health", "", "GET")).status === 200) return; } catch { /* wait for real boot */ } await ctx.sleep!(100); } throw new Error(logs()); } };
 }
 
 // The entry module owns argv parsing; this wrapper supplies only the installer's existing OS seams.
-async function installThroughCli(f: Awaited<ReturnType<typeof fixture>>): Promise<number> {
+async function installThroughCli(f: Awaited<ReturnType<typeof fixture>>, verb = "install-service"): Promise<number> {
   const argv = process.argv, exitCode = process.exitCode;
   vi.doMock("../../src/cli/dashboard-service.js", async () => {
     const original = await vi.importActual<typeof import("../../src/cli/dashboard-service.js")>("../../src/cli/dashboard-service.js");
     return { ...original, runDashboardServiceCommand: (verb: Parameters<typeof runDashboardServiceCommand>[0], args: string[]) => original.runDashboardServiceCommand(verb, args, f.ctx) };
   });
   vi.stubEnv("HOME", f.home); vi.stubEnv("SANCTUARY_STORAGE_PATH", f.fortress);
-  process.argv = [process.execPath, "sanctuary", "dashboard", "install-service", "--fortress", f.fortress, "--port", String(f.port)];
+  process.argv = [process.execPath, "sanctuary", "dashboard", verb, "--fortress", f.fortress, "--port", String(f.port)];
   try {
     vi.resetModules();
     await (await import("../../src/cli.js")).cliEntryInvocation;
@@ -296,6 +314,9 @@ it("all public CLI verbs route their own help and enforce platform admission", a
     expect(result.status, result.stderr).toBe(admitted ? 0 : 1);
     expect(admitted ? result.stdout : result.stderr).toContain(admitted ? verb : "non-root macOS");
   }
+  const dashboardHelp = spawnSync(process.execPath, [resolve("dist/cli.js"), "dashboard", "--help"], { env: f.shim.env({ HOME: f.home }), encoding: "utf8", timeout: 10_000 }); // Help must finish inside the service's initial startup budget.
+  expect(dashboardHelp.status, dashboardHelp.stderr).toBe(0);
+  expect(dashboardHelp.stdout).toContain("sanctuary dashboard install-service --fortress /absolute/fortress --port 3502");
   expect(snapshot(f.home)).toEqual(before);
 }, TEST_TIMEOUT);
 
@@ -310,7 +331,7 @@ it("bounds launchd log growth on the production service boot", async () => {
   expect(fs.readFileSync(log, "utf8")).toContain("Sanctuary");
 }, TEST_TIMEOUT);
 
-it("status and uninstall never read token-bearing fortress configuration", async () => {
+it("status refuses unreadable configuration while uninstall retains it without reading", async () => {
   const f = await fixture(); expect(await f.invoke("install-service"), f.err.text).toBe(0);
   const configPath = join(f.fortress, "sanctuary.json");
   fs.writeFileSync(configPath, "malformed token-bearing configuration");
@@ -318,7 +339,8 @@ it("status and uninstall never read token-bearing fortress configuration", async
     if (path === configPath) throw new Error("Configuration must not be read");
     return Reflect.apply(fs.readFileSync, fs, [path, ...args]);
   }) as typeof fs.readFileSync };
-  expect(await f.invoke("service-status"), f.err.text).toBe(0);
+  expect(await f.invoke("service-status"), f.err.text).toBe(1);
+  expect(f.err.text).toContain("sanctuary.json");
   expect(await f.invoke("uninstall-service"), f.err.text).toBe(0);
   expect(fs.readFileSync(configPath, "utf8")).toBe("malformed token-bearing configuration");
 }, TEST_TIMEOUT);
@@ -392,7 +414,7 @@ it("never prompts or sends custody to a listener that fails the health proof", a
   expect(f.err.text).toContain("no unlock credential was sent");
 }, TEST_TIMEOUT);
 
-it("configured tokens install without minting and report their source while rotation refuses", async () => {
+it("configured tokens install and rotate without minting and prove their source", async () => {
   const f = await fixture();
   const raw = "configured-service-test-token";
   fs.writeFileSync(join(f.fortress, "sanctuary.json"), JSON.stringify({ dashboard: { auth_token: raw } }));
@@ -404,8 +426,8 @@ it("configured tokens install without minting and report their source while rota
   expect((await f.request("/auth/session", raw)).status).toBe(200);
   expect(await f.invoke("service-status")).toBe(0);
   expect(f.out.text).toContain("Credential: configured in sanctuary.json");
-  expect(await f.invoke("rotate-token")).toBe(1);
-  expect(f.err.text).toContain("dashboard.auth_token in sanctuary.json");
+  expect(await f.invoke("rotate-token"), f.err.text).toBe(0);
+  expect(f.out.text).toContain("the service now uses the token in sanctuary.json");
   expect(f.out.text + f.err.text + f.logs()).not.toContain(raw);
 }, TEST_TIMEOUT);
 
@@ -499,7 +521,7 @@ it.each([
   ["policy-invalid", "policy"], ["config-invalid", "config"], ["fortress-uninitialized", "custody"],
   ["unlock-credential-wrong", "wrong"], ["port-taken", "port"],
 ])("permanent refusal %s exits zero and leaves an owner-only fixed reason through the real child", async (reason, damage) => {
-  const f = await fixture();
+  const f = await fixture(false, damage === "wrong");
   expect(await f.invoke("install-service"), f.err.text).toBe(0);
   await reap(f.child());
   if (damage === "damage") fs.writeFileSync(dashboardCredentialPath(f.fortress), "bad");
@@ -588,13 +610,19 @@ import { runDashboardServiceCommand } from ${JSON.stringify(resolve("src/cli/das
 import { plistProgramArguments } from ${JSON.stringify(resolve("src/cli/castle-wall-full-agent.ts"))};
 let output = "";
 let child;
+let stopped = false;
 const jobPath = ${JSON.stringify(join(f.root, "job.json"))};
 const plistPath = ${JSON.stringify(f.plistPath)};
 const sink = new Writable({ write(bytes, encoding, done) { output += String(bytes); done(); } });
 const ctx = {
   home: ${JSON.stringify(f.home)}, platform: "darwin", euid: process.geteuid(), env: { HOME: ${JSON.stringify(f.home)} }, isTTY: true, out: sink, err: sink,
   stableRuntime: () => ({ ok: true, node: process.execPath, cli: ${JSON.stringify(resolve("dist/cli.js"))}, nodeVersion: process.versions.node }),
+  sleep: async ms => {
+    if (stopped) throw new Error("fixture stopped");
+    await new Promise(resolve => setTimeout(resolve, ms));
+  },
   execFileFn: (command, args) => {
+    if (stopped && args[0] === "bootstrap") return { code: 1, stdout: "", stderr: "fixture stopped" };
     if (args[0] === "print") {
       if (!fs.existsSync(jobPath)) return { code: 113, stdout: "", stderr: "absent" };
       const job = JSON.parse(fs.readFileSync(jobPath, "utf8"));
@@ -612,23 +640,31 @@ const ctx = {
 };
 process.on("message", async message => {
   if (message === "stop") {
+    stopped = true;
     if (child && child.exitCode === null && child.signalCode === null) { const exited = once(child, "exit"); child.kill("SIGKILL"); await exited; }
     process.disconnect();
   }
 });
-const code = await runDashboardServiceCommand("install-service", ${JSON.stringify(["--fortress", f.fortress, "--port", String(f.port)])}, ctx);
-process.send({ code, output, pid: child?.pid });
+process.send({ ready: true });
+const [start] = await once(process, "message");
+if (start === "go" && !stopped) {
+  const code = await runDashboardServiceCommand("install-service", ${JSON.stringify(["--fortress", f.fortress, "--port", String(f.port)])}, ctx);
+  if (process.connected) process.send({ code, output, pid: child?.pid });
+}
 `);
-  const installers = [0, 1].map(() => {
+  const installers = [0, 1].map(index => {
+    const temp = join(f.root, `tmp-${index}`);
+    fs.mkdirSync(temp, { mode: 0o700 });
     const child = spawn(process.execPath, ["--import", "tsx", harness], {
-      env: f.shim.env({ VITEST: process.env.VITEST, HOME: f.home, TMPDIR: process.env.TMPDIR, SANCTUARY_STORAGE_PATH: f.fortress }), stdio: ["ignore", "pipe", "pipe", "ipc"],
+      env: f.shim.env({ VITEST: process.env.VITEST, HOME: f.home, TMPDIR: temp, SANCTUARY_CUSTODY_LOCK_ROOT: join(f.root, `k${index}`), SANCTUARY_STORAGE_PATH: f.fortress }), stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
     children.push(child);
     return child;
   });
   const results: Array<{ code: number; output: string; pid?: number }> = [];
   try {
-    const messages = await Promise.all(installers.map(async child => {
+    await Promise.all(installers.map(child => once(child, "message")));
+    const messagesPromise = Promise.all(installers.map(async child => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         return await Promise.race([once(child, "message"), new Promise<never>((_done, reject) => {
@@ -636,8 +672,11 @@ process.send({ code, output, pid: child?.pid });
         })]);
       } finally { if (timer) clearTimeout(timer); }
     }));
+    for (const child of installers) child.send("go");
+    const messages = await messagesPromise;
     for (const [message] of messages) results.push(message);
     expect(results.map(result => result.code).sort()).toEqual([0, 1]);
+    expect(results.find(result => result.code !== 0)!.output).toContain("Another dashboard command is running; try again");
     const winner = results.find(result => result.code === 0)!;
     const token = /Operator token: ([a-f0-9]{64})/.exec(winner.output)![1]!;
     expect(fs.existsSync(f.plistPath)).toBe(true);
@@ -704,5 +743,344 @@ it("unclassified configuration and policy I/O errors exit nonzero so launchd may
       const [code] = await once(child, "exit");
       expect(code, name).toBe(1);
     } finally { fs.rmdirSync(path); }
+  }
+}, TEST_TIMEOUT);
+
+
+it("configured token edits, additions and removals follow the credential accepted by the real service", async () => {
+  const f = await fixture();
+  const config = join(f.fortress, "sanctuary.json");
+  const set = (token?: string) => fs.writeFileSync(config, JSON.stringify({ dashboard: { auth_token: token } }));
+  expect(await installThroughCli(f), f.err.text).toBe(0);
+  const saved = f.token();
+  for (const [token, verb] of [["configured-one", "install-service"], ["configured-two", "install-service"], ["configured-three", "rotate-token"]]) {
+    const old = token === "configured-one" ? saved : token === "configured-two" ? "configured-one" : "configured-two";
+    set(token);
+    f.out.text = "";
+    expect(await installThroughCli(f, "service-status"), f.err.text).toBe(1);
+    expect(f.out.text + f.err.text).toContain("the token in sanctuary.json is not in force yet");
+    expect(f.out.text).toContain(token === "configured-one" ? "Credential: saved one-way credential" : "Credential: configured in sanctuary.json");
+    expect(await installThroughCli(f, verb), f.err.text).toBe(0);
+    expect(f.out.text).not.toContain("Operator token:");
+    expect((await f.request("/auth/session", old)).status).toBe(401);
+    expect((await f.request("/auth/session", token)).status).toBe(200);
+    expect(await installThroughCli(f, "service-status"), f.err.text).toBe(0);
+  }
+  set();
+  expect(await installThroughCli(f, "service-status")).toBe(1);
+  expect(await installThroughCli(f), f.err.text).toBe(0);
+  expect((await f.request("/auth/session", saved)).status).toBe(200);
+  expect((await f.request("/auth/session", "configured-three")).status).toBe(401);
+}, TEST_TIMEOUT);
+
+it("removing the sole configured token names the missing credential in status and install", async () => {
+  const f = await fixture();
+  const config = join(f.fortress, "sanctuary.json");
+  fs.writeFileSync(config, JSON.stringify({ dashboard: { auth_token: "sole-configured-token" } }));
+  expect(await installThroughCli(f), f.err.text).toBe(0);
+  expect(fs.existsSync(dashboardCredentialPath(f.fortress))).toBe(false);
+  let previous = "sole-configured-token";
+  for (const [token, verb] of [["sole-configured-next", "install-service"], ["sole-configured-last", "rotate-token"]] as const) {
+    fs.writeFileSync(config, JSON.stringify({ dashboard: { auth_token: token } }));
+    expect(await installThroughCli(f, "service-status"), f.err.text).toBe(1);
+    expect(f.out.text).toContain("the token in sanctuary.json is not in force yet");
+    expect(await installThroughCli(f, verb), f.err.text).toBe(0);
+    expect((await f.request("/auth/session", previous)).status).toBe(401);
+    expect((await f.request("/auth/session", token)).status).toBe(200);
+    expect(fs.existsSync(dashboardCredentialPath(f.fortress))).toBe(false);
+    expect(f.out.text).not.toContain("Operator token:");
+    previous = token;
+  }
+  fs.unlinkSync(config);
+  for (const stopped of [false, true]) {
+    if (stopped) await reap(f.child());
+    const exec = f.ctx.execFileFn!;
+    const starts: string[] = [];
+    f.ctx.execFileFn = (command, args) => { if (["kickstart", "bootstrap"].includes(args[0]!)) starts.push(args[0]!); return exec(command, args); };
+    expect(await f.invoke("service-status")).toBe(1);
+    expect(await f.invoke("install-service")).toBe(1);
+    expect(f.out.text + f.err.text).toContain("credential is missing");
+    expect(f.err.text).toContain("rotate-token");
+    expect(starts).toEqual([]);
+  }
+}, TEST_TIMEOUT);
+
+it.each(["install", "rotation", "reinstall"])("%s tolerates initial launchctl samples without a pid", async kind => {
+  const f = await fixture();
+  if (kind !== "install") expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  if (kind === "reinstall") await reap(f.child());
+  const exec = f.ctx.execFileFn!;
+  let missing = 0;
+  f.ctx.execFileFn = (command, args) => {
+    if (["bootstrap", "kickstart"].includes(args[0]!)) missing = 4; // Four launchctl samples precede publication of the first pid.
+    const result = exec(command, args);
+    if (args[0] === "print" && missing-- > 0) return { ...result, stdout: result.stdout.replace(/pid = \d+\n/, "") };
+    return result;
+  };
+  expect(await f.invoke(kind === "rotation" ? "rotate-token" : "install-service"), f.err.text).toBe(0);
+  if (kind === "rotation") expect(f.out.text).toContain("running but LOCKED; run sanctuary dashboard unlock");
+}, TEST_TIMEOUT);
+
+it("a job never assigned a pid gets its own ten-second failure", async () => {
+  const f = await fixture();
+  const exec = f.ctx.execFileFn!;
+  let elapsed = 0;
+  f.ctx.now = () => elapsed;
+  f.ctx.sleep = async ms => { elapsed += ms; };
+  f.ctx.execFileFn = (command, args) => {
+    const result = exec(command, args);
+    return args[0] === "print" ? { ...result, stdout: result.stdout.replace(/pid = \d+\n/, "") } : result;
+  };
+  expect(await f.invoke("install-service")).toBe(1);
+  expect(elapsed).toBeGreaterThanOrEqual(10 * 1000);
+  expect(f.err.text).toContain("did not start within ten seconds");
+}, TEST_TIMEOUT);
+
+it("first install reports the saved passphrase refusal before rolling back its record", async () => {
+  const f = await fixture(false, true);
+  const { persistUserProvidedPassphrase } = await import("../../src/wrap/passphrase.js");
+  const stale = "stale-fixture-passphrase";
+  await persistUserProvidedPassphrase(stale, { home: f.home, storagePath: f.fortress, exec: async () => ({ code: 44, stdout: "", stderr: "fixture" }) });
+  expect(await f.invoke("install-service")).toBe(1);
+  expect(f.err.text).toContain("The saved unlock credential does not open this fortress");
+  expect(f.err.text).not.toContain(stale);
+  expect(f.err.text).not.toContain(f.token());
+  expect(fs.existsSync(f.plistPath)).toBe(false);
+}, TEST_TIMEOUT);
+
+it("missing service folder names the folder and its repair command", async () => {
+  const f = await fixture();
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  await reap(f.child());
+  fs.rmSync(join(f.fortress, "dashboard-service"), { recursive: true });
+  expect(await f.invoke("rotate-token")).toBe(1);
+  expect(f.err.text).toContain("dashboard-service folder is missing");
+  expect(f.err.text).toContain("uninstall-service");
+  expect(f.err.text).toContain("install-service");
+  expect(await f.invoke("service-status")).toBe(1);
+  expect(f.out.text).toContain("No recorded reason");
+  expect(f.out.text).toContain(join(f.fortress, "logs", "dashboard.err.log"));
+}, TEST_TIMEOUT);
+
+it("TLS is refused before install writes and permanently at service boot", async () => {
+  const f = await fixture();
+  const config = join(f.fortress, "sanctuary.json");
+  const tls = { dashboard: { tls: { cert_path: "fixture-cert", key_path: "fixture-key" } } };
+  fs.writeFileSync(config, JSON.stringify(tls));
+  const before = snapshot(f.home);
+  expect(await f.invoke("install-service")).toBe(1);
+  expect(f.err.text).toContain("plain HTTP on loopback");
+  expect(f.err.text).toContain("hand");
+  expect(snapshot(f.home)).toEqual(before);
+  fs.unlinkSync(config);
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  await reap(f.child());
+  fs.writeFileSync(config, JSON.stringify(tls));
+  f.startChild();
+  expect((await once(f.child(), "exit"))[0]).toBe(0);
+  expect(f.logs()).toContain("plain HTTP on loopback");
+  const { readDashboardServiceState } = await import("../../src/cli/dashboard-service-state.js");
+  expect(readDashboardServiceState(f.fortress, process.geteuid!())?.reason).toBe("tls-configured");
+}, TEST_TIMEOUT);
+
+it.each(['{ "dashboard": { typo', "", "  "])("service JSON refusals preserve invalid bytes %j across consecutive starts", async bytes => {
+  const f = await fixture();
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  await reap(f.child());
+  const config = join(f.fortress, "sanctuary.json");
+  fs.writeFileSync(config, bytes);
+  for (const attempt of [0, 1]) {
+    f.startChild();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const exit = await Promise.race([once(f.child(), "exit"), new Promise<never>((_done, reject) => {
+        timer = setTimeout(() => reject(new Error("invalid sanctuary.json did not refuse before startup")), 10_000); // Configuration admission precedes the ten-second startup window.
+      })]);
+      expect(exit[0], String(attempt)).toBe(0);
+    } finally { if (timer) clearTimeout(timer); }
+    expect(fs.existsSync(config)).toBe(true);
+    expect(fs.readFileSync(config, "utf8")).toBe(bytes);
+    expect(f.logs()).toContain("sanctuary.json");
+  }
+  for (const verb of ["install-service", "rotate-token", "service-status"] as const) {
+    expect(await f.invoke(verb)).toBe(1);
+    expect(fs.readFileSync(config, "utf8")).toBe(bytes);
+    expect(f.err.text).toContain("sanctuary.json");
+  }
+}, TEST_TIMEOUT);
+
+it("a service never opens a browser when parked or unlocked and requires no-open", async () => {
+  const f = await fixture();
+  fs.writeFileSync(join(f.fortress, "sanctuary.json"), JSON.stringify({ dashboard: { auto_open: true } }));
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  f.ctx.readOperatorToken = async () => f.token();
+  f.ctx.readUnlockCredential = async () => PASSPHRASE;
+  expect(await f.invoke("unlock"), f.err.text).toBe(0);
+  await reap(f.child());
+  f.setChildEnv({ SANCTUARY_PASSPHRASE: PASSPHRASE });
+  await f.restart();
+  expect(fs.readFileSync(join(f.root, "browser-calls"), "utf8")).toBe("");
+  await reap(f.child());
+  const argv = plistProgramArguments(fs.readFileSync(f.plistPath, "utf8")).slice(1).filter(arg => arg !== "--no-open");
+  const child = spawn(process.execPath, argv, { env: f.shim.env({ HOME: f.home, SANCTUARY_PASSPHRASE: PASSPHRASE }), stdio: "ignore" });
+  children.push(child);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const exit = await Promise.race([once(child, "exit"), new Promise<never>((_done, reject) => {
+      timer = setTimeout(() => reject(new Error("service without --no-open did not refuse before startup")), 10_000); // The service admission guard must precede the ten-second startup window.
+    })]);
+    expect(exit[0]).toBe(1);
+  } finally { if (timer) clearTimeout(timer); }
+  expect(fs.readFileSync(join(f.root, "browser-calls"), "utf8")).toBe("");
+}, TEST_TIMEOUT);
+
+it("the security audit rejects an executable selected outside the shim folder", async () => {
+  const f = await fixture();
+  const planted = join(f.root, "planted");
+  fs.mkdirSync(planted);
+  fs.writeFileSync(join(planted, "security"), "#!/bin/sh\nexit 99\n", { mode: 0o700 });
+  const child = spawnSync(process.execPath, ["-e", 'require("node:child_process").spawnSync("security", [])'], { env: { ...f.shim.env({ HOME: f.home }), PATH: planted }, encoding: "utf8" });
+  expect(child.status, child.stderr).toBe(0);
+  expect(() => f.shim.check()).toThrow("security executable must resolve to the fixture shim");
+  fs.writeFileSync(join(f.root, "security-attempts"), ""); // The deliberately rejected probe has been asserted before ordinary teardown.
+}, TEST_TIMEOUT);
+
+
+it("unlock polls for confirmation and distinguishes an already unlocked response", async () => {
+  const f = await fixture();
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  f.ctx.readOperatorToken = async () => f.token();
+  f.ctx.readUnlockCredential = async () => PASSPHRASE;
+  const exec = f.ctx.execFileFn!;
+  const { readDashboardServiceState } = await import("../../src/cli/dashboard-service-state.js");
+  let withheld = 0;
+  f.ctx.execFileFn = (command, args) => {
+    const result = exec(command, args);
+    if (args[0] === "print" && readDashboardServiceState(f.fortress, process.geteuid!())?.locked === false && withheld++ < 3) return { ...result, stdout: result.stdout.replace(/pid = \d+/, "pid = 1") };
+    return result;
+  };
+  expect(await f.invoke("unlock"), f.err.text).toBe(0);
+  expect(withheld).toBeGreaterThan(3);
+  f.ctx.execFileFn = exec;
+  await f.restart();
+  f.ctx.readUnlockCredential = async () => {
+    const response = await fetch(`http://127.0.0.1:${f.port}/api/unlock`, { method: "POST", headers: { Authorization: `Bearer ${f.token()}`, "Content-Type": "application/json" }, body: JSON.stringify({ passphrase: PASSPHRASE }) });
+    expect(response.status).toBe(200);
+    await response.arrayBuffer();
+    return "not-checked-fixture-passphrase";
+  };
+  expect(await f.invoke("unlock"), f.err.text).toBe(0);
+  expect(f.out.text).toContain("already unlocked; this passphrase was not checked");
+}, TEST_TIMEOUT);
+
+it("health, install, unlock and rotation bypass an environment proxy", async () => {
+  const f = await fixture();
+  const nativeFetch = globalThis.fetch;
+  const seen: string[] = [];
+  const proxy = createHttpServer((req, res) => {
+    seen.push(req.url!);
+    // A recording forwarder preserves the listener proof if a request takes the proxy path.
+    const body: Buffer[] = [];
+    req.on("data", chunk => body.push(chunk));
+    req.on("end", () => {
+      void nativeFetch(`http://127.0.0.1:${f.port}${req.url}`, { method: req.method, headers: { Authorization: req.headers.authorization ?? "", "Content-Type": "application/json" }, ...(req.method === "GET" ? {} : { body: Buffer.concat(body) }) }).then(async reply => { res.writeHead(reply.status); res.end(await reply.text()); }).catch(() => { res.writeHead(502); res.end("{}"); });
+    });
+  });
+  try {
+    await new Promise<void>(done => proxy.listen(0, "127.0.0.1", done));
+    const proxyUrl = `http://127.0.0.1:${(proxy.address() as { port: number }).port}`;
+    vi.stubEnv("NODE_USE_ENV_PROXY", "1");
+    vi.stubEnv("HTTP_PROXY", proxyUrl);
+    vi.stubEnv("NO_PROXY", "");
+    // Node 22 lacks environment-proxy fetch; emulate Node 24 selection while retaining real sockets and HTTP responses.
+    vi.stubGlobal("fetch", (input: string | URL | Request, init?: RequestInit) => nativeFetch(`${process.env.HTTP_PROXY}${new URL(String(input)).pathname}`, init));
+    expect(await f.invoke("install-service"), f.err.text).toBe(0);
+    expect(seen).toEqual([]);
+    expect(await f.invoke("service-status"), f.err.text).toBe(0);
+    expect(seen).toEqual([]);
+    f.ctx.readOperatorToken = async () => f.token();
+    f.ctx.readUnlockCredential = async () => PASSPHRASE;
+    expect(await f.invoke("unlock"), f.err.text).toBe(0);
+    expect(await f.invoke("rotate-token"), f.err.text).toBe(0);
+    expect(seen).toEqual([]);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    proxy.closeAllConnections();
+    if (proxy.listening) await new Promise<void>(done => proxy.close(() => done()));
+  }
+}, TEST_TIMEOUT);
+
+it("fallback install diagnostics redact secret-bearing log lines before rollback", async () => {
+  const f = await fixture();
+  const exec = f.ctx.execFileFn!;
+  let elapsed = 0;
+  f.ctx.now = () => elapsed;
+  f.ctx.sleep = async ms => { elapsed += ms; };
+  f.ctx.execFileFn = (command, args) => {
+    if (args[0] === "bootstrap") {
+      fs.writeFileSync(join(f.fortress, "logs", "dashboard.err.log"), "token: fixture-token\npassphrase: fixture-passphrase\nkey: fixture-key\n", { mode: 0o600 });
+      return { code: 1, stdout: "", stderr: "fixture bootstrap failure" };
+    }
+    return exec(command, args);
+  };
+  expect(await f.invoke("install-service")).toBe(1);
+  expect(f.err.text).toContain("[diagnostic line redacted]");
+  for (const secret of ["fixture-token", "fixture-passphrase", "fixture-key"]) expect(f.err.text).not.toContain(secret);
+  expect(fs.existsSync(join(f.fortress, "logs", "dashboard.err.log"))).toBe(false);
+}, TEST_TIMEOUT);
+
+
+it("a transient credential read fault exits nonzero through the service child", async () => {
+  const f = await fixture();
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  await reap(f.child());
+  const preload = join(f.root, "credential-read-fault.cjs");
+  fs.writeFileSync(preload, `const fs = require("node:fs");
+const open = fs.openSync;
+fs.openSync = function(path, ...args) {
+  if (String(path).endsWith("/operator.sha256")) throw Object.assign(new Error("temporary read fault"), { code: "EIO" });
+  return open.call(this, path, ...args);
+};
+require("node:module").syncBuiltinESMExports();
+`);
+  f.setChildEnv({ NODE_OPTIONS: `--require=${preload}` });
+  f.startChild();
+  expect((await once(f.child(), "exit"))[0]).toBe(1);
+  const { readDashboardServiceState } = await import("../../src/cli/dashboard-service-state.js");
+  expect(readDashboardServiceState(f.fortress, process.geteuid!())?.reason).toBeUndefined();
+}, TEST_TIMEOUT);
+
+
+it("status ignores caller-only credential and listener environment overrides", async () => {
+  const f = await fixture();
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  f.ctx.env = { ...f.ctx.env, SANCTUARY_DASHBOARD_AUTH_TOKEN: "caller-only-fixture-token", SANCTUARY_DASHBOARD_HOST: "0.0.0.0" };
+  expect(await f.invoke("service-status"), f.err.text).toBe(0);
+  expect(f.out.text).toContain("Credential: saved one-way credential");
+  expect(f.out.text + f.err.text).not.toContain("caller-only-fixture-token");
+  expect((await f.request("/auth/session", f.token())).status).toBe(200);
+}, TEST_TIMEOUT);
+
+
+it("general uninstall uses the account home despite HOME overrides", async () => {
+  const f = await fixture();
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  vi.doMock("node:os", async () => {
+    const actual = await vi.importActual<typeof import("node:os")>("node:os");
+    return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: f.home }) };
+  });
+  f.ctx.home = undefined;
+  vi.stubEnv("HOME", join(f.root, "other-home"));
+  try {
+    vi.resetModules();
+    const { removeDashboardForUninstall } = await import("../../src/cli/dashboard-service.js");
+    const exited = once(f.child(), "exit");
+    expect(await removeDashboardForUninstall(f.fortress, f.ctx), f.err.text).toEqual({ state: "removed" });
+    expect(fs.existsSync(f.plistPath)).toBe(false);
+    await exited;
+    expect(f.child().exitCode !== null || f.child().signalCode !== null).toBe(true);
+  } finally {
+    vi.doUnmock("node:os"); vi.unstubAllEnvs(); vi.resetModules();
   }
 }, TEST_TIMEOUT);

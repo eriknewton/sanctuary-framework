@@ -18,14 +18,15 @@ sanctuary dashboard install-service --fortress /absolute/path/to/fortress --port
 The command checks the runtime and port, prints a new operator token once,
 stores only its SHA-256 digest, installs the LaunchAgent, and checks both
 launchctl and the HTTP listener. Save the printed token in your password
-manager. A healthy second install retains the credential and changes nothing.
+manager. A healthy second install proves the configured token, when present,
+and retains the credential when it is already in force.
 A fresh token is not recoverable from its saved digest.
 
 The service runs `sanctuary dashboard` with `--allow-park`, `--no-open`, an
 absolute fortress and an explicit port on `127.0.0.1`. The MCP server is not
 started. If host-local custody is unavailable, such as while the Keychain is
-locked, the listener stays up locked. A rejected saved unlock credential stops
-startup with a reason in service-status. Install and status identify a parked
+locked, the listener stays up locked. Only a rejection with no unreadable
+credential source stops startup with a reason in service-status. Install and status identify a parked
 listener as "running but LOCKED". Run:
 
 ```sh
@@ -37,7 +38,9 @@ sanctuary dashboard unlock --recovery
 The command verifies the installed process before prompting, without echo, for
 the operator token and passphrase or recovery key. It sends them only after the
 health proof succeeds, and reports unlocked only after another proof. An already
-unlocked service exits 0. A wrong answer says "Unlock failed" and exits 1.
+unlocked service exits 0. If it unlocked while you typed, the command says it
+was already unlocked and this passphrase was not checked. Otherwise a wrong
+answer says "Unlock failed" and exits 1. Confirmation can take up to ten seconds.
 Open the printed address and use its Paste operator token dialog for decisions.
 Tokenless loopback reads behave as on a hand-started dashboard; approval details,
 decisions and unlock still need the operator credential.
@@ -51,10 +54,17 @@ Failure modes:
   never an automatic replacement.
 - A fixed `dashboard.auth_token` in `sanctuary.json` applies to the service.
   Install mints and prints no token in that case, status names its source, and
-  rotation directs you to edit that setting. `auto` and a token present only in
+  rotation restarts and proves that token without minting one. To change it, edit
+  the file first, then run install-service or rotate-token. Until the running
+  process accepts it, status says it is not in force yet and exits non-zero.
+  Removing it restores the saved credential after install-service restarts;
+  if there is no saved credential, run rotate-token. `auto` and a token present only in
   the calling shell's environment are refused. launchd does not inherit that
   shell's token. Hand starts, protect, demo and MCP keep their prior token
   behavior and do not read the service credential.
+- The service uses plain HTTP on loopback only. A configured `dashboard.tls`
+  is refused at install and service start. Remove that setting for this service,
+  or use a hand-started dashboard when TLS is required.
 - If this fortress's MCP config enables its dashboard, or its policy selects
   that approval channel, use a different service `--port`. When the service
   occupies the MCP port first, MCP approvals cannot reach that service and MCP
@@ -79,7 +89,8 @@ sanctuary dashboard uninstall-service
 Status reports installation, running state, locked/unlocked state, the address,
 fortress, saved credential state and last reported launchd exit. It reads no
 Keychain secret. It exits 0 only when the installed process is running and its
-own HTTP instance answers. A stale status record alone is not health evidence.
+own HTTP instance answers and the configured credential, if present, is accepted.
+A stale status record alone is not health evidence.
 
 If you lose the token, run `sanctuary dashboard rotate-token`. No old-token
 prompt is required. Rotation prints the new token before replacing the digest,
@@ -112,7 +123,13 @@ digest or wrong length stops managed startup. Status gives a fixed reason and
 a next step.
 Correct permissions or use rotate-token for a missing or damaged digest. A
 configured token is managed in sanctuary.json instead. A service never creates
-custody for an uninitialized fortress.
+custody for an uninitialized fortress. If the dashboard-service folder is
+missing, run uninstall-service then install-service to recreate it.
+
+Service commands and service starts leave malformed sanctuary.json in place.
+Correct that file before retrying; subsequent starts keep refusing until it is
+fixed. A fortress on an unmounted volume also stops startup. Mount its volume,
+then run install-service in the installing user's session.
 
 Logs are `<fortress>/logs/dashboard.log` and `dashboard.err.log`, each mode
 0600 under a 0700 directory. Each service output stream is capped at one MiB;
@@ -125,6 +142,7 @@ Its `SuccessfulExit=false` KeepAlive condition stops automatic retry on that
 exit; named permanent refusals also stop with a reason in the owner-only status
 record. Other failures and crashes remain eligible for restart, throttled to five
 seconds. Status reports not running, the reason, and the last exit or signal.
+When a reason could not be recorded, status says so and names dashboard.err.log.
 Free the port, then request a start in the installing user's session:
 
 ```sh
@@ -132,10 +150,13 @@ launchctl kickstart gui/$(id -u)/ai.sanctuaryprotocol.dashboard
 sanctuary dashboard service-status
 ```
 
-Install, uninstall and rotation share a per-user process-owned lock. A concurrent
-command refuses; a dead process does not keep the lock forever. Startup allows
+Install, uninstall and rotation share a process-owned lock under the account
+database home, beside the LaunchAgent plist. Shell environment settings do not
+move it. A concurrent command refuses; a dead process does not keep the lock forever. Startup allows
 three minutes and reports progress every fifteen seconds; a stopped job fails
-immediately. Removal waits for open page streams to close before deleting files.
+immediately once a pid has been observed or a new refusal is published. Before
+the first pid, launchd has ten seconds to start the job. Removal waits for open
+page streams to close before deleting files.
 
 File ownership and a one-way digest
 do **not** defend against a program that can rewrite the operator's files.

@@ -27,7 +27,7 @@ afterEach(async () => {
     finally { vi.restoreAllMocks(); vi.unstubAllEnvs(); for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); }
   }
 });
-async function fixture() {
+async function fixture(keychainKey?: Uint8Array) {
   const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "dash-auth-"))); roots.push(root);
   const shim = dashboardSecurityShim(root);
   shims.push(shim);
@@ -35,7 +35,7 @@ async function fixture() {
   const fortress = join(root, "fortress"); fs.mkdirSync(fortress, { mode: 0o700 });
   vi.stubEnv("HOME", root); vi.stubEnv("SANCTUARY_STORAGE_PATH", fortress); vi.stubEnv("SANCTUARY_DASHBOARD_AUTH_TOKEN", ""); vi.stubEnv("SANCTUARY_PASSPHRASE", "");
   const storage = new FilesystemStorage(join(fortress, "state"));
-  const custody = await establishMaster({ storage, passphrase: PASSPHRASE, firstRun: { installMode: "headless", mintRecoveryKey: false }, storagePathHint: fortress });
+  const custody = await establishMaster({ storage, passphrase: PASSPHRASE, keychainKey, firstRun: { installMode: "headless", mintRecoveryKey: false }, storagePathHint: fortress });
   try {
     const key = derivePurposeKey(custody.masterKey, "identity-encryption");
     const writes: Promise<unknown>[] = [], write = storage.write.bind(storage);
@@ -282,4 +282,29 @@ it("configured-token service boot also refuses an unsafe status directory", asyn
   fs.chmodSync(dirname(dashboardCredentialPath(f.fortress)), 0o755);
   await expect(f.boot({ authToken: f.token })).rejects.toThrow(/credential.*damaged/);
   expect(fs.existsSync(join(dirname(dashboardCredentialPath(f.fortress)), "status.json"))).toBe(false);
+}, 60_000);
+
+it.each(["rejected", "unreadable", "absent", "accepted"].flatMap(key => ["rejected", "unreadable", "absent", "accepted"].map(saved => [key, saved])))("service custody sources key=%s saved=%s distinguish rejection from unreadability", async (key, saved) => {
+  const factor = Buffer.alloc(32, 1); // The enrolled factor has 256 bits.
+  const f = await fixture(key === "accepted" ? factor : undefined);
+  const options: Parameters<typeof startStandaloneDashboard>[0] = {
+    __testReadKeychainCustody: async () => key === "unreadable" ? { status: "unreachable" as const, service: "fixture" } : key === "absent" ? { status: "not-found" as const, service: "fixture" } : { status: "found" as const, service: "fixture", key: Buffer.alloc(32, 1) }, // A custody factor is 256 bits.
+    __testReadStoredPassphrase: async () => {
+      if (saved === "unreadable") throw new Error("fixture read unavailable");
+      return saved === "absent" ? null : { value: saved === "accepted" ? PASSPHRASE : "rejected-fixture-passphrase", source: "fallback-file" as const, location: "fixture" };
+    },
+  };
+  const refusal = key !== "accepted" && saved !== "accepted" && key !== "unreadable" && saved !== "unreadable" && (key === "rejected" || saved === "rejected");
+  if (refusal) await expect(f.boot(options)).rejects.toMatchObject({ reason: "unlock-credential-wrong" });
+  else {
+    await f.boot(options);
+    const { readDashboardServiceState } = await import("../src/cli/dashboard-service-state.js");
+    expect(readDashboardServiceState(f.fortress, process.geteuid!())?.locked).toBe(key !== "accepted" && saved !== "accepted");
+  }
+}, 60_000);
+
+it("a transient saved credential read error stays restartable", async () => {
+  const f = await fixture();
+  vi.spyOn(credentialStore, "readDashboardCredential").mockImplementation(() => { throw Object.assign(new Error("temporary read failure"), { code: "EIO" }); });
+  await expect(f.boot()).rejects.toMatchObject({ message: "temporary read failure" });
 }, 60_000);

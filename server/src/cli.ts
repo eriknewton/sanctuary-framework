@@ -1406,7 +1406,7 @@ Examples:
   sanctuary-mcp-server dashboard --port 8080
 
   # macOS: install the standalone dashboard at a stable address
-  sanctuary dashboard install-service --fortress /absolute/fortress --port 3501
+  sanctuary dashboard install-service --fortress /absolute/fortress --port 3502
 `);
 }
 

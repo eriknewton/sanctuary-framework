@@ -1,5 +1,5 @@
 import { ConfigLoadError } from "./errors/config-error.js";
-import { readDashboardCredential } from "./cli/dashboard-credential.js";
+import { DashboardCredentialDamage, readDashboardCredential } from "./cli/dashboard-credential.js";
 import { publishDashboardServiceState, DashboardServiceRefusal } from "./cli/dashboard-service-state.js";
 import { type OperatorCredentialInput } from "./http/operator-credential.js";
 /**
@@ -582,6 +582,8 @@ export async function startStandaloneDashboard(
         ? join(options.storagePath, "sanctuary.json")
         : undefined
     ),
+    // Must match preserveFile in config.ts: supervised retries must keep refusing the same invalid file.
+    { preserveFile: options.serviceMode },
   ).catch((error: unknown) => {
     if (options.serviceMode && error instanceof ConfigLoadError && error.classification !== "unreadable") throw new DashboardServiceRefusal("config-invalid");
     throw error;
@@ -598,10 +600,16 @@ export async function startStandaloneDashboard(
   // Saved service credentials cannot alter hand starts, protect, demo or MCP token behavior.
   if (options.serviceMode && !config.dashboard.auth_token) {
     try { storedCredential = readDashboardCredential(config.storage_path); }
-    catch { throw new DashboardServiceRefusal("credential-damaged"); }
+    catch (error) {
+      // Only proven damage is a permanent refusal; a transient read fault must remain restartable.
+      if (error instanceof DashboardCredentialDamage) throw new DashboardServiceRefusal("credential-damaged");
+      throw error;
+    }
   }
   if (options.serviceMode) {
-    // A service must run as its operator and on the explicitly pinned loopback address.
+    // The managed listener is plain loopback HTTP; configured TLS belongs to an attended hand start.
+    if (config.dashboard.tls) throw new DashboardServiceRefusal("tls-configured");
+    // Must match argsFor in cli/dashboard-service.ts: managed startup requires the installed unattended loopback arguments.
     if (process.geteuid?.() === 0 || options.host !== "127.0.0.1" || !options.port || (!options.storagePath || !isAbsolute(options.storagePath)) || !options.allowPark || !options.noOpen) throw new Error("Dashboard service requires a non-root user, pinned fortress and port, loopback, --allow-park and --no-open.");
     // Missing service credentials are never replaced by a newly minted or disabled credential.
     if (!storedCredential && !config.dashboard.auth_token) throw new DashboardServiceRefusal("credential-missing");
@@ -742,8 +750,8 @@ export async function startStandaloneDashboard(
         // recovery command, tenant discovery), and `allowPark` may turn this
         // into a parked boot instead. Carry the report to that site.
         hostLocalReport = resolved.report;
-        // A verified rejection of saved custody needs operator repair; absence or a locked keychain may still park.
-        if (options.serviceMode && resolved.report.rejected.length > 0 && !resolved.report.integrityIndeterminate) throw new DashboardServiceRefusal("unlock-credential-wrong");
+        // A wrong-credential refusal needs all available sources read and rejected; any unreadable source may recover while parked.
+        if (options.serviceMode && resolved.report.rejected.length > 0 && resolved.report.indeterminate.length === 0 && !resolved.report.integrityIndeterminate) throw new DashboardServiceRefusal("unlock-credential-wrong");
       }
       // resolved.kind === "virgin": no custody state at all; fall through to the
       // audited first run below.
