@@ -2362,7 +2362,10 @@ async function acquireKernelLock(
       assertKernelListenerAdmission(acquired);
       return acquired;
     } catch (error) {
-      if (errorCode(error) !== "EADDRINUSE" || acquired.state !== "closed") {
+      // macOS reports EEXIST, not EADDRINUSE, when two processes create the same
+      // socket path at the same moment. Both mean "someone else bound it": look and wait.
+      const bindCode = errorCode(error);
+      if ((bindCode !== "EADDRINUSE" && bindCode !== "EEXIST") || acquired.state !== "closed") {
         await rejectAfterKernelDisposal(acquired, error);
       }
       let observed = await lstat(socketPath, { bigint: true }).catch((cause) => {

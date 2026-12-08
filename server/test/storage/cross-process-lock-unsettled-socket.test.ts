@@ -4,7 +4,7 @@
  * moment lasts is decided by the other process's scheduler, not by a constant here.
  */
 import { chmod, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
-import { createServer, type Server } from "node:net";
+import { createServer, Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -117,6 +117,25 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("a
         kernelBacked: true, runtimeRoot, timeoutMs: 0, onContended: contended,
       })).rejects.toMatchObject({ kind: "io", message: expect.stringContaining("permissions are too broad") });
       expect(contended).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["EEXIST", "EADDRINUSE"])("treats a bind that lost a race with %s as contention", async code => {
+      const realListen = Server.prototype.listen;
+      let binds = 0;
+      // The capability probe binds its own path first; only the lock's path loses the race, and only once.
+      const listen = vi.spyOn(Server.prototype, "listen").mockImplementation(function (this: Server, ...args: unknown[]) {
+        if ((args[0] as { path?: string }).path === socketPath && ++binds === 1) {
+          process.nextTick(() => this.emit("error", Object.assign(new Error(`listen ${code}`), { code })));
+          return this;
+        }
+        return Reflect.apply(realListen, this, args);
+      } as typeof realListen);
+      const callback = vi.fn(async () => undefined);
+      try {
+        await withPathLock(target, ".test", callback, { kernelBacked: true, runtimeRoot, timeoutMs: PATIENT_TIMEOUT_MS });
+      } finally { listen.mockRestore(); }
+      expect(binds).toBe(2);
+      expect(callback).toHaveBeenCalledTimes(1);
     });
 
     it("an abort ends the wait", async () => {
