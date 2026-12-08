@@ -49,9 +49,9 @@ try {
     const fsMs: number[] = [], kdfMs: number[] = [];
     // One request of each kind at a time measures competing libuv work without an unbounded queue.
     const probe = async (work: () => Promise<unknown>, times: number[]) => {
-      while (running) { const began = performance.now(); await work();
-        if (times.length === PROBE_SAMPLE_CAP) times.shift();
-        times.push(performance.now() - began); }
+      // Overwriting the oldest slot keeps the cap free of array moves that would tax only the longer pass.
+      for (let count = 0; running; count++) { const began = performance.now(); await work();
+        times[count % PROBE_SAMPLE_CAP] = performance.now() - began; }
     };
     histogram.reset(); histogram.enable();
     // Ten thousand KDF rounds give a few milliseconds of competing pool work; 32 bytes is one SHA-256 output.

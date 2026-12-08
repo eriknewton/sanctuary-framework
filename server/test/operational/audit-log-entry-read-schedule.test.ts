@@ -3,13 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AuditLog, AUDIT_ENTRY_READ_CONCURRENCY, writeAuditStoreSplitBoundary, deriveAuditStoreSplitBoundaryMacKey } from "../../src/operational/audit-log.js";
+import { AuditLog, AUDIT_ENTRY_READ_CONCURRENCY, AUDIT_ENTRY_READ_WINDOW_BYTES, writeAuditStoreSplitBoundary, deriveAuditStoreSplitBoundaryMacKey } from "../../src/operational/audit-log.js";
 import { FilesystemStorage } from "../../src/storage/filesystem.js";
 import type { StorageBackend, StorageEntryMeta } from "../../src/storage/interface.js";
 import { MEASURE_CONFIG, MEASURE_MASTER_KEY, measureEntry, prepopulateAudit } from "../../scripts/measure-audit-append.js";
 
-// Must match AUDIT_ENTRY_READ_CONCURRENCY in operational/audit-log.ts; derive test populations from the production window.
-const P = AUDIT_ENTRY_READ_CONCURRENCY;
+// Must match AUDIT_ENTRY_READ_CONCURRENCY in operational/audit-log.ts. A literal, so raising the window fails a test.
+const P = 16;
 const N = P * 3; // Three windows exercise initial fill, refill and exhaustion.
 const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 const decode = (bytes: Uint8Array) => JSON.parse(new TextDecoder().decode(bytes));
@@ -134,6 +134,67 @@ it("bounds in-flight plus waiting bodies behind a read that never finishes", asy
     await turns(); expect(starts).toBe(P);
   } finally { held.release(); await pending; }
   expect(starts).toBe(N);
+});
+
+it("pins the read window to the value this file tests", () => {
+  expect(AUDIT_ENTRY_READ_CONCURRENCY).toBe(P);
+});
+
+it("shares reads ahead across parallel passes and never starves a pass", async () => {
+  const { storage } = await fixture(); const passes = 8; // Eight parallel queries would be eight windows without a shared budget.
+  let active = 0, peak = 0;
+  const shared = wrap(storage, async (ns, key) => {
+    if (ns !== "_audit") return storage.read(ns, key);
+    active++; peak = Math.max(peak, active);
+    try { await new Promise<void>(resolve => setImmediate(resolve)); return await storage.read(ns, key); } finally { active--; }
+  });
+  const results = await Promise.all(Array.from({ length: passes }, () => pass(reader(shared))));
+  // One record due next for each pass, plus the one shared window.
+  expect(peak, "parallel passes must share one window").toBeLessThanOrEqual(P + passes);
+  for (const result of results) { expect(result.findings).toEqual([]); expect(result.sequence).toBe(N + 1); }
+});
+
+it("finishes a pass while another pass holds the whole shared budget, then restores it", async () => {
+  const { storage } = await fixture(); const held = gate(); let stuckStarts = 0;
+  const stuckStorage = wrap(storage, async (ns, key) => {
+    if (ns === "_audit") { stuckStarts++; await held.wait; }
+    return storage.read(ns, key);
+  });
+  // The first stuck pass takes a window less its due record; the second takes what is left of the shared budget.
+  const stuck = [pass(reader(stuckStorage)), pass(reader(stuckStorage))];
+  try {
+    await vi.waitFor(() => expect(stuckStarts).toBe(P + stuck.length));
+    let active = 0, peak = 0;
+    const healthy = await pass(reader(wrap(storage, async (ns, key) => {
+      if (ns !== "_audit") return storage.read(ns, key);
+      active++; peak = Math.max(peak, active);
+      try { return await storage.read(ns, key); } finally { active--; }
+    })));
+    expect(healthy.findings).toEqual([]); expect(healthy.sequence).toBe(N + 1);
+    expect(peak, "a pass without budget reads one record at a time").toBe(1);
+  } finally { held.release(); await Promise.all(stuck); }
+  let active = 0, peak = 0;
+  await pass(reader(wrap(storage, async (ns, key) => {
+    if (ns !== "_audit") return storage.read(ns, key);
+    active++; peak = Math.max(peak, active);
+    try { await turns(); return await storage.read(ns, key); } finally { active--; }
+  })));
+  expect(peak, "settled reads must return their share").toBe(P);
+});
+
+it("stops reading ahead at the byte limit but still reads every record", async () => {
+  const { storage, metas } = await fixture(); let active = 0, peak = 0;
+  const huge = wrap(storage, async (ns, key) => {
+    if (ns !== "_audit") return storage.read(ns, key);
+    active++; peak = Math.max(peak, active);
+    try { await turns(); return await storage.read(ns, key); } finally { active--; }
+  });
+  const list = storage.list.bind(storage);
+  // The listed size alone decides admission, so no large file is needed. Half the limit plus one byte lets no second record in.
+  vi.spyOn(storage, "list").mockImplementation(async (ns, prefix) => (await list(ns, prefix)).map(meta =>
+    ns === "_audit" ? { ...meta, size_bytes: AUDIT_ENTRY_READ_WINDOW_BYTES / 2 + 1 } : meta));
+  const result = await pass(reader(huge));
+  expect(peak).toBe(1); expect(result.findings).toEqual([]); expect(result.sequence).toBe(metas.length + 1);
 });
 
 it("samples the head anchor then the listing before any body read", async () => {
