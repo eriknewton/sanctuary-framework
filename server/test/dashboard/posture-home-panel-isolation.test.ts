@@ -1,3 +1,4 @@
+// fail-before-exempt: the fixture now stalls harness detection instead of its audit append, and the existing assertions are unchanged, so they hold on pre-fix source too.
 /** Production home routes keep independent panels available across repeated producer waves. */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServer } from "node:http";
