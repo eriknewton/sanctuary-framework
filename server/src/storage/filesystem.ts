@@ -98,6 +98,12 @@ import {
 // shorter per-operation deadline used after admission.
 export const DIRECTORY_CAPABILITY_READY_TIMEOUT_MS = 15_000;
 
+/** File lookups one `list` call keeps in flight. */
+// 16 is empirical: over about 26,000 entry files on an Apple M4, looking them up one at a time took about 220 ms and
+// 16 at a time about 80 ms. A lookup holds only a path and its result, never file contents.
+// Must match P in test/storage/filesystem-list-lookups.test.ts.
+export const FILESYSTEM_LIST_STAT_CONCURRENCY = 16;
+
 // Legacy whitelist sanitizers, used ONLY for read-fallback against fortresses
 // written before full-sweep #41. write() never produces these paths.
 function legacyNamespaceSanitize(name: string): string {
@@ -1570,23 +1576,35 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw err;
     }
-    const entries: StorageEntryMeta[] = [];
+    const candidates: Array<{ file: string; key: string }> = [];
     for (const file of files) {
       if (!file.endsWith(".enc")) continue;
-      const encodedKey = file.slice(0, -4); // Four characters in the .enc suffix.
-      const key = decodeRawFilesystemStorageName(encodedKey, "key");
+      const key = decodeRawFilesystemStorageName(file.slice(0, -".enc".length), "key");
       if (prefix && !key.startsWith(prefix)) continue;
-      let fileStat;
-      try {
-        fileStat = await stat(join(dirPath, file));
-      } catch (err: unknown) {
-        // A vanished candidate cannot discard surviving entries; the Darwin directory-capability worker delegates list here too.
-        if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
-        throw err;
-      }
-      entries.push({ key, namespace, size_bytes: fileStat.size, modified_at: fileStat.mtime.toISOString() });
+      candidates.push({ file, key });
     }
-    return entries.sort((a, b) => a.key.localeCompare(b.key));
+    // One slot per candidate keeps the directory order, which breaks ties in the sort below, whatever order lookups settle in.
+    const found: Array<StorageEntryMeta | undefined> = new Array(candidates.length);
+    let next = 0;
+    let failed = false;
+    const statCandidates = async (): Promise<void> => {
+      // One failure rejects the whole listing, so no lane starts another lookup after it.
+      while (!failed && next < candidates.length) {
+        const index = next++;
+        const { file, key } = candidates[index]!;
+        try {
+          const fileStat = await stat(join(dirPath, file));
+          found[index] = { key, namespace, size_bytes: fileStat.size, modified_at: fileStat.mtime.toISOString() };
+        } catch (err: unknown) {
+          // A vanished candidate cannot discard surviving entries; the Darwin directory-capability worker delegates list here too.
+          if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
+          failed = true;
+          throw err;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(FILESYSTEM_LIST_STAT_CONCURRENCY, candidates.length) }, statCandidates));
+    return found.filter((entry) => entry !== undefined).sort((a, b) => a.key.localeCompare(b.key));
   }
 
   /** Names only, with the complete-or-throw contract in storage/interface.ts. */

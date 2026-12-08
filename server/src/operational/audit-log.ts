@@ -3430,14 +3430,15 @@ export class AuditLog {
         // relies on this same freshen step today, never a per-append full
         // reload, so this is the existing steady-state guarantee, not a
         // weaker one.
-        appendKeys = await this.freshenChainStateFromDisk(signal);
+        const position = await this.freshenChainStateFromDisk(signal);
+        appendKeys = position.keys;
         this.assertAuditWriteLockActive(signal);
         const observed = appendKeys.filter((key) => this.aboveSealedFloor(key, this.cachedSealedTip));
         if (this.retentionSignature(observed) !== this.retainedSignatureExpected) {
           this.bytesProvenance = "unknown";
         }
-        const sequence = this.nextSequence;
-        const prevHash = this.lastEntryHash;
+        // Never re-read nextSequence / lastEntryHash here: a reload that finished since discovery can have moved them back.
+        const { sequence, prevHash } = position;
         // Hash-chain invariant: the entry hash covers the previous hash and the
         // encrypted payload bytes, so changing either content or position in the
         // append-only chain changes the digest checked on every reload.
@@ -6233,7 +6234,9 @@ export class AuditLog {
     }
   }
 
-  private async freshenChainStateFromDisk(signal: AuditWriteLockAbortSignal): Promise<string[]> {
+  private async freshenChainStateFromDisk(signal: AuditWriteLockAbortSignal): Promise<{
+    keys: string[]; sequence: number; prevHash: string;
+  }> {
     const outcome = await this.readLatestPersistedChainState(signal);
     // A late evidence read has no authority to publish allocation, history or a sealed floor.
     this.assertAuditWriteLockActive(signal);
@@ -6264,7 +6267,9 @@ export class AuditLog {
     }
     // Every continuing outcome preserves the lifetime trusted floor, including a usable tail.
     this.cachedSealedTip = Math.max(this.cachedSealedTip, outcome.sealedFloor);
-    return outcome.keys;
+    // Capture the position here, with no await after it is settled: a lock-free reload may publish an older one
+    // before the caller resumes, and an entry must be chained from the tip this discovery established.
+    return { keys: outcome.keys, sequence: this.nextSequence, prevHash: this.lastEntryHash };
   }
 
   /**
@@ -8506,7 +8511,7 @@ export class AuditLog {
         await write(held.keys, held.signal);
       } else {
         await this.withAuditWriteLock(async (signal) => {
-          const keys = await this.freshenChainStateFromDisk(signal);
+          const { keys } = await this.freshenChainStateFromDisk(signal);
           await write(keys, signal);
         });
       }
