@@ -3685,7 +3685,8 @@ function applyInboxPayload(data) {
   state.inbox = (data && data.items) || [];
   const result = state.approvals.result;
   if (result && result.status === "acknowledged" && result.recordingLine) {
-    const card = state.inbox.find(function (item) { return item.approval_audit_id === result.approvalId && item.decision === result.action; });
+    // Must match decision_attempt_id in contracts/v1.1/hub-events.ts: an older attempt's row never confirms this decision.
+    const card = state.inbox.find(function (item) { return item.approval_audit_id === result.approvalId && item.decision === result.action && item.decision_attempt_id === result.attemptId; });
     if (card) {
       const line = card.decision_history && card.decision_history.source === "verified" ? (card.decision_history.not_applied ? " Recorded, but not applied." : " Recorded in your audit log.") : decisionRecordLine(card, result.action);
       result.message = result.message.replace(result.recordingLine, line);
@@ -7288,6 +7289,7 @@ async function onInboxAction(itemId, action) {
   await runDecision(result, async function () {
     const outcome = await performInboxAction(itemId, action, result.subject);
     result.approvalId = outcome.approvalId;
+    result.attemptId = outcome.attemptId;
     result.recordingLine = outcome.recordingLine;
     settleDecision(result, outcome.status, outcome.message);
     acknowledged = outcome.status === "acknowledged";
@@ -7571,6 +7573,7 @@ async function state_APPROVINGAlwaysAllow(itemId) {
   await runDecision(result, async function () {
     const outcome = await performInboxAction(itemId, "approve", result.subject);
     result.approvalId = outcome.approvalId;
+    result.attemptId = outcome.attemptId;
     result.recordingLine = outcome.recordingLine;
     settleDecision(result, outcome.status, outcome.message);
     // Invariant: a refused or unconfirmed approval never grants a standing rule; only an acknowledged approval reaches compile.
@@ -7673,7 +7676,7 @@ async function performInboxAction(itemId, action, subject) {
   ) {
     void onAgentInspectOpen(boundAgentId);
   }
-  return { status: "acknowledged", approvalId: item.approval_audit_id, recordingLine: decisionRecordLine(item, action), message: decisionDone(action) + ": " + subject + "." + decisionRecordLine(item, action) + effect };
+  return { status: "acknowledged", approvalId: item.approval_audit_id, attemptId: item.decision_attempt_id, recordingLine: decisionRecordLine(item, action), message: decisionDone(action) + ": " + subject + "." + decisionRecordLine(item, action) + effect };
 }
 
 // Tunability UX: promote a pending approval into a durable standing rule.
@@ -7819,6 +7822,7 @@ function settleUnifiedBatch(result, ids, answer) {
     error.status = answer.status;
     const outcome = decisionOutcomeFromError(result.action, result.subject, error);
     result.approvalId = outcome.approvalId;
+    result.attemptId = outcome.attemptId;
     result.recordingLine = outcome.recordingLine;
     settleDecision(result, outcome.status, outcome.message);
     return;

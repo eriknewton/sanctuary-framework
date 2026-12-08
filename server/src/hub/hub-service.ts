@@ -347,19 +347,21 @@ export class HubService {
 
   /** Share the same bounded decision writer and last-moment protective check with dashboard-owned holds. */
   async runOwnedDecision<T>(id: string, action: string,
-    write: () => Promise<unknown>, effect: (check: () => void) => Promise<T>, recording?: (value: NonNullable<HubApprovalPendingItem["decision_recording"]>) => void,
+    write: (attempt: string) => Promise<unknown>, effect: (check: () => void) => Promise<T>, recording?: (value: NonNullable<HubApprovalPendingItem["decision_recording"]>, attempt: string) => void,
     withinHold: () => boolean = () => true,
-  ): Promise<{ value: T; recording: NonNullable<HubApprovalPendingItem["decision_recording"]> }> {
+  ): Promise<{ value: T; recording: NonNullable<HubApprovalPendingItem["decision_recording"]>; attempt: string }> {
+    const attempt = randomUUID();
     if (action === "deny" && this.decisionAudit.refuse(id)) this.inboxStore.interruptWaiting(id);
     // Only accepted protective actions advance the count; a status check cannot distinguish a newer lockdown.
     if (action === "lockdown") this.lockdownsStarted++;
     const seen = this.lockdownsStarted;
-    return this.decisionAudit.run(action, write, effect, { id,
+    const result = await this.decisionAudit.run(action, () => write(attempt), effect, { id,
       current: () => this.lockdownsStarted === seen && withinHold(),
-      recording: value => { this.setDecisionRecording(id, value); recording?.(value); },
+      recording: value => { this.setDecisionRecording(id, value); recording?.(value, attempt); },
       // Must match activity.approval.approval_not_applied in dashboard/v1_1/client.ts and templates.ts.
-      notApplied: () => this.deps.activitySources.auditLog.append("l2", "approval_not_applied", "system", { approval_audit_id: id }),
+      notApplied: () => this.deps.activitySources.auditLog.append("l2", "approval_not_applied", "system", { approval_audit_id: id, decision_attempt_id: attempt }),
     });
+    return { ...result, attempt };
   }
 
   /**
@@ -444,7 +446,7 @@ export class HubService {
   // One read includes the sealed-region verdict; completion replaces the only cached generation.
   private historyRead?: Promise<void>;
   private historyWait: Promise<void> = Promise.resolve();
-  private historyResult?: { items: HubApprovalPendingItem[]; seen: Set<string>; settled: Set<string>; checked_at: string };
+  private historyResult?: { items: HubApprovalPendingItem[]; seen: Set<string>; attempts: Set<string>; checked_at: string };
   private historyState: "loading" | "verified" | "unverified" = "loading";
   private historyCheckedAt: string | null = null;
   private historyStartedAt: string | null = null;
@@ -478,15 +480,15 @@ export class HubService {
       const others: HubApprovalPendingItem[] = [];
       // At most the audit retention cap; replaced on completion and discarded on any failed read.
       const seen = new Set<string>();
-      // The part of seen that may replace a session card; same bound and lifetime.
-      const settled = new Set<string>();
+      // The attempts whose own row was read; same bound and lifetime as seen.
+      const attempts = new Set<string>();
       // Bounded by the same retained audit generation; only verified activity can attest non-application.
       const notApplied = new Set<string>();
       for (let i = rows.entries.length - 1; i >= 0; i--) {
         const row = rows.entries[i]!;
         // Must match the notApplied writers here and in principal-policy/dashboard.ts: only the server's own l2 row counts.
-        if (row.operation === "approval_not_applied" && row.layer === "l2" && row.identity_id === "system" && typeof row.details?.approval_audit_id === "string") {
-          notApplied.add(row.details.approval_audit_id);
+        if (row.operation === "approval_not_applied" && row.layer === "l2" && row.identity_id === "system" && typeof row.details?.decision_attempt_id === "string") {
+          notApplied.add(row.details.decision_attempt_id);
           continue;
         }
         const decision = row.operation.startsWith("gate_approve:") ? "approve" : row.operation.startsWith("gate_deny:") ? "deny" : null;
@@ -496,12 +498,12 @@ export class HubService {
         if (by === "pre_gate" || row.details?.approval_proof === "invalid" || decision === "approve" && by === "auto") continue;
         const id = typeof row.details?.approval_audit_id === "string" ? row.details.approval_audit_id : undefined;
         // An opposite decision is a separate fact even when an earlier effect failed under the same request id.
+        const attempt = typeof row.details?.decision_attempt_id === "string" ? row.details.decision_attempt_id : undefined;
+        if (attempt) attempts.add(attempt);
         const key = id ? JSON.stringify([id, decision]) : `audit:${JSON.stringify(rows.sequences[i])}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        const unapplied = decision === "approve" && id !== undefined && notApplied.has(id);
-        // A later approval of the same card may have been applied since this read: its session card must stay visible.
-        if (!unapplied) settled.add(key);
+        const unapplied = decision === "approve" && attempt !== undefined && notApplied.has(attempt);
         const group = by === "human" ? people : others;
         // Each group retains at most the entire display cap, allowing unused places to transfer to the other group.
         if (group.length >= CHARTER_DECIDED_HISTORY_LIMIT) continue;
@@ -510,9 +512,9 @@ export class HubService {
         const card = projectCharterApproval({ id: `audit:${key}`, operation: row.operation.slice(`gate_${decision}:`.length),
           tier: tier === 2 ? 2 : 1, created_at: row.timestamp, approval_audit_id: id }, this.deps.identityId);
         group.push({ ...card, tier: tier === null ? "unknown" : card.tier, resolved: true, resolved_at: row.timestamp,
-          decision, decision_history: { source: "verified", decided_by: decidedBy, tier, ...(unapplied ? { not_applied: true as const } : {}) } });
+          decision, ...(attempt ? { decision_attempt_id: attempt } : {}), decision_history: { source: "verified", decided_by: decidedBy, tier, ...(unapplied ? { not_applied: true as const } : {}) } });
       }
-      this.historyResult = { items: [...people, ...others], seen, settled, checked_at: checkedAt };
+      this.historyResult = { items: [...people, ...others], seen, attempts, checked_at: checkedAt };
       this.historyState = "verified";
     } catch {
       // A failed generation immediately revokes the previous verified projection.
@@ -540,13 +542,16 @@ export class HubService {
     const live = current.filter(item => item.kind !== "approval_pending" || !item.resolved);
     const session = [...this.charterDecisions, ...current.filter((item): item is HubApprovalPendingItem =>
       item.kind === "approval_pending" && item.resolved === true && !isCharterApprovalItemId(item.item_id))]
-      .filter(item => !item.approval_audit_id || !this.historyResult?.settled.has(JSON.stringify([item.approval_audit_id, item.decision])))
+      // A session card gives way only to its own row: an older attempt on the same card proves nothing about this one.
+      // Gate-owned holds are decided once, so their approval id and decision identify that row.
+      .filter(item => item.decision_attempt_id ? !this.historyResult?.attempts.has(item.decision_attempt_id)
+        : !item.approval_audit_id || !this.historyResult?.seen.has(JSON.stringify([item.approval_audit_id, item.decision])))
       .map(item => ({
         ...projectCharterApproval({ id: charterApprovalIdFromItemId(item.item_id) ?? item.item_id,
           operation: item.display_template_args.find(arg => arg.kind === "operation")?.value as string ?? item.operation_category,
           tier: item.tier === "tier1" ? 1 : 2, created_at: item.resolved_at!, approval_audit_id: item.approval_audit_id }, this.deps.identityId),
         item_id: item.item_id, resolved: true, resolved_at: item.resolved_at, decision: item.decision,
-        decision_recording: item.decision_recording,
+        decision_recording: item.decision_recording, decision_attempt_id: item.decision_attempt_id,
         decision_history: { source: "session" as const, decided_by: item.decision_history?.decided_by ?? "unknown" as const,
           tier: item.tier === "tier1" ? 1 : item.tier === "tier2" ? 2 : null },
       }));
@@ -608,9 +613,9 @@ export class HubService {
           : { public_code: "approval_not_found" });
       };
       if (!record) throw missed();
-      let recording: HubApprovalPendingItem["decision_recording"];
+      let recording: Pick<HubApprovalPendingItem, "decision_recording" | "decision_attempt_id"> = {};
       // runOwnedDecision updates the stored card itself; this callback only fills the answer built below.
-      if (!await this.charterApprovals.resolve(charterApprovalId, action, value => { recording = value; })) {
+      if (!await this.charterApprovals.resolve(charterApprovalId, action, (value, attempt) => { recording = { decision_recording: value, decision_attempt_id: attempt }; })) {
         // Lost a race with another surface or with the queue's own timeout.
         throw missed();
       }
@@ -624,7 +629,7 @@ export class HubService {
         // it is the console's Allowed / Denied label, not a claim about what
         // the held call then did. The gate's decision audit row is the record.
         decision: action,
-        ...(recording ? { decision_recording: recording } : {}),
+        ...recording,
         decision_history: { source: "session", decided_by: "human", tier: record.tier },
       };
       // Remembered only after resolve() returned true: a lost race or a
@@ -657,12 +662,12 @@ export class HubService {
       const operation = selected.display_template_id.endsWith(".task.ready_for_review") ? "task_review" : selected.operation_category;
       // Must match recordOwnedApproval in principal-policy/dashboard.ts: grants require a critical row before their effect.
       const result = await this.runOwnedDecision(selected.item_id, decision === "deny" ? "deny" : selected.operation_category,
-        async () => { await this.deps.activitySources.auditLog.appendCritical({
+        async attempt => { await this.deps.activitySources.auditLog.appendCritical({
           layer: "l2", operation: `gate_${decision}:${operation}`, identity_id: "system",
           result: decision === "approve" ? "success" : "failure",
           details: { tier: selected.tier === "tier1" ? 1 : 2, decided_by: "human", approval_audit_id: selected.approval_audit_id,
             // Must match observationFromEntry in sentinel/sentinels/suspicious-tool-call-detector.ts: this is not a tool call.
-            decision_source: "hub" },
+            decision_source: "hub", decision_attempt_id: attempt },
         }); }, check => {
           // A disconnected export receiver means the export itself never started, so the card stays open.
           if (decision === "approve" && selected.operation_category === "exit_bundle_export" && !receiver?.isLive()) throw new HubConflictError("Export delivery unavailable.");
@@ -673,6 +678,7 @@ export class HubService {
       // Only a completed handler puts a decision on the live card; the audit row records intent, not outcome.
       selected.decision = decision;
       selected.decision_recording = result.recording;
+      selected.decision_attempt_id = result.attempt;
       selected.decision_history = { source: "session", decided_by: "human", tier: selected.tier === "tier1" ? 1 : 2 };
       return result.value;
     });

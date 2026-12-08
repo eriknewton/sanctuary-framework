@@ -111,7 +111,7 @@ export interface CharterApprovalBridge {
   closed?(approvalId: string): ClosedCharterApproval | null;
   /** Dashboard-owned decisions wait for their bounded writer; gate-owned decisions remain queue acknowledgements. */
   resolve(approvalId: string, decision: "approve" | "deny",
-    recording?: (value: NonNullable<HubApprovalPendingItem["decision_recording"]>) => void): boolean | Promise<boolean>;
+    recording?: (value: NonNullable<HubApprovalPendingItem["decision_recording"]>, attempt: string) => void): boolean | Promise<boolean>;
 }
 
 /**

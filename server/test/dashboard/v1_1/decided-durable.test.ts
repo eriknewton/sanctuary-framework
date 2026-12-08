@@ -659,7 +659,7 @@ it.each(["late", "failed"] as const)("protective recording %s updates the stored
     const later = await inbox();
     const finalCard = later.items.find(card => card.approval_audit_id === held.item_id)!;
     expect(finalCard.decision_recording).toBe(outcome === "late" ? "recorded" : "failed");
-    const expression = `state.approvals.result = {kind:"item", status:"acknowledged", records:[], action:"approve", approvalId:${JSON.stringify(held.item_id)}, recordingLine:${JSON.stringify(sentence)}, message:"Allowed." + ${JSON.stringify(sentence)}}; applyInboxPayload(data); state.approvals.result.message`;
+    const expression = `state.approvals.result = {kind:"item", status:"acknowledged", records:[], action:"approve", approvalId:${JSON.stringify(held.item_id)}, attemptId:${JSON.stringify(item.decision_attempt_id)}, recordingLine:${JSON.stringify(sentence)}, message:"Allowed." + ${JSON.stringify(sentence)}}; applyInboxPayload(data); state.approvals.result.message`;
     expect(await render(channel!, later, "", expression)).toBe("Allowed." + (outcome === "late" ? " Recorded in your audit log." : sentence));
     if (outcome === "failed") {
       const lines = stderr.mock.calls.map(call => String(call[0])).filter(line => line.includes("Protective decision audit write failed"));
@@ -953,4 +953,32 @@ it("the late row of a failed lockdown never marks the refusal that followed it a
     rows.release(denial);
     await vi.waitFor(() => expect(recording()).toBe("recorded"));
   } finally { rows.release(); }
+}, BOOT_BUDGET_MS);
+
+it("an older attempt's verified row never stands in for a retry whose own row failed", async () => {
+  await bootMcp();
+  const fixture = controlFixture();
+  fixture.lockdown.mockRejectedValueOnce(new Error("fixture cannot lock down"));
+  const held = await enqueue("agents/fixture-agent/lockdown");
+  expect((await decide(held, "approve")).status).toBe(500);
+  await app!.auditLog.flush();
+  const append = app!.auditLog.appendCritical.bind(app!.auditLog);
+  vi.spyOn(app!.auditLog, "appendCritical").mockImplementation(async input => {
+    if (input.operation === "gate_approve:lockdown") throw new Error("fixture disk full");
+    return append(input);
+  });
+  const answer = await decide(held, "approve");
+  expect(answer.status).toBe(200);
+  const item = (await answer.json() as { data: { item: HubApprovalPendingItem } }).data.item;
+  expect(item).toMatchObject({ decision: "approve", decision_recording: "failed" });
+  // The first attempt's row is verified; the retry is listed beside it and still says that it was not recorded.
+  let data!: Awaited<ReturnType<typeof inbox>>;
+  await vi.waitFor(async () => { data = await inbox(); expect(data.items.some(card => card.decision_history?.source === "verified")).toBe(true); });
+  const cards = data.items.filter(card => card.resolved && card.approval_audit_id === held.item_id);
+  expect(cards.map(card => [card.decision_history?.source, card.decision_recording]).sort()).toEqual([["session", "failed"], ["verified", undefined]]);
+  expect(new Set(cards.map(card => card.decision_attempt_id)).size).toBe(2);
+  const sentence = " Decision was not recorded.";
+  const acknowledge = (order: typeof cards) => render(channel!, { ...data, items: order }, "", `state.approvals.result = {kind:"item", status:"acknowledged", records:[], action:"approve", approvalId:${JSON.stringify(held.item_id)}, attemptId:${JSON.stringify(item.decision_attempt_id)}, recordingLine:${JSON.stringify(sentence)}, message:"Allowed." + ${JSON.stringify(sentence)}}; applyInboxPayload(data); state.approvals.result.message`);
+  expect(await acknowledge(cards)).toBe("Allowed." + sentence);
+  expect(await acknowledge([...cards].reverse())).toBe("Allowed." + sentence);
 }, BOOT_BUDGET_MS);

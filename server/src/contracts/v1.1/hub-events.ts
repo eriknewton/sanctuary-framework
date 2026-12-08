@@ -227,6 +227,11 @@ export interface HubApprovalPendingItem extends HubInboxItemHeader {
    * Must match approvalOutcomeLine in dashboard/v1_1/client.ts.
    */
   decision_recording?: "recorded" | "pending" | "failed";
+  /** One attempt at deciding a hub-owned card. A card whose effect failed can be decided again under the same
+   * approval_audit_id, so only this id links a card to its own audit row. Must match details.decision_attempt_id
+   * in hub/hub-service.ts and principal-policy/dashboard.ts, and applyInboxPayload in dashboard/v1_1/client.ts.
+   */
+  decision_attempt_id?: string;
   /** Stable decision identity; must match ApprovalRequest.approval_audit_id in principal-policy/types.ts. */
   approval_audit_id?: string;
   /** Decision facts only, verified from this fortress's audit log or explicitly limited to this session.

@@ -6193,18 +6193,18 @@ export class DashboardApprovalChannel implements ApprovalChannel {
   }
 
   private async recordOwnedApproval(id: string, decision: "approve" | "deny", by: ApprovalResponse["decided_by"],
-    recording?: (value: "recorded" | "pending" | "failed") => void,
+    recording?: (value: "recorded" | "pending" | "failed", attempt: string) => void,
   ): Promise<boolean> {
     const pending = this.pending.get(id);
     if (!pending) return false;
     const auditId = pending.request.approval_audit_id!;
     const response: ApprovalResponse = { decision, decided_by: by, decided_at: new Date().toISOString() };
     // Must match decision details in principal-policy/gate.ts and enqueueAuditedTier1 in hub/hub-service.ts.
-    const write = () => this.auditLog!.appendCritical({ layer: "l2", operation: `gate_${decision}:${pending.request.operation}`,
+    const write = (attempt: string) => this.auditLog!.appendCritical({ layer: "l2", operation: `gate_${decision}:${pending.request.operation}`,
       identity_id: "system", result: decision === "approve" ? "success" : "failure",
       details: { tier: pending.request.tier, decided_by: by, approval_audit_id: auditId,
         // Must match observationFromEntry in sentinel/sentinels/suspicious-tool-call-detector.ts: an operator's form is not a tool call.
-        decision_source: "hub" } });
+        decision_source: "hub", decision_attempt_id: attempt } });
     const effect = async () => {
       // A timeout or another surface may have settled the hold while consent was recording.
       if (this.pending.get(id) !== pending) return false;
@@ -6222,8 +6222,9 @@ export class DashboardApprovalChannel implements ApprovalChannel {
     try {
       if (service) return (await service.runOwnedDecision(auditId, action, write, effect, recording, withinHold)).value;
       if (decision === "deny") this.decisionAudit.refuse(auditId);
-      return (await this.decisionAudit.run(action, write, effect, { id: auditId, recording, current: withinHold,
-        notApplied: () => this.auditLog!.append("l2", "approval_not_applied", "system", { approval_audit_id: auditId }),
+      const attempt = randomUUID();
+      return (await this.decisionAudit.run(action, () => write(attempt), effect, { id: auditId, recording: value => recording?.(value, attempt), current: withinHold,
+        notApplied: () => this.auditLog!.append("l2", "approval_not_applied", "system", { approval_audit_id: auditId, decision_attempt_id: attempt }),
       })).value;
     } catch (error) {
       // An approval that came too late also ends the hold: its caller gets the timeout refusal now, not when the timer arrives.
@@ -9071,7 +9072,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
   private resolveApprovalDecision(
     id: string,
     decision: "approve" | "deny",
-    recording?: (value: "recorded" | "pending" | "failed") => void,
+    recording?: (value: "recorded" | "pending" | "failed", attempt: string) => void,
   ): boolean | Promise<boolean> {
     const pending = this.pending.get(id);
     if (!pending) return false;
