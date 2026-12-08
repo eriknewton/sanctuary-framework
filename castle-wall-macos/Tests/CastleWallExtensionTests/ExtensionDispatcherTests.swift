@@ -1021,7 +1021,9 @@ final class ExtensionDispatcherTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: stateURL.deletingLastPathComponent()) }
         let store = FileAuditProducerChainStateStore(url: stateURL)
         let repairedHash = String(repeating: "c", count: 64)
-        let chain = AuditProducerChain(stateStore: store)
+        // This test is about order, not the signing timeout. 600 s is far past any
+        // stall here, so the timeout cannot end the request before the late reply does.
+        let chain = AuditProducerChain(signTimeoutSeconds: 600, stateStore: store)
         // The reply is held, not delayed: a fixed delay raced the file save below
         // and lost on a slow disk, so the reply was no longer late.
         let signer = HoldingAuditProducerSigner(privateKey: privateKey)
