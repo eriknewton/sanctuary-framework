@@ -1576,33 +1576,41 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw err;
     }
-    // One slot per file keeps the directory order, which breaks ties in the sort below, whatever order lookups settle in.
-    const found: Array<StorageEntryMeta | undefined> = new Array(files.length);
-    const failures: Array<{ index: number; error: unknown }> = [];
+    type Lookup = { entry?: StorageEntryMeta } | { error: unknown };
+    const lookUp = async (file: string, key: string): Promise<Lookup> => {
+      try {
+        const fileStat = await stat(join(dirPath, file));
+        return { entry: { key, namespace, size_bytes: fileStat.size, modified_at: fileStat.mtime.toISOString() } };
+      } catch (error: unknown) {
+        // A vanished candidate cannot discard surviving entries; the Darwin directory-capability worker delegates list here too.
+        return (error as NodeJS.ErrnoException).code === "ENOENT" ? {} : { error };
+      }
+    };
+    const entries: StorageEntryMeta[] = [];
+    const inFlight: Array<Promise<Lookup>> = [];
     let next = 0;
-    const lookUpFiles = async (): Promise<void> => {
-      // One failure rejects the whole listing, so no lane takes another file after it.
-      while (failures.length === 0 && next < files.length) {
-        const index = next++;
-        const file = files[index]!;
+    for (;;) {
+      while (next < files.length && inFlight.length < FILESYSTEM_LIST_STAT_CONCURRENCY) {
+        const file = files[next++]!;
         if (!file.endsWith(".enc")) continue;
         try {
           const key = decodeRawFilesystemStorageName(file.slice(0, -".enc".length), "key");
-          if (prefix && !key.startsWith(prefix)) continue;
-          const fileStat = await stat(join(dirPath, file));
-          found[index] = { key, namespace, size_bytes: fileStat.size, modified_at: fileStat.mtime.toISOString() };
+          if (!prefix || key.startsWith(prefix)) inFlight.push(lookUp(file, key));
         } catch (error: unknown) {
-          // A vanished candidate cannot discard surviving entries; the Darwin directory-capability worker delegates list here too.
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-          failures.push({ index, error });
+          // The bad name waits its turn behind the lookups before it, and nothing after it is read.
+          inFlight.push(Promise.resolve({ error }));
+          next = files.length;
         }
       }
-    };
-    await Promise.all(Array.from({ length: Math.min(FILESYSTEM_LIST_STAT_CONCURRENCY, files.length) }, lookUpFiles));
-    // Files are taken in directory order and every taken file has settled here, so the lowest failed index is the failure
-    // a one-at-a-time listing reports: which error the caller sees never depends on which lookup settled first.
-    if (failures.length > 0) throw failures.reduce((first, other) => (other.index < first.index ? other : first)).error;
-    return found.filter((entry) => entry !== undefined).sort((a, b) => a.key.localeCompare(b.key));
+      const due = inFlight.shift();
+      if (due === undefined) break;
+      // Lookups run together but are taken in directory order, so the rows, their tie order and the reported failure are
+      // those of a one-at-a-time listing, and a lookup that hangs can delay only what comes after it.
+      const outcome = await due;
+      if ("error" in outcome) throw outcome.error;
+      if (outcome.entry) entries.push(outcome.entry);
+    }
+    return entries.sort((a, b) => a.key.localeCompare(b.key));
   }
 
   /** Names only, with the complete-or-throw contract in storage/interface.ts. */

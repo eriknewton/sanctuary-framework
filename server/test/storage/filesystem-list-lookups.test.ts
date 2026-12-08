@@ -65,13 +65,13 @@ describe("file lookups of a listing", () => {
     expect((await listing).map(({ key }) => key)).toEqual(Array.from({ length: COUNT }, (_, index) => name(index)));
   });
 
-  it("returns the same rows when lookups settle in reverse", async () => {
+  it("returns the same rows when each window settles in reverse", async () => {
     const expected = await storage.list("_audit");
     const lookups = holdLookups();
     const listing = storage.list("_audit");
-    for (let left = COUNT; left > 0; left--) {
+    for (let left = COUNT; left > 0; left -= P) {
       await vi.waitFor(() => expect(lookups.held).toHaveLength(Math.min(left, P)));
-      lookups.held.pop()!.release();
+      for (const lookup of lookups.held.splice(0).reverse()) lookup.release();
     }
     expect(await listing).toEqual(expected);
   });
@@ -82,8 +82,11 @@ describe("file lookups of a listing", () => {
     const outcome = expect(storage.list("_audit")).rejects.toBe(failure);
     await vi.waitFor(() => expect(lookups.held).toHaveLength(P));
     lookups.held.shift()!.fail(failure);
+    await outcome; // Every later lookup is still held: none of them may delay a failure that is already decided.
+    // A late failure in the same window has no one left to tell and must not surface as unhandled.
+    lookups.held.shift()!.fail(new Error("late"));
     for (const lookup of lookups.held.splice(0)) lookup.release();
-    await outcome;
+    await new Promise((resolve) => setImmediate(resolve));
     expect(lookups.started()).toBe(P);
   });
 
@@ -105,9 +108,11 @@ describe("file lookups of a listing", () => {
     lookupOf(lookups, P - 1).fail(later);
     await new Promise((resolve) => setImmediate(resolve));
     lookupOf(lookups, 2).fail(earlier);
-    for (const lookup of lookups.held) lookup.release();
+    lookupOf(lookups, 0).release();
+    lookupOf(lookups, 1).release();
     await outcome;
-    expect(lookups.started()).toBe(P);
+    for (const lookup of lookups.held) lookup.release();
+    expect(lookups.started()).toBeLessThanOrEqual(P + 2); // The two rows before the failure each admit one more lookup.
   });
 
   it("reports a failed lookup before an undecodable name that follows it", async () => {
@@ -119,9 +124,10 @@ describe("file lookups of a listing", () => {
     const outcome = expect(storage.list("_audit")).rejects.toBe(failure);
     await vi.waitFor(() => expect(lookups.held).toHaveLength(3));
     lookupOf(lookups, 1).fail(failure);
-    for (const lookup of lookups.held) lookup.release();
+    lookupOf(lookups, 0).release();
     await outcome;
-    expect(lookups.started()).toBe(3);
+    lookupOf(lookups, 2).release();
+    expect(lookups.started()).toBe(3); // Nothing after the undecodable name is looked up.
   });
 
   it("reports an undecodable name when every lookup before it succeeds", async () => {
