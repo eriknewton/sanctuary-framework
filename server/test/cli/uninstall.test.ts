@@ -17,7 +17,7 @@ class Capture extends Writable {
 
 function ops(overrides: Partial<UninstallOps> = {}): UninstallOps {
   return {
-    uninstallDashboardService: async () => {},
+    uninstallDashboardService: async () => ({ state: "removed" }),
     disarm: async () => "corroborated_off",
     uninstallHarnessDaemon: async () => {},
     scrubProvisionedEgressRules: async () => ({ removedRuleIds: ["provisioned-hermes-a"], reloadOk: true }),
@@ -347,7 +347,7 @@ describe("sanctuary uninstall", () => {
 
 it("includes the dashboard service in the macOS enforcement footprint", async () => {
   const out = new Capture(); const removed: string[] = [];
-  expect(await runUninstallCommand({ argv: ["--fortress", "/tmp/fixture-fortress"], platform: "darwin", getuid: () => 501, out, err: new Capture(), ops: ops({ uninstallDashboardService: async fortress => { removed.push(fortress); } }) })).toBe(0);
+  expect(await runUninstallCommand({ argv: ["--fortress", "/tmp/fixture-fortress"], platform: "darwin", getuid: () => 501, out, err: new Capture(), ops: ops({ uninstallDashboardService: async fortress => { removed.push(fortress); return { state: "removed" }; } }) })).toBe(0);
   expect(removed).toEqual(["/tmp/fixture-fortress"]);
   expect(out.text()).toContain("removed: dashboard-service");
 });
@@ -356,4 +356,14 @@ it("reports dashboard service residue when the installing session cannot remove 
   const out = new Capture();
   expect(await runUninstallCommand({ argv: ["--fortress", "/tmp/fixture-fortress"], platform: "darwin", getuid: () => 501, out, err: new Capture(), ops: ops({ uninstallDashboardService: async () => { throw new Error("wrong user session"); } }) })).toBe(1);
   expect(out.text()).toContain("cannot-remove: dashboard-service");
+});
+
+it("retains the dashboard with other supporting services until enforcement is confirmed disabled", async () => {
+  let called = false;
+  const code = await runUninstallCommand({ argv: ["--fortress", "/tmp/fixture-fortress"], platform: "darwin", getuid: () => 501, out: new Capture(), err: new Capture(), ops: ops({
+    disarm: async () => "save_accepted_inconclusive",
+    uninstallDashboardService: async () => { called = true; return { state: "removed" }; },
+  }) });
+  expect(code).toBe(1);
+  expect(called).toBe(false);
 });

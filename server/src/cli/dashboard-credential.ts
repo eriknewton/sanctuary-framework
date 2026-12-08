@@ -17,7 +17,7 @@ export function readDashboardCredential(fortress: string, uid = process.geteuid?
   const path = dashboardCredentialPath(fortress);
   try {
     const parent = io.lstatSync(dirname(path));
-    // Owner custody and exact modes keep a credential read from following another principal's directory.
+    // Must match statusDirectorySafe in cli/dashboard-service-state.ts: owner custody and exact modes prohibit following another principal's directory.
     if (!parent.isDirectory() || parent.uid !== uid || (parent.mode & 0o7777) !== 0o700) throw new Error("Dashboard credential parent must be an owner-owned 0700 directory, not a symlink.");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
@@ -44,8 +44,8 @@ export function readDashboardCredential(fortress: string, uid = process.geteuid?
 export function mintDashboardToken(): string { return randomBytes(OPERATOR_TOKEN_BYTES).toString("hex"); }
 
 /** Atomically publish the hash, preserving the previous credential until rename succeeds. */
-export function writeDashboardCredential(fortress: string, token: string, io = fs): void {
+export function writeDashboardCredential(fortress: string, token: string, io = fs, onPublished?: () => void): void {
   // The token has 256 random bits, so a plain SHA-256 hash cannot feasibly be guessed back.
   const hash = createHash("sha256").update(token).digest("hex");
-  writeAtomic(io, dashboardCredentialPath(fortress), hash, 0o600);
+  writeAtomic(io, dashboardCredentialPath(fortress), hash, 0o600, onPublished);
 }

@@ -12,7 +12,7 @@ an ordinary macOS user session. Do not use sudo. Stop any interactive dashboard
 using the chosen port first.
 
 ```sh
-sanctuary dashboard install-service --fortress /absolute/path/to/fortress --port 3501
+sanctuary dashboard install-service --fortress /absolute/path/to/fortress --port 3502
 ```
 
 The command checks the runtime and port, prints a new operator token once,
@@ -23,9 +23,24 @@ A fresh token is not recoverable from its saved digest.
 
 The service runs `sanctuary dashboard` with `--allow-park`, `--no-open`, an
 absolute fortress and an explicit port on `127.0.0.1`. The MCP server is not
-started. If host-local custody cannot unlock the existing fortress, the
-listener stays up locked. Open the printed address, supply the operator token,
-and complete the fortress unlock when needed.
+started. If host-local custody is unavailable, such as while the Keychain is
+locked, the listener stays up locked. A rejected saved unlock credential stops
+startup with a reason in service-status. Install and status identify a parked
+listener as "running but LOCKED". Run:
+
+```sh
+sanctuary dashboard unlock
+# To use a recovery key instead of a passphrase:
+sanctuary dashboard unlock --recovery
+```
+
+The command verifies the installed process before prompting, without echo, for
+the operator token and passphrase or recovery key. It sends them only after the
+health proof succeeds, and reports unlocked only after another proof. An already
+unlocked service exits 0. A wrong answer says "Unlock failed" and exits 1.
+Open the printed address and use its Paste operator token dialog for decisions.
+Tokenless loopback reads behave as on a hand-started dashboard; approval details,
+decisions and unlock still need the operator credential.
 
 Failure modes:
 
@@ -34,12 +49,20 @@ Failure modes:
 - Root, other platforms, remote binding and a foreign port owner are refused
   before installation writes. A malformed saved credential is a refusal,
   never an automatic replacement.
-- An explicit configured token or `auto` must be removed before installing
-  this managed credential. Ordinary dashboard starts retain their existing
-  environment/configuration token behavior. Explicit tokens still take
-  precedence on a subsequent service start, without being printed there.
-- Redirected stdout is refused unless you explicitly pass
-  `--allow-token-output`. That flag authorizes the destination to receive the
+- A fixed `dashboard.auth_token` in `sanctuary.json` applies to the service.
+  Install mints and prints no token in that case, status names its source, and
+  rotation directs you to edit that setting. `auto` and a token present only in
+  the calling shell's environment are refused. launchd does not inherit that
+  shell's token. Hand starts, protect, demo and MCP keep their prior token
+  behavior and do not read the service credential.
+- If this fortress's MCP config enables its dashboard, or its policy selects
+  that approval channel, use a different service `--port`. When the service
+  occupies the MCP port first, MCP approvals cannot reach that service and MCP
+  falls back to denying them. When MCP occupies it first, the service stands
+  down. Keep the ports distinct; a standalone page does not own MCP's pending
+  approvals.
+- When a new token must be printed, redirected stdout is refused unless you
+  explicitly pass `--allow-token-output`. That flag authorizes the destination to receive the
   token; choose its destination deliberately.
 - A bootstrap or verification failure reports rollback. Only artifacts this
   invocation created are removed. Exit 3 means rollback did not complete;
@@ -58,21 +81,24 @@ fortress, saved credential state and last reported launchd exit. It reads no
 Keychain secret. It exits 0 only when the installed process is running and its
 own HTTP instance answers. A stale status record alone is not health evidence.
 
-Rotation prompts without echo for the current token when the job is loaded,
-so it can verify the old token's rejection over HTTP. It prints the new token
-before atomically replacing the digest, restarts the loaded job, and verifies
-new-token acceptance and old-token rejection. Retain the newly printed token
-even if restart verification fails. Interruption before publication leaves the
-old credential; interruption after publication leaves the new credential for
-the next start. An already running process may still accept the old token until
-it restarts. There is no plaintext token backup on disk.
+If you lose the token, run `sanctuary dashboard rotate-token`. No old-token
+prompt is required. Rotation prints the new token before replacing the digest,
+restarts a loaded job even if stopped, and verifies a new process and instance,
+new-token acceptance and random wrong-token rejection. Retain the printed token
+if any publication or restart step fails: it may now be valid, and rotate-token
+can be run again. An interrupted operation leaves the old or new digest. An
+already running process can still accept the old token until it restarts.
+There is no plaintext token backup on disk.
 
 Uninstall unloads the job and removes the plist, credential and service status
 record. It leaves fortress data and logs and is safe to repeat. The general
-`sanctuary uninstall` also attempts this removal and reports residue when it
-cannot remove the per-user service from the current session.
+`sanctuary uninstall` attempts this removal only after enforcement is confirmed
+disabled. No installed evidence is reported as "skipped: not installed" and
+another fortress's service is named and left alone. Under sudo, an installed
+service that needs the operator's session names the command and user to run it
+as; absence is never reported as residue.
 
-All four verbs accept `--help` and refuse unknown flags. Exit codes are 0 for
+All five verbs accept `--help` and refuse unknown flags. Exit codes are 0 for
 success, 1 for a failed operation or unsupported host, 2 for invalid arguments,
 3 for incomplete rollback, and 78 for an unsuitable runtime.
 
@@ -80,10 +106,13 @@ success, 1 for a failed operation or unsupported host, 2 for invalid arguments,
 
 The plist is `~/Library/LaunchAgents/ai.sanctuaryprotocol.dashboard.plist`.
 The credential lives in `<fortress>/dashboard-service/operator.sha256`, mode
-0600 under a 0700 parent, outside the encrypted state store. A missing file in
-service mode, symlink, wrong owner, wrong mode, malformed digest or wrong
-length prevents startup. Restore the intended permissions/ownership or use an
-attended reinstall; do not substitute another credential source silently.
+0600 under a 0700 parent, outside the encrypted state store. For services using
+the saved digest, a missing file, symlink, wrong owner, wrong mode, malformed
+digest or wrong length stops managed startup. Status gives a fixed reason and
+a next step.
+Correct permissions or use rotate-token for a missing or damaged digest. A
+configured token is managed in sanctuary.json instead. A service never creates
+custody for an uninitialized fortress.
 
 Logs are `<fortress>/logs/dashboard.log` and `dashboard.err.log`, each mode
 0600 under a 0700 directory. Each service output stream is capped at one MiB;
@@ -93,16 +122,22 @@ operator token or token hint.
 
 If the port is lost between preflight and bind, the service exits cleanly.
 Its `SuccessfulExit=false` KeepAlive condition stops automatic retry on that
-exit; crashes remain eligible for restart, throttled to five seconds. Status
-then reports not running and the last exit. Free the port, then request a
-start in the installing user's session:
+exit; named permanent refusals also stop with a reason in the owner-only status
+record. Other failures and crashes remain eligible for restart, throttled to five
+seconds. Status reports not running, the reason, and the last exit or signal.
+Free the port, then request a start in the installing user's session:
 
 ```sh
 launchctl kickstart gui/$(id -u)/ai.sanctuaryprotocol.dashboard
 sanctuary dashboard service-status
 ```
 
-Run only one lifecycle command at a time. File ownership and a one-way digest
+Install, uninstall and rotation share a per-user process-owned lock. A concurrent
+command refuses; a dead process does not keep the lock forever. Startup allows
+three minutes and reports progress every fifteen seconds; a stopped job fails
+immediately. Removal waits for open page streams to close before deleting files.
+
+File ownership and a one-way digest
 do **not** defend against a program that can rewrite the operator's files.
 The readable digest alone is not an operator bearer token.
 

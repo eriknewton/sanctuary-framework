@@ -81,7 +81,7 @@ complete -F _sanctuary_completion sanctuary sanctuary-mcp-server
 _sanctuary() {
   local -a commands
   commands=(${zshWords})
-  if [[ \${words[2]} == dashboard ]]; then
+  if [[ \${CURRENT} -eq 3 && \${words[2]} == dashboard ]]; then
     local -a dashboard_commands
     dashboard_commands=(${dashboardWords})
     _describe 'dashboard service' dashboard_commands

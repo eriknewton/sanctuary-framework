@@ -1,7 +1,9 @@
+import { withPathLock } from "../storage/cross-process-lock.js";
+import { loadPrincipalPolicy } from "../principal-policy/loader.js";
 /** Install, observe, rotate and remove the operator's standalone macOS dashboard service. */
 import * as fs from "node:fs";
 import { createServer } from "node:net";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { defaultConfig, mergeFileConfig, applyConfigEnvOverrides, validateConfig } from "../config.js";
 import { resolveStoragePath } from "../paths.js";
@@ -10,16 +12,18 @@ import { readCustodyEnvelope } from "../core/master-custody.js";
 import { consumeFlagValue } from "./argv.js";
 import { DASHBOARD_SERVICE_VERBS, type DashboardServiceVerb } from "./subcommands.js";
 import { generateDashboardLaunchAgentPlist, dashboardLaunchAgentWellFormed, DASHBOARD_LAUNCHAGENT_LABEL } from "./dashboard-launchagent.js";
-import { launchctl, observeJob, plistProgramArguments, type FullAgentCommandContext } from "./castle-wall-full-agent.js";
+import { launchctl, observeJob, state_CONFIRM_UNLOADED, plistProgramArguments, type FullAgentCommandContext } from "./castle-wall-full-agent.js";
 import { resolveStableRuntime } from "./stable-runtime-path.js";
 import { writeAtomic } from "./castle-wall-watch.js";
 import { dashboardCredentialPath, mintDashboardToken, readDashboardCredential, writeDashboardCredential } from "./dashboard-credential.js";
-import { dashboardServiceStatePath, readDashboardServiceState } from "./dashboard-service-state.js";
+import { dashboardServiceStatePath, readDashboardServiceState, DASHBOARD_SERVICE_REFUSALS } from "./dashboard-service-state.js";
 import { promptHiddenLine } from "./hidden-prompt.js";
 
 const SECOND_MS = 1000;
 const PROBE_TIMEOUT_MS = 2 * SECOND_MS; // One loopback request may consume at most two seconds.
-const START_ATTEMPTS = 30; // Thirty one-second polls allow module loading and one throttle interval.
+const START_ATTEMPTS = 3 * 60; // Three minutes covers cold audit loading and attended keychain startup.
+const PROGRESS_INTERVAL_MS = 15 * SECOND_MS; // Report each fifteen-second wall-clock interval.
+const START_WINDOW_MS = START_ATTEMPTS * SECOND_MS; // The same three-minute budget also bounds slow probes.
 const MAX_HTTP_BYTES = 16 * 1024; // Health and session responses are small fixed-shape metadata.
 /** Must match FULL_AGENT_ROLLBACK_INCOMPLETE_EXIT_CODE in castle-wall-full-agent.ts. */
 export const DASHBOARD_ROLLBACK_INCOMPLETE = 3;
@@ -29,8 +33,13 @@ export interface DashboardServiceContext extends Pick<FullAgentCommandContext, "
   isTTY?: boolean;
   /** Filesystem seam used by transaction fault tests. */
   fs?: typeof fs;
-  /** Hidden current-token prompt for live HTTP revocation verification. */
-  readCurrentToken?: () => Promise<string>;
+  /** Hidden prompts are used only after proving the installed listener. */
+  readOperatorToken?: () => Promise<string>;
+  readUnlockCredential?: () => Promise<string>;
+  /** Clock seam for bounded startup and progress reports. */
+  now?: () => number;
+  /** Password database seam for sudo uninstall, never environment HOME. */
+  lookupAccount?: (uid: number) => { home: string; name: string } | undefined;
 }
 
 /** Each verb refuses unknown flags and documents the shared exit contract. */
@@ -39,9 +48,10 @@ export function dashboardServiceHelp(verb: DashboardServiceVerb): string {
     "install-service": "Install once; retain a valid existing credential. Requires an initialized fortress and stable installed runtime.",
     "service-status": "Report installation, running and locked state, address, fortress, credential state and last exit.",
     "uninstall-service": "Unload and remove the plist and operator credential. Preserve fortress data and logs. Safe to repeat.",
-    "rotate-token": "Print a new token, atomically replace its hash, restart a loaded service and verify revocation over HTTP. Prompts for the current token when loaded.",
+    "unlock": "Prove the service identity, then prompt without echo for the operator token and passphrase. Use --recovery for a recovery key.",
+    "rotate-token": "Print a new token, atomically replace its hash, restart a loaded service and verify revocation over HTTP. No old token is required.",
   }[verb];
-  return `sanctuary dashboard ${verb}\n${purpose}\nUsage: sanctuary dashboard ${verb} [--fortress <absolute path>] [--port <port>] [--host 127.0.0.1]${verb === "install-service" || verb === "rotate-token" ? " [--allow-token-output]" : ""}\n--allow-token-output explicitly permits the one-time token on redirected stdout.\n--help, -h: show this help. macOS non-root operator sessions only.\nExit codes: 0 success (status: installed, running and answering); 1 failure or unsupported host; 2 invalid usage; 3 rollback incomplete; 78 unstable runtime.\n`;
+  return `sanctuary dashboard ${verb}\n${purpose}\nUsage: sanctuary dashboard ${verb} [--fortress <absolute path>] [--port <port>] [--host 127.0.0.1]${verb === "unlock" ? " [--recovery]" : ""}${verb === "install-service" || verb === "rotate-token" ? " [--allow-token-output]" : ""}\n--allow-token-output explicitly permits the one-time token on redirected stdout.\n--help, -h: show this help. macOS non-root operator sessions only.\nExit codes: 0 success (status: installed, running and answering); 1 failure or unsupported host; 2 invalid usage; 3 rollback incomplete; 78 unstable runtime.\n`;
 }
 
 function parse(argv: string[]) {
@@ -50,18 +60,20 @@ function parse(argv: string[]) {
   for (const flag of ["--fortress", "--port", "--host"]) {
     const parsed = consumeFlagValue(rest, flag);
     if (parsed.error) throw new Error(parsed.error);
-    rest = parsed.argv; values[flag] = parsed.value;
+    rest = parsed.argv;
+    values[flag] = parsed.value;
   }
-  if (rest.some(flag => !["--help", "-h", "--allow-token-output"].includes(flag))) throw new Error("Unknown dashboard service argument.");
-  return { values, help: rest.includes("--help") || rest.includes("-h"), tokenOutput: rest.includes("--allow-token-output") };
+  if (rest.some(flag => !["--help", "-h", "--allow-token-output", "--recovery"].includes(flag))) throw new Error("Unknown dashboard service argument.");
+  return { values, help: rest.includes("--help") || rest.includes("-h"), recovery: rest.includes("--recovery"), tokenOutput: rest.includes("--allow-token-output") };
 }
 
-async function request(port: number, token?: string): Promise<{ status: number; body: Record<string, unknown> }> {
-  const endpoint = token === undefined ? "/api/health" : "/auth/session";
+async function request(port: number, token?: string, unlockBody?: Record<string, string>): Promise<{ status: number; body: Record<string, unknown> }> {
+  const endpoint = unlockBody ? "/api/unlock" : token === undefined ? "/api/health" : "/auth/session";
   const response = await fetch(`http://127.0.0.1:${port}${endpoint}`, {
     method: token === undefined ? "GET" : "POST",
-    headers: token === undefined ? {} : { Authorization: `Bearer ${token}` },
-    signal: AbortSignal.timeout(PROBE_TIMEOUT_MS), redirect: "error",
+    headers: token === undefined ? {} : { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    ...(unlockBody ? { body: JSON.stringify(unlockBody) } : {}),
+    signal: AbortSignal.timeout(unlockBody ? START_WINDOW_MS : PROBE_TIMEOUT_MS), redirect: "error",
   });
   const reader = response.body?.getReader();
   let bytes = Buffer.alloc(0);
@@ -93,188 +105,432 @@ function readOptional(path: string, io = fs): string | undefined {
     const info = io.lstatSync(path);
     if (!info.isFile() || info.size > MAX_HTTP_BYTES) throw new Error("Service configuration is unsafe or exceeds its size bound.");
     return io.readFileSync(path, "utf8");
-  } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
 }
 
-/** Dispatch the real dashboard service CLI using injected OS boundaries only. */
-export async function runDashboardServiceCommand(verb: DashboardServiceVerb, argv: string[], input: DashboardServiceContext = {}): Promise<number> {
+interface Target {
+  input: DashboardServiceContext;
+  io: typeof fs;
+  out: NodeJS.WritableStream;
+  err: NodeJS.WritableStream;
+  uid: number;
+  home: string;
+  fortress: string;
+  port: number;
+  plistPath: string;
+  existingPlist?: string;
+  expectedArgs?: string[];
+  config: ReturnType<typeof defaultConfig>;
+  flags: ReturnType<typeof parse>;
+  exec: NonNullable<DashboardServiceContext["execFileFn"]>;
+  sleep: NonNullable<DashboardServiceContext["sleep"]>;
+  now: () => number;
+  domain: string;
+  target: string;
+  job: () => ReturnType<typeof observeJob>;
+}
+
+function resolveTarget(input: DashboardServiceContext, flags: ReturnType<typeof parse>, verb: DashboardServiceVerb): Target {
   const io = input.fs ?? fs;
-  const out = input.out ?? process.stdout, err = input.err ?? process.stderr;
-  const platform = input.platform ?? process.platform, uid = input.euid ?? process.geteuid?.() ?? 0;
-  // No filesystem access or mutation precedes the platform and effective-user refusal.
-  if (platform !== "darwin" || uid === 0) { err.write("Dashboard service commands require a non-root macOS operator session.\n"); return 1; }
-  let flags: ReturnType<typeof parse>;
-  try { flags = parse(argv); }
-  catch { err.write("Invalid dashboard service arguments. Use --help.\n"); return 2; }
-  if (flags.tokenOutput && verb !== "install-service" && verb !== "rotate-token") { err.write("--allow-token-output is valid only for install-service and rotate-token.\n"); return 2; }
-  if (flags.help) { out.write(dashboardServiceHelp(verb)); return 0; }
-  const created: string[] = [], createdDirs: string[] = [];
-  let bootstrapAttempted = false;
-  const exec = input.execFileFn ?? launchctl;
-  const sleep = input.sleep ?? ((ms: number) => new Promise<void>(done => setTimeout(done, ms)));
-  const domain = `gui/${uid}`, target = `${domain}/${DASHBOARD_LAUNCHAGENT_LABEL}`;
-  const home = input.home ?? homedir(), env = input.env ?? process.env;
+  const uid = input.euid ?? process.geteuid!();
+  const home = input.home ?? homedir();
+  const env = input.env ?? process.env;
   const plistPath = join(home, "Library", "LaunchAgents", `${DASHBOARD_LAUNCHAGENT_LABEL}.plist`);
-  const job = () => observeJob(exec, target);
-  const command = (args: string[]) => {
-    const result = exec("launchctl", args);
-    if (result.code !== 0 || result.error || result.signal) throw new Error("launchctl operation failed; inspect service-status.");
+  const existingPlist = readOptional(plistPath, io);
+  if (existingPlist !== undefined && !dashboardLaunchAgentWellFormed(existingPlist)) throw new Error("Installed dashboard plist is malformed; it was retained.");
+  const expectedArgs = existingPlist === undefined ? undefined : plistProgramArguments(existingPlist);
+  const requested = flags.values["--fortress"] ?? consumeFlagValue(expectedArgs ?? [], "--fortress").value ?? resolveStoragePath(env, home);
+  if (!isAbsolute(requested)) throw new Error("Dashboard service fortress must be an absolute path.");
+  const fortress = resolve(requested);
+  let config = defaultConfig();
+  if (verb === "install-service" || verb === "rotate-token") {
+    const configText = readOptional(join(fortress, "sanctuary.json"), io);
+    try {
+      if (configText !== undefined) config = mergeFileConfig(config, JSON.parse(configText));
+      // launchd does not inherit a caller's token environment, so only a file can configure a persistent raw token.
+      if (env.SANCTUARY_DASHBOARD_AUTH_TOKEN && !config.dashboard.auth_token) throw new Error("environment-only token");
+      const serviceEnv = { ...env };
+      delete serviceEnv.SANCTUARY_DASHBOARD_AUTH_TOKEN;
+      applyConfigEnvOverrides(config, serviceEnv);
+      validateConfig(config);
+    } catch {
+      throw new Error("Dashboard configuration is invalid or its token exists only in the environment. Set dashboard.auth_token in sanctuary.json; launchd cannot inherit an environment-only token.");
+    }
+  }
+  const portText = flags.values["--port"] ?? consumeFlagValue(expectedArgs ?? [], "--port").value;
+  const port = portText === undefined ? config.dashboard.port : (/^\d+$/.test(portText) ? Number(portText) : NaN);
+  const MAX_PORT = 2 ** 16 - 1; // TCP ports are unsigned sixteen-bit integers; zero is not a pinned port.
+  if (!Number.isInteger(port) || port < 1 || port > MAX_PORT) throw new Error("Dashboard service requires a valid explicit TCP port.");
+  if ((flags.values["--host"] ?? config.dashboard.host) !== "127.0.0.1") throw new Error("Dashboard service requires loopback 127.0.0.1; remote binding is refused.");
+  const exec = input.execFileFn ?? launchctl;
+  const domain = `gui/${uid}`;
+  const target = `${domain}/${DASHBOARD_LAUNCHAGENT_LABEL}`;
+  const ctx: Target = { input, io, uid, home, fortress, port, plistPath, existingPlist, expectedArgs, config, flags, exec, domain, target, now: input.now ?? (() => performance.now()),
+    out: input.out ?? process.stdout, err: input.err ?? process.stderr,
+    sleep: input.sleep ?? (ms => new Promise<void>(done => setTimeout(done, ms))), job: () => observeJob(exec, target) };
+  // The disk unit must name this fortress and listener before a lifecycle operation may affect it.
+  if (expectedArgs && JSON.stringify(expectedArgs) !== JSON.stringify(argsFor(ctx, expectedArgs[0]!, expectedArgs[1]!))) throw new Error("Installed dashboard serves a different fortress or port; specify its installed settings.");
+  return ctx;
+}
+
+function argsFor(ctx: Target, node: string, cli: string): string[] {
+  return [node, cli, "dashboard", "--service-managed", "--fortress", ctx.fortress, "--port", String(ctx.port), "--host", "127.0.0.1", "--allow-park", "--no-open"];
+}
+
+function boundJob(ctx: Target) {
+  const loaded = ctx.job();
+  if (loaded.state === "state_INDETERMINATE") throw new Error("Dashboard launchctl state is indeterminate.");
+  // A loaded peer cannot be stopped or restarted on the strength of a shared label alone.
+  if (loaded.state === "state_LOADED" && (!ctx.expectedArgs || JSON.stringify(loaded.arguments) !== JSON.stringify(ctx.expectedArgs))) throw new Error("Loaded dashboard does not match the installed service; nothing was changed.");
+  return loaded;
+}
+
+function command(ctx: Target, args: string[]): void {
+  const result = ctx.exec("launchctl", args);
+  if (result.code !== 0 || result.error || result.signal) throw new Error("launchctl operation failed; inspect service-status.");
+}
+
+async function healthy(ctx: Target) {
+  const current = ctx.job();
+  if (current.state !== "state_LOADED" || !current.pid || JSON.stringify(current.arguments) !== JSON.stringify(ctx.expectedArgs)) return undefined;
+  const state = readDashboardServiceState(ctx.fortress, ctx.uid);
+  if (!state || state.reason || state.pid !== current.pid) return undefined;
+  try {
+    const response = await request(ctx.port);
+    // The launchd pid, owner-only record and HTTP instance jointly prove this listener; same-user file forgery is out of scope.
+    if (response.status === 200 && response.body.ok === true && response.body.mode === "principal-policy" && response.body.instance === state.instance) return state;
+  } catch { /* The listener has not proved its identity. */ }
+  return undefined;
+}
+
+async function waitHealthy(ctx: Target, accept: (state: NonNullable<ReturnType<typeof readDashboardServiceState>>) => boolean = () => true) {
+  const deadline = ctx.now() + START_WINDOW_MS;
+  let nextProgress = ctx.now() + PROGRESS_INTERVAL_MS;
+  for (let attempt = 0; attempt < START_ATTEMPTS && ctx.now() < deadline; attempt++) {
+    const state = await healthy(ctx);
+    if (state && accept(state)) return state;
+    const job = ctx.job();
+    // A stopped job cannot become ready without another start, so waiting would conceal a refusal.
+    if (job.state !== "state_LOADED" || !job.pid) throw new Error("Dashboard service stopped before becoming ready; inspect service-status.");
+    if (ctx.now() >= nextProgress) {
+      ctx.out.write("Waiting for the dashboard to finish starting...\n");
+      nextProgress = ctx.now() + PROGRESS_INTERVAL_MS;
+    }
+    await ctx.sleep(SECOND_MS);
+  }
+  throw new Error("Dashboard did not become running and answer from this fortress within three minutes.");
+}
+
+function lockGuidance(locked: boolean): string {
+  return locked ? "running but LOCKED; run sanctuary dashboard unlock" : "running and unlocked";
+}
+
+async function serviceStatus(ctx: Target): Promise<number> {
+  const loaded = boundJob(ctx);
+  const state = await healthy(ctx);
+  const record = readDashboardServiceState(ctx.fortress, ctx.uid);
+  let credential = record?.credentialSource === "configured" ? "configured in sanctuary.json" : "absent";
+  if (credential === "absent") {
+    try { if (readDashboardCredential(ctx.fortress, ctx.uid, ctx.io)) credential = "saved one-way credential"; }
+    catch { credential = "configured but unreadable or unsafe"; }
+  }
+  ctx.out.write(`Dashboard: ${ctx.existingPlist === undefined ? "not installed" : "installed"}; ${state ? lockGuidance(state.locked) : loaded.state === "state_LOADED" && loaded.pid ? "running; HTTP not verified" : "not running"}.\nAddress: http://127.0.0.1:${ctx.port}\nFortress: ${ctx.fortress}\nCredential: ${credential}\nLast exit: ${loaded.state === "state_LOADED" ? loaded.lastExit ?? "not reported" : "not loaded"}\n`);
+  if (loaded.state === "state_LOADED" && loaded.lastExitReason) ctx.out.write(`Last exit reason: ${loaded.lastExitReason}\n`);
+  if (record?.reason) ctx.out.write(`Reason: ${record.reason}. ${DASHBOARD_SERVICE_REFUSALS[record.reason]}\n`);
+  return ctx.existingPlist && state ? 0 : 1;
+}
+
+async function unlockService(ctx: Target): Promise<number> {
+  const before = await healthy(ctx);
+  // Neither the operator bearer nor custody material may be sent before the installed listener proves its identity.
+  if (!before) throw new Error("Dashboard health could not be verified; no unlock credential was sent.");
+  if (!before.locked) {
+    ctx.out.write("Dashboard is already unlocked.\n");
+    return 0;
+  }
+  const token = await (ctx.input.readOperatorToken ?? (() => promptHiddenLine(process.stdin, "Operator token (hidden)", { err: ctx.err })))();
+  const secret = await (ctx.input.readUnlockCredential ?? (() => promptHiddenLine(process.stdin, ctx.flags.recovery ? "Recovery key (hidden)" : "Passphrase (hidden)", { err: ctx.err })))();
+  const current = await healthy(ctx);
+  // Recheck after attended prompts because the listener could have restarted while the operator typed.
+  if (!current || current.instance !== before.instance) throw new Error("Dashboard health changed; no unlock credential was sent.");
+  const response = await request(ctx.port, token, ctx.flags.recovery ? { recovery_key: secret } : { passphrase: secret });
+  // Must match handleUnlockRequest in principal-policy/dashboard.ts: failures reveal no custody detail.
+  if (response.status !== 200 && response.status !== 409) throw new Error("Unlock failed");
+  const after = await healthy(ctx);
+  if (!after || after.locked || after.instance !== before.instance) throw new Error("Dashboard unlock was not confirmed; inspect service-status.");
+  ctx.out.write("Dashboard unlocked.\n");
+  return 0;
+}
+
+async function unload(ctx: Target): Promise<void> {
+  if (boundJob(ctx).state === "state_LOADED") ctx.exec("launchctl", ["bootout", ctx.target]);
+  // Only observed absence authorizes deleting credentials after a draining dashboard.
+  if (!await state_CONFIRM_UNLOADED(ctx)) throw new Error("Dashboard unload was not confirmed; files retained.");
+}
+
+function unlink(ctx: Target, path: string): void {
+  try { ctx.io.unlinkSync(path); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+}
+
+async function uninstallService(ctx: Target): Promise<number> {
+  await unload(ctx);
+  for (const path of [ctx.plistPath, dashboardCredentialPath(ctx.fortress), dashboardServiceStatePath(ctx.fortress)]) unlink(ctx, path);
+  try { ctx.io.rmdirSync(dirname(dashboardCredentialPath(ctx.fortress))); }
+  catch (error) { if (!["ENOENT", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error; }
+  ctx.out.write("Dashboard service removed; fortress data and logs retained.\n");
+  return 0;
+}
+
+function checkTokenOutput(ctx: Target): void {
+  if (!(ctx.input.isTTY ?? process.stdout.isTTY === true) && !ctx.flags.tokenOutput) throw new Error("Refusing token output to non-terminal stdout; use --allow-token-output explicitly.");
+}
+
+async function printToken(ctx: Target, token: string): Promise<void> {
+  await new Promise<void>((done, reject) => ctx.out.write(`Operator token: ${token}\n`, error => error ? reject(new Error("Token output failed; credential unchanged.")) : done()));
+}
+
+async function rotateToken(ctx: Target): Promise<number> {
+  // A configured token belongs to configuration custody, not the service's saved digest.
+  if (ctx.config.dashboard.auth_token) throw new Error("The operator token lives in dashboard.auth_token in sanctuary.json. Change it there; rotate-token cannot replace it.");
+  if (!ctx.existingPlist) throw new Error("Install the dashboard service before rotating its token.");
+  const parent = ctx.io.lstatSync(dirname(dashboardCredentialPath(ctx.fortress)));
+  if (!parent.isDirectory() || parent.uid !== ctx.uid || (parent.mode & 0o7777) !== 0o700) throw new Error("Dashboard credential directory is unsafe; restore its owner and permissions.");
+  const loaded = boundJob(ctx);
+  const before = readDashboardServiceState(ctx.fortress, ctx.uid);
+  checkTokenOutput(ctx);
+  const token = mintDashboardToken();
+  await printToken(ctx, token);
+  try {
+    writeDashboardCredential(ctx.fortress, token, ctx.io);
+    if (loaded.state === "state_LOADED") {
+      command(ctx, ["kickstart", "-k", ctx.target]);
+      const state = await waitHealthy(ctx, state => state.pid !== loaded.pid && state.instance !== before?.instance);
+      // One expected credential per new process proves revocation without possession of the lost token.
+      if (state.pid === loaded.pid || state.instance === before?.instance || (await request(ctx.port, token)).status !== 200 || (await request(ctx.port, mintDashboardToken())).status !== 401) throw new Error("Rotation restart verification failed.");
+    }
+  } catch {
+    throw new Error("The printed token may now be the valid one. Keep it; rotate-token can be run again. Inspect service-status.");
+  }
+  ctx.out.write("Dashboard token rotated.\n");
+  return 0;
+}
+
+/** Install owns one bounded transaction; other verbs never enter its rollback path. */
+class InstallRollback {
+  private readonly paths: string[] = [];
+  private readonly dirs: string[] = [];
+  private accepted = false;
+  private readonly hadState: boolean;
+  constructor(private readonly ctx: Target) {
+    this.hadState = ctx.io.existsSync(dashboardServiceStatePath(ctx.fortress));
+  }
+  created(path: string): void { this.paths.push(path); }
+  bootstrapped(): void { this.accepted = true; }
+  ensureDir(path: string, mode?: number): void {
+    const { io, uid } = this.ctx;
+    if (io.existsSync(path)) {
+      const st = io.lstatSync(path);
+      if (!st.isDirectory() || (mode !== undefined && (st.uid !== uid || (st.mode & 0o7777) !== mode))) throw new Error("Service directory has unsafe ownership, mode or type.");
+      return;
+    }
+    this.ensureDir(dirname(path));
+    io.mkdirSync(path, { mode: mode ?? 0o700 });
+    this.dirs.push(path);
+  }
+  async undo(): Promise<boolean> {
+    const ctx = this.ctx;
+    try {
+      // A refused bootstrap never authorizes bootout of a job started by someone else.
+      if (this.accepted) {
+        await unload(ctx);
+        // The accepted child owns this new record; observe its publication before tracking removal.
+        if (!this.hadState && ctx.io.existsSync(dashboardServiceStatePath(ctx.fortress))) this.created(dashboardServiceStatePath(ctx.fortress));
+      }
+      for (const path of this.paths.reverse()) unlink(ctx, path);
+      for (const path of this.dirs.reverse()) ctx.io.rmdirSync(path);
+      return true;
+    } catch { return false; }
+  }
+}
+
+async function installService(ctx: Target): Promise<number> {
+  // state_PREFLIGHT: all non-mutating admission checks precede the transaction.
+  const st = ctx.io.lstatSync(ctx.fortress);
+  if (!st.isDirectory() || st.uid !== ctx.uid || (st.mode & 0o022) !== 0) throw new Error("Fortress must be an operator-owned directory without group or other write access.");
+  if (ctx.config.dashboard.auth_token === "auto") throw new Error("Dashboard service cannot use auth_token=auto; configure a fixed token in sanctuary.json or remove auto.");
+  const configured = !!ctx.config.dashboard.auth_token;
+  const credential = configured ? undefined : readDashboardCredential(ctx.fortress, ctx.uid, ctx.io);
+  const loaded = boundJob(ctx);
+  const policy = await loadPrincipalPolicy(ctx.fortress, { persistMissingDefault: false });
+  // A standalone listener cannot serve the MCP process's in-memory approval channel.
+  if (ctx.port === ctx.config.dashboard.port && (ctx.config.dashboard.enabled || policy.approval_channel.type === "dashboard")) throw new Error("This fortress's MCP server uses this dashboard port through its config or approval policy. Select a different service --port.");
+  const already = await healthy(ctx);
+  if (ctx.existingPlist && (configured || credential) && already) {
+    ctx.out.write(`Dashboard service is already installed, ${lockGuidance(already.locked)}; nothing changed.\n`);
+    return 0;
+  }
+  const runtime = (ctx.input.stableRuntime ?? resolveStableRuntime)({ execPath: ctx.input.execPath ?? process.execPath, cliPath: ctx.input.cliPath ?? process.argv[1]!, operatorUid: ctx.uid });
+  if (!runtime.ok) {
+    ctx.err.write(`Dashboard runtime refused: ${runtime.reason}\n`);
+    return 78;
+  }
+  if (!await readCustodyEnvelope(new FilesystemStorage(join(ctx.fortress, "state")))) throw new Error("Initialize this fortress before installing the dashboard service.");
+  if (!await portFree(ctx.port)) throw new Error("Dashboard port is held by another process; no service was installed.");
+  if (!configured && !credential) checkTokenOutput(ctx);
+  ctx.expectedArgs = argsFor(ctx, runtime.node, runtime.cli);
+  const plist = generateDashboardLaunchAgentPlist({ programArguments: ctx.expectedArgs, fortressPath: ctx.fortress, nodeBinDir: dirname(runtime.node), extraEnv: [["HOME", ctx.home]] });
+  if (!dashboardLaunchAgentWellFormed(plist)) throw new Error("Generated dashboard plist failed validation.");
+  if (ctx.existingPlist !== undefined && ctx.existingPlist !== plist) throw new Error("Existing dashboard plist differs; uninstall it before changing its runtime.");
+  if (loaded.state === "state_LOADED") {
+    if (loaded.pid) throw new Error("Dashboard is loaded but unhealthy; inspect service-status before changing it.");
+    command(ctx, ["kickstart", ctx.target]);
+    const state = await waitHealthy(ctx);
+    ctx.out.write(`Dashboard service ${lockGuidance(state.locked)}.\n`);
+    return 0;
+  }
+  const rollback = new InstallRollback(ctx);
+  try {
+    // state_CREDENTIAL: publish only a token already disclosed to the attended operator.
+    rollback.ensureDir(dirname(dashboardCredentialPath(ctx.fortress)), 0o700);
+    if (configured) ctx.out.write("The configured token in sanctuary.json applies; no token was minted.\n");
+    else if (!credential) {
+      const token = mintDashboardToken();
+      await printToken(ctx, token);
+      writeDashboardCredential(ctx.fortress, token, ctx.io, () => rollback.created(dashboardCredentialPath(ctx.fortress)));
+    }
+    // state_FILES: track each artifact only after this run has published it.
+    rollback.ensureDir(join(ctx.fortress, "logs"), 0o700);
+    for (const name of ["dashboard.log", "dashboard.err.log"]) {
+      const path = join(ctx.fortress, "logs", name);
+      if (!ctx.io.existsSync(path)) {
+        const fd = ctx.io.openSync(path, "wx", 0o600);
+        rollback.created(path);
+        ctx.io.closeSync(fd);
+      }
+      const log = ctx.io.lstatSync(path);
+      if (!log.isFile() || log.uid !== ctx.uid || (log.mode & 0o7777) !== 0o600) throw new Error("Dashboard log must be an owner-owned regular 0600 file.");
+    }
+    rollback.ensureDir(dirname(ctx.plistPath));
+    if (!ctx.existingPlist) writeAtomic(ctx.io, ctx.plistPath, plist, 0o644, () => rollback.created(ctx.plistPath));
+    // state_BOOTSTRAP: rollback may unload only after launchd accepts our request.
+    command(ctx, ["bootstrap", ctx.domain, ctx.plistPath]);
+    rollback.bootstrapped();
+    // state_PROVE: readiness binds launchd, owner-only metadata and the listener instance.
+    const state = await waitHealthy(ctx);
+    ctx.out.write(`Dashboard service installed and answering at http://127.0.0.1:${ctx.port}; ${lockGuidance(state.locked)}.\n`);
+    return 0;
+  } catch (error) {
+    if (!await rollback.undo()) {
+      ctx.err.write("Rollback incomplete; created files retained where needed. Inspect service-status.\n");
+      return DASHBOARD_ROLLBACK_INCOMPLETE;
+    }
+    ctx.err.write("Rolled back the installation artifacts created by this run.\n");
+    throw error;
+  }
+}
+
+/** Dispatch public verbs, serializing mutations with the repository's process-owned lock. */
+export async function runDashboardServiceCommand(verb: DashboardServiceVerb, argv: string[], input: DashboardServiceContext = {}): Promise<number> {
+  const err = input.err ?? process.stderr;
+  const uid = input.euid ?? process.geteuid?.() ?? 0;
+  // Host admission precedes all file access, including lock creation.
+  if ((input.platform ?? process.platform) !== "darwin" || uid === 0) {
+    err.write("Dashboard service commands require a non-root macOS operator session.\n");
+    return 1;
+  }
+  let flags: ReturnType<typeof parse>;
+  try {
+    flags = parse(argv);
+    if (flags.tokenOutput && verb !== "install-service" && verb !== "rotate-token") throw new Error();
+    if (flags.recovery && verb !== "unlock") throw new Error();
+  } catch {
+    err.write("Invalid dashboard service arguments. Use --help.\n");
+    return 2;
+  }
+  if (flags.help) {
+    (input.out ?? process.stdout).write(dashboardServiceHelp(verb));
+    return 0;
+  }
+  const run = async () => {
+    const ctx = resolveTarget(input, flags, verb);
+    switch (verb) {
+      case "service-status": return serviceStatus(ctx);
+      case "unlock": return unlockService(ctx);
+      case "install-service": return installService(ctx);
+      case "uninstall-service": return uninstallService(ctx);
+      case "rotate-token": return rotateToken(ctx);
+    }
   };
   try {
-    const existingPlist = readOptional(plistPath, io);
-    if (existingPlist !== undefined && !dashboardLaunchAgentWellFormed(existingPlist)) throw new Error("Installed dashboard plist is malformed; it was retained.");
-    const installedArgs = existingPlist === undefined ? [] : plistProgramArguments(existingPlist);
-    const installedFortress = consumeFlagValue(installedArgs, "--fortress").value;
-    const installedPort = consumeFlagValue(installedArgs, "--port").value;
-    const requested = flags.values["--fortress"] ?? installedFortress ?? resolveStoragePath(env, home);
-    if (!isAbsolute(requested)) throw new Error("Dashboard service fortress must be an absolute path.");
-    const fortress = resolve(requested);
-    let config = defaultConfig();
-    // Status and removal need only the installed unit, never token-bearing configuration.
-    if (verb === "install-service" || verb === "rotate-token") {
-      const configText = readOptional(join(fortress, "sanctuary.json"), io);
-      try {
-        if (configText !== undefined) config = mergeFileConfig(config, JSON.parse(configText));
-        applyConfigEnvOverrides(config, env); validateConfig(config);
-      } catch (cause) { throw new Error("Dashboard configuration is invalid; service unchanged.", { cause }); }
-    }
-    const portText = flags.values["--port"] ?? installedPort;
-    const port = portText === undefined ? config.dashboard.port : (/^\d+$/.test(portText) ? Number(portText) : NaN);
-    const MAX_PORT = 2 ** 16 - 1; // TCP ports are unsigned sixteen-bit integers; zero is not a pinned port.
-    if (!Number.isInteger(port) || port < 1 || port > MAX_PORT) throw new Error("Dashboard service requires a valid explicit TCP port.");
-    if ((flags.values["--host"] ?? config.dashboard.host) !== "127.0.0.1") throw new Error("Dashboard service requires loopback 127.0.0.1; remote binding is refused.");
-    const loaded = job();
-    if (loaded.state === "state_INDETERMINATE") throw new Error("Dashboard launchctl state is indeterminate.");
-    const argsFor = (node: string, cli: string) => [node, cli, "dashboard", "--service-managed", "--fortress", fortress, "--port", String(port), "--host", "127.0.0.1", "--allow-park", "--no-open"];
-    let expectedArgs: string[] | undefined;
-    if (existingPlist !== undefined) {
-      if (!dashboardLaunchAgentWellFormed(existingPlist)) throw new Error("Installed dashboard plist is malformed; it was retained.");
-      expectedArgs = plistProgramArguments(existingPlist);
-      // The loaded job and disk unit must name this exact fortress and listener before this command may affect them.
-      if (JSON.stringify(expectedArgs) !== JSON.stringify(argsFor(expectedArgs[0]!, expectedArgs[1]!))) throw new Error("Installed dashboard serves a different fortress or port; specify its installed settings.");
-    }
-    if (loaded.state === "state_LOADED" && (!expectedArgs || JSON.stringify(loaded.arguments) !== JSON.stringify(expectedArgs))) throw new Error("Loaded dashboard does not match the installed service; nothing was changed.");
-    const healthy = async () => {
-      const current = job();
-      if (current.state !== "state_LOADED" || !current.pid || JSON.stringify(current.arguments) !== JSON.stringify(expectedArgs)) return undefined;
-      const state = readDashboardServiceState(fortress, uid);
-      if (!state || state.pid !== current.pid) return undefined;
-      try {
-        const response = await request(port);
-        // A launchd PID alone cannot establish which process and fortress answered this listener.
-        if (response.status === 200 && response.body.ok === true && response.body.mode === "principal-policy" && response.body.instance === state.instance) return state;
-      } catch { /* the status remains not answering */ }
-      return undefined;
-    };
-    if (verb === "service-status") {
-      const state = await healthy();
-      let credential = "absent";
-      try { if (readDashboardCredential(fortress, uid, io)) credential = "configured"; }
-      catch { credential = "configured but unreadable or unsafe"; }
-      out.write(`Dashboard: ${existingPlist === undefined ? "not installed" : "installed"}; ${loaded.state === "state_LOADED" && loaded.pid ? "running" : "not running"}; ${state ? (state.locked ? "locked" : "unlocked") : "lock state unknown"}.\nAddress: http://127.0.0.1:${port}\nFortress: ${fortress}\nCredential: ${credential}\nLast exit: ${loaded.state === "state_LOADED" ? loaded.lastExit ?? "not reported" : "not loaded"}\nHTTP: ${state ? "answering from this service" : "not verified"}\n`);
-      return existingPlist && state ? 0 : 1;
-    }
-    if (verb === "uninstall-service") {
-      if (loaded.state === "state_LOADED") command(["bootout", target]);
-      // Never remove credentials while a job whose lifecycle is unknown might still be serving them.
-      if (job().state !== "state_UNLOADED") throw new Error("Dashboard unload was not confirmed; files retained.");
-      for (const path of [plistPath, dashboardCredentialPath(fortress), dashboardServiceStatePath(fortress)]) {
-        try { io.unlinkSync(path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-      }
-      try { io.rmdirSync(dirname(dashboardCredentialPath(fortress))); } catch (error) { if (!["ENOENT", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error; }
-      out.write("Dashboard service removed; fortress data and logs retained.\n"); return 0;
-    }
-    const fortressStat = io.lstatSync(fortress);
-    if (!fortressStat.isDirectory() || fortressStat.uid !== uid || (fortressStat.mode & 0o022) !== 0) throw new Error("Fortress must be an operator-owned directory without group or other write access.");
-    const credential = readDashboardCredential(fortress, uid, io);
-    if (verb === "install-service" && existingPlist && credential && await healthy()) { out.write("Dashboard service is already installed, running and answering; nothing changed.\n"); return 0; }
-    if (!(input.isTTY ?? process.stdout.isTTY === true) && !flags.tokenOutput && (verb === "rotate-token" || !credential)) throw new Error("Refusing token output to non-terminal stdout; use --allow-token-output explicitly.");
-    // A configured raw token keeps precedence; rotation cannot silently change its configuration.
-    if (config.dashboard.auth_token) throw new Error("Service installation and rotation require no explicit dashboard.auth_token or token environment override. Existing dashboard starts retain their configured-token behavior.");
-    if (verb === "rotate-token") {
-      if (!credential || !existingPlist) throw new Error("Install the dashboard service before rotating its token.");
-      let oldToken: string | undefined;
-      if (loaded.state === "state_LOADED") {
-        oldToken = await (input.readCurrentToken ?? (() => promptHiddenLine(process.stdin, "Current operator token (hidden)", { err })))();
-        if (!credential.matches(oldToken) || (await request(port, oldToken)).status !== 200) throw new Error("Current operator token verification failed; nothing changed.");
-      }
-      const token = mintDashboardToken();
-      // Printing before publication leaves a known old or new token after interruption at any later step.
-      await new Promise<void>((done, reject) => out.write(`Operator token: ${token}\n`, error => error ? reject(new Error("Token output failed; credential unchanged.")) : done()));
-      writeDashboardCredential(fortress, token, io);
-      if (loaded.state === "state_LOADED") {
-        command(["kickstart", "-k", target]);
-        let verified = false;
-        for (let attempt = 0; attempt < START_ATTEMPTS; attempt++) {
-          const state = await healthy();
-          if (state && state.pid !== loaded.pid) {
-            if ((await request(port, token)).status === 200 && (await request(port, oldToken!)).status === 401) { verified = true; break; }
-          }
-          await sleep(SECOND_MS);
-        }
-        if (!verified) throw new Error("Rotation was published but restart verification failed. Retain the printed token and inspect service-status.");
-      }
-      out.write("Dashboard token rotated.\n"); return 0;
-    }
-    const runtime = (input.stableRuntime ?? resolveStableRuntime)({ execPath: input.execPath ?? process.execPath, cliPath: input.cliPath ?? process.argv[1]!, operatorUid: uid });
-    if (!runtime.ok) { err.write(`Dashboard runtime refused: ${runtime.reason}\n`); return 78; }
-    if (!await readCustodyEnvelope(new FilesystemStorage(join(fortress, "state")))) throw new Error("Initialize this fortress before installing the dashboard service.");
-    if (loaded.state === "state_LOADED") throw new Error("Dashboard is loaded but unhealthy; inspect service-status before changing it.");
-    if (!await portFree(port)) throw new Error("Dashboard port is held by another process; no service was installed.");
-    expectedArgs = argsFor(runtime.node, runtime.cli);
-    const plist = generateDashboardLaunchAgentPlist({ programArguments: expectedArgs, fortressPath: fortress, nodeBinDir: dirname(runtime.node), extraEnv: [["HOME", home]] });
-    if (!dashboardLaunchAgentWellFormed(plist)) throw new Error("Generated dashboard plist failed validation.");
-    if (existingPlist !== undefined && existingPlist !== plist) throw new Error("Existing dashboard plist differs; uninstall it before changing its runtime.");
-    const ensureDir = (path: string, mode?: number) => {
-      if (io.existsSync(path)) {
-        const st = io.lstatSync(path);
-        if (!st.isDirectory() || (mode !== undefined && (st.uid !== uid || (st.mode & 0o7777) !== mode))) throw new Error("Service directory has unsafe ownership, mode or type.");
-        return;
-      }
-      ensureDir(dirname(path)); io.mkdirSync(path, { mode: mode ?? 0o700 }); createdDirs.push(path);
-    };
-    ensureDir(dirname(dashboardCredentialPath(fortress)), 0o700);
-    if (!credential) {
-      const token = mintDashboardToken();
-      await new Promise<void>((done, reject) => out.write(`Operator token: ${token}\n`, error => error ? reject(new Error("Token output failed; no credential was written.")) : done()));
-      created.push(dashboardCredentialPath(fortress)); writeDashboardCredential(fortress, token, io);
-    }
-    ensureDir(join(fortress, "logs"), 0o700);
-    for (const name of ["dashboard.log", "dashboard.err.log"]) {
-      const path = join(fortress, "logs", name);
-      if (!io.existsSync(path)) { const fd = io.openSync(path, "wx", 0o600); io.closeSync(fd); created.push(path); }
-      const st = io.lstatSync(path);
-      if (!st.isFile() || st.uid !== uid || (st.mode & 0o7777) !== 0o600) throw new Error("Dashboard log must be an owner-owned regular 0600 file.");
-    }
-    ensureDir(dirname(plistPath));
-    if (!existingPlist) { created.push(plistPath); writeAtomic(io, plistPath, plist); }
-    if (!io.existsSync(dashboardServiceStatePath(fortress))) created.push(dashboardServiceStatePath(fortress));
-    bootstrapAttempted = true; command(["bootstrap", domain, plistPath]);
-    for (let attempt = 0; attempt < START_ATTEMPTS; attempt++) {
-      if (await healthy()) { out.write(`Dashboard service installed and answering at http://127.0.0.1:${port}.\n`); return 0; }
-      await sleep(SECOND_MS);
-    }
-    throw new Error("Dashboard did not become running and answer from this fortress.");
+    if (verb === "service-status" || verb === "unlock") return await run();
+    // Kernel ownership releases on process death; a stale socket cannot permanently strand lifecycle commands.
+    return await withPathLock(join(tmpdir(), `sanctuary-dashboard-${uid}`), "lifecycle", run, { kernelBacked: true, scaffold: false, timeoutMs: 0 });
   } catch (error) {
-    let rollbackFailed = false;
-    if (bootstrapAttempted) {
-      try { if (job().state !== "state_UNLOADED") command(["bootout", target]); if (job().state !== "state_UNLOADED") rollbackFailed = true; }
-      catch { rollbackFailed = true; }
-    }
-    // Only files and directories created by this invocation are eligible for rollback.
-    if (!rollbackFailed) {
-      for (const path of created.reverse()) try { io.unlinkSync(path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") rollbackFailed = true; }
-      for (const path of createdDirs.reverse()) try { io.rmdirSync(path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") rollbackFailed = true; }
-    }
-    // Never echo launchctl output or token-bearing configuration values into an error.
-    err.write(`${error instanceof Error && !error.message.includes("token:") ? error.message : "Dashboard service operation failed."}\n`);
-    if (rollbackFailed) { err.write("Rollback incomplete; created files retained where needed. Inspect service-status.\n"); return DASHBOARD_ROLLBACK_INCOMPLETE; }
-    if (created.length || createdDirs.length || bootstrapAttempted) err.write("Rolled back the installation artifacts created by this run.\n");
+    err.write(`${error instanceof Error ? error.message : "Dashboard service operation failed."}\n`);
     return 1;
   }
 }
 
-/** True only for the four registered public verbs; must match DASHBOARD_SERVICE_VERBS in subcommands.ts. */
+/** True only for the registered public verbs; must match DASHBOARD_SERVICE_VERBS in subcommands.ts. */
 export function isDashboardServiceVerb(value: string | undefined): value is DashboardServiceVerb {
   return DASHBOARD_SERVICE_VERBS.some(verb => verb === value);
+}
+
+/** Evidence-based result for the dashboard row of sanctuary uninstall. */
+export type DashboardRemoval =
+  | { state: "absent" }
+  | { state: "removed" }
+  | { state: "other-fortress"; fortress: string }
+  | { state: "cannot-remove"; nextStep: string };
+
+/** Inspect operator-owned installation evidence before requiring a GUI session or non-root uid. */
+export async function removeDashboardForUninstall(fortress: string, input: DashboardServiceContext = {}): Promise<DashboardRemoval> {
+  const io = input.fs ?? fs;
+  const env = input.env ?? process.env;
+  const uid = input.euid ?? process.geteuid?.() ?? 0;
+  const exec = input.execFileFn ?? launchctl;
+  let home = input.home ?? homedir();
+  let account = "the installing user";
+  if (uid === 0) {
+    const sudoUid = /^\d+$/.test(env.SUDO_UID ?? "") ? Number(env.SUDO_UID) : undefined;
+    // Under sudo, only the password database identifies the operator's home; environment HOME is never evidence.
+    const lookup = input.lookupAccount ?? ((id: number) => {
+      const result = exec("/usr/bin/dscacheutil", ["-q", "user", "-a", "uid", String(id)]);
+      const foundUid = /^uid:\s*(\d+)$/m.exec(result.stdout)?.[1];
+      const foundHome = /^dir:\s*(.+)$/m.exec(result.stdout)?.[1];
+      const name = /^name:\s*(.+)$/m.exec(result.stdout)?.[1];
+      return result.code === 0 && foundUid === String(id) && foundHome && isAbsolute(foundHome) && name ? { home: foundHome, name } : undefined;
+    });
+    const found = sudoUid && sudoUid > 0 ? lookup(sudoUid) : undefined;
+    home = found?.home ?? "";
+    account = found?.name ?? account;
+  }
+  const exists = (path: string) => {
+    try {
+      io.lstatSync(path);
+      return true;
+    }
+    catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOENT"; }
+  };
+  const plistPath = home ? join(home, "Library", "LaunchAgents", `${DASHBOARD_LAUNCHAGENT_LABEL}.plist`) : undefined;
+  const hasPlist = plistPath !== undefined && exists(plistPath);
+  const hasCredentialDirectory = exists(dirname(dashboardCredentialPath(fortress)));
+  // No installation evidence means no residue, regardless of uid or launchctl availability.
+  if (!hasPlist && !hasCredentialDirectory) return { state: "absent" };
+  const nextStep = `Run sanctuary dashboard uninstall-service --fortress ${JSON.stringify(fortress)} as ${account}.`;
+  try {
+    if (hasPlist) {
+      const plist = readOptional(plistPath!, io);
+      if (!plist || !dashboardLaunchAgentWellFormed(plist)) return { state: "cannot-remove", nextStep };
+      const installed = consumeFlagValue(plistProgramArguments(plist), "--fortress").value;
+      if (installed && resolve(installed) !== resolve(fortress)) return { state: "other-fortress", fortress: installed };
+    }
+    if (uid === 0) return { state: "cannot-remove", nextStep };
+    const code = await runDashboardServiceCommand("uninstall-service", ["--fortress", fortress], { ...input, home });
+    return code === 0 ? { state: "removed" } : { state: "cannot-remove", nextStep };
+  } catch { return { state: "cannot-remove", nextStep }; }
 }

@@ -24,7 +24,7 @@ import { extractTopLevelFortressFlag } from "./cli/top-level-fortress.js";
 import { SUPERVISOR_KEY_FD_ENV } from "./supervisor/spawn-launcher.js";
 import { createRequire } from "node:module";
 import { basename } from "node:path";
-import { argvTokenForDisplay } from "./cli/argv.js";
+import { argvTokenForDisplay, consumeFlagValue } from "./cli/argv.js";
 export { TOP_LEVEL_SUBCOMMANDS } from "./cli/subcommands.js";
 
 const require = createRequire(import.meta.url);
@@ -1064,6 +1064,9 @@ async function runStandaloneDashboard(args: string[]): Promise<void> {
 
   if (serviceMode && started.addrInUse()) {
     // A lost listener race is a terminal clean exit for the installed SuccessfulExit=false job.
+    const { publishDashboardServiceRefusal } = await import("./cli/dashboard-service-state.js");
+    if (storagePath) publishDashboardServiceRefusal(storagePath, "port-taken");
+    // SAFETY: this fixed operator diagnostic contains no credential material.
     console.error("Dashboard service stopped because its port is occupied; inspect service-status.");
     return;
   }
@@ -1337,7 +1340,7 @@ failed. The MCP stdio server opens the same fortress the same way.
 
 Usage:
   sanctuary-mcp-server dashboard [options]
-  sanctuary dashboard install-service|service-status|uninstall-service|rotate-token [--help]
+  sanctuary dashboard install-service|service-status|uninstall-service|rotate-token|unlock [--help]
 
 Options:
   --no-open           Do not open a browser on startup
@@ -2140,9 +2143,20 @@ async function classifiesAsCommandCleanupFailure(err: unknown): Promise<boolean>
  */
 export const cliEntryInvocation: Promise<void> = main().catch(async (err) => {
   if (process.argv.includes("--service-managed")) {
+    const { DashboardServiceRefusal, publishDashboardServiceRefusal } = await import("./cli/dashboard-service-state.js");
+    if (err instanceof DashboardServiceRefusal) {
+      const fortress = consumeFlagValue(process.argv, "--fortress").value;
+      if (fortress) publishDashboardServiceRefusal(fortress, err.reason);
+      // SAFETY: classified service refusals contain only fixed operator guidance.
+      console.error(err.message);
+      // Only named operator-correctable refusals suppress SuccessfulExit=false restarts.
+      await dashboardToStopOnFailure?.stop().catch(() => undefined);
+      process.exit(0);
+    }
     // Supervised errors must not serialize configuration or credential-bearing exception causes into launchd logs.
     const message = err instanceof Error && /^Dashboard (?:credential|service)\b/.test(err.message)
       ? err.message : "Dashboard service failed to start; verify fortress configuration and service-status.";
+    // SAFETY: the supervised diagnostic is restricted to the safe prefixes above.
     console.error(message);
   } else if (await classifiesAsCommandCleanupFailure(err)) {
     // Must match CUSTODY_RELEASE_FAILURE_MESSAGE in cli/custody-release-message.ts.

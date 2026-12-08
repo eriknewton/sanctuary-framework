@@ -5847,8 +5847,8 @@ export class DashboardApprovalChannel implements ApprovalChannel {
    * Slice 2 (single-owner): set true when `start()` was asked to treat
    * EADDRINUSE as a benign "another owner holds the port" outcome and the
    * bind failed with EADDRINUSE. The supervised boot path checks this and
-   * exits 0 (so launchd KeepAlive treats it as a successful run, never a
-   * crash that churns the restart loop). Never set on the interactive path,
+   * exits 0 (only KeepAlive SuccessfulExit=false suppresses a restart;
+   * unconditional KeepAlive=true restarts even a successful exit). Never set on the interactive path,
    * which keeps the loud operator message and a real reject/throw.
    */
   private _addrInUse = false;
@@ -5864,7 +5864,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
    * @param opts.exitCleanOnAddrInUse Slice 2 single-owner guard. When true
    *   (the supervised LaunchAgent path), an EADDRINUSE bind failure RESOLVES
    *   cleanly and sets {@link addrInUse} instead of rejecting, so the caller
-   *   can exit 0 and KeepAlive treats it as a successful run (no churn). When
+   *   can exit 0; only KeepAlive SuccessfulExit=false suppresses restarts. When
    *   false/omitted (interactive `sanctuary dashboard`), EADDRINUSE still
    *   prints the loud operator banner and rejects.
    * @param opts.silentAddrInUse F5 (2026-09-24): when true, suppresses the
@@ -5950,8 +5950,8 @@ export class DashboardApprovalChannel implements ApprovalChannel {
             // Slice 2 single-owner: on the supervised path, another owner already
             // holds the port (the LaunchAgent process, or a prior in-app spawn).
             // This is NOT a crash; resolve cleanly so the boot path can exit 0
-            // and KeepAlive treats it as a successful run (no restart churn,
-            // never a tight loop). At most one listener survives; EADDRINUSE
+            // and KeepAlive SuccessfulExit=false suppresses restart (unconditional
+            // KeepAlive=true still restarts). At most one listener survives; EADDRINUSE
             // loses, quietly.
             if (opts?.exitCleanOnAddrInUse) {
               this._addrInUse = true;
@@ -6634,6 +6634,12 @@ export class DashboardApprovalChannel implements ApprovalChannel {
     _origin: string | undefined,
     _selfOrigin: string,
   ): void {
+    // A presented service credential must verify before ambient loopback reads; tokenless reads retain the interactive contract.
+    if (this.config.service_mode && req.headers.authorization !== undefined && url.pathname.startsWith("/api/") && url.pathname !== "/api/health" && !this.hasOperatorBearer(req)) {
+      this.denyAuth(res);
+      return;
+    }
+
     // One-surface root-flip: the posture board is the default page at `/` AND
     // its `/posture` alias. Intercepted here, BEFORE the v1.1 SPA dispatch and
     // the legacy route table, so `/posture` serves the one unauthenticated
@@ -7651,6 +7657,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
         "Content-Type": "application/json",
         "Cache-Control": "no-store",
       });
+      // Must match unlockService in cli/dashboard-service.ts: generic refusal reveals no custody detail.
       res.end(JSON.stringify({ error: "Unlock failed" }));
     });
   }

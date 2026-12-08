@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
-- Adds macOS dashboard service install, status, removal and token rotation commands with a persistent operator credential. Real Mac login and restart acceptance remains pending.
+- `sanctuary dashboard install-service` keeps the dashboard at one address on a Mac with a token that survives restarts; `sanctuary dashboard unlock` opens a locked service. Real Mac login and restart acceptance remains pending.
 
 ### Next Castle Wall Linux package (not in 0.1.0-1)
 

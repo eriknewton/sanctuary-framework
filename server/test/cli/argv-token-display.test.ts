@@ -261,8 +261,8 @@ const ALLOWLIST: Record<string, AllowEntry> = {
   "cli/auto-trigger.ts|token": { reason: "Authorization request header, never printed", count: 1 },
   "cli/concierge.ts|token": { reason: "Authorization request header, never printed", count: 1 },
   "cli/dashboard-service.ts|token": {
-    reason: "one HTTP Authorization header and the two attended one-time install/rotation outputs; never a refusal or service log",
-    count: 3,
+    reason: "one HTTP Authorization header and the shared attended one-time install/rotation output; never a refusal or service log",
+    count: 2,
   },
   "cli/dashboard-request.ts|token": { reason: "Authorization request header, never printed", count: 1 },
   "cli/policy.ts|token": { reason: "Authorization request header, never printed", count: 2 },

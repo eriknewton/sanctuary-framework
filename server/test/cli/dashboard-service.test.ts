@@ -1,3 +1,5 @@
+import { dashboardSecurityShim } from "../helpers/dashboard-security-shim.js";
+import { tmpdir } from "node:os";
 /** The service command boots the built production CLI with the plist's argument vector. */
 import * as fs from "node:fs";
 import { join, resolve } from "node:path";
@@ -22,14 +24,21 @@ class Capture extends Writable {
 }
 const roots: string[] = [];
 const children: ChildProcess[] = [];
+const shims: ReturnType<typeof dashboardSecurityShim>[] = [];
 async function reap(child: ChildProcess) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   const exited = once(child, "exit"); child.kill("SIGKILL"); await exited;
 }
 afterEach(async () => {
-  for (const child of children.splice(0)) await reap(child);
-  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+  try {
+    await Promise.all(children.splice(0).map(reap));
+    for (const shim of shims.splice(0)) shim.check();
+  } finally {
+    vi.restoreAllMocks();
+    for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+  }
 });
+
 async function freePort() {
   const server = createServer();
   try {
@@ -38,12 +47,13 @@ async function freePort() {
   } finally { await new Promise<void>(done => server.close(() => done())); }
 }
 function decode(value: string) { return value.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&apos;", "'").replaceAll("&amp;", "&"); }
-async function fixture() {
-  const parent = resolve("../result");
-  const root = fs.mkdtempSync(join(parent, "dashboard-service-test-")); roots.push(root);
+async function fixture(mintRecoveryKey = false) {
+  const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "dash-svc-"))); roots.push(root);
+  const shim = dashboardSecurityShim(root);
+  shims.push(shim);
   const home = join(root, "home"), fortress = join(home, "fortress");
   fs.mkdirSync(fortress, { recursive: true, mode: 0o700 });
-  const custody = await establishMaster({ storage: new FilesystemStorage(join(fortress, "state")), passphrase: PASSPHRASE, firstRun: { installMode: "headless", mintRecoveryKey: false }, storagePathHint: fortress });
+  const custody = await establishMaster({ storage: new FilesystemStorage(join(fortress, "state")), passphrase: PASSPHRASE, firstRun: { installMode: "headless", mintRecoveryKey }, storagePathHint: fortress });
   custody.masterKey.fill(0); await custody.masterWriteBarrier?.release();
   const port = await freePort();
   const plistPath = join(home, "Library", "LaunchAgents", `${DASHBOARD_LAUNCHAGENT_LABEL}.plist`);
@@ -59,7 +69,7 @@ async function fixture() {
     expect(env.HOME).toBe(home);
     const stdout = fs.openSync(join(fortress, "logs", "dashboard.log"), "a");
     const stderr = fs.openSync(join(fortress, "logs", "dashboard.err.log"), "a");
-    try { child = spawn(args[0]!, args.slice(1), { env, stdio: ["ignore", stdout, stderr] }); children.push(child); }
+    try { child = spawn(args[0]!, args.slice(1), { env: shim.env({ ...env, VITEST: process.env.VITEST }), stdio: ["ignore", stdout, stderr] }); children.push(child); }
     finally { fs.closeSync(stdout); fs.closeSync(stderr); }
   };
   const ctx: DashboardServiceContext = {
@@ -71,7 +81,7 @@ async function fixture() {
       if (args[0] === fail) return { code: 1, stdout: "", stderr: "injected failure" };
       if (args[0] === "bootstrap") { loaded = true; boot(); }
       if (args[0] === "bootout") { loaded = false; if (child) { child.kill("SIGKILL"); } }
-      if (args[0] === "kickstart") { pending = (child ? reap(child) : Promise.resolve()).then(boot); }
+      if (args[0] === "kickstart") { if (child) child.kill("SIGKILL"); boot(); }
       return { code: 0, stdout: "", stderr: "" };
     },
   };
@@ -80,7 +90,7 @@ async function fixture() {
   const token = () => /Operator token: ([a-f0-9]{64})/.exec(out.text)![1]!;
   const logs = () => ["dashboard.log", "dashboard.err.log"].map(name => fs.readFileSync(join(fortress, "logs", name), "utf8")).join("\n");
   const request = (path: string, bearer: string, method = "POST") => fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" }, ...(method === "GET" ? {} : { body: "{}" }), signal: AbortSignal.timeout(2000) });
-  return { root, home, fortress, port, out, err, ctx, invoke, token, logs, request, plistPath, setFailure: (value: string) => { fail = value; }, child: () => child!, startChild: boot, restart: async () => { await reap(child!); boot(); for (let n = 0; n < 30; n++) { try { if ((await request("/api/health", "", "GET")).status === 200) return; } catch { /* wait for real boot */ } await ctx.sleep!(100); } throw new Error(logs()); } };
+  return { recoveryKey: custody.mintedRecoveryKey, shim, root, home, fortress, port, out, err, ctx, invoke, token, logs, request, plistPath, setFailure: (value: string) => { fail = value; }, child: () => child!, startChild: boot, restart: async () => { await reap(child!); boot(); for (let n = 0; n < 30; n++) { try { if ((await request("/api/health", "", "GET")).status === 200) return; } catch { /* wait for real boot */ } await ctx.sleep!(100); } throw new Error(logs()); } };
 }
 
 // The entry module owns argv parsing; this wrapper supplies only the installer's existing OS seams.
@@ -124,8 +134,13 @@ describe("dashboard installed production boot", () => {
     const before = snapshot(f.home);
     expect(await f.invoke("install-service"), f.err.text).toBe(0);
     expect(snapshot(f.home)).toEqual(before);
+    const configPath = join(f.fortress, "sanctuary.json");
+    fs.writeFileSync(configPath, JSON.stringify({ dashboard: { enabled: true, port: f.port } }));
+    expect(await f.invoke("install-service")).toBe(1);
+    expect(f.err.text).toContain("different service --port");
+    fs.unlinkSync(configPath);
     expect(await f.invoke("service-status")).toBe(0);
-    expect(f.out.text).toContain("installed; running; locked");
+    expect(f.out.text).toContain("installed; running but LOCKED; run sanctuary dashboard unlock");
     expect(await f.invoke("uninstall-service")).toBe(0);
     expect(await f.invoke("uninstall-service")).toBe(0);
     expect(fs.existsSync(dashboardCredentialPath(f.fortress))).toBe(false);
@@ -135,7 +150,18 @@ describe("dashboard installed production boot", () => {
 
   it("rotates a loaded service and verifies new acceptance and old rejection over HTTP", async () => {
     const f = await fixture(); expect(await f.invoke("install-service"), f.err.text).toBe(0);
-    const old = f.token(); f.ctx.readCurrentToken = async () => old; f.out.text = "";
+    const old = f.token(); f.out.text = "";
+    const exec = f.ctx.execFileFn!;
+    const sleep = f.ctx.sleep!;
+    let restartRequested = false;
+    f.ctx.execFileFn = (command, args) => {
+      if (args[0] === "kickstart") { restartRequested = true; return { code: 0, stdout: "", stderr: "" }; }
+      return exec(command, args);
+    };
+    f.ctx.sleep = async ms => {
+      if (restartRequested) { restartRequested = false; exec("launchctl", ["kickstart", "-k", "fixture"]); }
+      await sleep(ms);
+    };
     expect(await f.invoke("rotate-token"), f.err.text).toBe(0);
     expect((await f.request("/auth/session", f.token())).status).toBe(200);
     expect((await f.request("/auth/session", old)).status).toBe(401);
@@ -144,7 +170,7 @@ describe("dashboard installed production boot", () => {
 
   it("keeps a usable known credential when restart fails after rotation publication", async () => {
     const f = await fixture(); expect(await f.invoke("install-service"), f.err.text).toBe(0);
-    const old = f.token(); f.ctx.readCurrentToken = async () => old; f.out.text = ""; f.setFailure("kickstart");
+    const old = f.token(); f.out.text = ""; f.setFailure("kickstart");
     expect(await f.invoke("rotate-token")).toBe(1);
     expect((await f.request("/auth/session", old)).status).toBe(200);
     const next = f.token(); await f.restart();
@@ -161,10 +187,10 @@ describe("dashboard installed production boot", () => {
     if (reason === "group-readable") fs.chmodSync(path, 0o640);
     if (reason === "unreadable") fs.chmodSync(path, 0o000);
     if (reason === "symlink") { const target = join(f.root, "digest"); fs.renameSync(path, target); fs.symlinkSync(target, path); }
-    const child = spawn(process.execPath, plistProgramArguments(fs.readFileSync(f.plistPath, "utf8")).slice(1), { env: { HOME: f.home, SANCTUARY_STORAGE_PATH: f.fortress, NODE_ENV: "test" }, stdio: ["ignore", "pipe", "pipe"] }); children.push(child);
+    const child = spawn(process.execPath, plistProgramArguments(fs.readFileSync(f.plistPath, "utf8")).slice(1), { env: f.shim.env({ VITEST: process.env.VITEST, HOME: f.home, SANCTUARY_STORAGE_PATH: f.fortress, NODE_ENV: "test" }), stdio: ["ignore", "pipe", "pipe"] }); children.push(child);
     let output = ""; child.stdout!.on("data", chunk => { output += String(chunk); }); child.stderr!.on("data", chunk => { output += String(chunk); });
     const [code] = await once(child, "exit");
-    expect(code).not.toBe(0); expect(output).toMatch(/credential/i); expect(output).not.toContain("Operator token:");
+    expect(code).toBe(0); expect(output).toMatch(/credential/i); expect(output).not.toContain("Operator token:");
   }, TEST_TIMEOUT);
 
   it.each(["root", "non-macOS", "remote", "non-terminal", "unknown-flag", "foreign-port"])("refuses %s before writing", async reason => {
@@ -205,13 +231,15 @@ it.each(["mkdirSync", "openSync", "writeSync", "fchmodSync", "fsyncSync", "renam
 
 it.each(["writeSync", "renameSync", "fsync-after-rename"])("rotation interrupted at %s leaves a known token working after reboot", async operation => {
   const f = await fixture(); expect(await f.invoke("install-service"), f.err.text).toBe(0);
-  const old = f.token(); f.ctx.readCurrentToken = async () => old; f.out.text = "";
+  const old = f.token(); f.out.text = "";
   const io = { ...fs }; let fired = false, renamed = false;
   io.writeSync = ((...args: Parameters<typeof fs.writeSync>) => { if (!fired && operation === "writeSync") { fired = true; throw new Error("injected write failure"); } return fs.writeSync(...args); }) as typeof fs.writeSync;
   io.renameSync = (...args) => { if (!fired && operation === "renameSync") { fired = true; throw new Error("injected rename failure"); } fs.renameSync(...args); renamed = true; };
   io.fsyncSync = fd => { if (!fired && renamed && operation === "fsync-after-rename") { fired = true; throw new Error("injected directory sync failure"); } fs.fsyncSync(fd); };
   f.ctx.fs = io;
   expect(await f.invoke("rotate-token")).toBe(1); expect(fired).toBe(true);
+  expect(f.err.text).toContain("The printed token may now be the valid one");
+  expect(f.err.text).toContain("rotate-token can be run again");
   const next = f.token(); const saved = fs.readFileSync(dashboardCredentialPath(f.fortress), "utf8");
   const known = saved === createHash("sha256").update(old).digest("hex") ? old : next;
   expect(saved).toBe(createHash("sha256").update(known).digest("hex"));
@@ -231,7 +259,7 @@ it("refuses effective root before any credential output even when root owns ever
 it("a token output failure leaves the old live and persisted credential untouched", async () => {
   const f = await fixture(); expect(await f.invoke("install-service"), f.err.text).toBe(0);
   const old = f.token(), before = fs.readFileSync(dashboardCredentialPath(f.fortress), "utf8");
-  f.ctx.readCurrentToken = async () => old;
+
   const broken = new Writable({ write(_chunk, _encoding, callback) { callback(new Error("closed terminal")); } });
   broken.on("error", () => {}); f.ctx.out = broken;
   expect(await f.invoke("rotate-token")).toBe(1);
@@ -262,8 +290,8 @@ it("a lost port race exits zero and is visible as not running without unconditio
 
 it("all public CLI verbs route their own help and enforce platform admission", async () => {
   const f = await fixture(); const before = snapshot(f.home);
-  for (const verb of ["install-service", "service-status", "uninstall-service", "rotate-token"]) {
-    const result = spawnSync(process.execPath, [resolve("dist/cli.js"), "dashboard", verb, "--help"], { env: { HOME: f.home, NODE_ENV: "test" }, encoding: "utf8", timeout: 10_000 });
+  for (const verb of ["install-service", "service-status", "uninstall-service", "rotate-token", "unlock"]) {
+    const result = spawnSync(process.execPath, [resolve("dist/cli.js"), "dashboard", verb, "--help"], { env: f.shim.env({ VITEST: process.env.VITEST, HOME: f.home, NODE_ENV: "test" }), encoding: "utf8", timeout: 10_000 });
     const admitted = process.platform === "darwin" && process.geteuid!() !== 0;
     expect(result.status, result.stderr).toBe(admitted ? 0 : 1);
     expect(admitted ? result.stdout : result.stderr).toContain(admitted ? verb : "non-root macOS");
@@ -330,4 +358,351 @@ it("rotates while unloaded, then reinstalls using the same new credential withou
   expect(f.out.text).not.toContain("Operator token:");
   expect((await f.request("/auth/session", next)).status).toBe(200);
   expect((await f.request("/auth/session", old)).status).toBe(401);
+}, TEST_TIMEOUT);
+
+it("unlock proves the listener before hidden prompts and proves unlocked after the POST", async () => {
+  const f = await fixture();
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  f.ctx.readOperatorToken = vi.fn(async () => f.token());
+  f.ctx.readUnlockCredential = vi.fn(async () => "wrong answer");
+  expect(await f.invoke("unlock")).toBe(1);
+  expect(f.err.text).toContain("Unlock failed");
+  expect(f.out.text).not.toContain("Dashboard unlocked.");
+  f.ctx.readUnlockCredential = vi.fn(async () => PASSPHRASE);
+  expect(await f.invoke("unlock"), f.err.text + f.logs()).toBe(0);
+  expect(f.out.text).toContain("Dashboard unlocked.");
+  const { readDashboardServiceState } = await import("../../src/cli/dashboard-service-state.js");
+  expect(readDashboardServiceState(f.fortress, process.geteuid!())?.locked).toBe(false);
+  f.ctx.readOperatorToken = vi.fn(async () => { throw new Error("already unlocked must not prompt"); });
+  expect(await f.invoke("unlock")).toBe(0);
+  expect(f.out.text).toContain("already unlocked");
+  expect(f.ctx.readOperatorToken).not.toHaveBeenCalled();
+}, TEST_TIMEOUT);
+
+it("never prompts or sends custody to a listener that fails the health proof", async () => {
+  const f = await fixture();
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  const { dashboardServiceStatePath } = await import("../../src/cli/dashboard-service-state.js");
+  fs.unlinkSync(dashboardServiceStatePath(f.fortress));
+  f.ctx.readOperatorToken = vi.fn(async () => f.token());
+  f.ctx.readUnlockCredential = vi.fn(async () => PASSPHRASE);
+  expect(await f.invoke("unlock")).toBe(1);
+  expect(f.ctx.readOperatorToken).not.toHaveBeenCalled();
+  expect(f.ctx.readUnlockCredential).not.toHaveBeenCalled();
+  expect(f.err.text).toContain("no unlock credential was sent");
+}, TEST_TIMEOUT);
+
+it("configured tokens install without minting and report their source while rotation refuses", async () => {
+  const f = await fixture();
+  const raw = "configured-service-test-token";
+  fs.writeFileSync(join(f.fortress, "sanctuary.json"), JSON.stringify({ dashboard: { auth_token: raw } }));
+  f.ctx.isTTY = false;
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  expect(fs.existsSync(dashboardCredentialPath(f.fortress))).toBe(false);
+  expect(f.out.text).toContain("configured token in sanctuary.json applies");
+  expect(f.out.text).not.toContain("Operator token:");
+  expect((await f.request("/auth/session", raw)).status).toBe(200);
+  expect(await f.invoke("service-status")).toBe(0);
+  expect(f.out.text).toContain("Credential: configured in sanctuary.json");
+  expect(await f.invoke("rotate-token")).toBe(1);
+  expect(f.err.text).toContain("dashboard.auth_token in sanctuary.json");
+  expect(f.out.text + f.err.text + f.logs()).not.toContain(raw);
+}, TEST_TIMEOUT);
+
+it.each(["environment", "auto", "mcp-config", "mcp-policy"])("install refuses %s configuration before service writes", async kind => {
+  const f = await fixture();
+  if (kind === "environment") f.ctx.env = { ...f.ctx.env, SANCTUARY_DASHBOARD_AUTH_TOKEN: "environment-only" };
+  if (kind === "auto") fs.writeFileSync(join(f.fortress, "sanctuary.json"), JSON.stringify({ dashboard: { auth_token: "auto" } }));
+  if (kind.startsWith("mcp-")) fs.writeFileSync(join(f.fortress, "sanctuary.json"), JSON.stringify({ dashboard: { port: f.port, enabled: kind === "mcp-config" } }));
+  if (kind === "mcp-policy") fs.writeFileSync(join(f.fortress, "principal-policy.yaml"), "tier1_always_approve: []\napproval_channel:\n  type: dashboard\n");
+  const before = snapshot(f.home);
+  expect(await f.invoke("install-service")).toBe(1);
+  expect(snapshot(f.home)).toEqual(before);
+  expect(f.err.text).toContain(kind.startsWith("mcp-") ? "different service --port" : kind === "auto" ? "auto" : "environment");
+}, TEST_TIMEOUT);
+
+it("rotation recovers a loaded stopped job without asking for the lost token", async () => {
+  const f = await fixture();
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  const old = f.token();
+  await reap(f.child());
+  f.out.text = "";
+  expect(await f.invoke("rotate-token"), f.err.text).toBe(0);
+  expect((await f.request("/auth/session", f.token())).status).toBe(200);
+  expect((await f.request("/auth/session", old)).status).toBe(401);
+}, TEST_TIMEOUT);
+
+it("uninstall waits for SIGTERM and the open page stream to finish even when bootout reports in progress", async () => {
+  const f = await fixture();
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  f.ctx.readOperatorToken = async () => f.token();
+  f.ctx.readUnlockCredential = async () => PASSPHRASE;
+  expect(await f.invoke("unlock"), f.err.text).toBe(0);
+  const abort = new AbortController();
+  const stream = await fetch(`http://127.0.0.1:${f.port}/api/posture/stream`, { headers: { Authorization: `Bearer ${f.token()}` }, signal: abort.signal });
+  const reader = stream.body!.getReader();
+  const exec = f.ctx.execFileFn!;
+  f.ctx.sleep = ms => new Promise(done => setTimeout(done, ms));
+  f.ctx.execFileFn = (command, args) => {
+    if (args[0] === "bootout") {
+      f.child().kill("SIGTERM");
+      return { code: 1, stdout: "", stderr: "in progress" };
+    }
+    if (args[0] === "print" && (f.child().exitCode !== null || f.child().signalCode !== null)) return { code: 113, stdout: "", stderr: "absent" };
+    return exec(command, args);
+  };
+  try {
+    expect(stream.status).toBe(200);
+    expect(await f.invoke("uninstall-service"), f.err.text).toBe(0);
+    expect(f.child().exitCode !== null || f.child().signalCode !== null).toBe(true);
+    expect(fs.existsSync(f.plistPath)).toBe(false);
+    expect(fs.existsSync(dashboardCredentialPath(f.fortress))).toBe(false);
+  } finally { abort.abort(); await reader.cancel().catch(() => undefined); }
+}, TEST_TIMEOUT);
+
+it.each(["sudo-absent", "sudo-installed", "no-domain", "other-fortress", "never-installed", "removed"])("the real general-uninstall dashboard operation classifies %s from evidence", async kind => {
+  const f = await fixture();
+  const { removeDashboardForUninstall } = await import("../../src/cli/dashboard-service.js");
+  if (["sudo-installed", "other-fortress", "removed"].includes(kind)) expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  if (kind.startsWith("sudo-")) {
+    f.ctx.euid = 0;
+    f.ctx.env = { HOME: join(f.root, "untrusted-home"), SUDO_UID: String(process.geteuid!()) };
+    f.ctx.home = join(f.root, "untrusted-home");
+    f.ctx.lookupAccount = vi.fn(uid => uid === process.geteuid!() ? { home: f.home, name: "fixture-operator" } : undefined);
+  }
+  if (kind === "no-domain") f.ctx.execFileFn = () => ({ code: 112, stdout: "", stderr: "Could not find domain" });
+  const target = kind === "other-fortress" ? join(f.home, "another-fortress") : f.fortress;
+  const before = snapshot(f.home);
+  const { runUninstallCommand } = await import("../../src/cli/uninstall.js");
+  let outcome: Awaited<ReturnType<typeof removeDashboardForUninstall>> | undefined;
+  const report = new Capture();
+  const code = await runUninstallCommand({ argv: ["--fortress", target], platform: "darwin", getuid: () => f.ctx.euid!, out: report, err: new Capture(), ops: {
+    uninstallDashboardService: async () => { outcome = await removeDashboardForUninstall(target, f.ctx); return outcome; },
+    disarm: async () => "corroborated_off", uninstallHarnessDaemon: async () => {},
+    scrubProvisionedEgressRules: async () => ({ removedRuleIds: [], reloadOk: true }),
+    bootServiceStatus: async () => "absent", uninstallBootService: async () => {},
+    globalPinStatus: async () => "absent", systemExtensionStatus: async () => "absent",
+    deactivateSystemExtension: async () => ({ kind: "request-completed" }),
+  } });
+  expect(code).toBe(kind === "sudo-installed" ? 1 : 0);
+  expect(outcome).toBeDefined();
+  if (outcome!.state === "absent") expect(report.text).toContain("skipped: dashboard-service - not installed");
+  const expected = kind === "sudo-installed" ? "cannot-remove" : kind === "other-fortress" ? "other-fortress" : kind === "removed" ? "removed" : "absent";
+  expect(outcome!.state).toBe(expected);
+  if (outcome?.state === "cannot-remove") expect(outcome.nextStep).toContain("as fixture-operator");
+  if (outcome?.state === "other-fortress") expect(outcome.fortress).toBe(f.fortress);
+  if (kind !== "removed") expect(snapshot(f.home)).toEqual(before);
+}, TEST_TIMEOUT);
+
+it.each([
+  ["credential-damaged", "damage"], ["credential-missing", "missing"], ["token-auto", "auto"],
+  ["policy-invalid", "policy"], ["config-invalid", "config"], ["fortress-uninitialized", "custody"],
+  ["unlock-credential-wrong", "wrong"], ["port-taken", "port"],
+])("permanent refusal %s exits zero and leaves an owner-only fixed reason through the real child", async (reason, damage) => {
+  const f = await fixture();
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  await reap(f.child());
+  if (damage === "damage") fs.writeFileSync(dashboardCredentialPath(f.fortress), "bad");
+  if (damage === "missing") fs.unlinkSync(dashboardCredentialPath(f.fortress));
+  if (damage === "auto") fs.writeFileSync(join(f.fortress, "sanctuary.json"), JSON.stringify({ dashboard: { auth_token: "auto" } }));
+  if (damage === "policy") fs.writeFileSync(join(f.fortress, "principal-policy.yaml"), "approval_channel:\n  type: invalid\n");
+  if (damage === "config") fs.writeFileSync(join(f.fortress, "sanctuary.json"), "not JSON");
+  if (damage === "wrong") {
+    const { persistUserProvidedPassphrase } = await import("../../src/wrap/passphrase.js");
+    await persistUserProvidedPassphrase("wrong-saved-credential", { home: f.home, storagePath: f.fortress, exec: async () => ({ code: 44, stdout: "", stderr: "fixture" }) });
+  }
+  if (damage === "custody") fs.rmSync(join(f.fortress, "state"), { recursive: true });
+  const portOwner = createServer();
+  try {
+    if (damage === "port") await new Promise<void>(done => portOwner.listen(f.port, "127.0.0.1", done));
+    const child = spawn(process.execPath, plistProgramArguments(fs.readFileSync(f.plistPath, "utf8")).slice(1), {
+      env: f.shim.env({ VITEST: process.env.VITEST, HOME: f.home, SANCTUARY_STORAGE_PATH: f.fortress }), stdio: ["ignore", "pipe", "pipe"],
+    });
+    children.push(child);
+    let output = "";
+    child.stdout!.on("data", bytes => { output += String(bytes); });
+    child.stderr!.on("data", bytes => { output += String(bytes); });
+    const [code] = await once(child, "exit");
+    expect(code, output).toBe(0);
+    const { readDashboardServiceState, dashboardServiceStatePath } = await import("../../src/cli/dashboard-service-state.js");
+    expect(readDashboardServiceState(f.fortress, process.geteuid!())?.reason).toBe(reason);
+    expect(fs.statSync(dashboardServiceStatePath(f.fortress)).mode & 0o777).toBe(0o600);
+    expect(await f.invoke("service-status")).toBe(1);
+    expect(f.out.text).toContain(`Reason: ${reason}.`);
+    if (damage === "custody") expect(fs.existsSync(join(f.fortress, "state"))).toBe(false);
+  } finally { if (portOwner.listening) await new Promise<void>(done => portOwner.close(() => done())); }
+}, TEST_TIMEOUT);
+
+it("a rejected bootstrap never boots out another run's job", async () => {
+  const f = await fixture();
+  const exec = f.ctx.execFileFn!;
+  const bootouts: string[][] = [];
+  let anotherJob = false;
+  f.ctx.execFileFn = (command, args) => {
+    if (args[0] === "bootout") bootouts.push(args);
+    if (args[0] === "print" && anotherJob) return { code: 0, stderr: "", stdout: `service = {\npid = ${process.pid}\narguments = {\n${plistProgramArguments(fs.readFileSync(f.plistPath, "utf8")).map(value => JSON.stringify(value)).join("\n")}\n}\n}\n` };
+    if (args[0] === "bootstrap") { anotherJob = true; return { code: 1, stdout: "", stderr: "another job won admission" }; }
+    return exec(command, args);
+  };
+  expect(await f.invoke("install-service")).toBe(1);
+  expect(bootouts).toEqual([]);
+}, TEST_TIMEOUT);
+
+it("a path is owned by rollback only after this invocation publishes it", async () => {
+  const f = await fixture();
+  const io = { ...fs };
+  io.renameSync = (from, to) => {
+    if (to === f.plistPath) {
+      fs.writeFileSync(to, "foreign publication", { mode: 0o600 });
+      throw new Error("this invocation did not publish the plist");
+    }
+    fs.renameSync(from, to);
+  };
+  f.ctx.fs = io;
+  expect(await f.invoke("install-service")).toBe(3);
+  expect(fs.readFileSync(f.plistPath, "utf8")).toBe("foreign publication");
+}, TEST_TIMEOUT);
+
+it("status displays never exited and the killed job's reason", async () => {
+  const f = await fixture();
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  const exec = f.ctx.execFileFn!;
+  f.ctx.execFileFn = (command, args) => {
+    const result = exec(command, args);
+    return args[0] === "print" ? { ...result, stdout: result.stdout.replace("last exit code = 0", "last exit code = (never exited)\nlast exit reason = signal SIGKILL") } : result;
+  };
+  expect(await f.invoke("service-status")).toBe(0);
+  expect(f.out.text).toContain("Last exit: never exited");
+  expect(f.out.text).toContain("Last exit reason: signal SIGKILL");
+}, TEST_TIMEOUT);
+
+it("two real concurrent installers admit exactly one and retain its service, plist and credential", async () => {
+  const f = await fixture();
+  const harness = join(f.root, "installer.mts");
+  fs.writeFileSync(harness, `
+import * as fs from "node:fs";
+import { spawn } from "node:child_process";
+import { Writable } from "node:stream";
+import { once } from "node:events";
+import { runDashboardServiceCommand } from ${JSON.stringify(resolve("src/cli/dashboard-service.ts"))};
+import { plistProgramArguments } from ${JSON.stringify(resolve("src/cli/castle-wall-full-agent.ts"))};
+let output = "";
+let child;
+const jobPath = ${JSON.stringify(join(f.root, "job.json"))};
+const plistPath = ${JSON.stringify(f.plistPath)};
+const sink = new Writable({ write(bytes, encoding, done) { output += String(bytes); done(); } });
+const ctx = {
+  home: ${JSON.stringify(f.home)}, platform: "darwin", euid: process.geteuid(), env: { HOME: ${JSON.stringify(f.home)} }, isTTY: true, out: sink, err: sink,
+  stableRuntime: () => ({ ok: true, node: process.execPath, cli: ${JSON.stringify(resolve("dist/cli.js"))}, nodeVersion: process.versions.node }),
+  execFileFn: (command, args) => {
+    if (args[0] === "print") {
+      if (!fs.existsSync(jobPath)) return { code: 113, stdout: "", stderr: "absent" };
+      const job = JSON.parse(fs.readFileSync(jobPath, "utf8"));
+      return { code: 0, stderr: "", stdout: "service = {\\npid = " + job.pid + "\\narguments = {\\n" + job.args.map(value => JSON.stringify(value)).join("\\n") + "\\n}\\n}\\n" };
+    }
+    if (args[0] === "bootstrap") {
+      const argv = plistProgramArguments(fs.readFileSync(plistPath, "utf8"));
+      child = spawn(argv[0], argv.slice(1), { env: process.env, stdio: "ignore" });
+      fs.writeFileSync(jobPath, JSON.stringify({ pid: child.pid, args: argv }), { flag: "wx" });
+      child.on("exit", () => { fs.rmSync(jobPath, { force: true }); });
+    }
+    if (args[0] === "bootout" && child) child.kill("SIGTERM");
+    return { code: 0, stdout: "", stderr: "" };
+  }
+};
+process.on("message", async message => {
+  if (message === "stop") {
+    if (child && child.exitCode === null && child.signalCode === null) { const exited = once(child, "exit"); child.kill("SIGKILL"); await exited; }
+    process.disconnect();
+  }
+});
+const code = await runDashboardServiceCommand("install-service", ${JSON.stringify(["--fortress", f.fortress, "--port", String(f.port)])}, ctx);
+process.send({ code, output, pid: child?.pid });
+`);
+  const installers = [0, 1].map(() => {
+    const child = spawn(process.execPath, ["--import", "tsx", harness], {
+      env: f.shim.env({ VITEST: process.env.VITEST, HOME: f.home, TMPDIR: process.env.TMPDIR, SANCTUARY_STORAGE_PATH: f.fortress }), stdio: ["ignore", "pipe", "pipe", "ipc"],
+    });
+    children.push(child);
+    return child;
+  });
+  const results: Array<{ code: number; output: string; pid?: number }> = [];
+  try {
+    const messages = await Promise.all(installers.map(async child => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([once(child, "message"), new Promise<never>((_done, reject) => {
+          timer = setTimeout(() => reject(new Error("installer did not report its outcome")), TEST_TIMEOUT / 2);
+        })]);
+      } finally { if (timer) clearTimeout(timer); }
+    }));
+    for (const [message] of messages) results.push(message);
+    expect(results.map(result => result.code).sort()).toEqual([0, 1]);
+    const winner = results.find(result => result.code === 0)!;
+    const token = /Operator token: ([a-f0-9]{64})/.exec(winner.output)![1]!;
+    expect(fs.existsSync(f.plistPath)).toBe(true);
+    expect(fs.readFileSync(dashboardCredentialPath(f.fortress), "utf8")).toBe(createHash("sha256").update(token).digest("hex"));
+    expect((await f.request("/auth/session", token)).status).toBe(200);
+    expect(winner.pid).toBeTruthy();
+  } finally {
+    for (const child of installers) {
+      if (child.connected) {
+        const exited = once(child, "exit");
+        child.send("stop");
+        await exited;
+      }
+    }
+  }
+}, TEST_TIMEOUT);
+
+it("unlock accepts a recovery key only from its hidden prompt", async () => {
+  const f = await fixture(true);
+  expect(f.recoveryKey).toBeTruthy();
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  f.ctx.readOperatorToken = async () => f.token();
+  f.ctx.readUnlockCredential = async () => f.recoveryKey!;
+  expect(await f.invoke("unlock", ["--recovery"]), f.err.text).toBe(0);
+  expect(f.out.text).toContain("Dashboard unlocked.");
+  for (const verb of ["install-service", "service-status", "uninstall-service", "rotate-token", "unlock"] as const) {
+    expect(await f.invoke(verb, ["--passphrase", PASSPHRASE])).toBe(2);
+    expect(await f.invoke(verb, ["--token", f.token()])).toBe(2);
+  }
+  expect(f.err.text).not.toContain(PASSPHRASE);
+  expect(f.err.text + f.logs()).not.toContain(f.recoveryKey!);
+}, TEST_TIMEOUT);
+
+it("waits beyond the old startup window and prints fifteen-second progress", async () => {
+  const f = await fixture();
+  const exec = f.ctx.execFileFn!;
+  const sleep = f.ctx.sleep!;
+  let polls = 0;
+  let elapsed = 0;
+  f.ctx.now = () => elapsed;
+  f.ctx.sleep = async ms => { polls++; elapsed += ms; await sleep(ms); };
+  f.ctx.execFileFn = (command, args) => {
+    const result = exec(command, args);
+    // Three progress intervals exceed the old thirty-poll window before launchd supplies the matching pid.
+    return args[0] === "print" && polls <= 3 * 15
+      ? { ...result, stdout: result.stdout.replace(/pid = \d+/, `pid = ${(f.child()?.pid ?? 0) + 1}`) }
+      : result;
+  };
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  expect(polls).toBeGreaterThan(3 * 15);
+  expect(f.out.text.match(/Waiting for the dashboard to finish starting/g)?.length).toBeGreaterThanOrEqual(2);
+}, TEST_TIMEOUT);
+
+it("unclassified configuration and policy I/O errors exit nonzero so launchd may restart", async () => {
+  const f = await fixture();
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  await reap(f.child());
+  for (const name of ["sanctuary.json", "principal-policy.yaml"]) {
+    const path = join(f.fortress, name);
+    fs.mkdirSync(path);
+    try {
+      const child = spawn(process.execPath, plistProgramArguments(fs.readFileSync(f.plistPath, "utf8")).slice(1), { env: f.shim.env({ VITEST: process.env.VITEST, HOME: f.home, SANCTUARY_STORAGE_PATH: f.fortress }), stdio: "ignore" });
+      children.push(child);
+      const [code] = await once(child, "exit");
+      expect(code, name).toBe(1);
+    } finally { fs.rmdirSync(path); }
+  }
 }, TEST_TIMEOUT);

@@ -73,6 +73,6 @@ export const TOP_LEVEL_SUBCOMMANDS = [
 ] as const;
 
 /** Dashboard service verbs; must match isDashboardServiceVerb in dashboard-service.ts. */
-export const DASHBOARD_SERVICE_VERBS = ["install-service", "service-status", "uninstall-service", "rotate-token"] as const;
+export const DASHBOARD_SERVICE_VERBS = ["install-service", "service-status", "uninstall-service", "rotate-token", "unlock"] as const;
 /** One of the public per-user dashboard lifecycle commands. */
 export type DashboardServiceVerb = typeof DASHBOARD_SERVICE_VERBS[number];

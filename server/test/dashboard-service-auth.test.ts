@@ -1,3 +1,6 @@
+import { createRequire } from "node:module";
+import { dashboardSecurityShim } from "./helpers/dashboard-security-shim.js";
+import { tmpdir } from "node:os";
 /** Credential propagation through the actual standalone composition root and its HTTP consumers. */
 import * as fs from "node:fs";
 import { join, resolve, dirname } from "node:path";
@@ -16,12 +19,19 @@ import type { DashboardApprovalChannel } from "../src/principal-policy/dashboard
 const PASSPHRASE = "service-auth-fixture-passphrase";
 const roots: string[] = [];
 const dashboards: DashboardApprovalChannel[] = [];
+const shims: ReturnType<typeof dashboardSecurityShim>[] = [];
 afterEach(async () => {
   try { for (const dashboard of dashboards.splice(0)) await dashboard.stop(); }
-  finally { vi.restoreAllMocks(); vi.unstubAllEnvs(); for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); }
+  finally {
+    try { for (const shim of shims.splice(0)) shim.check(); }
+    finally { vi.restoreAllMocks(); vi.unstubAllEnvs(); for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); }
+  }
 });
 async function fixture() {
-  const root = fs.mkdtempSync(join(resolve("../result"), "dashboard-auth-test-")); roots.push(root);
+  const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "dash-auth-"))); roots.push(root);
+  const shim = dashboardSecurityShim(root);
+  shims.push(shim);
+  for (const [key, value] of Object.entries(shim.env({}))) if (value !== undefined) vi.stubEnv(key, value);
   const fortress = join(root, "fortress"); fs.mkdirSync(fortress, { mode: 0o700 });
   vi.stubEnv("HOME", root); vi.stubEnv("SANCTUARY_STORAGE_PATH", fortress); vi.stubEnv("SANCTUARY_DASHBOARD_AUTH_TOKEN", ""); vi.stubEnv("SANCTUARY_PASSPHRASE", "");
   const storage = new FilesystemStorage(join(fortress, "state"));
@@ -47,7 +57,7 @@ async function fixture() {
     dashboards.push(dashboard); return dashboard;
   };
   const request = (path: string, bearer: string, method = "GET") => fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { Authorization: `Bearer ${bearer}` }, ...(method === "GET" ? {} : { body: "{}" }), signal: AbortSignal.timeout(2000) });
-  return { fortress, token, hash, boot, request };
+  return { root, fortress, port, token, hash, boot, request };
 }
 
 // Every operator-auth route family reached from the standalone dispatcher. The v1 federation
@@ -98,7 +108,7 @@ describe("standalone service credential", () => {
   it("refuses a wrong owner during standalone service admission", async () => {
     const f = await fixture(); const uid = process.geteuid!();
     vi.spyOn(process, "geteuid").mockReturnValue(uid + 1); // Model a file owned by a different principal without chown privileges.
-    await expect(f.boot()).rejects.toThrow(/credential directory/i);
+    await expect(f.boot()).rejects.toThrow(/credential.*damaged|unsafe/i);
   }, 60_000);
 
   it("never mints or starts when the saved service credential is missing", async () => {
@@ -120,9 +130,15 @@ describe("standalone service credential", () => {
   }, 60_000);
 });
 
-it.each([undefined, "explicit-configured-token"])("malformed stored credentials refuse boot even with override %s", async authToken => {
-  const f = await fixture(); fs.writeFileSync(dashboardCredentialPath(f.fortress), "!".repeat(64));
-  await expect(f.boot({ authToken })).rejects.toThrow(/malformed|wrong length/i);
+it.each(["valid", "damaged", "foreign"])("hand starts ignore a %s service credential", async kind => {
+  const f = await fixture();
+  if (kind === "damaged") fs.writeFileSync(dashboardCredentialPath(f.fortress), "!".repeat(64));
+  if (kind === "foreign") vi.spyOn(process, "geteuid").mockReturnValue(process.geteuid!() + 1);
+  const read = vi.spyOn(credentialStore, "readDashboardCredential");
+  await f.boot({ serviceMode: false, authToken: "hand-token", passphrase: PASSPHRASE });
+  expect(read).not.toHaveBeenCalled();
+  expect((await f.request("/auth/session", "hand-token", "POST")).status).toBe(200);
+  expect((await f.request("/auth/session", f.token, "POST")).status).toBe(401);
 }, 60_000);
 
 it("a stored hash cannot log in to the legacy browser shell", async () => {
@@ -156,5 +172,114 @@ it("refuses a credential inode owned by another principal even when the parent i
     const st = fs.fstatSync(fd); Object.defineProperty(st, "uid", { value: process.geteuid!() + 1 }); return st;
   }) as typeof fs.fstatSync };
   vi.spyOn(credentialStore, "readDashboardCredential").mockImplementation((fortress, uid) => original(fortress, uid, io));
-  await expect(f.boot()).rejects.toThrow(/owner-owned/);
+  await expect(f.boot()).rejects.toThrow(/credential.*damaged|unsafe/i);
+}, 60_000);
+
+it("service and hand starts agree on every tokenless loopback route family, with operator-only decisions, details and unlock", async () => {
+  const f = await fixture();
+  const routes = [...ROUTE_FAMILIES, ["approval-details", "/api/pending", "GET"], ["deny", "/api/deny/fixture", "POST"], ["readiness", "/api/readiness", "GET"], ["badge", "/api/posture/castle-wall", "GET"]] as const;
+  const statuses: number[][] = [];
+  for (const serviceMode of [false, true]) {
+    const dashboard = await f.boot({ serviceMode, authToken: f.token, passphrase: PASSPHRASE });
+    try {
+      const row: number[] = [];
+      for (const [, path, method] of routes) {
+        const response = await fetch(`http://127.0.0.1:${f.port}${path}`, { method, ...(method === "GET" ? {} : { body: "{}" }) });
+        row.push(response.status);
+        await response.arrayBuffer();
+      }
+      statuses.push(row);
+    } finally { await dashboard.stop(); dashboards.splice(dashboards.indexOf(dashboard), 1); }
+  }
+  expect(statuses[1]).toEqual(statuses[0]);
+  for (const family of ["approvals", "deny", "approval-details", "unlock"]) expect(statuses[1]![routes.findIndex(route => route[0] === family)], family).toBe(401);
+}, 60_000);
+
+it("a managed boot without custody refuses before initializing state", async () => {
+  const f = await fixture();
+  fs.rmSync(join(f.fortress, "state"), { recursive: true });
+  const before = fs.readdirSync(f.fortress);
+  await expect(f.boot({ passphrase: PASSPHRASE })).rejects.toThrow(/not initialized/);
+  expect(fs.readdirSync(f.fortress)).toEqual(before);
+  expect(fs.existsSync(join(f.fortress, "state"))).toBe(false);
+}, 60_000);
+
+it("in-memory default policy equals the persisted forced-tier policy and freezes every nested field", async () => {
+  const f = await fixture();
+  const { loadPrincipalPolicy } = await import("../src/principal-policy/loader.js");
+  const memory = await loadPrincipalPolicy(f.fortress, { persistMissingDefault: false });
+  await loadPrincipalPolicy(f.fortress);
+  const disk = await loadPrincipalPolicy(f.fortress);
+  expect(memory).toEqual(disk);
+  expect(memory.tier1_always_approve).toContain("file_grant");
+  for (const policy of [memory, disk]) {
+    expect(Object.isFrozen(policy)).toBe(true);
+    for (const value of Object.values(policy)) if (typeof value === "object") expect(Object.isFrozen(value)).toBe(true);
+  }
+});
+
+it("the served root token dialog supplies a credential accepted for a read, an approve and a deny", async () => {
+  const f = await fixture();
+  const dashboard = await f.boot({ passphrase: PASSPHRASE });
+  const page = await fetch(`http://127.0.0.1:${f.port}/`);
+  expect(page.status).toBe(200);
+  const html = await page.text();
+  expect(html).toContain('id="operator-token-dialog"');
+  expect(html).toContain("Paste operator token");
+  const script = /<script type="module">([\s\S]*?)<\/script>/.exec(html)![1]!;
+  const ts = createRequire(import.meta.url)("typescript") as typeof import("typescript");
+  const source = ts.createSourceFile("served-client.js", script, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const names = new Set(["operatorTokenDialogParts", "operatorTokenSendable", "openOperatorTokenDialog", "closeOperatorTokenDialog", "submitOperatorToken"]);
+  const functions = source.statements.filter(node => ts.isFunctionDeclaration(node) && node.name && names.has(node.name.text)).map(node => node.getText(source)).join("\n");
+  const shape = /const OPERATOR_TOKEN_SHAPE = ([^\n]+);/.exec(script)![1]!;
+  const input = { value: "", focus: vi.fn() };
+  const error = { hidden: true, textContent: "" };
+  const dialog = { open: false, showModal() { this.open = true; }, close() { this.open = false; } };
+  const elements: Record<string, unknown> = { "operator-token-dialog": dialog, "operator-token-input": input, "operator-token-error": error };
+  const storage = new Map<string, string>();
+  const location = { reload: vi.fn() };
+  const ui = new Function("document", "sessionStorage", "location", `let TOKEN = ""; const OPERATOR_TOKEN_SHAPE = ${shape}; ${functions}; return { openOperatorTokenDialog, submitOperatorToken };`)(
+    { getElementById: (id: string) => elements[id] }, { setItem: (key: string, value: string) => storage.set(key, value) }, location,
+  ) as { openOperatorTokenDialog(): void; submitOperatorToken(): void };
+  ui.openOperatorTokenDialog();
+  expect(dialog.open).toBe(true);
+  input.value = f.token;
+  ui.submitOperatorToken();
+  expect(dialog.open).toBe(false);
+  expect(input.value).toBe("");
+  expect(location.reload).toHaveBeenCalledOnce();
+  expect(storage.get("authToken")).toBe(f.token);
+  const entered = storage.get("authToken")!;
+  for (const decision of ["approve", "deny"] as const) {
+    const pending = dashboard.requestApproval({ operation: `page-dialog-${decision}`, tier: 1, reason: "served-page test", context: {}, timestamp: new Date().toISOString() });
+    try {
+      let id: string | undefined;
+      for (let attempt = 0; attempt < 50 && !id; attempt++) {
+        const response = await f.request("/api/pending", entered);
+        expect(response.status).toBe(200);
+        const rows = await response.json() as Array<{ id: string; operation: string }>;
+        id = rows.find(row => row.operation === `page-dialog-${decision}`)?.id;
+        if (!id) await new Promise(done => setTimeout(done, 20));
+      }
+      expect(id).toBeTruthy();
+      expect((await f.request(`/api/${decision}/${id}`, entered, "POST")).status).toBe(200);
+      expect((await pending).decision).toBe(decision);
+    } finally {
+      // Stop settles any pending approval if an assertion fails before its decision POST.
+      if (!storage.has("authToken")) await dashboard.stop();
+    }
+  }
+}, 60_000);
+
+it("a malformed saved service credential cannot fall back to an unauthenticated boot", async () => {
+  const f = await fixture();
+  fs.writeFileSync(dashboardCredentialPath(f.fortress), "malformed");
+  await expect(f.boot()).rejects.toThrow(/credential.*damaged/);
+}, 60_000);
+
+it("configured-token service boot also refuses an unsafe status directory", async () => {
+  const f = await fixture();
+  fs.chmodSync(dirname(dashboardCredentialPath(f.fortress)), 0o755);
+  await expect(f.boot({ authToken: f.token })).rejects.toThrow(/credential.*damaged/);
+  expect(fs.existsSync(join(dirname(dashboardCredentialPath(f.fortress)), "status.json"))).toBe(false);
 }, 60_000);

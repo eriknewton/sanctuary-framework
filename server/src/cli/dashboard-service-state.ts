@@ -1,6 +1,6 @@
 /** Bounded non-secret status record joining the supervised process to its HTTP health answer. */
 import * as fs from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { getProcessInstance } from "../dashboard/process-identity.js";
 import { DASHBOARD_SERVICE_DIRECTORY } from "./dashboard-credential.js";
 import { writeAtomic } from "./castle-wall-watch.js";
@@ -11,17 +11,59 @@ export interface DashboardServiceState {
   instance: string;
   fortress: string;
   locked: boolean;
+  reason?: DashboardServiceRefusalCode;
+  credentialSource?: "configured" | "saved";
+}
+/** Closed set of operator-correctable startup refusals; other failures remain restartable. */
+export const DASHBOARD_SERVICE_REFUSALS = {
+  "credential-damaged": "The saved operator credential is damaged or unsafe. Run sanctuary dashboard rotate-token as its installing user.",
+  "credential-missing": "The saved operator credential is missing. Run sanctuary dashboard rotate-token as its installing user.",
+  "token-auto": "The configured token changes on each start. Set a fixed dashboard.auth_token in sanctuary.json or remove auto and reinstall.",
+  "policy-invalid": "The principal policy is malformed. Correct principal-policy.yaml, then run sanctuary dashboard install-service.",
+  "config-invalid": "The dashboard configuration is malformed. Correct sanctuary.json, then run sanctuary dashboard install-service.",
+  "fortress-uninitialized": "The fortress is not initialized. Restore or initialize it in an attended session, then run sanctuary dashboard install-service.",
+  "unlock-credential-wrong": "The saved unlock credential does not open this fortress. Correct the saved credential, then run sanctuary dashboard install-service.",
+  "port-taken": "The dashboard port is occupied. Free the installed port, then run sanctuary dashboard install-service.",
+} as const;
+export type DashboardServiceRefusalCode = keyof typeof DASHBOARD_SERVICE_REFUSALS;
+
+/** A classified refusal has fixed public text and may stop the supervised restart policy. */
+export class DashboardServiceRefusal extends Error {
+  constructor(readonly reason: DashboardServiceRefusalCode) {
+    super(DASHBOARD_SERVICE_REFUSALS[reason]);
+  }
+}
+
+function statusDirectorySafe(fortress: string, uid: number | undefined): boolean {
+  try {
+    const parent = fs.lstatSync(dirname(dashboardServiceStatePath(fortress)));
+    // Must match readDashboardCredential in cli/dashboard-credential.ts: owner-only metadata cannot trust a writable or foreign parent.
+    return parent.isDirectory() && parent.uid === uid && (parent.mode & 0o7777) === 0o700;
+  } catch { return false; }
+}
+
+/** Record a refusal only in an existing, safely owned service folder; never create fortress state. */
+export function publishDashboardServiceRefusal(fortress: string, reason: DashboardServiceRefusalCode): void {
+  try {
+    // A diagnostic must not follow a foreign or writable credential directory.
+    if (!statusDirectorySafe(fortress, process.geteuid?.())) return;
+    const credentialSource = readDashboardServiceState(fortress, process.geteuid!())?.credentialSource;
+    writeAtomic(fs, dashboardServiceStatePath(fortress), JSON.stringify({ pid: process.pid, instance: getProcessInstance(), fortress, locked: true, reason, credentialSource }), 0o600);
+  } catch { /* A diagnostic write never changes the refusal or creates a directory. */ }
 }
 /** Location of the single replace-in-place non-secret service status record. */
 export function dashboardServiceStatePath(fortress: string): string { return join(fortress, DASHBOARD_SERVICE_DIRECTORY, "status.json"); }
 /** Publish after binding and after unlock; stale records never establish health without launchctl and HTTP. */
-export function publishDashboardServiceState(fortress: string, locked: boolean): void {
-  writeAtomic(fs, dashboardServiceStatePath(fortress), JSON.stringify({ pid: process.pid, instance: getProcessInstance(), fortress, locked }), 0o600);
+export function publishDashboardServiceState(fortress: string, locked: boolean, credentialSource: "configured" | "saved" = "saved"): void {
+  // Configured-token services need the same owner-only metadata custody as services using a saved digest.
+  if (!statusDirectorySafe(fortress, process.geteuid?.())) throw new DashboardServiceRefusal("credential-damaged");
+  writeAtomic(fs, dashboardServiceStatePath(fortress), JSON.stringify({ pid: process.pid, instance: getProcessInstance(), fortress, locked, credentialSource }), 0o600);
 }
 /** Read bounded status metadata only; the operator credential is never serialized here. */
 export function readDashboardServiceState(fortress: string, uid: number): DashboardServiceState | undefined {
   let fd: number | undefined;
   try {
+    if (!statusDirectorySafe(fortress, uid)) return undefined;
     fd = fs.openSync(dashboardServiceStatePath(fortress), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
     const st = fs.fstatSync(fd);
     const cap = 16 * 1024; // 16 KiB accommodates a maximum filesystem path plus fixed metadata.
@@ -31,6 +73,7 @@ export function readDashboardServiceState(fortress: string, uid: number): Dashbo
     if (n > cap) return undefined;
     const value = JSON.parse(bytes.subarray(0, n).toString("utf8")) as DashboardServiceState;
     if (!Number.isSafeInteger(value.pid) || value.pid <= 0 || typeof value.instance !== "string" || value.fortress !== fortress || typeof value.locked !== "boolean") return undefined;
+    if (value.reason !== undefined && !Object.hasOwn(DASHBOARD_SERVICE_REFUSALS, value.reason)) return undefined;
     return value;
   } catch { return undefined; }
   finally { if (fd !== undefined) fs.closeSync(fd); }

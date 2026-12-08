@@ -199,8 +199,8 @@ function observerPlistPath(ctx: Resolved): string {
   return join(ctx.home, "Library", "LaunchAgents", `${OBSERVER_LABEL}.plist`);
 }
 
-/** Write through a temp file and rename in the same directory, so a reader never sees a partial file. */
-export function writeAtomic(io: WatchVerbFs, path: string, contents: string, mode = PLIST_MODE): void {
+/** Publish through a same-directory rename; onPublished records ownership even if the later directory sync fails. */
+export function writeAtomic(io: WatchVerbFs, path: string, contents: string, mode = PLIST_MODE, onPublished?: () => void): void {
   const temp = `${path}.${randomBytes(TEMP_RANDOM_BYTES).toString("hex")}.tmp`;
   let fd: number | undefined;
   const errors: unknown[] = []; // At most one operation, close and unlink error, all discarded on return.
@@ -217,6 +217,7 @@ export function writeAtomic(io: WatchVerbFs, path: string, contents: string, mod
     io.fsyncSync(fd);
     io.closeSync(fd); fd = undefined;
     io.renameSync(temp, path);
+    onPublished?.();
     const parentFd = io.openSync(dirname(path), fs.constants.O_RDONLY);
     try { io.fsyncSync(parentFd); } finally { io.closeSync(parentFd); }
   } catch (error) { errors.push(error); }
