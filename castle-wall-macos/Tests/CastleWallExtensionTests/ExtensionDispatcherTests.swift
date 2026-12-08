@@ -1021,8 +1021,8 @@ final class ExtensionDispatcherTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: stateURL.deletingLastPathComponent()) }
         let store = FileAuditProducerChainStateStore(url: stateURL)
         let repairedHash = String(repeating: "c", count: 64)
-        // This test is about order, not the signing timeout. 600 s is far past any
-        // stall here, so the timeout cannot end the request before the late reply does.
+        // This test is about order, not the signing timeout. 600 s is 120 times the
+        // 5 s default, so an ordinary slow save does not end the request first.
         let chain = AuditProducerChain(signTimeoutSeconds: 600, stateStore: store)
         // The reply is held, not delayed: a fixed delay raced the file save below
         // and lost on a slow disk, so the reply was no longer late.
@@ -1034,9 +1034,10 @@ final class ExtensionDispatcherTests: XCTestCase {
             outcome: .allow(matchedRuleId: "r-allow"),
             flow: makeFlow(),
             signer: signer
-        ) { r in
+        ) { [weak exp] r in
+            // Weak: if the test stops early, the timeout must not fulfill an ended test's expectation.
             result = r
-            exp.fulfill()
+            exp?.fulfill()
         }
 
         // The sign request must be out with the low cursor before the repair lands;
