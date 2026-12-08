@@ -928,7 +928,7 @@ it("an approval recorded after its hold expired is not applied, even when the ex
       pending.expires_at = new Date(Date.now() - 1).toISOString();
   } finally { rows.release(); }
   expect((await approving).status).toBe(409);
-  // The next decision finds the hold expired and refuses it as timed out; the template was never started.
-  expect((await decide(held, "approve")).status).toBeGreaterThanOrEqual(400);
+  // Nobody decides again and the timer is still far off: the waiting request is refused as timed out, and no template was started.
   expect((await mutation).status).toBe(403);
+  expect((await inbox()).items.some(card => !card.resolved && card.approval_audit_id === held.approval_audit_id)).toBe(false);
 }, BOOT_BUDGET_MS);

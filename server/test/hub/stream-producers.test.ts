@@ -1,3 +1,4 @@
+// fail-before-exempt: only the fixture's audit log changes, from a stub to a real one that the recorded decisions need; no assertion changes, so it passes on pre-fix source.
 import { MemoryStorage } from "../../src/storage/memory.js";
 import { generateRandomKey } from "../../src/core/random.js";
 /** Inbox and registry mutations publish bounded dashboard invalidations. IC-12. */

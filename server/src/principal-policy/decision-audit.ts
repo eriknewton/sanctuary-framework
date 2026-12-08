@@ -17,7 +17,8 @@ export const DECISION_AUDIT_ORDER = {
 export const PROTECTIVE_RECORD_WAIT_MS = 5 * 1000 / 5;
 /** Grant recording deadline: must match DASHBOARD_READ_DEADLINE_MS in dashboard/v1_1/client.ts, twice five seconds. */
 export const GRANT_RECORD_DEADLINE_MS = 5 * 1000 * 2;
-/** 64 is the next power of two above three displays of twenty decisions (60); settlement releases admission, never timeout. */
+/** Per kind, so waiting grants can never use up the places of refusals and lockdowns: at most twice this many writes in all.
+ * 64 is the next power of two above three displays of twenty decisions (60); settlement releases admission, never timeout. */
 export const MAX_UNSETTLED_DECISIONS = 64;
 type Recording = NonNullable<HubApprovalPendingItem["decision_recording"]>;
 type Action = keyof typeof DECISION_AUDIT_ORDER;

@@ -6219,11 +6219,17 @@ export class DashboardApprovalChannel implements ApprovalChannel {
     const withinHold = () => Date.now() < (parseIsoInstantWithOffset(pending.expires_at) ?? 0);
     const service = this.v11Bindings?.hubService;
     const action = decision === "deny" ? "deny" : "other";
-    if (service) return (await service.runOwnedDecision(auditId, action, write, effect, recording, withinHold)).value;
-    if (decision === "deny") this.decisionAudit.refuse(auditId);
-    return (await this.decisionAudit.run(action, write, effect, { id: auditId, recording, current: withinHold,
-      notApplied: () => this.auditLog!.append("l2", "approval_not_applied", "system", { approval_audit_id: auditId }),
-    })).value;
+    try {
+      if (service) return (await service.runOwnedDecision(auditId, action, write, effect, recording, withinHold)).value;
+      if (decision === "deny") this.decisionAudit.refuse(auditId);
+      return (await this.decisionAudit.run(action, write, effect, { id: auditId, recording, current: withinHold,
+        notApplied: () => this.auditLog!.append("l2", "approval_not_applied", "system", { approval_audit_id: auditId }),
+      })).value;
+    } catch (error) {
+      // An approval that came too late also ends the hold: its caller gets the timeout refusal now, not when the timer arrives.
+      if (decision === "approve" && this.pending.get(id) === pending && !withinHold()) this.expireApproval(id);
+      throw error;
+    }
   }
 
   // ── Authentication ──────────────────────────────────────────────────
