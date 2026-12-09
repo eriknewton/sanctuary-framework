@@ -79,7 +79,7 @@ export function markDashboardServiceStopping(fortress: string, io: typeof fs = f
     try { writeAtomic(io, path, JSON.stringify({ ...record, stopping: true }), 0o600); }
     // Removal needs no free space, so a full disk cannot leave a healthy-looking record behind a port that another process may take.
     catch { if (own()) io.unlinkSync(path); }
-  } catch (error) { process.stderr.write(`Dashboard status record could not be withdrawn (${(error as NodeJS.ErrnoException).code ?? "unknown"}).\n`); }
+  } catch { /* Not reported: the bounded log writer can fail on the same disk, and stopping must continue. */ }
 }
 /** The server takes exactly one space-free bearer, so any other configured token would lock every client out. */
 export function dashboardTokenUsable(token: string): boolean { return /^[\x21-\x7e]+$/.test(token); }
