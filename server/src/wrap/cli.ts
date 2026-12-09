@@ -6890,7 +6890,7 @@ async function retainLocalAgentProtectionSubject(
   priorSubject: string | undefined,
 ): Promise<{ record: LocalAgentRecord; dropped: boolean }> {
   if (priorSubject === undefined) return { record, dropped: false };
-  let resolved: string | null = null;
+  let resolved: string | null;
   try {
     resolved = (await resolveProtectionSubjectFromFortressPath(storagePath, fortressIdFromStoragePath(storagePath))).subject;
   } catch { resolved = null; } // A descriptor that cannot be read is a doubt, and a doubt never keeps a binding.
@@ -6904,14 +6904,18 @@ async function retainLocalAgentProtectionSubject(
 function provisionLostConfinement(summary: AutoProvisionSummary): boolean {
   if (summary.provisionThrew === true) return true;
   const outcome = summary.outcome as (AutoProvisionSummary["outcome"] & {
-    disarmOutcome?: unknown; disarmObservedOff?: unknown; disarmError?: unknown; stage?: unknown;
+    disarmOutcome?: unknown; disarmObservedOff?: unknown; disarmError?: unknown;
   }) | undefined;
   if (outcome === undefined) return false;
-  // A disarm on any outcome kind, including the rolled-back ones that still report a uid, ends confinement.
-  // A disarm that failed leaves the state unknown, which is a doubt too.
-  return outcome.disarmOutcome !== undefined || outcome.disarmObservedOff !== undefined || outcome.disarmError !== undefined ||
-    // Must match the uid-existence-gate stage in castle-wall/provision/orchestrate.ts because that abort rejects the account binding.
-    (outcome.kind === "aborted" && outcome.stage === "uid-existence-gate");
+  // A disarm on any outcome kind, including the rolled-back ones that still report a uid, ends confinement;
+  // a disarm that failed leaves the state unknown, which is a doubt too.
+  if (outcome.disarmOutcome !== undefined || outcome.disarmObservedOff !== undefined || outcome.disarmError !== undefined) return true;
+  if (outcome.kind !== "aborted") return false;
+  // An abort keeps a prior binding only when it reports that it changed nothing: every other abort,
+  // including one that may have left the wall armed after a failed disarm, is a doubt.
+  // Must match the uid-existence-gate stage in castle-wall/provision/orchestrate.ts because that abort rejects the account binding.
+  return outcome.stage === "uid-existence-gate" || outcome.rolledBack !== false || outcome.wallMayBeArmed === true ||
+    outcome.rehomeAttempted === true || outcome.accountCreated === true || outcome.daemonTeardownFailed === true;
 }
 
 /** The one decision on the agent's account after a run; it never throws, so the deferred signal exit after it always runs. */

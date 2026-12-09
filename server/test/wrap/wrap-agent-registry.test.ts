@@ -621,7 +621,10 @@ describe("runWrap persists a LocalAgentRecord (Finding Z)", () => {
     { ran: true, outcome: { kind: "egress-unprovisioned-rolled-back", uid: firstUid, reason: "fixture", egressRestoredToPreRunState: true, disarmOutcome: "corroborated_off" } },
     { ran: true, outcome: { kind: "armed-rollback-failed", uid: firstUid, reason: "fixture", disarmError: "fixture" } },
     { ran: true, provisionThrew: true },
-  ] as AutoProvisionSummary[])("a run that rolled back, failed to roll back or threw leaves the agent unbound: %j", async (summary) => {
+    { ran: true, outcome: { kind: "aborted", stage: "arm", reason: "fixture", rolledBack: true, wallMayBeArmed: true } },
+    { ran: true, outcome: { kind: "aborted", stage: "rehome", reason: "fixture", rolledBack: "partial", rehomeAttempted: true } },
+    { ran: true, outcome: { kind: "aborted", stage: "account", reason: "fixture", rolledBack: false, accountCreated: true } },
+  ] as AutoProvisionSummary[])("a run that rolled back, failed to roll back, may have left the wall armed, changed something before aborting, or threw leaves the agent unbound: %j", async (summary) => {
     await firstProtect();
     stderrSpy.mockClear();
     await protect(summary);
