@@ -1,4 +1,5 @@
 import { AUDIT_CHAIN_VERIFIED_MAX_AGE_MS } from "../../../src/principal-policy/posture-home-types.js";
+// fail-before-exempt: the restart comparison waited too little for the history check on slow runners; the product code is unchanged.
 /** Durable decisions exercised through the MCP factory, standalone boot, HTTP and the served client script. */
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mkdir, readFile, writeFile, readdir } from "node:fs/promises";
@@ -135,7 +136,13 @@ it.each(["approve", "deny", "timeout"] as const)("MCP %s survives standalone res
     expect(await render(channel!, { ...(await inbox()), items: [item] }, "", 'decisionRecordLine(data.items[0], given.decision)', { decision })).toBe(" Recorded in your audit log.");
   }
   await call;
-  const before = await inbox();
+  // The history check may outlast the inbox's short wait on a slow runner; compare across the restart only once this dashboard verified the row too.
+  let before = await inbox();
+  for (const deadline = Date.now() + 5 * SECOND_MS; Date.now() < deadline &&
+    !before.items.some(i => i.resolved && i.decision_history?.source === "verified");) {
+    await new Promise(resolve => setTimeout(resolve, POLL_MS));
+    before = await inbox();
+  }
   const records = before.items.filter(i => i.resolved);
   expect(records).toHaveLength(1);
   expect(records[0]!.decision_history?.decided_by).toBe(decision === "timeout" ? "timeout" : "human");
