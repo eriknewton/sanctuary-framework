@@ -11,6 +11,14 @@ import * as C from "../../src/castle-wall/constants.js";
 import { CANARY_IP, CANARY_PORT } from "../../src/castle-wall/liveness/constants.js";
 import { FLOW_COALESCE_SUMMARY_OPERATION } from "../../src/castle-wall/runtime/macos-flow-coalescing.js";
 
+// On macOS the wall's machine-wide key is preferred, so a Mac that runs the wall would replace the fixture's key.
+// This keeps the real loader and points only that machine-wide path at the fixture's own file.
+vi.mock("../../src/castle-wall/runtime/producer-signature.js", async original => {
+  const real = await original<typeof import("../../src/castle-wall/runtime/producer-signature.js")>();
+  return { ...real, loadFortressProducerKey: (path: string, options: Parameters<typeof real.loadFortressProducerKey>[1] = {}) =>
+    real.loadFortressProducerKey(path, { ...options, macosProducerPubKeyPath: real.resolveProducerPubKeyPath(path) }) };
+});
+
 const HOUR = 60 * 60 * SECOND;
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 async function fixture(grouped = false, seed?: (flow: ReturnType<typeof blockedFlow>, audit: AuditLog) => Promise<void>, maxEntries?: number, unreadablePin = false) {
@@ -85,7 +93,7 @@ it("grouping keeps the first signed block separate and shows repeat-only recent 
   const p = await page(h.base); const a = activity(p);
   expect(a).toMatchObject({ today: 1, hour: 0, repeats_today: 2, repeats_hour: 2, hour_rows: [], repeats_left_out: 0 });
   expect(a.repeat_rows).toEqual([{ destination: "repeat.example:443", count: 2, last_at: new Date().toISOString() }]);
-  expect(panel(p)).toContain("and 2 repeats reported by the wall, not individually signed");
+  expect(panel(p)).toContain("and 2 repeats reported by the wall, not individually signed"); expect(panel(p)).not.toContain("No blocks");
   expect(panel(p)).toContain("repeat.example:443");
 });
 
@@ -99,13 +107,13 @@ for (const [name, at, capture, start] of [
   const p = await page(h.base);
   expect(activity(p)).toMatchObject({ today_start: new Date(start).toISOString(), time_zone: "America/New_York", today: name === "midnight" ? 0 : 1 });
   if (name === "25-hour day") expect(p.read("state.posture.home.digest.kernel_blocks")).toBe(0);
-  expect(p.main.innerHTML).toContain("Today starts");
+  expect(p.main.innerHTML).toContain("Blocked today"); expect(p.main.innerHTML).not.toContain("Today starts");
   expect(p.main.innerHTML).not.toContain("(America/New_York)");
   // A browser in a different zone must see the dashboard machine's zone named explicitly.
   expect(p.read(`(() => { const saved = Intl.DateTimeFormat; try {
     Intl.DateTimeFormat = function () { return { resolvedOptions() { return { timeZone: "UTC" }; } }; };
     return blockedActivityPeriod(state.posture.home.digest.blocked_activity);
-  } finally { Intl.DateTimeFormat = saved; } })()`)).toContain("(America/New_York)");
+  } finally { Intl.DateTimeFormat = saved; } })()`)).toMatch(/^Today starts .*\(America\/New_York\); /);
 });
 
 it("a capture from yesterday written today does not become today's block", async () => {
@@ -177,7 +185,7 @@ it("excludes probes, unsigned and copied rows, future captures and unmarked summ
   });
   const p = await page(h.base);
   expect(activity(p)).toMatchObject({ today: 1, hour: 1, repeats_today: 0, repeats_hour: 0, older_repeat_reports: 1 });
-  expect(panel(p)).toContain("1 older repeat reports are not counted");
+  expect(panel(p)).toContain("1 older repeat report is not counted");
   for (const name of ["unsigned.example", "future.example", "forged.example"]) expect(panel(p)).not.toContain(name);
 });
 

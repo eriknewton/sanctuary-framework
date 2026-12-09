@@ -1243,6 +1243,7 @@ export class ApprovalGate {
       };
     }
 
+    // Decision details must match recordOwnedApproval in principal-policy/dashboard.ts.
     // Audit log the decision
     await this.auditLog.appendCritical({
       layer: "l2",
