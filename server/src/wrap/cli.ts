@@ -6921,7 +6921,12 @@ function provisionLostConfinement(summary: AutoProvisionSummary): boolean {
   if (outcome.disarmOutcome !== undefined || outcome.disarmObservedOff !== undefined || outcome.disarmError !== undefined) return true;
   if (outcome.kind !== "aborted") return false;
   // A pre-change stage that still reports a change is a doubt as well, so the flags are checked on top of the stage.
-  const unchanged = NO_CHANGE_ABORT_STAGES.has(outcome.stage) && outcome.rolledBack === false &&
+  // The residue gate's observe half refuses before the confirm and removes nothing (the usual stop for a second protect
+  // on a confined host); its clear half may have removed part of the residue, so only "observe" keeps the binding.
+  // Must match residueGate on the exclusive-routing-residue aborts in castle-wall/provision/orchestrate.ts.
+  const noChangeStage = NO_CHANGE_ABORT_STAGES.has(outcome.stage) ||
+    (outcome.stage === "exclusive-routing-residue" && outcome.residueGate === "observe");
+  const unchanged = noChangeStage && outcome.rolledBack === false &&
     outcome.wallMayBeArmed !== true && outcome.rehomeAttempted !== true &&
     outcome.accountCreated !== true && outcome.daemonTeardownFailed !== true;
   return !unchanged;

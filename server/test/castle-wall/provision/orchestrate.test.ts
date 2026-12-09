@@ -1947,7 +1947,7 @@ describe("castle-wall/provision/orchestrate", () => {
         })),
       });
       const result = await runProvisionFlow(baseCtx({ fineGrainedDeclared: true }), ops);
-      expect(result).toMatchObject({ kind: "aborted", stage: "exclusive-routing-residue" });
+      expect(result).toMatchObject({ kind: "aborted", stage: "exclusive-routing-residue", residueGate: "observe" });
       expect((result as { reason: string }).reason).toMatch(/uncertain state/);
       expect((result as { reason: string }).reason).toMatch(
         /sudo sanctuary protect --unprotect-egress-gate --stand-down-agent/,
@@ -2005,6 +2005,7 @@ describe("castle-wall/provision/orchestrate", () => {
         stage: "exclusive-routing-residue",
         rolledBack: false,
         rehomeAttempted: false,
+        residueGate: "observe",
       });
       const reason = (result as { reason: string }).reason;
       expect(reason).toMatch(/entry for uid 503/);
@@ -2111,7 +2112,7 @@ describe("castle-wall/provision/orchestrate", () => {
         ),
       });
       const result = await runProvisionFlow(baseCtx(), ops);
-      expect(result).toMatchObject({ kind: "aborted", stage: "exclusive-routing-residue" });
+      expect(result).toMatchObject({ kind: "aborted", stage: "exclusive-routing-residue", residueGate: "clear" });
       expect((result as { reason: string }).reason).toMatch(/owns port 40001/);
       expect(ops.createAccount).not.toHaveBeenCalled();
       expect(ops.rehome).not.toHaveBeenCalled();

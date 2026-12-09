@@ -845,6 +845,14 @@ export type ProvisionFlowOutcome =
        */
       accountCreated?: boolean;
       /**
+       * Which half of the exclusive-routing residue gate refused, on stage
+       * `exclusive-routing-residue` only. "observe" refuses before the confirm and
+       * removes nothing; "clear" ran the removal and may have removed part of the
+       * residue. Must match the observe exception to NO_CHANGE_ABORT_STAGES in
+       * wrap/cli.ts, which keeps an agent's prior account only on "observe".
+       */
+      residueGate?: "observe" | "clear";
+      /**
        * FIX (round 5 / R5-2): sibling paths holding recovered re-homed data
        * after a RECREATED-source R6 conflict during restore. Non-empty means
        * the operator's recreated file(s) are intact and the re-homed copy is
@@ -1677,6 +1685,8 @@ async function runProvisionFlowSteps(
       reason: describeExclusiveRoutingResidueRefusal(refusal),
       rolledBack: false,
       rehomeAttempted: false,
+      // The observe half only judges; it removes nothing, so a prior account binding survives it.
+      residueGate: "observe",
     };
   }
   if (residue.kind === "orphaned") {
@@ -1729,6 +1739,8 @@ async function runProvisionFlowSteps(
         reason: describeExclusiveRoutingResidueRefusal(clearedRefusal),
         rolledBack: false,
         rehomeAttempted: false,
+        // The clear half may have removed part of the residue before it refused.
+        residueGate: "clear",
       };
     }
     if (cleared.kind === "orphaned") {
@@ -1745,6 +1757,7 @@ async function runProvisionFlowSteps(
           "no Castle Wall change was made by this run.",
         rolledBack: false,
         rehomeAttempted: false,
+        residueGate: "clear",
       };
     }
   }

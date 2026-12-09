@@ -613,6 +613,8 @@ describe("runWrap persists a LocalAgentRecord (Finding Z)", () => {
     { ran: true, outcome: { kind: "aborted", stage: "exclusive-egress-preflight", reason: "fixture", rolledBack: false, rehomeAttempted: false } },
     { ran: true, outcome: { kind: "aborted", stage: "detect", reason: "fixture", rolledBack: false, rehomeAttempted: false } },
     { ran: true, outcome: { kind: "aborted", stage: "shutdown-in-flight", reason: "fixture", rolledBack: false, rehomeAttempted: false } },
+    // A second protect on a confined host stops here: the observe half judged the live routing and removed nothing.
+    { ran: true, outcome: { kind: "aborted", stage: "exclusive-routing-residue", reason: "fixture", rolledBack: false, rehomeAttempted: false, residueGate: "observe" } },
   ])("keeps a matching prior account for no-uid outcome %j", async (summary) => {
     await firstProtect();
     await protect(summary);
@@ -628,6 +630,7 @@ describe("runWrap persists a LocalAgentRecord (Finding Z)", () => {
     { ran: true, outcome: { kind: "aborted", stage: "rehome", reason: "fixture", rolledBack: "partial", rehomeAttempted: true } },
     // The real producers: account creation that failed after the account existed, and a partly cleared routing residue.
     { ran: true, outcome: { kind: "aborted", stage: "create-account", reason: "fixture", rolledBack: false, rehomeAttempted: false } },
+    { ran: true, outcome: { kind: "aborted", stage: "exclusive-routing-residue", reason: "fixture", rolledBack: false, rehomeAttempted: false, residueGate: "clear" } },
     { ran: true, outcome: { kind: "aborted", stage: "exclusive-routing-residue", reason: "fixture", rolledBack: false, rehomeAttempted: false } },
     { ran: true, outcome: { kind: "aborted", stage: "root-check", reason: "fixture", rolledBack: false, rehomeAttempted: true } },
   ] as AutoProvisionSummary[])("a run that rolled back, failed to roll back, may have left the wall armed, changed something before aborting, or threw leaves the agent unbound: %j", async (summary) => {
