@@ -7,7 +7,7 @@ export const FLOW_COALESCE_MAX_KEYS = 256;
 export const FLOW_COALESCE_MAX_RECORDS_PER_KEY = 2;
 // 512 bytes covers the encoded subject/destination/verdict tuple and separators.
 export const FLOW_COALESCE_MAX_KEY_BYTES = 512;
-// 1024 bytes bounds a complete encoded record, including maximum-width counters.
+// 1024 bytes bounds an encoded summary, including maximum-width counters; the stored row adds the fixed provenance marker.
 export const FLOW_COALESCE_MAX_RECORD_BYTES = 1024;
 // Arrivals address one key; only flush and snapshot operations traverse the table.
 export const FLOW_COALESCE_MAX_KEY_VISITS_PER_FRAME = 1;
@@ -15,12 +15,14 @@ export const FLOW_COALESCE_MAX_SUMMARIES_PER_FLUSH = FLOW_COALESCE_MAX_KEYS;
 // Must match CASTLE_WALL_AUDIT_OPERATIONS in cli/castle-wall.ts.
 export const FLOW_COALESCE_SUMMARY_OPERATION = "castle_wall_flow_decisions_coalesced";
 
-/** Metadata already admitted by its consumer; timestamps are local receipt observations. */
+/** Metadata already admitted by its consumer, with optional capture time in addition to local receipt time. */
 export interface FlowCoalescingMetadata {
   subject: string;
   destination: { ip: string; port: number; protocol: "tcp" | "udp"; host: string | null };
   decision: "allow" | "drop";
   seq?: number;
+  /** Must match ingestOrderedCritical in audit-consumer.ts and handleAdmittedFlow in macos-flow-events.ts. */
+  captured_at_ms?: number;
 }
 
 /**
@@ -34,6 +36,9 @@ export interface FlowCoalescedSummary extends FlowCoalescingMetadata {
   coalesced_count: number;
   first_recorded_at: string;
   last_recorded_at: string;
+  /** Must match buildAuditDigest in principal-policy/posture.ts; these are capture bounds, not receipt times. */
+  first_captured_at?: string;
+  last_captured_at?: string;
   window_ms: number;
   head_persisted: boolean;
   windows_merged: number;
@@ -55,7 +60,7 @@ const ceiling = Number.MAX_SAFE_INTEGER;
 
 /** Bound metadata before retaining any encoded tuple or record. Missing fields use primary persistence. */
 export function flowCoalescingMetadata(subject: unknown, fields: Record<string, unknown>): FlowCoalescingMetadata | null {
-  const { dest_ip: ip, dest_port: port, dest_protocol: protocol, decision, dest_host: host, seq } = fields;
+  const { dest_ip: ip, dest_port: port, dest_protocol: protocol, decision, dest_host: host, seq, captured_at_ms } = fields;
   if (typeof subject !== "string" || typeof ip !== "string" ||
       typeof port !== "number" || !Number.isSafeInteger(port) || port < 0 || port > 65535 || // TCP/UDP ports have sixteen bits.
       (protocol !== "tcp" && protocol !== "udp") || (decision !== "allow" && decision !== "drop") ||
@@ -64,7 +69,8 @@ export function flowCoalescingMetadata(subject: unknown, fields: Record<string, 
   if (subject.length > FLOW_COALESCE_MAX_KEY_BYTES || ip.length > FLOW_COALESCE_MAX_KEY_BYTES ||
       (typeof host === "string" && host.length > FLOW_COALESCE_MAX_RECORD_BYTES)) return null;
   return { subject, destination: { ip, port, protocol, host: typeof host === "string" ? host : null }, decision,
-    ...(typeof seq === "number" && Number.isSafeInteger(seq) ? { seq } : {}) };
+    ...(typeof seq === "number" && Number.isSafeInteger(seq) ? { seq } : {}),
+    ...(typeof captured_at_ms === "number" && Number.isSafeInteger(captured_at_ms) && Number.isFinite(new Date(captured_at_ms).getTime()) ? { captured_at_ms } : {}) };
 }
 
 /** Own admitted counts in two slots per key; persistence is supplied by the flow consumer. */
@@ -84,16 +90,20 @@ export class FlowCoalescer {
   classify(metadata: FlowCoalescingMetadata | null, forcePrimary = false): FlowClassification {
     const passthrough: FlowClassification = { kind: "head", settled() {} };
     if (!metadata || forcePrimary || this.counted === ceiling || this.sequence === ceiling) return passthrough;
-    const { subject, destination, decision, seq } = metadata;
+    const { subject, destination, decision, seq, captured_at_ms } = metadata;
     // Public helper callers receive the same pre-encoding bound as the consumer adapter.
     if (subject.length > FLOW_COALESCE_MAX_KEY_BYTES || destination.ip.length > FLOW_COALESCE_MAX_KEY_BYTES ||
         (destination.host?.length ?? 0) > FLOW_COALESCE_MAX_RECORD_BYTES) return passthrough;
     const key = JSON.stringify([subject, destination.ip, destination.port, destination.protocol, decision]);
     if (Buffer.byteLength(key, "utf8") > FLOW_COALESCE_MAX_KEY_BYTES) return passthrough;
     const time = new Date(this.now()).toISOString();
+    // Direct callers receive the same time validation as the metadata adapter; invalid bounds stay absent.
+    const capture = typeof captured_at_ms === "number" && Number.isSafeInteger(captured_at_ms) && Number.isFinite(new Date(captured_at_ms).getTime())
+      ? new Date(captured_at_ms).toISOString() : undefined;
     const record: FlowCoalescedSummary = { subject, destination: { ...destination }, decision,
       consumer_instance_id: this.instanceId, summary_seq: 0, coalesced_count: 1,
-      first_recorded_at: time, last_recorded_at: time, window_ms: 0, head_persisted: false, windows_merged: 1,
+      first_recorded_at: time, last_recorded_at: time,
+      ...(capture === undefined ? {} : { first_captured_at: capture, last_captured_at: capture }), window_ms: 0, head_persisted: false, windows_merged: 1,
       ...(seq !== undefined ? { seq_min: seq, seq_max: seq } : {}) };
     // Reserve room for every numeric field at its widest supported value before retaining metadata.
     if (bytes({ ...record, summary_seq: ceiling, coalesced_count: ceiling, window_ms: ceiling,
@@ -129,6 +139,13 @@ export class FlowCoalescer {
     if (old) {
       old.coalesced_count++;
       old.last_recorded_at = time;
+      // Missing capture evidence in any merged arrival invalidates the aggregate's capture bounds.
+      if (capture === undefined || old.first_captured_at === undefined || old.last_captured_at === undefined) {
+        delete old.first_captured_at; delete old.last_captured_at;
+      } else {
+        old.first_captured_at = old.first_captured_at < capture ? old.first_captured_at : capture;
+        old.last_captured_at = old.last_captured_at > capture ? old.last_captured_at : capture;
+      }
       old.window_ms = interval;
       old.head_persisted &&= window.headPersisted;
       if (!window.segmentCounted) old.windows_merged++;

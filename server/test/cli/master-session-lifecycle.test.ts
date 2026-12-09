@@ -1,4 +1,4 @@
-// fail-before-exempt: shortens only the temporary fixture prefix to fit the existing kernel socket-path cap under job-local TMPDIR; assertions and production behavior are unchanged.
+// fail-before-exempt: fixture-private custody directories stay short independently of TMPDIR; production behavior and assertions are unchanged.
 import { describe, expect, it, vi } from "vitest";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -78,14 +78,16 @@ type Fixture = {
   args: (argv: string[]) => { argv: string[]; env: NodeJS.ProcessEnv; out: Capture; err: Capture; storagePath: string; passphrase: string };
 };
 async function fixture(identity: boolean, test: (fixture: Fixture) => Promise<void>, releaseError?: Error, legacy = false) {
-  // A short fixture prefix leaves room for the custody reader socket suffix under job-local TMPDIR.
-  const root = await mkdtemp(join(tmpdir(), "cs-"));
+  const root = await mkdtemp(join(tmpdir(), "consumer-session-"));
+  let lockRoot: string | undefined;
   const leases: locks.MasterWriteBarrierLease[] = [];
   const out = new Capture();
   const err = new Capture();
   try {
+    // Reader names use 61 bytes (24 hex + 8 for ".reader-" + 24 hex + 5 for ".sock"), so custody sits outside the longer fortress path, never under a lock folder that the caller configured.
+    lockRoot = await mkdtemp("/tmp/s-");
     vi.stubEnv("HOME", root);
-    vi.stubEnv("SANCTUARY_CUSTODY_LOCK_ROOT", join(root, "locks"));
+    vi.stubEnv("SANCTUARY_CUSTODY_LOCK_ROOT", lockRoot);
     vi.stubEnv("SANCTUARY_STORAGE_PATH", root);
     vi.stubEnv("SANCTUARY_PASSPHRASE", passphrase);
     vi.stubEnv("SANCTUARY_DASHBOARD_URL", "");
@@ -137,7 +139,8 @@ async function fixture(identity: boolean, test: (fixture: Fixture) => Promise<vo
       vi.unstubAllGlobals();
       out.destroy();
       err.destroy();
-      await rm(root, { recursive: true, force: true });
+      try { await rm(root, { recursive: true, force: true }); }
+      finally { if (lockRoot) await rm(lockRoot, { recursive: true, force: true }); }
     }
   }
 }
