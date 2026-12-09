@@ -2,7 +2,7 @@
  * Per-instance posture producers with bounded admission and response waits.
  * An in-process timer cannot preempt synchronous event-loop work. Elapsed-time
  * checks classify a synchronous overrun honestly once control returns.
- * Reuse bounds concurrent readers, not per-request caching on the production route, whose harness scan advances the audit sequence.
+ * Reuse bounds concurrent readers and unchanged observations within the eager reader cadence.
  */
 import { failedExclusiveEgressStatus } from "./posture.js";
 import type { CastleWallPosture, AuditDigest, UnwrappedRoster, CustodyExitPanel, PostureAgentRow } from "./posture.js";
