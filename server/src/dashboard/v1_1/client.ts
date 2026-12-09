@@ -5929,7 +5929,7 @@ function renderApprovalsScreen() {
       '<div class="page-head"><div>',
         '<p class="eyebrow">Approvals</p>',
         '<h1>Held operations waiting on you.</h1>',
-        '<p class="sub">Decisions go to your audit log; a card says when its own decision is not recorded. A decision records what was approved or refused, not the outcome of the operation.</p>',
+        '<p class="sub">Past decisions come from your audit log, plus any made on this page that the log does not show. A decision records what was approved or refused, not the outcome of the operation.</p>',
       '</div></div>',
       filterBar,
       '<p class="muted">Agent scope applies to waiting requests. Decided history is not filtered by agent.</p>',
