@@ -1,4 +1,4 @@
-// fail-before-exempt: doctor now also reads the Hermes launch entry, so each doctor run here is given a Hermes config path that does not exist; no assertion changes.
+// fail-before-exempt: fixture-private custody directories stay short independently of TMPDIR; production behavior and assertions are unchanged.
 import { describe, expect, it, vi } from "vitest";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -79,12 +79,15 @@ type Fixture = {
 };
 async function fixture(identity: boolean, test: (fixture: Fixture) => Promise<void>, releaseError?: Error, legacy = false) {
   const root = await mkdtemp(join(tmpdir(), "consumer-session-"));
+  let lockRoot: string | undefined;
   const leases: locks.MasterWriteBarrierLease[] = [];
   const out = new Capture();
   const err = new Capture();
   try {
+    // Reader names use 61 bytes (24 hex + 8 for ".reader-" + 24 hex + 5 for ".sock"), so keep custody outside the longer fortress fixture path.
+    lockRoot = await mkdtemp(join(process.env.SANCTUARY_CUSTODY_LOCK_ROOT ?? "/tmp", "s-"));
     vi.stubEnv("HOME", root);
-    vi.stubEnv("SANCTUARY_CUSTODY_LOCK_ROOT", join(root, "locks"));
+    vi.stubEnv("SANCTUARY_CUSTODY_LOCK_ROOT", lockRoot);
     vi.stubEnv("SANCTUARY_STORAGE_PATH", root);
     vi.stubEnv("SANCTUARY_PASSPHRASE", passphrase);
     vi.stubEnv("SANCTUARY_DASHBOARD_URL", "");
@@ -136,7 +139,8 @@ async function fixture(identity: boolean, test: (fixture: Fixture) => Promise<vo
       vi.unstubAllGlobals();
       out.destroy();
       err.destroy();
-      await rm(root, { recursive: true, force: true });
+      try { await rm(root, { recursive: true, force: true }); }
+      finally { if (lockRoot) await rm(lockRoot, { recursive: true, force: true }); }
     }
   }
 }
