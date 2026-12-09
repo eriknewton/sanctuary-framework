@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 - A process that waits for a local lock now uses its full waiting time when it sees the lock while another process is still setting it up. It could refuse after a few hundredths of a second on a busy machine.
+- Overview shows blocks counted today and the newest blocked destinations from the last hour, with times and separate repeat reports.
+- Retained records can supply these counts, with their available time range stated on the page.
+
 - Approvals history now survives restarts and appears in the standalone dashboard, with distinct labels for human and automatic decisions. Unverified history is clearly marked.
 - Overview stays visible while refreshing, describes daily and monthly budgets clearly, and identifies feeds unavailable in standalone mode.
 - Unchanged dashboard reads no longer add harness-scan audit entries.

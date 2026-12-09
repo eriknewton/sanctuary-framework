@@ -1,4 +1,3 @@
-// fail-before-exempt: supplies the required fixture liveness source; existing behavior assertions are unchanged.
 /** Posture panels preserve independent freshness, bounded admission, and honest historical values. */
 import { createFixtureLivenessSource } from "../helpers/fixture-liveness-source.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -463,7 +462,12 @@ it("caps digest authority without rewriting either observed verdict", async () =
   for (const verdict of ["verified", "findings"] as const) {
     const digest = { ...home.digest, chain_verdict: verdict, chain_verified: verdict === "verified", integrity_finding_count: verdict === "findings" ? 1 : 0 };
     const before = structuredClone(digest);
-    expect(capStalePanel("digest", digest)).toEqual({ ...digest, chain_verified: false, window_complete: false, window_incomplete_reason: "coverage_unknown" });
+    // Staleness withdraws numeric authority while retaining the observed verdict and integrity count.
+    expect(capStalePanel("digest", digest)).toEqual({ ...digest, chain_verified: false, window_complete: false, window_incomplete_reason: "coverage_unknown",
+      blocked_activity: { ...digest.blocked_activity, unavailable_reason: "audit check not current",
+        today: null, hour: null, hour_rows: [], hour_left_out: null,
+        repeats_today: null, repeats_hour: null, repeat_rows: [], repeats_left_out: null },
+    });
     expect(digest).toEqual(before);
   }
 });

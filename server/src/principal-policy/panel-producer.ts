@@ -193,7 +193,14 @@ export function capStalePanel<K extends keyof CappablePosturePanels>(id: K, valu
     })), plugin_rows: panel.plugin_rows.map(row => ({ ...row, status: row.status === "active" ? "unknown" : row.status, basis: "integrity_tainted" })) } as unknown as CappablePosturePanels[K];
   }
   // The cap withholds the verdict's authority, it never changes what was observed.
-  if (id === "digest") return { ...(value as CappablePosturePanels["digest"]), chain_verified: false,
+  if (id === "digest") return { ...(value as CappablePosturePanels["digest"]),
+    // Must match blockedActivityReason in dashboard/v1_1/client.ts; stale observations never earn numeric activity claims.
+    blocked_activity: (value as CappablePosturePanels["digest"]).blocked_activity ? {
+      ...(value as CappablePosturePanels["digest"]).blocked_activity!, unavailable_reason: "audit check not current",
+      today: null, hour: null, hour_rows: [], hour_left_out: null,
+      repeats_today: null, repeats_hour: null, repeat_rows: [], repeats_left_out: null,
+    } : undefined,
+    chain_verified: false,
     window_complete: false, window_incomplete_reason: "coverage_unknown" } as unknown as CappablePosturePanels[K];
   if (id === "query_privacy") {
     const panel = value as CappablePosturePanels["query_privacy"];
