@@ -7306,7 +7306,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
     }
 
     // Standalone dashboards do not construct the unified-inbox, auto-trigger,
-    // or honeypot management runtimes here. These exact v1.1 panel reads must
+    // honeypot management, or Sentinel dispatch runtimes here. These exact v1.1 panel reads must
     // get a positive mode signal, not a bare 404, so the client can say the
     // panel is unavailable in standalone mode without offering a futile Retry.
     // SECURITY: this mode signal is intentionally AFTER the shared auth

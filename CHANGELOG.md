@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 - Approvals history now survives restarts and appears in the standalone dashboard, with distinct labels for human and automatic decisions. Unverified history is clearly marked.
+- Overview stays visible while refreshing, describes daily and monthly budgets clearly, and identifies feeds unavailable in standalone mode.
+- Unchanged dashboard reads no longer add harness-scan audit entries.
+- Audit checks on the operator page finish sooner on large logs.
 
 ### Next Castle Wall Linux package (not in 0.1.0-1)
 
