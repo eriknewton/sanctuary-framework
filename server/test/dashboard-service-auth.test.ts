@@ -310,7 +310,7 @@ it("a transient saved credential read error stays restartable", async () => {
 }, 60_000);
 
 
-it("public status and install token proofs leave browser sessions unchanged", async () => {
+it("public status and install token proofs leave browser sessions unchanged, also with a long approval list", async () => {
   const f = await fixture();
   fs.writeFileSync(join(f.fortress, "sanctuary.json"), JSON.stringify({ dashboard: { auth_token: f.token } }));
   const dashboard = await f.boot();
@@ -326,6 +326,9 @@ it("public status and install token proofs leave browser sessions unchanged", as
   const sessions = (dashboard as unknown as { sessions: Map<string, unknown> }).sessions;
   expect((await f.request("/auth/session", f.token, "POST")).status).toBe(200);
   const before = [...sessions.keys()];
+  const pending = (dashboard as unknown as { pending: Map<string, unknown> }).pending;
+  // Twice the sixteen-KiB bound on health and unlock answers: the proof must not depend on the size of this list.
+  pending.set("long", { id: "long", request: { operation: "state_export", context: { note: "x".repeat(2 * 16 * 1024) } } });
   for (const verb of ["service-status", "install-service"] as const) {
     expect(await runDashboardServiceCommand(verb, ["--fortress", f.fortress, "--port", String(f.port)], {
       home: f.root, env: {}, platform: "darwin", euid: process.geteuid!(), out: sink, err: sink, lockRuntimeRoot: socketRoot,
@@ -336,4 +339,5 @@ it("public status and install token proofs leave browser sessions unchanged", as
     }), output).toBe(0);
     expect([...sessions.keys()]).toEqual(before);
   }
+  pending.delete("long");
 }, 60_000);

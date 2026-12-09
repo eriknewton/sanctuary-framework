@@ -27,7 +27,7 @@ const PROGRESS_INTERVAL_MS = 15 * SECOND_MS; // Report each fifteen-second wall-
 export const START_WINDOW_MS = START_ATTEMPTS * SECOND_MS; // The same three-minute budget also bounds slow probes.
 const INITIAL_PID_WINDOW_MS = 10 * SECOND_MS; // launchd has ten seconds to assign the first pid.
 const UNLOCK_CONFIRM_WINDOW_MS = 10 * SECOND_MS; // Allow ten seconds for post-unlock work to publish readiness.
-const MAX_HTTP_BYTES = 16 * 1024; // Bound health, unlock and authenticated-read response memory to sixteen KiB.
+const MAX_HTTP_BYTES = 16 * 1024; // Bound health and unlock response memory to sixteen KiB.
 /** Must match FULL_AGENT_ROLLBACK_INCOMPLETE_EXIT_CODE in castle-wall-full-agent.ts. */
 export const DASHBOARD_ROLLBACK_INCOMPLETE = 3;
 
@@ -83,6 +83,14 @@ async function request(port: number, token?: string, unlockBody?: Record<string,
       headers: token === undefined ? {} : { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       signal: AbortSignal.timeout(unlockBody ? START_WINDOW_MS : PROBE_TIMEOUT_MS),
     }, response => {
+      if (token !== undefined && !unlockBody) {
+        // The status alone proves the token; a long approval list must not make a valid token look refused.
+        done({ status: response.statusCode ?? 0, body: {} });
+        response.on("error", () => undefined);
+        response.destroy();
+        agent.destroy();
+        return;
+      }
       let bytes = Buffer.alloc(0);
       response.on("data", (chunk: Buffer) => {
         // A foreign listener cannot make this local probe retain an unbounded response.
