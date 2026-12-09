@@ -40,6 +40,7 @@ import type { QueryPrivacySection } from "./posture-query-privacy.js";
 /** Maximum observation age accepted by the three posture audit displays. */
 // Must match AUDIT_CHAIN_VERIFIED_MAX_AGE_MS embedded by dashboard/v1_1/client.ts,
 // auditChainPill in posture-home-html.ts and the audit line in posture-agent-html.ts.
+// Must match listInboxWithHistory in hub/hub-service.ts, which expires completed decision history at this age.
 export const AUDIT_CHAIN_VERIFIED_MAX_AGE_MS = 10 * 60 * 1000; // Ten minutes, in milliseconds.
 
 /** Strict observation parser embedded by the SPA and both posture HTML renderers. */

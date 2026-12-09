@@ -122,6 +122,7 @@ export interface ApprovalRequest {
    * Must match requestApproval in gate.ts: non-enumerable and immutable, and
    * equal to the GateResult and critical decision audit identifier when settlement succeeds.
    * It is correlation only, never proof that approval or durability occurred.
+   * Must match HubApprovalPendingItem.approval_audit_id in contracts/v1.1/hub-events.ts.
    * Optional for legacy requests constructed outside ApprovalGate. Channels that
    * forward the same request object retain it; spreading, cloning or serializing
    * the request drops it. Consumers requiring correlation must reject absence.

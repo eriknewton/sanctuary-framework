@@ -1,3 +1,4 @@
+import { DecisionNotAppliedError, DECISION_NOT_APPLIED_MESSAGES } from "../principal-policy/decision-audit.js";
 /**
  * Sanctuary v1.1. Operator Hub API Router
  *
@@ -447,13 +448,15 @@ export async function handleHubRoute(
       // slice still pays for every live Charter hold projected into a card
       // before the truncation discards it, so a page read would cost
       // O(live holds) rather than O(limit).
-      const items = deps.service.listInbox({ limit });
+      // Position admits only the unresolved count and must never start a history read.
+      if (authAdmission === "loopback_position") {
+        writeJSON(res, 200, { ok: true, data: redactApprovalPendingItemsForPositionOnly(deps.service.listInbox({ limit, openOnly: true })) });
+        return true;
+      }
+      const { items, decision_history } = await deps.service.listInboxWithHistory(limit);
       writeJSON(res, 200, {
         ok: true,
-        data:
-          authAdmission === "loopback_position"
-            ? redactApprovalPendingItemsForPositionOnly(items)
-            : { items, server_now: new Date().toISOString() }, // Must match applyInboxPayload in dashboard/v1_1/client.ts: the server clock owns hold deadlines.
+        data: { items, decision_history, server_now: new Date().toISOString() }, // Must match applyInboxPayload in dashboard/v1_1/client.ts: the server clock owns hold deadlines.
       });
       return true;
     }
@@ -536,6 +539,11 @@ export async function handleHubRoute(
             }
             throw scrubbedDecisionError(writeError);
           }
+          return true;
+        }
+        // Must match DECISION_NOT_APPLIED_MESSAGES in principal-policy/decision-audit.ts: disclose fixed metadata only, never a caught message.
+        if (error instanceof DecisionNotAppliedError && Object.hasOwn(DECISION_NOT_APPLIED_MESSAGES, error.reason)) {
+          writeJSON(res, 409, { ok: false, error: "approval_not_applied", detail: DECISION_NOT_APPLIED_MESSAGES[error.reason] });
           return true;
         }
         // All other approve failures retain status-only diagnostics and the generic global envelope.
