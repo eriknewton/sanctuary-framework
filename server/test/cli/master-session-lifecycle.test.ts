@@ -84,8 +84,8 @@ async function fixture(identity: boolean, test: (fixture: Fixture) => Promise<vo
   const out = new Capture();
   const err = new Capture();
   try {
-    // Reader names use 61 bytes (24 hex + 8 for ".reader-" + 24 hex + 5 for ".sock"), so keep custody outside the longer fortress fixture path.
-    lockRoot = await mkdtemp(join(process.env.SANCTUARY_CUSTODY_LOCK_ROOT ?? "/tmp", "s-"));
+    // Reader names use 61 bytes (24 hex + 8 for ".reader-" + 24 hex + 5 for ".sock"), so custody sits outside the longer fortress path, never under a lock folder that the caller configured.
+    lockRoot = await mkdtemp("/tmp/s-");
     vi.stubEnv("HOME", root);
     vi.stubEnv("SANCTUARY_CUSTODY_LOCK_ROOT", lockRoot);
     vi.stubEnv("SANCTUARY_STORAGE_PATH", root);
