@@ -6900,6 +6900,15 @@ async function retainLocalAgentProtectionSubject(
     : { record, dropped: true };
 }
 
+/**
+ * Abort stages that return before the run's first change. An abort keeps a prior binding only at one of these:
+ * listing what a later abort changed has missed producers twice, so every other stage is a doubt.
+ * Must match the abort sites tagged NO_CHANGE_ABORT_STAGES in castle-wall/provision/orchestrate.ts and wrap/auto-provision.ts.
+ */
+const NO_CHANGE_ABORT_STAGES: ReadonlySet<string> = new Set([
+  "root-check", "exclusive-egress-preflight", "detect", "shutdown-in-flight",
+]);
+
 /** True when this run may have left the agent's account unconfined, whatever the descriptor still names. */
 function provisionLostConfinement(summary: AutoProvisionSummary): boolean {
   if (summary.provisionThrew === true) return true;
@@ -6911,11 +6920,11 @@ function provisionLostConfinement(summary: AutoProvisionSummary): boolean {
   // a disarm that failed leaves the state unknown, which is a doubt too.
   if (outcome.disarmOutcome !== undefined || outcome.disarmObservedOff !== undefined || outcome.disarmError !== undefined) return true;
   if (outcome.kind !== "aborted") return false;
-  // An abort keeps a prior binding only when it reports that it changed nothing: every other abort,
-  // including one that may have left the wall armed after a failed disarm, is a doubt.
-  // Must match the uid-existence-gate stage in castle-wall/provision/orchestrate.ts because that abort rejects the account binding.
-  return outcome.stage === "uid-existence-gate" || outcome.rolledBack !== false || outcome.wallMayBeArmed === true ||
-    outcome.rehomeAttempted === true || outcome.accountCreated === true || outcome.daemonTeardownFailed === true;
+  // A pre-change stage that still reports a change is a doubt as well, so the flags are checked on top of the stage.
+  const unchanged = NO_CHANGE_ABORT_STAGES.has(outcome.stage) && outcome.rolledBack === false &&
+    outcome.wallMayBeArmed !== true && outcome.rehomeAttempted !== true &&
+    outcome.accountCreated !== true && outcome.daemonTeardownFailed !== true;
+  return !unchanged;
 }
 
 /** The one decision on the agent's account after a run; it never throws, so the deferred signal exit after it always runs. */

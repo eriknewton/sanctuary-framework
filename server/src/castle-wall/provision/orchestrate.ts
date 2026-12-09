@@ -1558,6 +1558,7 @@ async function runProvisionFlowSteps(
   if (ctx.fineGrainedDeclared === true && ops.exclusiveEgress === undefined) {
     return {
       kind: "aborted",
+      // Must match NO_CHANGE_ABORT_STAGES in wrap/cli.ts: this abort returns before any change, so a prior account binding survives it.
       stage: "exclusive-egress-preflight",
       reason:
         "fine-grained (exclusive-egress) mode was declared but no exclusive-egress arming ops were " +
@@ -1592,6 +1593,7 @@ async function runProvisionFlowSteps(
     // contract violation. Fail closed rather than dereference undefined.
     return {
       kind: "aborted",
+      // Must match NO_CHANGE_ABORT_STAGES in wrap/cli.ts: this abort returns before any change, so a prior account binding survives it.
       stage: "detect",
       reason: "detectResult.alreadyDedicated is true but no uid was resolved; refusing to proceed.",
       rolledBack: false,
@@ -1701,6 +1703,7 @@ async function runProvisionFlowSteps(
   if (ops.beforeFirstMutation !== undefined && !(await ops.beforeFirstMutation())) {
     return {
       kind: "aborted",
+      // Must match NO_CHANGE_ABORT_STAGES in wrap/cli.ts: this abort returns before any change, so a prior account binding survives it.
       stage: "shutdown-in-flight",
       reason:
         "shutdown was already in flight before the first provisioning mutation; no account, re-home, or Castle Wall changes were made by provisioning.",
