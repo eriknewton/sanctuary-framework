@@ -55,6 +55,8 @@ export interface HelperSignerClientOptions {
    * `MacOSLeaseSigner` in `macos-ipc-listener.ts`).
    */
   timeoutMs?: number;
+  /** Caller environment; the dashboard captures its startup environment without elevation. */
+  env?: NodeJS.ProcessEnv;
   /** Override the process runner (tests). */
   invoke?: ShimInvoker;
   /**
@@ -76,6 +78,7 @@ export interface HelperSignerClientOptions {
   interactiveTerminal?: boolean;
 }
 
+// Must match TRUST_ANCHOR_QUERY_TIMEOUT_MS in cli/castle-wall-trust-anchor.ts so observation preserves the existing ten-second shim deadline.
 const DEFAULT_TIMEOUT_MS = 10_000;
 
 /**
@@ -87,6 +90,7 @@ function spawnInvoker(
   clientBinaryPath: string,
   timeoutMs: number,
   interactiveTerminal: boolean,
+  env: NodeJS.ProcessEnv | undefined,
 ): ShimInvoker {
   return (args, stdin) =>
     new Promise<ShimResult>((resolve, reject) => {
@@ -95,6 +99,7 @@ function spawnInvoker(
       // operator staring at a silent process that eventually times out. stdout
       // stays piped because it carries the base64url result this client parses.
       const child = spawn(clientBinaryPath, args, {
+        env,
         stdio: interactiveTerminal
           ? ["inherit", "pipe", "inherit"]
           : ["pipe", "pipe", "pipe"],
@@ -165,6 +170,7 @@ export class HelperSignerClient {
         options.clientBinaryPath,
         timeoutMs,
         options.interactiveTerminal === true,
+        options.env,
       );
   }
 

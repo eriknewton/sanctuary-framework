@@ -1,4 +1,4 @@
-// fail-before-exempt: doctor now also reads the Hermes launch entry, so each doctor run here is given a Hermes config path that does not exist; no assertion changes.
+// fail-before-exempt: shortens only the temporary fixture prefix to fit the existing kernel socket-path cap under job-local TMPDIR; assertions and production behavior are unchanged.
 import { describe, expect, it, vi } from "vitest";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -78,7 +78,8 @@ type Fixture = {
   args: (argv: string[]) => { argv: string[]; env: NodeJS.ProcessEnv; out: Capture; err: Capture; storagePath: string; passphrase: string };
 };
 async function fixture(identity: boolean, test: (fixture: Fixture) => Promise<void>, releaseError?: Error, legacy = false) {
-  const root = await mkdtemp(join(tmpdir(), "consumer-session-"));
+  // A short fixture prefix leaves room for the custody reader socket suffix under job-local TMPDIR.
+  const root = await mkdtemp(join(tmpdir(), "cs-"));
   const leases: locks.MasterWriteBarrierLease[] = [];
   const out = new Capture();
   const err = new Capture();
