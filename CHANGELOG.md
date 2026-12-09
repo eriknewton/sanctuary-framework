@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+- A process that waits for a local lock now uses its full waiting time when it sees the lock while another process is still setting it up. It could refuse after a few hundredths of a second on a busy machine.
+- Overview shows blocks counted today and the newest blocked destinations from the last hour, with times and separate repeat reports.
+- Retained records can supply these counts, with their available time range stated on the page.
+
+- Approvals history now survives restarts and appears in the standalone dashboard, with distinct labels for human and automatic decisions. Unverified history is clearly marked.
+- Overview stays visible while refreshing, describes daily and monthly budgets clearly, and identifies feeds unavailable in standalone mode.
+- Unchanged dashboard reads no longer add harness-scan audit entries.
+- Audit checks on the operator page finish sooner on large logs.
+
 ### Next Castle Wall Linux package (not in 0.1.0-1)
 
 - `sanctuary-linux policy-install`, `start` and `enable` refuse a policy whose `scope.agent_ids` entries are not the confined `uid-<agent uid>` form for the installed agent uid. An install carrying another form must re-sign its policy with the `uid-<uid>` form and reinstall it; `start` and `enable` refuse until then.

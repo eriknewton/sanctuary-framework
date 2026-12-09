@@ -337,6 +337,8 @@ const TEMPLATES: Record<string, TemplateRenderer> = {
   // ── activity feed templates ──────────────────────────────────────────
   "activity.policy_decision": (a) =>
     `Policy gate decision on agent ${arg(a, "agent_id")}.`,
+  // Must match approval_not_applied in hub/hub-service.ts and this template in client.ts.
+  "activity.approval.approval_not_applied": () => "Approved, not applied.",
   "activity.approval": (a, ctx) => {
     const tense = ctx.surface === "activity" ? "approved" : "approve";
     return `Operator ${tense} action for agent ${arg(a, "agent_id")}.`;

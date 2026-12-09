@@ -27,6 +27,7 @@
 
 import type { CanarySlotPort } from "../liveness/recorder.js";
 import { randomUUID } from "node:crypto";
+import { parseIsoInstantWithOffset } from "../../core/time.js";
 import { FlowAdmission, FlowCoalescer, FLOW_COALESCE_SUMMARY_OPERATION, flowCoalescingMetadata } from "./macos-flow-coalescing.js";
 import type { FlowClassification } from "./macos-flow-coalescing.js";
 import type { AllowlistRule } from "../allowlist/schema.js";
@@ -629,7 +630,8 @@ export class MacOSFlowEventConsumer {
       classification = this.coalesceLiveFlows ? this.coalescer.classify(flowCoalescingMetadata(subject, {
         dest_ip: notification.destination.ip, dest_port: notification.destination.port,
         dest_protocol: notification.destination.protocol, dest_host: notification.destination.host,
-        decision: notification.decision,
+        // Must match FlowCoalescingMetadata.captured_at_ms in macos-flow-coalescing.ts for the legacy channel path.
+        decision: notification.decision, captured_at_ms: parseIsoInstantWithOffset(notification.recorded_at),
       })) : undefined;
       if (classification?.kind === "coalesced") {
         this.countFlow("decisionsCoalesced"); finish("coalesced"); return;
@@ -875,7 +877,11 @@ export class MacOSFlowEventConsumer {
         if (this.stopBudgetLapsed) return;
         try {
           if (!reservation.appended) {
-            await this.auditSink.append(CASTLE_WALL_AUDIT_LAYER, FLOW_COALESCE_SUMMARY_OPERATION, this.fortressId, { ...reservation.record }, "success");
+            // Must match buildAuditDigest in principal-policy/posture.ts; summaries remain unsigned observations.
+            await this.auditSink.append(CASTLE_WALL_AUDIT_LAYER, FLOW_COALESCE_SUMMARY_OPERATION, this.fortressId, {
+              ...reservation.record,
+              [CASTLE_WALL_AUDIT_PROVENANCE_KEY]: CASTLE_WALL_AUDIT_PROVENANCE_VALUE,
+            }, "success");
             reservation.markAppended();
           }
           if (this.stopBudgetLapsed) return;

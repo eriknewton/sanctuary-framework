@@ -794,7 +794,8 @@ export class AuditConsumer {
       // Unsupported operation/verdict pairs retain ordinary primary persistence, never a new refusal.
       ((envelope.event.event_type === "egress_allowed" && signedFlowFields?.decision === "allow") ||
         (envelope.event.event_type === "egress_blocked" && signedFlowFields?.decision === "drop"))
-      ? flowCoalescingMetadata(identityOutcome.identityId, { ...signedFlowFields, seq: sigOutcome.seq }) : null;
+      // Must match FlowCoalescingMetadata.captured_at_ms in macos-flow-coalescing.ts: use the admitted signed time.
+      ? flowCoalescingMetadata(identityOutcome.identityId, { ...signedFlowFields, seq: sigOutcome.seq, captured_at_ms: sigOutcome.capturedAtUnixMs }) : null;
     // Canary admission is evaluated first and unconditionally, so a pending primary never short-circuits it.
     const canaryAdmitted = this.admitCanary(envelope.event.event_type, metadata, signedFlowFields, identityOutcome.identityId, sigOutcome);
     // Failed primary evidence can only be retired by the ordinary successful primary path below.

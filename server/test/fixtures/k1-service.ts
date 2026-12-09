@@ -1,4 +1,4 @@
-// fail-before-exempt: native harness mapping now includes the isolated wall executable.
+// fail-before-exempt: missing native test artifacts report their exact build command and still fail before executing a witness.
 import { copyFileSync, accessSync, constants, mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, readdirSync, unlinkSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -16,10 +16,14 @@ import type { SigningGrant } from "../../src/signing/record-signer.js";
 // Must match the Linux workflow build steps: one target root contains debug and release artifacts.
 export function nativeBinary(profile: "debug" | "release", name: "signer" | "unlock" | "writer" | "drain" | "wall"): string {
   const root = process.env.SANCTUARY_K1_TEST_BINARIES;
-  if (!root) throw new Error("K1_NATIVE_BINARIES_REQUIRED: set SANCTUARY_K1_TEST_BINARIES to the harness target directory");
   const binaries = {signer: "sanctuary-business-signer", unlock: "sanctuary-business-unlock", writer: "sanctuary-business-writer", drain: "sanctuary-business-drain", wall: "castle-wall-daemon"} as const;
+  // Must match the native build steps in .github/workflows/test-baseline-guard.yml: debug is optimized because the helpers hash each other within a short limit.
+  // Run inside castle-wall-daemon so that its pinned Rust toolchain is the one that builds.
+  const build = `cd castle-wall-daemon && CARGO_TARGET_DIR="$SANCTUARY_K1_TEST_BINARIES" ${profile === "debug" ? "CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked --features test-isolation" : "cargo build --locked --release"} --bin ${binaries[name]}`;
+  const instruction = `Set SANCTUARY_K1_TEST_BINARIES to an absolute private target directory, then from the repository root run: ${build}`;
+  if (!root) throw new Error(`K1_NATIVE_BINARIES_REQUIRED: ${instruction}`);
   const path = join(root, profile, binaries[name]);
-  try { accessSync(path, constants.X_OK); } catch { throw new Error(`K1_NATIVE_BINARY_UNBUILT: ${profile}/${name}`); }
+  try { accessSync(path, constants.X_OK); } catch { throw new Error(`K1_NATIVE_BINARY_UNBUILT: ${profile}/${name}. ${instruction}`); }
   return path;
 }
 // Must match the root-owned interpreter provisioning steps in the Linux full-suite workflows and in

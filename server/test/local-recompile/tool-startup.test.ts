@@ -1,4 +1,4 @@
-// fail-before-exempt: startup arming of a tool absent on base; the response tests carry the fail-before evidence.
+// fail-before-exempt: the killed-worker fixture reads its audit baseline before creating the worker-down window; production behavior and assertions are unchanged.
 import { fork } from "node:child_process";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -91,13 +91,14 @@ describe("local task startup", () => {
     const server = await bootLocalTaskServer();
     cleanups.push(() => server.close());
     const pid = server.runtime.localTask.workerPid()!;
+    // Read the audit baseline before killing the worker so slow I/O cannot consume its restart window.
+    const before = await submissionRows(server);
     process.kill(pid, "SIGKILL");
     await waitFor(() => server.runtime.localTask.workerState() !== "state_READY", 10_000);
     const append = vi.spyOn(LocalOplog.prototype, "append");
     const handler = (server.runtime.server as unknown as {
       _requestHandlers: Map<string, (request: unknown, extra: unknown) => Promise<{ content: Array<{ text: string }> }>>;
     })._requestHandlers.get("tools/call")!;
-    const before = await submissionRows(server);
     const result = await handler({ method: "tools/call", params: { name: "sanctuary_local_task", arguments: VALID_ARGS } }, {});
     // The handler has returned and no drop append has started yet.
     const appendsAtResponse = append.mock.calls.length;

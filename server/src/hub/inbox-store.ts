@@ -63,6 +63,8 @@ export type Tier1ResolutionHandler = (
   item: HubApprovalPendingItem,
   decision: "approve" | "deny",
   receiver?: HubExportDeliveryReceiver,
+  /** Mark actual execution so export failure is terminal; must match enqueueAuditedTier1 in hub-service.ts. */
+  startEffect?: () => void,
 ) => Promise<Tier1HandlerResult | void>;
 
 export interface Tier1HandlerResult {
@@ -72,7 +74,7 @@ export interface Tier1HandlerResult {
 interface StoredEntry {
   item: HubInboxItem;
   resolved: boolean;
-  resolving?: boolean;
+  resolving?: symbol;
   resolved_at?: string;
   cleared?: boolean;
   /** Set when the entry is a hub-enqueued Tier 1 control action. */
@@ -185,6 +187,8 @@ export class HubInboxStore {
     const pendingItem: HubApprovalPendingItem = item.operation_category === "exit_bundle_export" ? {
       version: "1.1", item_id: item.item_id, kind: "approval_pending",
       created_at: item.created_at, identity_id: item.identity_id,
+      // Must match enqueueAuditedTier1 in hub-service.ts: export metadata projection retains only the non-secret decision identity.
+      ...(item.approval_audit_id ? { approval_audit_id: item.approval_audit_id } : {}),
       display_template_id: "approval_pending.tier1.fortress_exit_bundle_export",
       display_template_args: [{ kind: "identity_id", value: item.identity_id }, { kind: "tier", value: "tier1" }],
       tier: "tier1", operation_category: "exit_bundle_export", resolved: false,
@@ -207,6 +211,21 @@ export class HubInboxStore {
 
   get(itemId: string): HubInboxItem | null {
     return this.entries.get(itemId)?.item ?? null;
+  }
+
+  /** Update the current stored card by approval identity, then publish its ordinary change notification. */
+  setDecisionRecording(approvalId: string, recording: NonNullable<HubApprovalPendingItem["decision_recording"]>): void {
+    const entry = this.entries.get(approvalId);
+    if (entry?.item.kind !== "approval_pending" || entry.item.approval_audit_id !== approvalId) return;
+    entry.item.decision_recording = recording;
+    // Before resolution its response carries the current value; only a later settlement needs another card frame.
+    if (entry.resolved) this.notify(entry.item);
+  }
+
+  /** Release a cancelled pre-effect invocation so a refusal can run immediately. */
+  interruptWaiting(itemId: string): void {
+    const entry = this.entries.get(itemId);
+    if (entry) entry.resolving = undefined;
   }
 
   /**
@@ -239,16 +258,18 @@ export class HubInboxStore {
         throw new HubConflictError("Export delivery unavailable.");
       }
       // Claim execution before awaiting so concurrent decisions cannot mint twice or share the winning response.
-      entry.resolving = true;
+      const invocation = Symbol();
+      entry.resolving = invocation;
+      let effectStarted = !entry.item.approval_audit_id;
       try {
         // The delivery context is invocation-local, never stored in the item, handler closure, or a replayable promise.
-        handlerResult = await entry.tier1Handler(entry.item, decision, receiver);
+        handlerResult = await entry.tier1Handler(entry.item, decision, receiver, () => { effectStarted = true; });
         if (isExport && handlerResult?.resolution_payload) {
           // Completion assignment uses the same metadata schema as the service in hub-service.ts.
           handlerResult = { resolution_payload: projectHubExportResult(handlerResult.resolution_payload as import("./types.js").HubFortressExportResult) };
         }
       } catch (error) {
-        if (isExport) {
+        if (isExport && effectStarted) {
           // Once export execution starts, failure stays terminal because replay could mint again after uncertain delivery.
           entry.resolved = true;
           entry.resolved_at = nowIso;
@@ -261,7 +282,8 @@ export class HubInboxStore {
         }
         throw error;
       } finally {
-        entry.resolving = false;
+        // A cancelled invocation must not release the newer refusal's execution claim.
+        if (entry.resolving === invocation) entry.resolving = undefined;
       }
     }
 

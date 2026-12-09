@@ -1,4 +1,4 @@
-// fail-before-exempt: comment-only change that states the derivation of a key-width literal; no assertion changes, so it passes against pre-fix source by construction.
+// fail-before-exempt: the fixture now stalls harness detection instead of its audit append, and the existing assertions are unchanged, so they hold on pre-fix source too.
 /** Production home routes keep independent panels available across repeated producer waves. */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServer } from "node:http";
@@ -23,6 +23,7 @@ import { createPosturePanelStore, POSTURE_PANEL_IDS, POSTURE_PANEL_REUSE_MS, POS
 import { DASHBOARD_READ_RESPONSE_DEADLINE_MS } from "../../src/dashboard/read-response.js";
 import * as routes from "../../src/principal-policy/posture-routes.js";
 import * as posture from "../../src/principal-policy/posture.js";
+import * as configs from "../../src/wrap/config-reader.js";
 import type { PostureHome } from "../../src/principal-policy/posture-home-types.js";
 
 vi.mock("../../src/wrap/config-reader.js", async importOriginal => ({
@@ -82,9 +83,15 @@ async function rig(stalls: string[], options: { syncThrow?: boolean; syncOverrun
   if (stalls.includes("exclusive_egress")) dashboard.setExclusiveEgressPostureProvider(exclusive.run);
   if (options.syncThrow) dashboard.setExclusiveEgressPostureProvider(() => { throw new Error("private fixture text"); });
   if (options.syncOverrun) dashboard.setExclusiveEgressPostureProvider(() => { clock += POSTURE_PANEL_BUDGETS.exclusive_egress; return null; });
+  // Stall detection itself: an independent audit append no longer owns the unwrapped panel budget.
+  const detectOriginal = vi.isMockFunction(configs.detectAgentConfigWithDiagnostics)
+    ? vi.mocked(configs.detectAgentConfigWithDiagnostics).getMockImplementation()! : configs.detectAgentConfigWithDiagnostics;
+  if (stalls.includes("unwrapped")) vi.spyOn(configs, "detectAgentConfigWithDiagnostics").mockImplementation(async (...args) => {
+    await scan.run();
+    return detectOriginal(...args);
+  });
   const originalAppend = auditLog.append.bind(auditLog);
   const append = vi.spyOn(auditLog, "append").mockImplementation(async (...args) => {
-    if (args[1] === "posture_unwrapped_scan" && stalls.includes("unwrapped")) { await scan.run(); return undefined as never; }
     return originalAppend(...args);
   });
   try { await dashboard.start(); } catch (error) { process.env.HOME = priorHome; await rm(home, { recursive: true, force: true }); throw error; }
@@ -165,6 +172,8 @@ describe("production posture home panel isolation", () => {
       const second = wave(); fixture.controls.unwrapped.release();
       expect((await second).every(r => r.status === 200)).toBe(true);
       fixture.advance();
+      // A second scan write requires a changed detected set; keep the previous cursor row for the stale assertion.
+      vi.spyOn(configs, "getPlatformPaths").mockReturnValue({ ...configs.getPlatformPaths(), "claude-code": [] });
       await fixture.auditLog.appendCritical({ layer: "l1", operation: "wave", identity_id: "fixture", result: "success" });
       const third = await wave();
       expect(third.every(r => r.status === 200 && r.body.panels.unwrapped.state === "stale")).toBe(true);
@@ -303,6 +312,8 @@ it("measures the production route on a 10000-entry chain with a separate one-sec
       panels: unstalled.map(response => response.body.panels) }) + "\n");
     measured.mockRestore();
     await fixture.stop();
+    // The stalled detector represents a changed set; audit append timing is independent of the panel.
+    vi.spyOn(configs, "detectAgentConfigWithDiagnostics").mockResolvedValue({ config: null, pathsChecked: [], errors: [] });
     fixture = await rig(["enforcement_availability", "exclusive_egress", "producer_keys", "unwrapped"], { auditLog: reader, realTimers: true, homeDirectory: directory });
     let appends = 0;
     const worker = `
