@@ -59,7 +59,7 @@ async function bindUnsettled(path: string): Promise<Server> {
   servers.push(server);
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    server.listen(path, resolve);
+    server.listen({ path }, resolve);
   });
   await chmod(path, 0o755);
   return server;
