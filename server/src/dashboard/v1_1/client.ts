@@ -4774,27 +4774,31 @@ const BLOCKED_REPEAT_LIMIT = OUTBOUND_DESTINATION_LIMIT; // One screen of summar
 
 function blockedActivityReason(d, panel) {
   // Must match the count gate table and BlockedActivity in principal-policy/posture.ts and the cap in panel-producer.ts.
-  if (!d || (d.chain_verdict !== "verified" && d.chain_verdict !== "verified_suffix_only") ||
-      (panel && panel.state === "fresh" && d.chain_verdict === "verified" && d.chain_verified !== true)) return "chain not verified";
+  // A slow or missing read says nothing about the chain, so it is named before any integrity reason.
+  if (!d || !panel || panel.state !== "fresh") return "audit check not current";
+  if ((d.chain_verdict !== "verified" && d.chain_verdict !== "verified_suffix_only") ||
+      (d.chain_verdict === "verified" && d.chain_verified !== true)) return "chain not verified";
   if (!auditChainCheckCurrent(d, panel)) return "audit check not current";
   const a = d.blocked_activity;
   if (!a) return "count not served";
   if (a.unavailable_reason) return a.unavailable_reason;
   if (!Number.isFinite(parseEvidenceTimestamp(a.today_start)) || !Number.isFinite(parseEvidenceTimestamp(a.as_of)) ||
-      typeof a.time_zone !== "string" || (a.counted_since !== null && !Number.isFinite(parseEvidenceTimestamp(a.counted_since)))) return "window not stated";
+      typeof a.time_zone !== "string" || [a.counted_since, a.hour_counted_since].some(function (since) { return since !== null && !Number.isFinite(parseEvidenceTimestamp(since)); })) return "window not stated";
   // Missing values never earn zero, even when a previous server version served a complete rolling window.
   if (!servedCount(a.today) || !servedCount(a.hour) || !servedCount(a.hour_left_out)) return "count not served";
   return null;
 }
 
-function blockedActivityPeriod(a) {
-  const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  let start;
-  try { start = new Date(a.today_start).toLocaleString(undefined, { timeZone: a.time_zone }); }
-  catch { return "window not stated"; }
-  // The machine's midnight is spelled out only when this browser's own midnight is a different instant.
-  return (browserZone !== a.time_zone ? "Today starts " + start + " (" + a.time_zone + "); " : "") +
-    (a.counted_since ? "counted from the records kept since " + shortTime(a.counted_since) + "; " : "") +
+function blockedActivityDay(a) {
+  // The machine's midnight is spelled out only when this browser's own midnight can be a different instant.
+  if (Intl.DateTimeFormat().resolvedOptions().timeZone === a.time_zone) return "";
+  try { return "Today starts " + new Date(a.today_start).toLocaleString(undefined, { timeZone: a.time_zone }) + " (" + a.time_zone + "); "; }
+  // A zone this browser cannot name costs only the zone: the instant is known, so it is shown in the browser's own time.
+  catch { return "Today starts " + shortTime(a.today_start) + " in this browser's time; "; }
+}
+
+function blockedActivityPeriod(a, since) {
+  return (since ? "counted from the records kept since " + shortTime(since) + "; " : "") +
     "as of " + shortTime(a.as_of) + (a.basis === "channel" ? "; these rows are not individually signed" : "");
 }
 
@@ -4814,7 +4818,7 @@ function renderBlockedToday(d, panel) {
   const zero = a && (a.repeats_today !== 0 || a.older_repeat_reports > 0) ? ""
     : a && a.counted_since ? "No blocks in the records kept since " + shortTime(a.counted_since) : "No blocks today";
   return overviewTile("Blocked today", reason ? overviewChip("unknown", "Not evaluated") : escHtml(a.today),
-    reason ? escHtml(reason) : (a.today === 0 && zero ? escHtml(zero) + ". " : "") + escHtml(blockedActivityPeriod(a)) +
+    reason ? escHtml(reason) : (a.today === 0 && zero ? escHtml(zero) + ". " : "") + escHtml(blockedActivityDay(a) + blockedActivityPeriod(a, a.counted_since)) +
       (wallRepeats(a.repeats_today) ? '<br>' + escHtml(wallRepeats(a.repeats_today)) : '') +
       (olderRepeatReports(a) ? '<br>' + escHtml(olderRepeatReports(a)) : ''), "#enforcement");
 }
@@ -4834,16 +4838,16 @@ function renderBlockedActivity(d, panel) {
   if (servedCount(a.repeats_hour) && servedCount(a.repeats_left_out) && Array.isArray(a.repeat_rows) &&
       a.repeat_rows.length <= BLOCKED_REPEAT_LIMIT && a.repeat_rows.every(function (r) { return r && servedCount(r.count) && r.count > 0 &&
         (r.destination === null || typeof r.destination === "string") && Number.isFinite(parseEvidenceTimestamp(r.last_at)); })) {
-    repeats += (a.repeat_rows.length ? '<p class="muted">A run of repeats counts by its last time.</p>' + '<table class="overview-table repeat-table"><thead><tr><th>Destination</th><th>Repeats</th><th>Last time</th></tr></thead><tbody>' +
+    repeats += (a.repeat_rows.length ? '<p class="muted">The wall groups repeats by address, so a name is only the first one it saw there. A run counts by its last time.</p>' + '<table class="overview-table repeat-table"><thead><tr><th>Destination</th><th>Repeats</th><th>Last time</th></tr></thead><tbody>' +
         a.repeat_rows.map(function (r) { return '<tr><td>' + escHtml(r.destination === null ? "destination not recorded" : r.destination) + '</td><td>' + escHtml(r.count) + '</td><td>' + escHtml(shortTime(r.last_at)) + '</td></tr>'; }).join("") + '</tbody></table>' : '') +
       (a.repeats_left_out > 0 ? '<p>' + escHtml(a.repeats_left_out) + ' more repeat rows left out</p>' : '');
   }
   return heading + (a.hour > 0 ? '<p>' + escHtml(a.hour) + (a.hour === 1 ? ' block' : ' blocks') +
       (a.hour_left_out > 0 ? '; showing the newest ' + escHtml(a.hour_rows.length) + ', ' + escHtml(a.hour_left_out) + ' left out' : '') + '</p>' : '') +
-    '<p class="muted">' + escHtml(blockedActivityPeriod(a)) + '</p>' +
+    '<p class="muted">' + escHtml(blockedActivityPeriod(a, a.hour_counted_since)) + '</p>' +
     (rows ? '<div class="overview-table-scroll"><table class="overview-table blocked-hour-table"><thead><tr><th>Destination</th><th>Capture time</th></tr></thead><tbody>' + rows + '</tbody></table></div>' :
       // Grouped or uncounted repeats are blocks too, so only their earned absence says there were none.
-      (a.repeats_hour !== 0 || a.older_repeat_reports > 0 ? '' : '<p>No blocks in the records of the last hour</p>')) + repeats + '</section>';
+      (a.repeats_hour !== 0 || a.older_repeat_reports > 0 ? '' : '<p>' + escHtml(a.hour_counted_since ? "No blocks in the records kept since " + shortTime(a.hour_counted_since) : "No blocks in the last hour") + '</p>')) + repeats + '</section>';
 }
 
 function postureEvidenceByAgent(home) {

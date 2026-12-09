@@ -92,9 +92,9 @@ it("grouping keeps the first signed block separate and shows repeat-only recent 
   });
   const p = await page(h.base); const a = activity(p);
   expect(a).toMatchObject({ today: 1, hour: 0, repeats_today: 2, repeats_hour: 2, hour_rows: [], repeats_left_out: 0 });
-  expect(a.repeat_rows).toEqual([{ destination: "repeat.example:443", count: 2, last_at: new Date().toISOString() }]);
+  expect(a.repeat_rows).toEqual([{ destination: "192.0.2.1:443 (first name seen: repeat.example)", count: 2, last_at: new Date().toISOString() }]);
   expect(panel(p)).toContain("and 2 repeats reported by the wall, not individually signed"); expect(panel(p)).not.toContain("No blocks");
-  expect(panel(p)).toContain("repeat.example:443");
+  expect(panel(p)).toContain("192.0.2.1:443 (first name seen: repeat.example)");
 });
 
 for (const [name, at, capture, start] of [
@@ -112,8 +112,11 @@ for (const [name, at, capture, start] of [
   // A browser in a different zone must see the dashboard machine's zone named explicitly.
   expect(p.read(`(() => { const saved = Intl.DateTimeFormat; try {
     Intl.DateTimeFormat = function () { return { resolvedOptions() { return { timeZone: "UTC" }; } }; };
-    return blockedActivityPeriod(state.posture.home.digest.blocked_activity);
+    return blockedActivityDay(state.posture.home.digest.blocked_activity);
   } finally { Intl.DateTimeFormat = saved; } })()`)).toMatch(/^Today starts .*\(America\/New_York\); /);
+  // A zone the browser cannot name costs only the zone, never the count or its other qualifiers.
+  expect(p.read(`(() => { const d = JSON.parse(JSON.stringify(state.posture.home.digest)); d.blocked_activity.time_zone = "Not/AZone"; d.blocked_activity.counted_since = d.blocked_activity.as_of;
+    return renderBlockedToday(d, state.posture.home.panels.digest); })()`)).toMatch(/Today starts .* in this browser&#039;s time; counted from the records kept since .*; as of /);
 });
 
 it("a capture from yesterday written today does not become today's block", async () => {
@@ -226,6 +229,9 @@ it("tables every old and new display gate, including stale panels and missing fi
     const oldShown = ["complete", "missing_activity", "missing_left_out", "missing_today_start", "missing_as_of", "legacy_repeats", "repeat_overflow"].includes(reason);
     expect(current.includes("Not evaluated"), reason).toBe(!newShown);
     expect(old.includes("Not evaluated"), reason).toBe(!oldShown);
+    // A slow or missing panel is not an integrity finding.
+    if (["stale_panel", "missing_panel"].includes(reason)) { expect(current, reason).toContain("audit check not current"); expect(current, reason).not.toContain("chain not verified"); }
+    if (reason === "findings") expect(current).toContain("chain not verified");
     if (!newShown) expect(current, reason).not.toContain("No blocks today");
     if (reason === "allowed_overrides") expect(old).toContain("Blocked <strong>1</strong>");
     if (reason === "legacy_repeats") expect(current).toContain("2 older repeat reports are not counted");

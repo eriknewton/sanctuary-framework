@@ -121,6 +121,43 @@ it("bounds repeat previews and separately reports legacy rows, duplicates and in
   expect((await digest(audit)).blocked_activity).toMatchObject({ today: 1, hour: 1, repeats_today: null, repeats_hour: null });
 });
 
+it("names a repeat by its address, because the wall groups different names on one address", async () => {
+  const audit = log(); await append(audit, 1);
+  await audit.appendCritical({ layer: "l1", operation: FLOW_COALESCE_SUMMARY_OPERATION, identity_id: SUBJECT, result: "success",
+    timestamp: new Date(NOW - 1000).toISOString(), details: { [C.CASTLE_WALL_AUDIT_PROVENANCE_KEY]: C.CASTLE_WALL_AUDIT_PROVENANCE_VALUE,
+      decision: "drop", coalesced_count: 6, consumer_instance_id: "fixture", summary_seq: 1,
+      destination: { ip: "192.0.2.7", port: 443, protocol: "tcp", host: "first.example" },
+      first_captured_at: new Date(NOW - 900).toISOString(), last_captured_at: new Date(NOW - 500).toISOString() } });
+  expect((await digest(audit)).blocked_activity!.repeat_rows).toEqual([
+    { destination: "192.0.2.7:443 (first name seen: first.example)", count: 6, last_at: new Date(NOW - 500).toISOString() }]);
+});
+
+it("takes the wall's own time for an unsigned block, not the time it was written", async () => {
+  vi.stubEnv("TZ", "UTC");
+  try {
+    const now = Date.parse("2026-10-14T00:10:00Z"); const audit = log();
+    for (const [host, recorded_at] of [["yesterday", "2026-10-13T19:00:00Z"], ["recent", "2026-10-13T23:50:00Z"], ["today", "2026-10-14T00:05:00Z"], ["future", "2026-10-14T00:11:00Z"]] as const) {
+      await audit.appendCritical({ layer: "l1", operation: "egress_blocked", identity_id: SUBJECT, result: "failure", timestamp: "2026-10-14T00:09:00Z",
+        details: { [C.CASTLE_WALL_AUDIT_PROVENANCE_KEY]: C.CASTLE_WALL_AUDIT_PROVENANCE_VALUE, recorded_at, destination: { host, port: 443 } } });
+    }
+    const d = await buildAuditDigest({ auditLog: audit, originMachine: "test", protectionClaimSubject: null, now });
+    expect(d.blocked_activity).toMatchObject({ basis: "channel", today: 1, hour: 2 });
+    expect(d.blocked_activity!.hour_rows).toEqual([
+      { destination: "today:443", captured_at: "2026-10-14T00:05:00.000Z" }, { destination: "recent:443", captured_at: "2026-10-13T23:50:00.000Z" }]);
+    expect(d.kernel_blocks).toBe(4); // The old count keeps its write time.
+  } finally { vi.unstubAllEnvs(); }
+});
+
+it("states a late start of the last hour on its own just after midnight", async () => {
+  vi.stubEnv("TZ", "UTC");
+  try {
+    const now = Date.parse("2026-10-14T00:10:00Z"); const audit = log();
+    await audit.appendCritical({ layer: "l1", operation: "fixture", identity_id: SUBJECT, result: "success", timestamp: "2026-10-13T23:50:00.000Z" });
+    const d = await buildAuditDigest({ auditLog: audit, originMachine: "test", protectionClaimSubject: null, now });
+    expect(d.blocked_activity).toMatchObject({ today: 0, counted_since: null, hour: 0, hour_counted_since: "2026-10-13T23:50:00.000Z" });
+  } finally { vi.unstubAllEnvs(); }
+});
+
 it("keeps the existing rolling-window duplicate verdict on a 25-hour day", async () => {
   vi.stubEnv("TZ", "America/New_York");
   try {

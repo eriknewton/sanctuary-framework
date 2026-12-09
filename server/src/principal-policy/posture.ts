@@ -1041,7 +1041,10 @@ export interface BlockedActivity {
   today_start: string;
   time_zone: string;
   as_of: string;
+  /** Oldest record of the read when it is later than the start of today; null when the read reaches back that far. */
   counted_since: string | null;
+  /** The same for the start of the last hour, which can lie before midnight. */
+  hour_counted_since: string | null;
   basis: "producer_signed" | "channel";
   unavailable_reason: string | null;
   today: number | null;
@@ -1187,6 +1190,18 @@ function blockedDestinationLabel(details: Record<string, unknown> | undefined): 
 }
 
 /**
+ * The wall groups repeats by address and port, so a host name in a summary is only the first one it saw there.
+ * The address leads the label: a later name on the same address must never be reported under the first one's name.
+ * Must match FlowCoalescer.classify in castle-wall/runtime/macos-flow-coalescing.ts.
+ */
+function repeatDestinationLabel(details: Record<string, unknown>): string | null {
+  const ip = destinationIpOf(details);
+  const name = blockedDestinationLabel({ dest_host: destinationHostOf(details) });
+  const address = ip === null ? null : blockedDestinationLabel({ dest_ip: ip, dest_port: destinationPortOf(details) });
+  return address === null ? blockedDestinationLabel(details) : address + (name === null ? "" : " (first name seen: " + name + ")");
+}
+
+/**
  * Settle retention from the eager in-memory view and three cheap public reads (the rotation floor, and the chain head
  * before and after the view); never re-reads the chain from disk.
  */
@@ -1253,7 +1268,7 @@ export async function buildAuditDigest(
   const queryStartMs = Math.min(now - windowMs, todayStartMs);
   const activity: BlockedActivity = {
     today_start: midnight.toISOString(), time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    as_of: new Date(now).toISOString(), counted_since: null,
+    as_of: new Date(now).toISOString(), counted_since: null, hour_counted_since: null,
     basis: input.pinnedProducerKeyB64url ? "producer_signed" : "channel",
     unavailable_reason: "chain not verified", today: null, hour: null, hour_rows: [], hour_left_out: null,
     repeats_today: null, repeats_hour: null, repeat_rows: [], repeats_left_out: null, older_repeat_reports: 0,
@@ -1313,6 +1328,8 @@ export async function buildAuditDigest(
       limit: DIGEST_QUERY_ENTRY_LIMIT,
     });
     entries = result.entries;
+    // On the last hour of a 25-hour day the wider query can be cut where the old window alone would not be; the old
+    // numbers are then withheld too, because a cut read never proves which rows are missing.
     readCut = result.entries.length !== result.total;
     integrityFindings = result.integrity_findings;
     chainVerdict = await input.auditLog.getAuditChainVerdict();
@@ -1426,7 +1443,7 @@ export async function buildAuditDigest(
             if (last >= todayStartMs) repeatsToday += count;
             if (last >= now - BLOCKED_HOUR_MS) {
               repeatsHour += count; hourSummaries++;
-              retainNewest(repeats, { destination: blockedDestinationLabel(d), count,
+              retainNewest(repeats, { destination: repeatDestinationLabel(d), count,
                 last_at: new Date(last).toISOString(), at: last, sequence }, BLOCKED_REPEAT_LIMIT);
             }
           }
@@ -1507,13 +1524,17 @@ export async function buildAuditDigest(
       const destination = blockedDestinationLabel(isRecord(bodyDetails) ? bodyDetails : undefined);
       const capturedAt = signed ? signedAttribution?.signedCapturedAtMs ?? null : ts;
       const last = capturedAt !== null && Number.isFinite(capturedAt) ? new Date(capturedAt).toISOString() : null;
+      // The wall's own time of an unsigned block decides its day and hour, as it does for grouped repeats; the write time
+      // stands in only for rows that carry none. The old fields keep the write time.
+      const reported = signed || typeof entry.details?.recorded_at !== "string" ? undefined : parseIsoInstantWithOffset(entry.details.recorded_at);
+      const blockedAt = reported ?? capturedAt;
       // The common provenance/signature/operation/duplicate/probe gate above is evaluated only once.
-      if (kernelCounts && capturedAt !== null && Number.isFinite(capturedAt) && capturedAt <= now) {
-        if (capturedAt >= todayStartMs) todayBlocks++;
-        if (capturedAt >= now - BLOCKED_HOUR_MS) {
+      if (kernelCounts && blockedAt !== null && Number.isFinite(blockedAt) && blockedAt <= now) {
+        if (blockedAt >= todayStartMs) todayBlocks++;
+        if (blockedAt >= now - BLOCKED_HOUR_MS) {
           hourBlocks++;
           const sequence = typeof entry.details?.seq === "number" && Number.isSafeInteger(entry.details.seq) ? entry.details.seq : 0;
-          retainNewest(recent, { destination, captured_at: new Date(capturedAt).toISOString(), at: capturedAt, sequence }, BLOCKED_HOUR_LIMIT);
+          retainNewest(recent, { destination, captured_at: new Date(blockedAt).toISOString(), at: blockedAt, sequence }, BLOCKED_HOUR_LIMIT);
         }
       }
       // The widened read must not extend the existing rolling-window fields.
@@ -1594,6 +1615,7 @@ export async function buildAuditDigest(
   activity.unavailable_reason = !clean || observation.failed ? "chain not verified" : readCut || observation.cut ? "window larger than one read"
     : !Number.isFinite(oldestReadMs) || (windowIncompleteReason === "coverage_unknown" && !observation.moved) ? "window coverage not established" : null;
   if (Number.isFinite(oldestReadMs) && oldestReadMs > todayStartMs) activity.counted_since = new Date(oldestReadMs).toISOString();
+  if (Number.isFinite(oldestReadMs) && oldestReadMs > now - BLOCKED_HOUR_MS) activity.hour_counted_since = new Date(oldestReadMs).toISOString();
   activity.older_repeat_reports = olderRepeatReports;
   if (activity.unavailable_reason === null) {
     activity.today = todayBlocks; activity.hour = hourBlocks;

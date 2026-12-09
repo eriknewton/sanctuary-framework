@@ -7,7 +7,7 @@ export const FLOW_COALESCE_MAX_KEYS = 256;
 export const FLOW_COALESCE_MAX_RECORDS_PER_KEY = 2;
 // 512 bytes covers the encoded subject/destination/verdict tuple and separators.
 export const FLOW_COALESCE_MAX_KEY_BYTES = 512;
-// 1024 bytes bounds a complete encoded record, including maximum-width counters.
+// 1024 bytes bounds an encoded summary, including maximum-width counters; the stored row adds the fixed provenance marker.
 export const FLOW_COALESCE_MAX_RECORD_BYTES = 1024;
 // Arrivals address one key; only flush and snapshot operations traverse the table.
 export const FLOW_COALESCE_MAX_KEY_VISITS_PER_FRAME = 1;
