@@ -15,12 +15,15 @@ export interface DashboardServiceState {
   credentialSource?: "configured" | "saved";
   // Must match savedDigestFingerprint in http/operator-credential.ts and credentialInForce in cli/dashboard-service.ts: owner-only evidence identifies the digest loaded by this process.
   savedCredentialFingerprint?: string;
+  // Set before the listener closes: from then on another process may hold the port, so this record proves no listener.
+  stopping?: true;
 }
 /** Closed set of operator-correctable startup refusals; other failures remain restartable. */
 export const DASHBOARD_SERVICE_REFUSALS = {
   "credential-damaged": "The saved operator credential is damaged or unsafe. Run sanctuary dashboard rotate-token as its installing user.",
   "credential-missing": "The saved operator credential is missing. Run sanctuary dashboard rotate-token as its installing user.",
   "token-auto": "The configured token changes on each start. Set a fixed dashboard.auth_token in sanctuary.json or remove auto and reinstall.",
+  "token-unusable": "The configured token has a space or a character that an HTTP header cannot carry. Set dashboard.auth_token in sanctuary.json to visible ASCII characters without spaces.",
   "policy-invalid": "The principal policy is malformed. Correct principal-policy.yaml, then run sanctuary dashboard install-service.",
   "config-invalid": "The dashboard configuration is malformed. Correct sanctuary.json, then run sanctuary dashboard install-service.",
   "fortress-uninitialized": "The fortress is not initialized. Restore or initialize it in an attended session, then run sanctuary dashboard install-service.",
@@ -62,6 +65,17 @@ export function publishDashboardServiceState(fortress: string, locked: boolean, 
   if (!statusDirectorySafe(fortress, process.geteuid?.())) throw new DashboardServiceRefusal("credential-damaged");
   writeAtomic(fs, dashboardServiceStatePath(fortress), JSON.stringify({ pid: process.pid, instance: getProcessInstance(), fortress, locked, credentialSource, savedCredentialFingerprint }), 0o600);
 }
+/** Withdraw this process's health proof before its port becomes free; a failed write leaves the record as it was. */
+export function markDashboardServiceStopping(fortress: string): void {
+  try {
+    const record = readDashboardServiceState(fortress, process.geteuid!());
+    // Another process's record is its own evidence and is never changed here.
+    if (!record || record.reason || record.pid !== process.pid || record.instance !== getProcessInstance()) return;
+    writeAtomic(fs, dashboardServiceStatePath(fortress), JSON.stringify({ ...record, stopping: true }), 0o600);
+  } catch { /* Stopping continues; the commands also compare the launchd pid after the HTTP answer. */ }
+}
+/** The server takes exactly one space-free bearer, so any other configured token would lock every client out. */
+export function dashboardTokenUsable(token: string): boolean { return /^[\x21-\x7e]+$/.test(token); }
 /** Read bounded status metadata only; the operator credential is never serialized here. */
 export function readDashboardServiceState(fortress: string, uid: number): DashboardServiceState | undefined {
   let fd: number | undefined;

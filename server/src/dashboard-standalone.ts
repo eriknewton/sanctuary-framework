@@ -1,6 +1,6 @@
 import { ConfigLoadError } from "./errors/config-error.js";
 import { DashboardCredentialDamage, readDashboardCredential } from "./cli/dashboard-credential.js";
-import { publishDashboardServiceState, DashboardServiceRefusal } from "./cli/dashboard-service-state.js";
+import { publishDashboardServiceState, markDashboardServiceStopping, dashboardTokenUsable, DashboardServiceRefusal } from "./cli/dashboard-service-state.js";
 import { type OperatorCredentialInput } from "./http/operator-credential.js";
 /**
  * Sanctuary MCP Server - Standalone Dashboard
@@ -615,6 +615,8 @@ export async function startStandaloneDashboard(
     if (!storedCredential && !config.dashboard.auth_token) throw new DashboardServiceRefusal("credential-missing");
     // Auto explicitly requests a fresh token on each boot and cannot supply a persistent service credential.
     if (config.dashboard.auth_token === "auto") throw new DashboardServiceRefusal("token-auto");
+    // Must match servicePreflight in cli/dashboard-service.ts: the commands refuse the same settings before a restart.
+    if (config.dashboard.auth_token && !dashboardTokenUsable(config.dashboard.auth_token)) throw new DashboardServiceRefusal("token-unusable");
   }
 
   // 2. Ensure storage directory exists
@@ -975,6 +977,7 @@ export async function startStandaloneDashboard(
       try {
         // A pending bind must settle before closing its eventual listener.
         await binding?.catch(() => undefined);
+        if (options.serviceMode) markDashboardServiceStopping(config.storage_path);
         // Closing admission and joining unlock run together because an HTTP unlock can be in flight.
         const channelClosed = collectCleanup(cleanupErrors, () => stopChannel?.());
         await collectCleanup(errors, () => unlockAttempt);

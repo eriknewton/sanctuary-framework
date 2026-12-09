@@ -17,7 +17,7 @@ import { FilesystemStorage } from "../../src/storage/filesystem.js";
 import { runDashboardServiceCommand, START_WINDOW_MS, type DashboardServiceContext } from "../../src/cli/dashboard-service.js";
 import { DASHBOARD_LAUNCHAGENT_LABEL, dashboardLaunchAgentWellFormed } from "../../src/cli/dashboard-launchagent.js";
 import { plistProgramArguments } from "../../src/cli/castle-wall-full-agent.js";
-import { dashboardServiceStatePath } from "../../src/cli/dashboard-service-state.js";
+import { dashboardServiceStatePath, DASHBOARD_SERVICE_REFUSALS } from "../../src/cli/dashboard-service-state.js";
 import { dashboardCredentialPath } from "../../src/cli/dashboard-credential.js";
 
 const TEST_TIMEOUT = START_WINDOW_MS + 30 * 1000; // Allow the product startup window plus thirty seconds for child teardown.
@@ -544,7 +544,7 @@ it.each(["sudo-absent", "sudo-installed", "no-domain", "other-fortress", "never-
 }, TEST_TIMEOUT);
 
 it.each([
-  ["credential-damaged", "damage"], ["credential-missing", "missing"], ["token-auto", "auto"],
+  ["credential-damaged", "damage"], ["credential-missing", "missing"], ["token-auto", "auto"], ["token-unusable", "spaces"],
   ["policy-invalid", "policy"], ["config-invalid", "config"], ["fortress-uninitialized", "custody"],
   ["unlock-credential-wrong", "wrong"], ["port-taken", "port"],
 ])("permanent refusal %s exits zero and leaves an owner-only fixed reason through the real child", async (reason, damage) => {
@@ -554,6 +554,7 @@ it.each([
   if (damage === "damage") fs.writeFileSync(dashboardCredentialPath(f.fortress), "bad");
   if (damage === "missing") fs.unlinkSync(dashboardCredentialPath(f.fortress));
   if (damage === "auto") fs.writeFileSync(join(f.fortress, "sanctuary.json"), JSON.stringify({ dashboard: { auth_token: "auto" } }));
+  if (damage === "spaces") fs.writeFileSync(join(f.fortress, "sanctuary.json"), JSON.stringify({ dashboard: { auth_token: "a token with spaces" } }));
   if (damage === "policy") fs.writeFileSync(join(f.fortress, "principal-policy.yaml"), "approval_channel:\n  type: invalid\n");
   if (damage === "config") fs.writeFileSync(join(f.fortress, "sanctuary.json"), "not JSON");
   if (damage === "wrong") {
@@ -1137,6 +1138,23 @@ it("the production Darwin socket default uses the environment-free OS root", asy
   expect(lock).toHaveBeenCalledWith(join(f.home, "Library", "LaunchAgents", ".d"), "lifecycle", expect.any(Function), expect.objectContaining({ runtimeRoot }));
 }, TEST_TIMEOUT);
 
+it.each(["completed", "failed"])("a lock release failure does not hide a %s token change", async kind => {
+  const f = await fixture();
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  const real = locks.withPathLock;
+  vi.spyOn(locks, "withPathLock").mockImplementation(async (...args: Parameters<typeof real>) => {
+    await real(...args);
+    throw new Error("fixture release failure");
+  });
+  if (kind === "failed") f.setFailure("kickstart");
+  f.out.text = ""; f.err.text = "";
+  expect(await f.invoke("rotate-token"), f.err.text).toBe(kind === "completed" ? 0 : 1);
+  expect(f.err.text).toContain("could not be released cleanly");
+  expect(f.err.text).not.toContain("could not be taken");
+  if (kind === "completed") expect(f.out.text).toContain("Dashboard token rotated.");
+  else expect(f.err.text).toContain("The printed token may now be the valid one");
+}, TEST_TIMEOUT);
+
 it.each(["socket", "identity"])("explains a non-contention %s lock failure and its next step", async kind => {
   const f = await fixture();
   if (kind === "socket") f.ctx.lockRuntimeRoot = join(f.root, "missing-parent", "socket");
@@ -1150,15 +1168,16 @@ it.each(["socket", "identity"])("explains a non-contention %s lock failure and i
   expect(fs.existsSync(f.plistPath)).toBe(false);
 }, TEST_TIMEOUT);
 
-it.each(["auto", "tls"].flatMap(setting => ["service-status", "install-service", "rotate-token"].map(verb => [setting, verb] as const)))("%s is refused by %s while the running service is retained", async (setting, verb) => {
+it.each(["auto", "tls", "a token with spaces", "a malformed policy"].flatMap(setting => ["service-status", "install-service", "rotate-token"].map(verb => [setting, verb] as const)))("%s is refused by %s while the running service is retained", async (setting, verb) => {
   const f = await fixture();
   expect(await f.invoke("install-service"), f.err.text).toBe(0);
   const child = f.child(), before = await (await f.request("/api/health", "", "GET")).json() as { instance: string };
   const digest = fs.readFileSync(dashboardCredentialPath(f.fortress));
-  fs.writeFileSync(join(f.fortress, "sanctuary.json"), JSON.stringify({ dashboard: setting === "auto" ? { auth_token: "auto" } : { tls: { cert: "fixture-cert", key: "fixture-key" } } }));
+  if (setting === "a malformed policy") fs.writeFileSync(join(f.fortress, "principal-policy.yaml"), "approval_channel:\n  type: invalid\n");
+  else fs.writeFileSync(join(f.fortress, "sanctuary.json"), JSON.stringify({ dashboard: setting === "tls" ? { tls: { cert: "fixture-cert", key: "fixture-key" } } : { auth_token: setting } }));
   f.out.text = ""; f.err.text = "";
   expect(await f.invoke(verb as Parameters<typeof f.invoke>[0])).toBe(1);
-  expect(f.err.text).toContain(setting === "auto" ? "Set a fixed dashboard.auth_token" : "plain HTTP on loopback only");
+  expect(f.err.text).toContain({ auto: "Set a fixed dashboard.auth_token", tls: "plain HTTP on loopback only", "a token with spaces": "visible ASCII characters without spaces", "a malformed policy": "The principal policy is malformed" }[setting]!);
   expect(f.out.text + f.err.text).not.toMatch(/Operator token:|not in force yet/);
   expect(f.child()).toBe(child); expect(child.exitCode).toBeNull(); expect(child.signalCode).toBeNull();
   expect((await (await f.request("/api/health", "", "GET")).json() as { instance: string }).instance).toBe(before.instance);
@@ -1235,6 +1254,87 @@ it("does not attribute a refused bootstrap to a previous recorded reason", async
   f.err.text = ""; f.setFailure("bootstrap");
   expect(await f.invoke("install-service")).toBe(1);
   expect(f.err.text).not.toContain("The dashboard port is occupied");
+}, TEST_TIMEOUT);
+
+it("does not explain a refused bootstrap with the log of an earlier attempt", async () => {
+  const f = await fixture();
+  fs.mkdirSync(join(f.fortress, "logs"), { mode: 0o700 });
+  fs.writeFileSync(join(f.fortress, "logs", "dashboard.err.log"), `${DASHBOARD_SERVICE_REFUSALS["unlock-credential-wrong"]}\n`, { mode: 0o600 });
+  f.setFailure("bootstrap");
+  expect(await f.invoke("install-service")).toBe(1);
+  expect(f.err.text).toContain("Rolled back");
+  expect(f.err.text).not.toContain("does not open this fortress");
+}, TEST_TIMEOUT);
+
+it("one slow unreadable launchctl answer does not use up the ten seconds for the first pid", async () => {
+  const f = await fixture();
+  const exec = f.ctx.execFileFn!, sleep = f.ctx.sleep!;
+  let elapsed = 0, samples = -1;
+  f.ctx.now = () => elapsed;
+  f.ctx.sleep = async ms => { elapsed += ms; await sleep(ms); };
+  f.ctx.execFileFn = (command, args) => {
+    const result = exec(command, args);
+    if (args[0] === "bootstrap") samples = 0;
+    if (args[0] !== "print" || samples < 0) return result;
+    // The first answer times out after the whole window; the second is readable but has no pid yet.
+    if (samples++ === 0) { elapsed += 10 * 1000; return { code: 1, stdout: "", stderr: "", error: new Error("timeout") }; }
+    return samples === 2 ? { ...result, stdout: result.stdout.replace(/pid = \d+\n/, "") } : result;
+  };
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+}, TEST_TIMEOUT);
+
+it("a process that takes the port of a stopping service receives no credential", async () => {
+  const f = await fixture();
+  const raw = "configured-service-test-token";
+  fs.writeFileSync(join(f.fortress, "sanctuary.json"), JSON.stringify({ dashboard: { auth_token: raw } }));
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  const health = await (await f.request("/api/health", "", "GET")).text();
+  const abort = new AbortController();
+  // An open stream keeps the stopping process, and so its launchd pid, alive after its port is free.
+  const stream = await fetch(`http://127.0.0.1:${f.port}/events`, { headers: { Authorization: `Bearer ${raw}` }, signal: abort.signal });
+  const reader = stream.body!.getReader();
+  const seen: string[] = [];
+  const taker = createHttpServer((request, response) => {
+    if (request.headers.authorization) seen.push(request.url!);
+    response.setHeader("Content-Type", "application/json"); response.end(health);
+  });
+  f.ctx.readOperatorToken = async () => raw;
+  f.ctx.readUnlockCredential = async () => PASSPHRASE;
+  try {
+    expect(stream.status).toBe(200);
+    f.child().kill("SIGTERM");
+    while (!taker.listening) {
+      await new Promise<void>(done => {
+        taker.once("error", () => setTimeout(done, 1)); // Retry each millisecond until the service has closed its port.
+        taker.listen(f.port, "127.0.0.1", done);
+      });
+      taker.removeAllListeners("error");
+    }
+    expect(f.child().exitCode, "the stopping process must still be alive for this case").toBeNull();
+    expect(await f.invoke("service-status")).toBe(1);
+    expect(await f.invoke("unlock")).toBe(1);
+    expect(seen).toEqual([]);
+    expect(f.err.text).toContain("no unlock credential was sent");
+  } finally {
+    abort.abort(); await reader.cancel().catch(() => undefined);
+    taker.closeAllConnections(); await new Promise<void>(done => taker.close(() => done()));
+  }
+}, TEST_TIMEOUT);
+
+it("a service whose pid is gone after the health answer is not reported as running", async () => {
+  const f = await fixture();
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  const exec = f.ctx.execFileFn!;
+  let prints = 0;
+  f.ctx.execFileFn = (command, args) => {
+    const result = exec(command, args);
+    // Status reads launchd twice before the HTTP answer; the third read follows it.
+    return args[0] === "print" && ++prints > 2 ? { ...result, stdout: result.stdout.replace(/pid = \d+\n/, "") } : result;
+  };
+  f.out.text = "";
+  expect(await f.invoke("service-status")).toBe(1);
+  expect(prints).toBeGreaterThan(2);
+  expect(f.out.text).toContain("HTTP not verified");
 }, TEST_TIMEOUT);
 
 it("status without a plist does not direct the operator to an absent startup log", async () => {

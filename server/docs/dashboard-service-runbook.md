@@ -60,7 +60,9 @@ Failure modes:
   Removing it restores the saved credential after install-service restarts;
   if there is no saved credential, run rotate-token. `auto` and a token present only in
   the calling shell's environment are refused. For `auto`, status exits non-zero
-  with the setting to correct; install and rotation retain the running service. launchd does not inherit that
+  with the setting to correct; install and rotation retain the running service. The same holds for a
+  token with a space or a character outside visible ASCII, which no client can send, and for a malformed
+  `principal-policy.yaml`. launchd does not inherit that
   shell's token. Hand starts, protect, demo and MCP keep their prior token
   behavior and do not read the service credential.
 - The service uses plain HTTP on loopback only. A configured `dashboard.tls`

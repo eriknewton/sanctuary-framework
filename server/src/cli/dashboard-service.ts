@@ -1,5 +1,5 @@
 import { CrossProcessLockError, withPathLock, resolveAuditGuardRuntimeRoot, auditGuardDarwinUserTempDir } from "../storage/cross-process-lock.js";
-import { loadPrincipalPolicy } from "../principal-policy/loader.js";
+import { loadPrincipalPolicy, MalformedPrincipalPolicyError } from "../principal-policy/loader.js";
 /** Install, observe, rotate and remove the operator's standalone macOS dashboard service. */
 import * as fs from "node:fs";
 import { createServer } from "node:net";
@@ -17,7 +17,7 @@ import { launchctl, observeJob, state_CONFIRM_UNLOADED, plistProgramArguments, t
 import { resolveStableRuntime } from "./stable-runtime-path.js";
 import { writeAtomic } from "./castle-wall-watch.js";
 import { dashboardCredentialPath, mintDashboardToken, readDashboardCredential, writeDashboardCredential } from "./dashboard-credential.js";
-import { dashboardServiceStatePath, readDashboardServiceState, DASHBOARD_SERVICE_REFUSALS } from "./dashboard-service-state.js";
+import { dashboardServiceStatePath, readDashboardServiceState, dashboardTokenUsable, DASHBOARD_SERVICE_REFUSALS } from "./dashboard-service-state.js";
 import { promptHiddenLine } from "./hidden-prompt.js";
 
 const SECOND_MS = 1000;
@@ -229,11 +229,16 @@ function command(ctx: Target, args: string[]): void {
 async function healthy(ctx: Target, current = ctx.job()) {
   if (current.state !== "state_LOADED" || !current.pid || JSON.stringify(current.arguments) !== JSON.stringify(ctx.expectedArgs)) return undefined;
   const state = readDashboardServiceState(ctx.fortress, ctx.uid);
-  if (!state || state.reason || state.pid !== current.pid) return undefined;
+  if (!state || state.reason || state.stopping || state.pid !== current.pid) return undefined;
   try {
     const response = await request(ctx.port);
     // The launchd pid, owner-only record and HTTP instance jointly prove this listener; same-user file forgery is out of scope.
-    if (response.status === 200 && response.body.ok === true && response.body.mode === "principal-policy" && response.body.instance === state.instance) return state;
+    if (response.status === 200 && response.body.ok === true && response.body.mode === "principal-policy" && response.body.instance === state.instance) {
+      // The instance is public, so a process that took the port of a stopping service could repeat it: the service must still be alive and not stopping after the answer.
+      const now = ctx.job();
+      const after = readDashboardServiceState(ctx.fortress, ctx.uid);
+      if (now.state === "state_LOADED" && now.pid === state.pid && after && !after.stopping && after.instance === state.instance) return after;
+    }
   } catch { /* The listener has not proved its identity. */ }
   return undefined;
 }
@@ -243,7 +248,7 @@ async function waitHealthy(ctx: Target, accept: (state: NonNullable<ReturnType<t
   const deadline = started + START_WINDOW_MS;
   let nextProgress = started + PROGRESS_INTERVAL_MS;
   let sawPid = false;
-  let oldGoneAt: number | undefined = oldPid === undefined ? started : undefined;
+  let absentSince: number | undefined;
   let unreadable = false;
   for (let attempt = 0; attempt < START_ATTEMPTS && ctx.now() < deadline; attempt++) {
     const job = ctx.job();
@@ -256,11 +261,12 @@ async function waitHealthy(ctx: Target, accept: (state: NonNullable<ReturnType<t
     // An unreadable sample proves neither exit nor arrival, so only readable samples advance pid state.
     if (!unreadable) {
       const pid = job.state === "state_LOADED" ? job.pid : undefined;
-      if (oldGoneAt === undefined && pid !== oldPid) oldGoneAt = ctx.now();
       if (sawPid && !pid) throw new Error("Dashboard service stopped before becoming ready; inspect service-status.");
       // The pid launchd reported before the request cannot count as a newly started process.
       if (pid && pid !== oldPid) sawPid = true;
-      if (!sawPid && !pid && oldGoneAt !== undefined && ctx.now() - oldGoneAt >= INITIAL_PID_WINDOW_MS) throw new Error("Dashboard service did not start within ten seconds; inspect service-status and the dashboard log.");
+      // The window starts at the first readable answer without a pid, so one slow launchctl call cannot use it up.
+      if (!sawPid && !pid) absentSince ??= ctx.now();
+      if (!sawPid && !pid && absentSince !== undefined && ctx.now() - absentSince >= INITIAL_PID_WINDOW_MS) throw new Error("Dashboard service did not start within ten seconds; inspect service-status and the dashboard log.");
     }
     if (ctx.now() >= nextProgress) {
       ctx.out.write("Waiting for the dashboard to finish starting...\n");
@@ -316,7 +322,7 @@ async function serviceStatus(ctx: Target): Promise<number> {
   if (record?.reason) ctx.out.write(`Reason: ${record.reason}. ${DASHBOARD_SERVICE_REFUSALS[record.reason]}\n`);
   if (ctx.existingPlist && !state && !record?.reason) ctx.out.write(`No recorded reason; inspect ${join(ctx.fortress, "logs", "dashboard.err.log")}.\n`);
   if (ctx.configError) throw new Error(ctx.configError);
-  servicePreflight(ctx);
+  await servicePreflight(ctx);
   if (ctx.existingPlist && state) {
     requireExistingCredential(ctx);
     if (!await credentialInForce(ctx, state)) {
@@ -393,7 +399,7 @@ async function printToken(ctx: Target, token: string): Promise<void> {
 }
 
 async function rotateToken(ctx: Target): Promise<number> {
-  servicePreflight(ctx);
+  await servicePreflight(ctx);
   if (!ctx.existingPlist) throw new Error("Install the dashboard service before rotating its token.");
   let parent: fs.Stats;
   try { parent = ctx.io.lstatSync(dirname(dashboardCredentialPath(ctx.fortress))); }
@@ -471,21 +477,28 @@ class InstallRollback {
   }
 }
 
-function servicePreflight(ctx: Target): void {
-  // Managed starts cannot use either setting, so lifecycle commands refuse before changing a running service.
-  if (ctx.config.dashboard.auth_token === "auto") throw new Error(DASHBOARD_SERVICE_REFUSALS["token-auto"]);
+/** Refuse every setting that startStandaloneDashboard in dashboard-standalone.ts refuses permanently, before a running service is changed. */
+async function servicePreflight(ctx: Target) {
+  const token = ctx.config.dashboard.auth_token;
+  if (token === "auto") throw new Error(DASHBOARD_SERVICE_REFUSALS["token-auto"]);
+  if (token && !dashboardTokenUsable(token)) throw new Error(DASHBOARD_SERVICE_REFUSALS["token-unusable"]);
   if (ctx.config.dashboard.tls) throw new Error(DASHBOARD_SERVICE_REFUSALS["tls-configured"]);
+  try { return await loadPrincipalPolicy(ctx.fortress, { persistMissingDefault: false }); }
+  catch (error) {
+    // Must match the policy load in dashboard-standalone.ts: only malformed contents are a permanent refusal.
+    if (error instanceof MalformedPrincipalPolicyError && error.cause === undefined) throw new Error(DASHBOARD_SERVICE_REFUSALS["policy-invalid"], { cause: error });
+    throw error;
+  }
 }
 
 async function installService(ctx: Target): Promise<number> {
   // state_PREFLIGHT: all non-mutating admission checks precede the transaction.
   const st = ctx.io.lstatSync(ctx.fortress);
   if (!st.isDirectory() || st.uid !== ctx.uid || (st.mode & 0o022) !== 0) throw new Error("Fortress must be an operator-owned directory without group or other write access.");
-  servicePreflight(ctx);
+  const policy = await servicePreflight(ctx);
   const configured = !!ctx.config.dashboard.auth_token;
   const credential = configured ? undefined : readDashboardCredential(ctx.fortress, ctx.uid, ctx.io);
   const loaded = boundJob(ctx);
-  const policy = await loadPrincipalPolicy(ctx.fortress, { persistMissingDefault: false });
   // A standalone listener cannot serve the MCP process's in-memory approval channel.
   if (ctx.port === ctx.config.dashboard.port && (ctx.config.dashboard.enabled || policy.approval_channel.type === "dashboard")) throw new Error("This fortress's MCP server uses this dashboard port through its config or approval policy. Select a different service --port.");
   const already = await healthy(ctx);
@@ -521,6 +534,9 @@ async function installService(ctx: Target): Promise<number> {
   const rollback = new InstallRollback(ctx);
   const before = readDashboardServiceState(ctx.fortress, ctx.uid);
   let newToken: string | undefined;
+  const errorLog = join(ctx.fortress, "logs", "dashboard.err.log");
+  // A failed earlier install leaves its log; only text written after this point can explain this attempt.
+  const logStart = ctx.io.lstatSync(errorLog, { throwIfNoEntry: false })?.size ?? 0;
   try {
     // state_CREDENTIAL: publish only a token already disclosed to the attended operator.
     rollback.ensureDir(dirname(dashboardCredentialPath(ctx.fortress)), 0o700);
@@ -555,7 +571,7 @@ async function installService(ctx: Target): Promise<number> {
     ctx.out.write(`Dashboard service installed and answering at http://127.0.0.1:${ctx.port}; ${lockGuidance(state.locked)}.\n`);
     return 0;
   } catch (error) {
-    const diagnostic = startupDiagnostic(ctx, before);
+    const diagnostic = startupDiagnostic(ctx, before, logStart);
     if (diagnostic) ctx.err.write(`${diagnostic}\n`);
     const undone = await rollback.undo();
     for (const name of ["dashboard.log", "dashboard.err.log"]) {
@@ -573,7 +589,7 @@ async function installService(ctx: Target): Promise<number> {
   }
 }
 
-function startupDiagnostic(ctx: Target, before: ReturnType<typeof readDashboardServiceState>): string | undefined {
+function startupDiagnostic(ctx: Target, before: ReturnType<typeof readDashboardServiceState>, logStart: number): string | undefined {
   const record = readDashboardServiceState(ctx.fortress, ctx.uid);
   // Only a record published since this request may explain this attempt.
   if (record?.reason && record.instance !== before?.instance) return DASHBOARD_SERVICE_REFUSALS[record.reason];
@@ -584,8 +600,10 @@ function startupDiagnostic(ctx: Target, before: ReturnType<typeof readDashboardS
     try {
       const st = ctx.io.fstatSync(fd);
       if (!st.isFile() || st.uid !== ctx.uid || (st.mode & 0o7777) !== 0o600) return undefined;
-      const bytes = Buffer.alloc(Math.min(st.size, MAX_HTTP_BYTES));
-      ctx.io.readSync(fd, bytes, 0, bytes.length, Math.max(0, st.size - bytes.length));
+      // A smaller file was emptied by the service's own size bound, so all of it is new.
+      const fresh = st.size >= logStart ? st.size - logStart : st.size;
+      const bytes = Buffer.alloc(Math.min(fresh, MAX_HTTP_BYTES));
+      ctx.io.readSync(fd, bytes, 0, bytes.length, st.size - bytes.length);
       const lines = bytes.toString("utf8").trim().split("\n").slice(-10); // Ten recent lines keep the terminal diagnostic bounded.
       // Only fixed public messages are safe to repeat from logs that can contain arbitrary credential-bearing errors.
       const safe = new Set<string>(Object.values(DASHBOARD_SERVICE_REFUSALS));
@@ -645,17 +663,20 @@ export async function runDashboardServiceCommand(verb: DashboardServiceVerb, arg
     } catch (error) {
       throw lockFailure(error);
     }
-    let operationError: unknown;
+    // The command's own outcome survives a failed release: a completed token change must never read as a lock that was not taken.
+    const done: { outcome?: { code: number } | { error: unknown } } = {};
     try {
-      return await withPathLock(lockRoot, "lifecycle", async () => {
-        try { return await run(); }
-        catch (error) { operationError = error; throw error; }
+      await withPathLock(lockRoot, "lifecycle", async () => {
+        try { done.outcome = { code: await run() }; }
+        catch (error) { done.outcome = { error }; }
       }, { kernelBacked: true, scaffold: false, timeoutMs: 0, runtimeRoot });
     } catch (error) {
-      // Only acquisition or release failures describe the lock; a command failure retains its own diagnosis.
-      if (error === operationError || (error instanceof CrossProcessLockError && error.kind === "contention")) throw error;
-      throw lockFailure(error);
+      if (!done.outcome) throw error instanceof CrossProcessLockError && error.kind === "contention" ? error : lockFailure(error);
+      err.write("The dashboard lock could not be released cleanly; a later dashboard command clears it.\n");
     }
+    if (!done.outcome) throw new Error("Dashboard service operation did not run.");
+    if ("error" in done.outcome) throw done.outcome.error;
+    return done.outcome.code;
   } catch (error) {
     err.write(`${error instanceof CrossProcessLockError && error.kind === "contention" ? "Another dashboard command is running; try again." : error instanceof Error ? error.message : "Dashboard service operation failed."}\n`);
     return 1;
