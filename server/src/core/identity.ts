@@ -11,6 +11,7 @@
  */
 
 import { ed25519 } from "@noble/curves/ed25519";
+import { createPublicKey, verify as nativeVerify, type KeyObject } from "node:crypto";
 import { toBase64url, fromBase64url } from "./encoding.js";
 import { encrypt, decrypt, type EncryptedPayload } from "./encryption.js";
 import { hash } from "./hashing.js";
@@ -32,6 +33,13 @@ const ED25519_MULTICODEC_PREFIX = new Uint8Array([0xed, 0x01]);
 const ED25519_PUBLIC_KEY_LENGTH = 32;
 /** 64 = the RFC 8032 signature encoding: compressed point R then scalar S. */
 const ED25519_SIGNATURE_LENGTH = ED25519_PUBLIC_KEY_LENGTH * 2;
+// RFC 8410 SubjectPublicKeyInfo prefix: Ed25519 OID followed by a 32-byte BIT STRING.
+const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+// Eight KiB of raw key bytes permits 256 cached keys; FIFO eviction only costs a recheck.
+// Must match cacheCapacity in test/core/identity-native-verify.test.ts.
+const VERIFIED_KEY_CACHE_LIMIT = (8 * 1024) / ED25519_PUBLIC_KEY_LENGTH;
+// BoundedMap has asynchronous audited admission, unsuitable for this synchronous primitive.
+const verifiedKeys = new Map<string, KeyObject>();
 
 /** Public identity information (safe to share) */
 export interface PublicIdentity {
@@ -351,6 +359,40 @@ export function sign(
  * @returns true if signature is valid
  */
 export function verify(
+  payload: Uint8Array,
+  signature: Uint8Array,
+  publicKey: Uint8Array
+): boolean {
+  try {
+    if (signature.length === ED25519_SIGNATURE_LENGTH && publicKey.length === ED25519_PUBLIC_KEY_LENGTH) {
+      // Copy before checking and indexing so a caller's mutable array never owns a cache entry.
+      const keyBytes = Buffer.from(publicKey);
+      const cacheKey = keyBytes.toString("hex");
+      let key = verifiedKeys.get(cacheKey);
+      // Only canonical nonidentity prime-order keys may reach the native accept path.
+      if (!key && isStrictEd25519PointEncoding(keyBytes)) {
+        key = createPublicKey({ key: Buffer.concat([ED25519_SPKI_PREFIX, keyBytes]), format: "der", type: "spki" });
+        // Evict the oldest insertion before admitting a new key, keeping input-driven state bounded.
+        if (verifiedKeys.size >= VERIFIED_KEY_CACHE_LIMIT) verifiedKeys.delete(verifiedKeys.keys().next().value!);
+        verifiedKeys.set(cacheKey, key);
+      }
+      const r = signature.subarray(0, ED25519_PUBLIC_KEY_LENGTH);
+      // OpenSSL computes [S]B - [k]A, canonically encodes it and compares its bytes with R,
+      // refusing S >= L. With strict A this point is prime-order, so equal R is canonical
+      // and torsion-free; excluding the identity leaves exactly the old strict gate's R.
+      // On that subgroup the old cofactored equation is equivalent. Native rejection or
+      // failure still runs the unchanged verifier below, preserving every old verdict.
+      const identityR = r[0] === 1 && r.subarray(1).every(byte => byte === 0);
+      if (key && !identityR && nativeVerify(null, payload, key, signature)) return true;
+    }
+  } catch {
+    // Native support is only an optimization; every non-accept must reach the original decision.
+  }
+  return verifyStrictFallback(payload, signature, publicKey);
+}
+
+/** Internal reference path for differential tests; deliberately absent from the core barrel. */
+export function verifyStrictFallback(
   payload: Uint8Array,
   signature: Uint8Array,
   publicKey: Uint8Array
