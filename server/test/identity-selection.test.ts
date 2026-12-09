@@ -9,7 +9,7 @@
  * 5. identity_set_primary allows changing the default identity
  */
 
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { MemoryStorage } from "../src/storage/memory.js";
 import { generateRandomKey } from "../src/core/random.js";
 import { IdentityManager } from "../src/cognitive/tools.js";
@@ -28,6 +28,50 @@ describe("Identity Selection and Persistence", () => {
     storage = new MemoryStorage();
     masterKey = generateRandomKey();
     identityEncKey = derivePurposeKey(masterKey, "identity-encryption");
+  });
+
+  it.each([
+    { method: "save", pointerFails: false },
+    { method: "save", pointerFails: true },
+    { method: "saveNew", pointerFails: false },
+    { method: "saveNew", pointerFails: true },
+  ] as const)("$method waits for the first primary pointer write (pointerFails=$pointerFails)", async ({ method, pointerFails }) => {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const write = storage.write.bind(storage);
+    vi.spyOn(storage, "write").mockImplementation(async (namespace, key, data) => {
+      if (namespace === "_meta" && key === "primary_identity_id") {
+        enter();
+        await held;
+        if (pointerFails) throw new Error("fixture pointer write failure");
+      }
+      await write(namespace, key, data);
+    });
+    const manager = new IdentityManager(storage, masterKey);
+    const { storedIdentity } = createIdentity("first-write", identityEncKey, "passphrase");
+    let settled = false;
+    const saving = manager[method](storedIdentity).then(() => { settled = true; });
+    try {
+      await entered;
+      // Drain promise continuations so an unawaited save cannot hide behind the pointer-entry signal.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(settled).toBe(false);
+      expect(await storage.read("_identities", storedIdentity.identity_id)).not.toBeNull();
+      expect(await storage.read("_meta", "primary_identity_id")).toBeNull();
+    } finally {
+      release();
+      await saving;
+    }
+    expect(settled).toBe(true);
+    expect(manager.get(storedIdentity.identity_id)).toEqual(storedIdentity);
+    const restarted = new IdentityManager(storage, masterKey);
+    await restarted.load();
+    expect(restarted.get(storedIdentity.identity_id)).toEqual(storedIdentity);
+    const pointer = await storage.read("_meta", "primary_identity_id");
+    if (pointerFails) expect(pointer).toBeNull();
+    else expect(JSON.parse(new TextDecoder().decode(pointer!))).toBe(storedIdentity.identity_id);
   });
 
   it("persists primary identity ID to _meta storage", async () => {
