@@ -142,7 +142,7 @@ import {
   EGRESS_GATE_STAND_DOWN_EFFECT,
 } from "../egress-gate/operator-advice.js";
 import { fortressIdFromStoragePath } from "../dashboard/v1_1/wiring.js";
-import { upsertPersistedLocalAgent } from "../hub/agent-registry-persistence.js";
+import { readPersistedLocalAgents, upsertPersistedLocalAgent } from "../hub/agent-registry-persistence.js";
 import type {
   LocalAgentRecord,
   LocalHarnessKind,
@@ -5057,10 +5057,17 @@ export async function runWrap(
   // config is already rewritten and operational; a missing dashboard
   // record is a UX degradation, not a security one). The error is
   // surfaced on stderr so operators can re-run later if needed.
-  const localAgentRecord = buildLocalAgentRecord({
+  const freshLocalAgentRecord = buildLocalAgentRecord({
     storagePath,
     platform: agentConfig.platform,
   });
+  const localAgentRecord = await retainLocalAgentProtectionSubject(
+    storagePath,
+    freshLocalAgentRecord,
+    readPersistedLocalAgents(storagePath).find(
+      (record) => record?.agent_id === freshLocalAgentRecord.agent_id,
+    )?.protection_subject,
+  );
   try {
     // The host tenant registry must live under the *resolved* storage root,
     // not the hardcoded ~/.sanctuary default. When SANCTUARY_STORAGE_PATH is
@@ -5256,12 +5263,12 @@ export async function runWrap(
       options.agentGuided === true,
       protectInstallFlow,
     );
-    await exitAfterDeferredAutoProvisionSignal(autoProvisionRun.deferredSignal);
-    bestEffortUpsertLocalAgentProtectionSubject({
+    await bestEffortUpsertLocalAgentProtectionSubject({
       storagePath,
       record: localAgentRecord,
       autoProvisionSummary,
     });
+    await exitAfterDeferredAutoProvisionSignal(autoProvisionRun.deferredSignal);
     const castleWallProtectionClaim = await resolveWrapProtectionClaim({
       auditLog: ndAuditLog,
       auditStorage: ndAuditStorage,
@@ -5546,12 +5553,12 @@ export async function runWrap(
     options.agentGuided === true,
     protectInstallFlow,
   );
-  await exitAfterDeferredAutoProvisionSignal(autoProvisionRun.deferredSignal);
-  bestEffortUpsertLocalAgentProtectionSubject({
+  await bestEffortUpsertLocalAgentProtectionSubject({
     storagePath,
     record: localAgentRecord,
     autoProvisionSummary,
   });
+  await exitAfterDeferredAutoProvisionSignal(autoProvisionRun.deferredSignal);
 
   // FIX (N1-2, 2026-07-26; REVERTED 2026-07-27 harden-loop): a prior version
   // of this fix exited the process whenever `declined-by-operator` was the
@@ -6869,22 +6876,54 @@ function withProtectionSubjectAlias(
       };
 }
 
-function bestEffortUpsertLocalAgentProtectionSubject(input: {
+async function retainLocalAgentProtectionSubject(
+  storagePath: string,
+  record: LocalAgentRecord,
+  priorSubject: string | undefined,
+): Promise<LocalAgentRecord> {
+  if (priorSubject === undefined) return record;
+  const resolved = await resolveProtectionSubjectFromFortressPath(
+    storagePath,
+    fortressIdFromStoragePath(storagePath),
+  );
+  // Only this agent's prior binding is evidence of ownership; the vault descriptor may name another harness's account.
+  if (resolved.subject === priorSubject) {
+    return withProtectionSubjectAlias(record, priorSubject);
+  }
+  // SAFETY: stderr is the operator-facing CLI channel and this fixed note contains no policy details.
+  console.error("Agent account binding dropped because its descriptor is missing, unreadable, invalid, or names another account; run sanctuary protect again to bind the account.");
+  return record;
+}
+
+async function bestEffortUpsertLocalAgentProtectionSubject(input: {
   storagePath: string;
   record: LocalAgentRecord;
   autoProvisionSummary: AutoProvisionSummary;
-}): void {
+}): Promise<void> {
   const fortressId = fortressIdFromStoragePath(input.storagePath);
   const protectionSubject = protectionSubjectFromAutoProvisionSummary(
     input.autoProvisionSummary,
     fortressId,
   );
-  if (protectionSubject === null) return;
+  const { protection_subject: priorSubject, ...unbound } = input.record;
+  const record: LocalAgentRecord = {
+    ...unbound,
+    capabilities: { ...unbound.capabilities, can_lockdown: false },
+  };
+  const outcome = input.autoProvisionSummary.outcome;
+  // Disarm or a failed account check invalidates confinement even when the descriptor survives.
+  const confinementLost = outcome?.kind === "aborted" &&
+    (outcome.disarmOutcome !== undefined || outcome.disarmObservedOff === true ||
+      // Must match the uid-existence-gate stage in castle-wall/provision/orchestrate.ts because that abort rejects the account binding.
+      outcome.stage === "uid-existence-gate");
+  const next = protectionSubject !== null
+    ? withProtectionSubjectAlias(record, protectionSubject)
+    : confinementLost
+      ? record
+      : await retainLocalAgentProtectionSubject(input.storagePath, record, priorSubject);
+  if (next.protection_subject === priorSubject) return;
   try {
-    upsertPersistedLocalAgent(
-      input.storagePath,
-      withProtectionSubjectAlias(input.record, protectionSubject),
-    );
+    upsertPersistedLocalAgent(input.storagePath, next);
   } catch (err) {
     // SAFETY: stderr / stdout is the operator-facing CLI channel for this subcommand; no logger module is in scope yet.
     console.error(

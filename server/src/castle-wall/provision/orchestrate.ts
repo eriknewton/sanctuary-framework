@@ -2079,6 +2079,7 @@ async function runProvisionFlowSteps(
     );
     return {
       kind: "aborted",
+      // Must match bestEffortUpsertLocalAgentProtectionSubject in wrap/cli.ts because this abort invalidates a prior account binding.
       stage: "uid-existence-gate",
       reason: withDaemonTeardownNote(
         existenceCheck.reason,
