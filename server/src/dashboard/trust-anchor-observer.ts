@@ -3,39 +3,46 @@ import type { TrustAnchorVerdictObservation } from "../castle-wall/provision-sta
 
 // Three query deadlines (30 seconds) allow one failed refresh without retaining a machine observation indefinitely.
 export const TRUST_ANCHOR_MAX_AGE_MS = 3 * TRUST_ANCHOR_QUERY_TIMEOUT_MS;
+// Begin one deadline before hard expiry so a timely replacement can arrive while the old evidence is still fresh.
+export const TRUST_ANCHOR_REFRESH_AGE_MS = TRUST_ANCHOR_MAX_AGE_MS - TRUST_ANCHOR_QUERY_TIMEOUT_MS;
 /** Synchronous remembered observation, consumed only by the vault-wall derivation. */
 export type TrustAnchorResolver = () => TrustAnchorVerdictObservation;
 
 /** One remembered result and one pending operation bound memory and helper work independently of panel traffic. */
 export function createTrustAnchorObserver(options: TrustAnchorQueryOptions & { now?: () => number } = {}): TrustAnchorResolver {
   const platform = options.platform ?? process.platform;
-  const queryOptions = { ...options, platform, env: { ...(options.env ?? process.env) } };
-  const now = options.now ?? Date.now;
+  // Must match signerClientDiscovery in cli/castle-wall-trust-anchor.ts so harness-selected paths cannot supply dashboard evidence.
+  const queryOptions: TrustAnchorQueryOptions = { ...options, platform, env: { ...(options.env ?? process.env) }, signerClientDiscovery: "system" };
+  const now = options.now ?? (() => performance.now());
   let remembered: { verdict: TrustAnchorVerdictObservation; at: number } | undefined;
   let inFlight = false;
   return () => {
     // Other platforms cannot observe this macOS machine-wide anchor and must never invoke its helper.
     if (platform !== "darwin") return "unknown";
+    const readAt = now();
+    const age = remembered ? readAt - remembered.at : Infinity;
     // Pins can change between reads, so only a fresh remembered comparison may clear a vault note.
-    if (remembered && now() >= remembered.at && now() - remembered.at < TRUST_ANCHOR_MAX_AGE_MS) return remembered.verdict;
+    const verdict = remembered && age >= 0 && age < TRUST_ANCHOR_MAX_AGE_MS ? remembered.verdict : "unknown";
+    if (remembered && age >= 0 && age < TRUST_ANCHOR_REFRESH_AGE_MS) return verdict;
     // Keep admission until actual settlement, including after timeout, so a stuck operation cannot spawn overlapping queries.
     if (!inFlight) {
       inFlight = true;
+      const startedAt = readAt; // Query latency consumes freshness because the pin is read before the helper replies.
       let expired = false;
       const timer = setTimeout(() => {
         expired = true;
-        remembered = { verdict: "unknown", at: now() };
+        remembered = { verdict: "unknown", at: startedAt };
       }, TRUST_ANCHOR_QUERY_TIMEOUT_MS);
       timer.unref?.();
       const finish = (verdict: TrustAnchorVerdictObservation) => {
         // A late completion cannot resurrect evidence from a timed-out query.
-        if (!expired) remembered = { verdict, at: now() };
+        if (!expired) remembered = { verdict, at: startedAt };
         clearTimeout(timer);
         inFlight = false;
       };
       void observeTrustAnchor(queryOptions).then(finish, () => finish("unknown"));
     }
-    return "unknown";
+    return verdict;
   };
 }
 

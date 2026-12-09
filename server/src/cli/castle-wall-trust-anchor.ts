@@ -1,17 +1,21 @@
+import { join } from "node:path";
 import { readFile } from "node:fs/promises";
 import { ED25519_PUBLIC_KEY_BYTES } from "../core/crypto-suite-registry.js";
 import { HelperSignerClient, type ShimInvoker } from "../castle-wall/runtime/helper-signer.js";
 import type { TrustAnchorVerdictObservation } from "../castle-wall/provision-state.js";
-import { resolveSignerClientPath, type SignerClientPathContext } from "./castle-wall-signer-client-path.js";
+import { resolveSignerClientPath, resolveSystemSignerClientPath, type SignerClientPathContext } from "./castle-wall-signer-client-path.js";
 
-// Must match CASTLE_GLOBAL_PINNED_PUBKEY_DIR and CASTLE_PINNED_PUBKEY in cli/castle-wall.ts to preserve the existing machine pin location.
-export const CASTLE_GLOBAL_PINNED_PUBKEY_PATH = "/Library/Application Support/Sanctuary/castle-pinned-pubkey.bin";
+export const CASTLE_GLOBAL_PINNED_PUBKEY_DIR = "/Library/Application Support/Sanctuary";
+export const CASTLE_PINNED_PUBKEY = "castle-pinned-pubkey.bin";
+export const CASTLE_GLOBAL_PINNED_PUBKEY_PATH = join(CASTLE_GLOBAL_PINNED_PUBKEY_DIR, CASTLE_PINNED_PUBKEY);
 // Must match DEFAULT_TIMEOUT_MS in castle-wall/runtime/helper-signer.ts: ten seconds preserves the existing shim SIGKILL liveness bound.
 export const TRUST_ANCHOR_QUERY_TIMEOUT_MS = 10_000;
 export type GlobalPinObservation = Uint8Array | "none" | "unreadable";
 
-/** Status and the dashboard use the same pin, discovery policy and injected test runner. */
+/** Status and the dashboard use the same pin comparison and injected test runner. */
 export interface TrustAnchorQueryOptions extends SignerClientPathContext {
+  // Must match the system policy in dashboard/trust-anchor-observer.ts because harness environment is not signer evidence.
+  signerClientDiscovery?: "system";
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   globalPinReader?: () => Promise<Uint8Array>;
@@ -41,7 +45,9 @@ export async function observeTrustAnchor(
     if (pin === "unreadable") return "unknown";
     const env = options.env ?? process.env;
     // Resolver precedence must match resolveSignerClientPath in cli/castle-wall-signer-client-path.ts.
-    const path = await resolveSignerClientPath(env, options.platform ?? process.platform, options);
+    const path = options.signerClientDiscovery === "system"
+      ? await resolveSystemSignerClientPath(options.platform ?? process.platform)
+      : await resolveSignerClientPath(env, options.platform ?? process.platform, options);
     // Without a resolved helper there is no authoritative key to compare.
     if (!path && !options.signerClientInvoke) return "unknown";
     const client = new HelperSignerClient({
@@ -55,7 +61,7 @@ export async function observeTrustAnchor(
     const helperKey = await client.getPublicKey();
     // A late reply cannot establish consistency even when an injected runner ignores the subprocess deadline.
     if (performance.now() - startedAt >= TRUST_ANCHOR_QUERY_TIMEOUT_MS) return "unknown";
-    // Only the live helper's complete public key can establish this machine's anchor consistency.
+    // Consistent means the pin equals the client reply, sourced from the discovered root-owned system client for dashboards or the status caller's selected client.
     return Buffer.from(pin).equals(Buffer.from(helperKey)) ? "consistent" : "broken";
   } catch {
     return "unknown";

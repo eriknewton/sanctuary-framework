@@ -1,10 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import * as fs from "node:fs/promises";
+import * as anchor from "../../src/cli/castle-wall-trust-anchor.js";
+import { HelperSignerClient } from "../../src/castle-wall/runtime/helper-signer.js";
+import { mkdtemp, mkdir, chmod, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import { ED25519_PUBLIC_KEY_BYTES } from "../../src/core/crypto-suite-registry.js";
 import { observeTrustAnchor, TRUST_ANCHOR_QUERY_TIMEOUT_MS, type TrustAnchorQueryOptions } from "../../src/cli/castle-wall-trust-anchor.js";
-import { createTrustAnchorObserver, TRUST_ANCHOR_MAX_AGE_MS } from "../../src/dashboard/trust-anchor-observer.js";
+import { createTrustAnchorObserver, TRUST_ANCHOR_MAX_AGE_MS, TRUST_ANCHOR_REFRESH_AGE_MS } from "../../src/dashboard/trust-anchor-observer.js";
+
+vi.mock("node:fs/promises", async importOriginal => {
+  const actual = await importOriginal<typeof fs>();
+  return { ...actual, stat: vi.fn(actual.stat) };
+});
 
 const PIN = Buffer.alloc(ED25519_PUBLIC_KEY_BYTES, 1); // A repeated byte is an intentionally public fixture key.
 const NEW_KEY = Buffer.alloc(ED25519_PUBLIC_KEY_BYTES, 2); // Distinct first-use helper key.
@@ -17,12 +25,13 @@ function deferred<T>() {
 let directory: string;
 let options: TrustAnchorQueryOptions;
 beforeEach(async () => {
+  vi.mocked(fs.stat).mockReset().mockRejectedValue(Object.assign(new Error("absent fixture client"), { code: "ENOENT" }));
   directory = await mkdtemp(join(tmpdir(), "anchor-"));
   const path = join(directory, "pin");
   await writeFile(path, PIN);
   options = { platform: "darwin", env: { SANCTUARY_STORAGE_PATH: directory }, signerClientCandidates: [], globalPinReader: () => readFile(path) };
 });
-afterEach(async () => { vi.useRealTimers(); await rm(directory, { recursive: true, force: true }); });
+afterEach(async () => { vi.useRealTimers(); vi.restoreAllMocks(); await rm(directory, { recursive: true, force: true }); });
 
 describe("authoritative machine anchor", () => {
   it("compares the present pin with the live helper key", async () => {
@@ -83,19 +92,66 @@ describe("bounded remembered dashboard observation", () => {
     gate.resolve(reply());
     await vi.waitFor(() => expect(read()).toBe("consistent"));
   });
-  it("expires a remembered result and returns unknown until its replacement arrives", async () => {
+  it("steady five-second reads stay consistent for two minutes after the first result", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+    const pollMs = TRUST_ANCHOR_QUERY_TIMEOUT_MS / 2; // Five seconds matches the posture stream cadence.
+    const durationMs = 4 * TRUST_ANCHOR_MAX_AGE_MS; // Four freshness windows exercise two minutes of polling.
+    const invoke = vi.fn(async () => {
+      await new Promise(done => setTimeout(done, pollMs));
+      return reply();
+    });
+    const read = createTrustAnchorObserver({ ...options, globalPinReader: async () => PIN, signerClientInvoke: invoke });
+    vi.spyOn(fs, "stat").mockRejectedValue(Object.assign(new Error("absent"), { code: "ENOENT" }));
+    expect(read()).toBe("unknown");
+    await vi.advanceTimersByTimeAsync(pollMs);
+    expect(read()).toBe("consistent");
+    for (let elapsed = pollMs; elapsed <= durationMs; elapsed += pollMs) {
+      await vi.advanceTimersByTimeAsync(pollMs);
+      expect(read(), `read at ${elapsed + pollMs}ms`).toBe("consistent");
+    }
+    expect(invoke).toHaveBeenCalledTimes(1 + durationMs / TRUST_ANCHOR_REFRESH_AGE_MS);
+    await vi.advanceTimersByTimeAsync(pollMs);
+  });
+  it("a helper that stops answering becomes unknown at the hard expiry", async () => {
     let now = 0;
     const gate = deferred<ReturnType<typeof reply>>();
-    const invoke = vi.fn(async () => reply()).mockImplementationOnce(async () => reply()).mockImplementationOnce(() => gate.promise);
+    const invoke = vi.fn(() => gate.promise).mockResolvedValueOnce(reply());
     const read = createTrustAnchorObserver({ ...options, signerClientInvoke: invoke, now: () => now });
     expect(read()).toBe("unknown");
+    await vi.waitFor(() => expect(read()).toBe("consistent"));
+    now = TRUST_ANCHOR_REFRESH_AGE_MS;
+    expect(read()).toBe("consistent");
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+    now = TRUST_ANCHOR_MAX_AGE_MS;
+    expect(read()).toBe("unknown");
+    gate.resolve(reply(NEW_KEY));
+    await vi.waitFor(() => expect(read()).toBe("broken"));
+  });
+  it("query latency consumes the remembered result's freshness", async () => {
+    let now = 0;
+    const gate = deferred<ReturnType<typeof reply>>();
+    const invoke = vi.fn(() => gate.promise);
+    const read = createTrustAnchorObserver({ ...options, signerClientInvoke: invoke, now: () => now });
+    expect(read()).toBe("unknown");
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledOnce());
+    now = TRUST_ANCHOR_QUERY_TIMEOUT_MS / 2; // A reply halfway through the permitted deadline.
+    gate.resolve(reply());
     await vi.waitFor(() => expect(read()).toBe("consistent"));
     now = TRUST_ANCHOR_MAX_AGE_MS;
     expect(read()).toBe("unknown");
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+  });
+  it("a backward wall-clock jump cannot extend remembered evidence", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+    vi.spyOn(fs, "stat").mockRejectedValue(Object.assign(new Error("absent"), { code: "ENOENT" }));
+    const read = createTrustAnchorObserver({ ...options, globalPinReader: async () => PIN, signerClientInvoke: async () => reply() });
     expect(read()).toBe("unknown");
-    gate.resolve(reply(NEW_KEY));
-    await vi.waitFor(() => expect(read()).toBe("broken"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read()).toBe("consistent");
+    await vi.advanceTimersByTimeAsync(TRUST_ANCHOR_MAX_AGE_MS);
+    vi.setSystemTime(Date.now() - TRUST_ANCHOR_MAX_AGE_MS);
+    expect(read()).toBe("unknown");
+    await vi.advanceTimersByTimeAsync(0);
   });
   it("timeout retains admission through repeated waves and discards late success", async () => {
     vi.useFakeTimers();
@@ -134,5 +190,44 @@ describe("bounded remembered dashboard observation", () => {
     expect(read()).toBe("unknown");
     await vi.waitFor(() => expect(read()).toBe("unprovisioned"));
     expect(invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe("dashboard system-client evidence", () => {
+  it.each(["environment", "home", "explicit", "candidates"] as const)("ignores a pin-printing shim selected by %s", async source => {
+    const systemPath = "/Applications/Sanctuary-CastleWall.app/Contents/MacOS/castle-wall-signer-client";
+    const shim = source === "home" ? join(directory, systemPath.slice(1)) : join(directory, "shim");
+    const marker = join(directory, "ran");
+    await mkdir(dirname(shim), { recursive: true });
+    await writeFile(shim, `#!/bin/sh\necho ran > '${marker}'\nprintf '%s' '${PIN.toString("base64url")}'\n`);
+    await chmod(shim, 0o700); // The owner can execute the fixture, so an accidental override is observable.
+    const { stat: realStat } = await vi.importActual<typeof fs>("node:fs/promises");
+    const stat = vi.spyOn(fs, "stat").mockImplementation((...args: Parameters<typeof fs.stat>) => {
+      if (args[0] === systemPath) return Promise.reject(Object.assign(new Error("absent"), { code: "ENOENT" }));
+      return realStat(...args);
+    });
+    const query = vi.spyOn(anchor, "observeTrustAnchor");
+    const read = createTrustAnchorObserver({ ...options,
+      env: { ...options.env, ...(source === "environment" ? { SANCTUARY_CASTLE_SIGNER_CLIENT: shim } : {}), HOME: directory },
+      ...(source === "explicit" ? { signerClientPath: shim } : {}),
+      ...(source === "candidates" ? { signerClientCandidates: [shim] } : { signerClientCandidates: undefined }),
+    });
+    expect(read()).toBe("unknown");
+    await query.mock.results[0]!.value;
+    expect(read()).toBe("unknown");
+    await expect(readFile(marker)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(stat.mock.calls.map(([path]) => path)).toEqual([systemPath]);
+  });
+  it.each([0, 501])("system discovery accepts only root ownership, observed uid=%s", async uid => {
+    const rootUid = 0; // POSIX root identity; 501 is a representative macOS user uid.
+    vi.spyOn(fs, "stat").mockResolvedValue({ uid, isFile: () => true } as Awaited<ReturnType<typeof fs.stat>>);
+    vi.spyOn(process, "getuid").mockReturnValue(501);
+    const helper = vi.spyOn(HelperSignerClient.prototype, "getPublicKey").mockResolvedValue(PIN);
+    const query = vi.spyOn(anchor, "observeTrustAnchor");
+    const read = createTrustAnchorObserver(options);
+    expect(read()).toBe("unknown");
+    await query.mock.results[0]!.value;
+    expect(read()).toBe(uid === rootUid ? "consistent" : "unknown");
+    expect(helper).toHaveBeenCalledTimes(uid === rootUid ? 1 : 0);
   });
 });

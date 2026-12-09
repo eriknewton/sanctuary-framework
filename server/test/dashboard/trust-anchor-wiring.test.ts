@@ -87,7 +87,8 @@ describe("standalone dashboard machine anchor wiring", () => {
     });
     const resolve = observers.createTrustAnchorObserver({ platform: "darwin", env: {}, signerClientCandidates: [],
       globalPinReader: () => readFile(pinPath), signerClientInvoke: invoke });
-    vi.spyOn(observers, "dashboardTrustAnchorObserver").mockReturnValue(resolve);
+    const startupResolver = vi.fn(resolve);
+    vi.spyOn(observers, "dashboardTrustAnchorObserver").mockReturnValue(startupResolver);
     if (kind === "slow") {
       vi.useFakeTimers();
       expect(resolve()).toBe("unknown");
@@ -105,14 +106,16 @@ describe("standalone dashboard machine anchor wiring", () => {
       freshness_window_ms: observers.TRUST_ANCHOR_MAX_AGE_MS, active_connection_count: 1,
     });
     url = `http://127.0.0.1:${(internals.httpServer.address() as AddressInfo).port}`;
-    // The first real panel read starts refresh without waiting for the signer.
-    const first = (await read<{ castle_wall: CastleWallPosture }>("/api/posture/home")).castle_wall;
-    expect(first.castle_wall_provision).toBe("not_yet_walled");
+
+    expect(startupResolver).toHaveBeenCalled();
     if (kind === "consistent" || kind === "broken" || kind === "unprovisioned") {
       await vi.waitFor(() => expect(resolve()).toBe(kind));
     } else if (kind !== "unreadable") {
       await vi.waitFor(() => expect(invoke).toHaveBeenCalledOnce());
     }
+    // Startup has already begun observation, so the first panel can use its completed result.
+    const first = (await read<{ castle_wall: CastleWallPosture }>("/api/posture/home")).castle_wall;
+    expect(first.castle_wall_provision).toBe(expected);
     const token = await session();
     const walls = [
       await read<CastleWallPosture>("/api/posture/castle-wall"),

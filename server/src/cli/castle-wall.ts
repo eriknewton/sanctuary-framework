@@ -1,4 +1,4 @@
-import { observeTrustAnchor, CASTLE_GLOBAL_PINNED_PUBKEY_PATH, type GlobalPinObservation } from "./castle-wall-trust-anchor.js";
+import { observeTrustAnchor, CASTLE_GLOBAL_PINNED_PUBKEY_PATH, CASTLE_GLOBAL_PINNED_PUBKEY_DIR, CASTLE_PINNED_PUBKEY, type GlobalPinObservation } from "./castle-wall-trust-anchor.js";
 export { CASTLE_GLOBAL_PINNED_PUBKEY_PATH } from "./castle-wall-trust-anchor.js";
 // Resolver precedence must match resolveSignerClientPath in server/src/cli/castle-wall-signer-client-path.ts.
 import { resolveSignerClientPath, isOwnerTrustedExecutable } from "./castle-wall-signer-client-path.js";
@@ -172,9 +172,7 @@ export { requestPolicyReload, type PolicyReloadResult };
  * pin already authenticates this fortress; re-spelling the literal there
  * would let init compare against a file Castle Wall does not write.
  */
-// Must match the basename of CASTLE_GLOBAL_PINNED_PUBKEY_PATH in cli/castle-wall-trust-anchor.ts because both pin locations use this filename.
-export const CASTLE_PINNED_PUBKEY = "castle-pinned-pubkey.bin";
-
+export { CASTLE_PINNED_PUBKEY } from "./castle-wall-trust-anchor.js";
 /**
  * The word the operator types to confirm `castle-wall re-pin`. A word, not a
  * bare "y": the failure mode this exists for is a stray keystroke or a
@@ -204,8 +202,6 @@ export const RE_PIN_CONFIRMATION_WORD = "re-pin";
  */
 const RE_PIN_SHIM_CONFIRMATION_TIMEOUT_MS = 120_000;
 const CASTLE_PINNED_PRIVKEY = "castle-pinned-privkey.enc";
-// Must match the directory of CASTLE_GLOBAL_PINNED_PUBKEY_PATH in cli/castle-wall-trust-anchor.ts so provisioning and observation address the same pin.
-const CASTLE_GLOBAL_PINNED_PUBKEY_DIR = "/Library/Application Support/Sanctuary";
 
 const DENY_ALL_QUARANTINE_PROBE_TIMEOUT_MS = 12_000;
 

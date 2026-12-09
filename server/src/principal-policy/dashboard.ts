@@ -5886,6 +5886,8 @@ export class DashboardApprovalChannel implements ApprovalChannel {
   }): Promise<void> {
     if (this.startPromise) return this.startPromise;
     if (this.httpServer) return;
+    // Prime the shared observation without waiting so the first panel can use a completed startup query.
+    this.resolveTrustAnchor();
     this._addrInUse = false;
     this.startPromise = this.startHttpServer(opts);
     try {

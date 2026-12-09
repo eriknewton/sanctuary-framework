@@ -1,5 +1,6 @@
+// fail-before-exempt: Status path selection and output deliberately remain unchanged; the added environment-shim regression passes on the starting source.
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, chmod, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { Writable } from "node:stream";
@@ -49,4 +50,19 @@ it("status degrades a signer discovery exception to the unchanged soft fallback"
   })).resolves.toEqual(expect.any(Number));
   expect(text).toContain("Trust anchor: global pin matches local fortress key\n");
   expect(text).not.toContain("Trust anchor: CONSISTENT");
+});
+
+it("status still honors the environment-selected signer client", async () => {
+  const shim = join(fortress.home, "client");
+  const marker = join(fortress.home, "ran");
+  await writeFile(shim, `#!/bin/sh\necho ran > '${marker}'\nprintf '%s' '${PIN.toString("base64url")}'\n`);
+  await chmod(shim, 0o700); // The fixture must be executable to witness the unchanged status override.
+  let text = "";
+  await runStatus([], {
+    out: new Writable({ write(chunk, _encoding, done) { text += chunk.toString(); done(); } }),
+    env: { SANCTUARY_STORAGE_PATH: fortress.storagePath, SANCTUARY_CASTLE_SIGNER_CLIENT: shim }, platform: "darwin",
+    globalPinReader: async () => PIN, hostAppCandidates: [], signerClientCandidates: [], execSyncFn: () => "",
+  });
+  expect(await readFile(marker, "utf8")).toBe("ran\n");
+  expect(text).toContain(`Global pin (enforcement anchor): ${fingerprint}\nTrust anchor: CONSISTENT (global pin == signer-helper key)\n`);
 });
