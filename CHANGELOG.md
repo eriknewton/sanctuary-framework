@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
-- The dashboard now makes the same trust-anchor comparison as status, so a new vault clears its not-yet-walled note when the machine-wide pin matches the live signer helper and this vault's own wall is armed.
+- With the boot service installed, the dashboard now makes the same trust-anchor comparison as status, so a new vault clears its not-yet-walled note when the machine-wide pin matches the live signer helper and this vault's own wall is armed.
 
 - Approvals history now survives restarts and appears in the standalone dashboard, with distinct labels for human and automatic decisions. Unverified history is clearly marked.
 - Overview stays visible while refreshing, describes daily and monthly budgets clearly, and identifies feeds unavailable in standalone mode.

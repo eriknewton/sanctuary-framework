@@ -12,7 +12,7 @@ export type TrustAnchorResolver = () => TrustAnchorVerdictObservation;
 export function createTrustAnchorObserver(options: TrustAnchorQueryOptions & { now?: () => number } = {}): TrustAnchorResolver {
   const platform = options.platform ?? process.platform;
   // Must match signerClientDiscovery in cli/castle-wall-trust-anchor.ts so harness-selected paths cannot supply dashboard evidence.
-  const queryOptions: TrustAnchorQueryOptions = { ...options, platform, env: { ...(options.env ?? process.env) }, signerClientDiscovery: "system" };
+  const queryOptions: TrustAnchorQueryOptions = { ...options, platform, env: { ...(options.env ?? process.env) }, signerClientDiscovery: "boot-runtime" };
   const now = options.now ?? (() => performance.now());
   let remembered: { verdict: TrustAnchorVerdictObservation; at: number } | undefined;
   let inFlight = false;
@@ -31,12 +31,12 @@ export function createTrustAnchorObserver(options: TrustAnchorQueryOptions & { n
       let expired = false;
       const timer = setTimeout(() => {
         expired = true;
-        remembered = { verdict: "unknown", at: startedAt };
+        // A timeout supplies no replacement evidence; the existing result expires at its original hard limit.
       }, TRUST_ANCHOR_QUERY_TIMEOUT_MS);
       timer.unref?.();
       const finish = (verdict: TrustAnchorVerdictObservation) => {
-        // A late completion cannot resurrect evidence from a timed-out query.
-        if (!expired) remembered = { verdict, at: startedAt };
+        // A late or unknown completion cannot replace remembered evidence; its original timestamp still enforces hard expiry.
+        if (!expired && (verdict !== "unknown" || !remembered)) remembered = { verdict, at: startedAt };
         clearTimeout(timer);
         inFlight = false;
       };

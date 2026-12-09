@@ -29,15 +29,6 @@ function defaultSignerClientCandidates(env: NodeJS.ProcessEnv): string[] {
   ];
 }
 
-/** Dashboard discovery excludes user-selected paths because its environment may come from a harness. */
-export async function resolveSystemSignerClientPath(platform: NodeJS.Platform): Promise<string | undefined> {
-  // Only the root-owned system bundle may supply dashboard evidence, regardless of HOME, uid or explicit overrides.
-  return resolveSignerClientPath({}, platform, {
-    signerClientCandidates: [`/Applications/${SIGNER_CLIENT_RELATIVE_BINARY}`],
-    getuid: () => ROOT_UID,
-  });
-}
-
 /**
  * Resolve the signing client for installation, the daemon, re-pin and checkpoints.
  * Precedence: explicit `ctx.signerClientPath` → `SANCTUARY_CASTLE_SIGNER_CLIENT`

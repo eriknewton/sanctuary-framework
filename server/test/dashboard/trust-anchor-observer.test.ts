@@ -1,13 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs/promises";
 import * as anchor from "../../src/cli/castle-wall-trust-anchor.js";
-import { HelperSignerClient } from "../../src/castle-wall/runtime/helper-signer.js";
+import * as boot from "../../src/cli/castle-wall-boot-runtime.js";
 import { mkdtemp, mkdir, chmod, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { ED25519_PUBLIC_KEY_BYTES } from "../../src/core/crypto-suite-registry.js";
 import { observeTrustAnchor, TRUST_ANCHOR_QUERY_TIMEOUT_MS, type TrustAnchorQueryOptions } from "../../src/cli/castle-wall-trust-anchor.js";
 import { createTrustAnchorObserver, TRUST_ANCHOR_MAX_AGE_MS, TRUST_ANCHOR_REFRESH_AGE_MS } from "../../src/dashboard/trust-anchor-observer.js";
+
+vi.mock("../../src/cli/castle-wall-boot-runtime.js", async importOriginal => {
+  const actual = await importOriginal<typeof boot>();
+  return { ...actual, resolveInstalledBootSignerClient: vi.fn() };
+});
 
 vi.mock("node:fs/promises", async importOriginal => {
   const actual = await importOriginal<typeof fs>();
@@ -25,6 +30,7 @@ function deferred<T>() {
 let directory: string;
 let options: TrustAnchorQueryOptions;
 beforeEach(async () => {
+  vi.mocked(boot.resolveInstalledBootSignerClient).mockReset().mockResolvedValue(undefined);
   vi.mocked(fs.stat).mockReset().mockRejectedValue(Object.assign(new Error("absent fixture client"), { code: "ENOENT" }));
   directory = await mkdtemp(join(tmpdir(), "anchor-"));
   const path = join(directory, "pin");
@@ -127,6 +133,44 @@ describe("bounded remembered dashboard observation", () => {
     gate.resolve(reply(NEW_KEY));
     await vi.waitFor(() => expect(read()).toBe("broken"));
   });
+  it.each(["unknown", "throw"] as const)("a refresh returning %s preserves consistent evidence until hard expiry", async failure => {
+    let now = 0;
+    const refresh = deferred<"unknown">();
+    const query = vi.spyOn(anchor, "observeTrustAnchor").mockResolvedValueOnce("consistent").mockImplementation(async () => {
+      await refresh.promise;
+      if (failure === "throw") throw new Error("refresh failed");
+      return "unknown";
+    });
+    const read = createTrustAnchorObserver({ ...options, now: () => now });
+    expect(read()).toBe("unknown");
+    await query.mock.results[0]!.value;
+    expect(read()).toBe("consistent");
+    now = TRUST_ANCHOR_REFRESH_AGE_MS; // The accepted schedule begins its refresh at 20 seconds.
+    expect(read()).toBe("consistent");
+    const second = TRUST_ANCHOR_QUERY_TIMEOUT_MS / 10; // One second is one tenth of the ten-second query bound.
+    now += second; // The failed refresh completes at 21 seconds.
+    refresh.resolve("unknown");
+    await query.mock.results[1]!.value.catch(() => undefined);
+    now += second; // The 22-second read must retain the comparison from zero.
+    expect(read()).toBe("consistent");
+    now = TRUST_ANCHOR_MAX_AGE_MS; // The original comparison expires at 30 seconds, even after the failed refresh.
+    expect(read()).toBe("unknown");
+    await Promise.resolve();
+  });
+  it("a broken refresh replaces fresh consistent evidence immediately", async () => {
+    let now = 0;
+    const refresh = deferred<"broken">();
+    const query = vi.spyOn(anchor, "observeTrustAnchor").mockResolvedValueOnce("consistent").mockReturnValueOnce(refresh.promise);
+    const read = createTrustAnchorObserver({ ...options, now: () => now });
+    expect(read()).toBe("unknown");
+    await query.mock.results[0]!.value;
+    expect(read()).toBe("consistent");
+    now = TRUST_ANCHOR_REFRESH_AGE_MS;
+    expect(read()).toBe("consistent");
+    refresh.resolve("broken");
+    await refresh.promise;
+    expect(read()).toBe("broken");
+  });
   it("query latency consumes the remembered result's freshness", async () => {
     let now = 0;
     const gate = deferred<ReturnType<typeof reply>>();
@@ -216,18 +260,7 @@ describe("dashboard system-client evidence", () => {
     await query.mock.results[0]!.value;
     expect(read()).toBe("unknown");
     await expect(readFile(marker)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(stat.mock.calls.map(([path]) => path)).toEqual([systemPath]);
-  });
-  it.each([0, 501])("system discovery accepts only root ownership, observed uid=%s", async uid => {
-    const rootUid = 0; // POSIX root identity; 501 is a representative macOS user uid.
-    vi.spyOn(fs, "stat").mockResolvedValue({ uid, isFile: () => true } as Awaited<ReturnType<typeof fs.stat>>);
-    vi.spyOn(process, "getuid").mockReturnValue(501);
-    const helper = vi.spyOn(HelperSignerClient.prototype, "getPublicKey").mockResolvedValue(PIN);
-    const query = vi.spyOn(anchor, "observeTrustAnchor");
-    const read = createTrustAnchorObserver(options);
-    expect(read()).toBe("unknown");
-    await query.mock.results[0]!.value;
-    expect(read()).toBe(uid === rootUid ? "consistent" : "unknown");
-    expect(helper).toHaveBeenCalledTimes(uid === rootUid ? 1 : 0);
+    expect(stat).not.toHaveBeenCalled();
+    expect(boot.resolveInstalledBootSignerClient).toHaveBeenCalledOnce();
   });
 });
