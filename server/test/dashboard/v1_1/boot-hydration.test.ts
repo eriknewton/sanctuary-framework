@@ -107,9 +107,12 @@ describe("dashboard bounded independent hydration", () => {
     vi.useFakeTimers(); let release!: (value: unknown) => void; let attempts = 0;
     const h = harness({ "/api/posture/home": () => ++attempts === 1 ? new Promise(resolve => { release = resolve; }) : Promise.resolve(response(home)) });
     await vi.advanceTimersByTimeAsync(DEADLINE_MS); const callsBefore = h.calls.length; h.retry(); h.retry(); await settle();
-    expect(h.calls.length - callsBefore).toBe(1); expect(h.main.innerHTML).toContain("fixture-mac");
+    expect(h.calls.length - callsBefore).toBe(0); // A timed-out transport still owns admission until it settles.
     release(response({ ...home, origin_machine: "obsolete" })); await settle();
-    expect(h.main.innerHTML).not.toContain("obsolete"); expect(h.main.innerHTML).not.toContain("Protection status unavailable");
+    expect(h.main.innerHTML).not.toContain("obsolete");
+    h.retry(); h.retry(); await settle();
+    expect(h.calls.length - callsBefore).toBe(1); expect(h.main.innerHTML).toContain("fixture-mac");
+    expect(h.main.innerHTML).not.toContain("Protection status unavailable");
     expect(h.main.innerHTML).not.toContain("Read timed out");
     expect(h.main.innerHTML).not.toContain("Panel unavailable");
   });
