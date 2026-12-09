@@ -1021,20 +1021,36 @@ final class ExtensionDispatcherTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: stateURL.deletingLastPathComponent()) }
         let store = FileAuditProducerChainStateStore(url: stateURL)
         let repairedHash = String(repeating: "c", count: 64)
-        let chain = AuditProducerChain(stateStore: store)
+        // This test is about order, not the signing timeout. 600 s is 120 times the
+        // 5 s default, so an ordinary slow save does not end the request first.
+        let chain = AuditProducerChain(signTimeoutSeconds: 600, stateStore: store)
+        // The reply is held, not delayed: a fixed delay raced the file save below
+        // and lost on a slow disk, so the reply was no longer late.
+        let signer = HoldingAuditProducerSigner(privateKey: privateKey)
 
         let exp = expectation(description: "late low reply rejected")
         var result: Result<IpcMessage, AuditProducerSigningError>?
         chain.buildSignedFlowDecision(
             outcome: .allow(matchedRuleId: "r-allow"),
             flow: makeFlow(),
-            signer: DelayedAuditProducerSigner(privateKey: privateKey, delay: 0.2)
-        ) { r in
+            signer: signer
+        ) { [weak exp] r in
+            // Weak: if the test stops early, the timeout must not fulfill an ended test's expectation.
             result = r
-            exp.fulfill()
+            exp?.fulfill()
         }
 
+        // The sign request must be out with the low cursor before the repair lands;
+        // otherwise the chain adopts the repaired cursor and no reply is stale.
+        let requestDeadline = Date().addingTimeInterval(5) // hang guard only; the loop ends on the request
+        while signer.replies.isEmpty && Date() < requestDeadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+        guard signer.replies.count == 1 else {
+            return XCTFail("the low-seq sign request must be in flight before the repair is saved")
+        }
         try store.save(AuditProducerChainState(nextSeq: 28_174, priorSha256Hex: repairedHash))
+        signer.resolve(0)
         wait(for: [exp], timeout: 2)
 
         guard case .failure(let error)? = result else {
