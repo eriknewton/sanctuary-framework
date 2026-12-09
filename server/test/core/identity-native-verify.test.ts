@@ -89,6 +89,47 @@ describe("native strict verification", () => {
     }
   });
 
+  it("refuses a key with a torsion part even when native verification accepts the signature", () => {
+    const { secret } = pair();
+    const scalar = ed25519.utils.getExtendedPublicKey(secret).scalar;
+    const orderTwo = ED25519_TORSION_SUBGROUP.map(hex => ed25519.Point.fromHex(hex)).find(p => !p.is0() && p.double().is0())!;
+    const key = ed25519.Point.BASE.multiply(scalar).add(orderTwo).toBytes();
+    const nonce = little(randomBytes(POINT_BYTES)) % (L - 1n) + 1n; // A nonzero scalar below the group order.
+    const r = ed25519.Point.BASE.multiply(nonce).toBytes();
+    let message = randomBytes(POINT_BYTES);
+    // An even challenge cancels the order-two part, so the native equation holds for this key.
+    while (challenge(r, key, message) % 2n !== 0n) message = randomBytes(POINT_BYTES);
+    const signature = Buffer.concat([r, encoded((nonce + challenge(r, key, message) * scalar) % L)]);
+    expect(native(message, signature, key)).toBe(true);
+    same(message, signature, key, false);
+  });
+
+  it("gives native verification a private copy of the signature and is the path that accepts", () => {
+    const { secret, publicKey } = pair(); const message = randomBytes(POINT_BYTES);
+    const signature = ed25519.sign(message, secret);
+    let accepted = false;
+    vi.mocked(nativeVerify).mockImplementationOnce(((_: null, __: Uint8Array, ___: unknown, given: Uint8Array) => {
+      // A caller that changes its array during the native call must not reach the bytes that are being checked.
+      const before = Buffer.from(given); signature.fill(0);
+      accepted = before.equals(given);
+      return accepted;
+    }) as unknown as typeof nativeVerify);
+    expect(verify(message, signature, publicKey)).toBe(true);
+    expect(accepted).toBe(true);
+  });
+
+  it("leaves strings, other views and plain arrays to the original decision", () => {
+    const { secret, publicKey } = pair(); const text = "deadbeef";
+    const signature = ed25519.sign(Buffer.from(text), secret); const message = Buffer.from(text);
+    const odd: unknown[][] = [
+      [text, signature, publicKey], [new DataView(Uint8Array.from(message).buffer), signature, publicKey],
+      [message, new Int8Array(signature), publicKey], [message, new Uint8ClampedArray(signature), publicKey],
+      [message, signature, [...publicKey]], [message, signature, Uint16Array.from(publicKey)],
+    ];
+    for (const args of odd) same(...(args as [Uint8Array, Uint8Array, Uint8Array]), false);
+    same(message, signature, publicKey, true);
+  });
+
   it("matches noncanonical A and R and wrong lengths", () => {
     const { secret, publicKey } = pair(); const message = new Uint8Array();
     const signature = ed25519.sign(message, secret);

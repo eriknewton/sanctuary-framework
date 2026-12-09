@@ -364,7 +364,11 @@ export function verify(
   publicKey: Uint8Array
 ): boolean {
   try {
-    if (signature.length === ED25519_SIGNATURE_LENGTH && publicKey.length === ED25519_PUBLIC_KEY_LENGTH) {
+    // Node reads strings and other views differently from the original path, so only real byte arrays may be accepted here.
+    if (payload instanceof Uint8Array && signature instanceof Uint8Array && publicKey instanceof Uint8Array &&
+        signature.length === ED25519_SIGNATURE_LENGTH && publicKey.length === ED25519_PUBLIC_KEY_LENGTH) {
+      // Native code reads R twice; one private copy makes both reads and the identity check see the same bytes.
+      const signatureBytes = Buffer.from(signature);
       // Copy before checking and indexing so a caller's mutable array never owns a cache entry.
       const keyBytes = Buffer.from(publicKey);
       const cacheKey = keyBytes.toString("hex");
@@ -376,14 +380,14 @@ export function verify(
         if (verifiedKeys.size >= VERIFIED_KEY_CACHE_LIMIT) verifiedKeys.delete(verifiedKeys.keys().next().value!);
         verifiedKeys.set(cacheKey, key);
       }
-      const r = signature.subarray(0, ED25519_PUBLIC_KEY_LENGTH);
+      const r = signatureBytes.subarray(0, ED25519_PUBLIC_KEY_LENGTH);
       // OpenSSL computes [S]B - [k]A, canonically encodes it and compares its bytes with R,
       // refusing S >= L. With strict A this point is prime-order, so equal R is canonical
       // and torsion-free; excluding the identity leaves exactly the old strict gate's R.
       // On that subgroup the old cofactored equation is equivalent. Native rejection or
       // failure still runs the unchanged verifier below, preserving every old verdict.
       const identityR = r[0] === 1 && r.subarray(1).every(byte => byte === 0);
-      if (key && !identityR && nativeVerify(null, payload, key, signature)) return true;
+      if (key && !identityR && nativeVerify(null, payload, key, signatureBytes)) return true;
     }
   } catch {
     // Native support is only an optimization; every non-accept must reach the original decision.
@@ -391,7 +395,7 @@ export function verify(
   return verifyStrictFallback(payload, signature, publicKey);
 }
 
-/** Internal reference path for differential tests; deliberately absent from the core barrel. */
+/** The original strict decision, which decides everything the native path did not accept. Callers use verify; tests compare the two. */
 export function verifyStrictFallback(
   payload: Uint8Array,
   signature: Uint8Array,
