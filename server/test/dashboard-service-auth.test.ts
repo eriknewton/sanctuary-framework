@@ -360,3 +360,19 @@ it.each(["written", "removed"])("a stopping service has its health record %s bef
   state.markDashboardServiceStopping(root);
   expect(fs.readFileSync(path, "utf8")).toBe(foreign);
 });
+
+it("a late write failure of a stopping service keeps the record of the process that followed", async () => {
+  const state = await import("../src/cli/dashboard-service-state.js");
+  const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "stopping-"))); roots.push(root);
+  const path = state.dashboardServiceStatePath(root);
+  fs.mkdirSync(dirname(path), { mode: 0o700 });
+  state.publishDashboardServiceState(root, false, "configured");
+  const next = JSON.stringify({ pid: process.pid + 1, instance: "next", fortress: root, locked: true });
+  // The next process publishes right after this one's rename, and then the folder sync of this one fails.
+  const late = { ...fs,
+    renameSync: (from: string, to: string) => { fs.renameSync(from, to); fs.writeFileSync(to, next); },
+    openSync: (target: string, ...rest: [number, number?]) => { if (target === dirname(path)) throw Object.assign(new Error("fixture sync failure"), { code: "EIO" }); return fs.openSync(target, ...rest); },
+  } as unknown as typeof fs;
+  expect(() => state.markDashboardServiceStopping(root, late)).not.toThrow();
+  expect(fs.readFileSync(path, "utf8")).toBe(next);
+});

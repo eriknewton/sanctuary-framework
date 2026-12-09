@@ -65,18 +65,21 @@ export function publishDashboardServiceState(fortress: string, locked: boolean, 
   if (!statusDirectorySafe(fortress, process.geteuid?.())) throw new DashboardServiceRefusal("credential-damaged");
   writeAtomic(fs, dashboardServiceStatePath(fortress), JSON.stringify({ pid: process.pid, instance: getProcessInstance(), fortress, locked, credentialSource, savedCredentialFingerprint }), 0o600);
 }
-/** Withdraw this process's health proof before its port becomes free. */
+/** Withdraw this process's health proof before its port becomes free; never throws, because stopping must continue. */
 export function markDashboardServiceStopping(fortress: string, io: typeof fs = fs): void {
-  const record = readDashboardServiceState(fortress, process.geteuid!());
-  // Another process's record is its own evidence and is never changed here.
-  if (!record || record.reason || record.pid !== process.pid || record.instance !== getProcessInstance()) return;
   const path = dashboardServiceStatePath(fortress);
-  try { writeAtomic(io, path, JSON.stringify({ ...record, stopping: true }), 0o600); }
-  catch {
+  // Another process's record is its own evidence and is never changed here, so ownership is read again before a removal.
+  const own = (): DashboardServiceState | undefined => {
+    const record = readDashboardServiceState(fortress, process.geteuid!());
+    return record && !record.reason && !record.stopping && record.pid === process.pid && record.instance === getProcessInstance() ? record : undefined;
+  };
+  try {
+    const record = own();
+    if (!record) return;
+    try { writeAtomic(io, path, JSON.stringify({ ...record, stopping: true }), 0o600); }
     // Removal needs no free space, so a full disk cannot leave a healthy-looking record behind a port that another process may take.
-    try { io.unlinkSync(path); }
-    catch (error) { process.stderr.write(`Dashboard status record could not be withdrawn (${(error as NodeJS.ErrnoException).code ?? "unknown"}).\n`); }
-  }
+    catch { if (own()) io.unlinkSync(path); }
+  } catch (error) { process.stderr.write(`Dashboard status record could not be withdrawn (${(error as NodeJS.ErrnoException).code ?? "unknown"}).\n`); }
 }
 /** The server takes exactly one space-free bearer, so any other configured token would lock every client out. */
 export function dashboardTokenUsable(token: string): boolean { return /^[\x21-\x7e]+$/.test(token); }
