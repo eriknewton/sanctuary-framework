@@ -102,7 +102,10 @@ async function restart() {
     discoveryOptions: { root: home.home, home: home.home, env: {} } });
   return standalone;
 }
-async function render(dashboard: DashboardEndpoint, data: Awaited<ReturnType<typeof inbox>>, scope = "", expression?: string) {
+// The text of an acknowledged approval after one more inbox read.
+const ACKNOWLEDGED_MESSAGE = 'state.approvals.result = {kind:"item", status:"acknowledged", records:[], action:"approve", approvalId:given.approvalId, attemptId:given.attemptId, recordingLine:given.sentence, message:"Allowed." + given.sentence}; applyInboxPayload(data); state.approvals.result.message';
+/** Values reach the page as `given`, never as script text, so the expression is always a fixed string. */
+async function render(dashboard: DashboardEndpoint, data: Awaited<ReturnType<typeof inbox>>, scope = "", expression?: string, given: Record<string, unknown> = {}) {
   const response = await fetch(base(dashboard) + "/v1.1", { headers });
   expect(response.status).toBe(200);
   const html = await response.text();
@@ -114,7 +117,7 @@ async function render(dashboard: DashboardEndpoint, data: Awaited<ReturnType<typ
     sessionStorage: { getItem: () => null }, URLSearchParams, URL, AbortController, TextDecoder,
     setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
     fetch: async () => ({ ok: false, status: 503, json: async () => ({}) }),
-    data, scope,
+    data, scope, given,
   });
   runInContext(script!, context);
   return runInContext('applyInboxPayload(data); state.agentScope.selectedAgentId = scope; sourceLoaded = function () { return true; }; ' + (expression ?? 'renderApprovalsScreen()'), context) as string;
@@ -129,7 +132,7 @@ it.each(["approve", "deny", "timeout"] as const)("MCP %s survives standalone res
     expect(response.status).toBe(200);
     const item = (await response.json() as { data: { item: HubApprovalPendingItem } }).data.item;
     expect(item.decision_recording).toBeUndefined();
-    expect(await render(channel!, { ...(await inbox()), items: [item] }, "", `decisionRecordLine(data.items[0], "${decision}")`)).toBe(" Recorded in your audit log.");
+    expect(await render(channel!, { ...(await inbox()), items: [item] }, "", 'decisionRecordLine(data.items[0], given.decision)', { decision })).toBe(" Recorded in your audit log.");
   }
   await call;
   const before = await inbox();
@@ -163,7 +166,7 @@ it.each(["approve", "deny", "timeout"] as const)("dashboard template %s is durab
     expect(response.status).toBe(200);
     const item = (await response.json() as { data: { item: HubApprovalPendingItem } }).data.item;
     expect(item.decision_recording).toBe("recorded");
-    expect(await render(channel!, { ...(await inbox()), items: [item] }, "", `decisionRecordLine(data.items[0], "${decision}")`)).toBe(" Recorded in your audit log.");
+    expect(await render(channel!, { ...(await inbox()), items: [item] }, "", 'decisionRecordLine(data.items[0], given.decision)', { decision })).toBe(" Recorded in your audit log.");
   }
   expect((await mutation).status).toBe(decision === "approve" ? 200 : 403);
   expect((await inbox()).items.filter(i => i.resolved)).toHaveLength(1);
@@ -207,8 +210,9 @@ it("tampered history is explicitly unverified with session decisions retained", 
   await writeFile(path, Buffer.concat([bytes, Buffer.from("tampered")]));
   // The existing cache's explicit byte-pass trigger is used without substituting the reader or its findings.
   (app!.auditLog as unknown as { lastFullVerifyAtMs: number }).lastFullVerifyAtMs = 0;
-  const data = await inbox();
-  expect(data.decision_history.verified).toBe(false);
+  // A check slower than the history wait leaves the last checked result in place for that read, so read until this one lands.
+  let data!: Awaited<ReturnType<typeof inbox>>;
+  await vi.waitFor(async () => { data = await inbox(); expect(data.decision_history.verified).toBe(false); }, { timeout: 5 * SECOND_MS, interval: POLL_MS });
   expect(data.items).toHaveLength(1);
   expect(data.items[0]!.decision_history?.source).toBe("session");
   const page = await render(channel!, data);
@@ -618,7 +622,7 @@ it.each(["approve", "deny"] as const)("healthy hub lockdown %s reports the real 
   expect(response.status).toBe(200);
   const item = (await response.json() as { data: { item: HubApprovalPendingItem } }).data.item;
   expect(item.decision_recording).toBe("recorded");
-  expect(await render(channel!, { ...(await inbox()), items: [item] }, "", `decisionRecordLine(data.items[0], "${decision}")`)).toBe(" Recorded in your audit log.");
+  expect(await render(channel!, { ...(await inbox()), items: [item] }, "", 'decisionRecordLine(data.items[0], given.decision)', { decision })).toBe(" Recorded in your audit log.");
   const rows = (await app!.auditLog.query({ limit: CHARTER_DECIDED_HISTORY_LIMIT })).entries;
   expect(rows.filter(row => row.operation === `gate_${decision}:lockdown` && row.details?.approval_audit_id === held.item_id)).toHaveLength(1);
 }, BOOT_BUDGET_MS);
@@ -659,8 +663,7 @@ it.each(["late", "failed"] as const)("protective recording %s updates the stored
     const later = await inbox();
     const finalCard = later.items.find(card => card.approval_audit_id === held.item_id)!;
     expect(finalCard.decision_recording).toBe(outcome === "late" ? "recorded" : "failed");
-    const expression = `state.approvals.result = {kind:"item", status:"acknowledged", records:[], action:"approve", approvalId:${JSON.stringify(held.item_id)}, attemptId:${JSON.stringify(item.decision_attempt_id)}, recordingLine:${JSON.stringify(sentence)}, message:"Allowed." + ${JSON.stringify(sentence)}}; applyInboxPayload(data); state.approvals.result.message`;
-    expect(await render(channel!, later, "", expression)).toBe("Allowed." + (outcome === "late" ? " Recorded in your audit log." : sentence));
+    expect(await render(channel!, later, "", ACKNOWLEDGED_MESSAGE, { approvalId: held.item_id, attemptId: item.decision_attempt_id, sentence })).toBe("Allowed." + (outcome === "late" ? " Recorded in your audit log." : sentence));
     if (outcome === "failed") {
       const lines = stderr.mock.calls.map(call => String(call[0])).filter(line => line.includes("Protective decision audit write failed"));
       expect(lines).toEqual(["[Sanctuary] Protective decision audit write failed.\n"]);
@@ -690,7 +693,7 @@ it.each(grantSchedules.flatMap(action => [false, true].flatMap(refuse => [false,
     expect(repeat.status).toBe(409);
     expect(await repeat.text()).toContain("An earlier approval is still waiting for its audit row");
     const waitingData = await inbox();
-    expect(await render(channel!, waitingData, "", `state.approvals.lock = {status:"pending",action:"approve",itemId:${JSON.stringify(held.item_id)}}; approvalDecisionDisabled(data.items.find(item => item.item_id === ${JSON.stringify(held.item_id)}), "deny")`)).toBe("");
+    expect(await render(channel!, waitingData, "", 'state.approvals.lock = {status:"pending",action:"approve",itemId:given.itemId}; approvalDecisionDisabled(data.items.find(item => item.item_id === given.itemId), "deny")', { itemId: held.item_id })).toBe("");
     if (refuse) expect((await decide(held, "deny")).status).toBe(200);
     expect((await decide(await enqueue(fortress ? "fortress/lockdown" : "agents/fixture-agent/lockdown"), "approve")).status).toBe(200);
     expect(fixture.lockdown).toHaveBeenCalledTimes(1);
@@ -991,7 +994,7 @@ it("an older attempt's verified row never stands in for a retry whose own row fa
   expect(cards.map(card => [card.decision_history?.source, card.decision_recording]).sort()).toEqual([["session", "failed"], ["verified", undefined]]);
   expect(new Set(cards.map(card => card.decision_attempt_id)).size).toBe(2);
   const sentence = " Decision was not recorded.";
-  const acknowledge = (order: typeof cards) => render(channel!, { ...data, items: order }, "", `state.approvals.result = {kind:"item", status:"acknowledged", records:[], action:"approve", approvalId:${JSON.stringify(held.item_id)}, attemptId:${JSON.stringify(item.decision_attempt_id)}, recordingLine:${JSON.stringify(sentence)}, message:"Allowed." + ${JSON.stringify(sentence)}}; applyInboxPayload(data); state.approvals.result.message`);
+  const acknowledge = (order: typeof cards) => render(channel!, { ...data, items: order }, "", ACKNOWLEDGED_MESSAGE, { approvalId: held.item_id, attemptId: item.decision_attempt_id, sentence });
   expect(await acknowledge(cards)).toBe("Allowed." + sentence);
   expect(await acknowledge([...cards].reverse())).toBe("Allowed." + sentence);
 }, BOOT_BUDGET_MS);
