@@ -657,10 +657,8 @@ export class IdentityManager {
     // If this is the first identity, set it as primary
     if (!this.primaryIdentityId) {
       this.primaryIdentityId = identity.identity_id;
-      // Fire and forget by design: savePrimaryIdentityId swallows its own
-      // storage errors (the primary pointer reverts to first-loaded on next
-      // startup), so this promise never rejects.
-      void this.savePrimaryIdentityId();
+      // Await the best-effort pointer write so callers can safely release storage when save resolves.
+      await this.savePrimaryIdentityId();
     }
   }
 

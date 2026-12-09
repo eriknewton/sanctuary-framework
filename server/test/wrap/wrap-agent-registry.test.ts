@@ -69,6 +69,7 @@ import {
   type RunWrapDeps,
   type WrapOptions,
 } from "../../src/wrap/cli.js";
+import type { AutoProvisionSummary } from "../../src/wrap/auto-provision.js";
 import { establishWrapCustody } from "../../src/wrap/custody-flow.js";
 import {
   WORKLOAD_LIFECYCLE_OPS,
@@ -480,6 +481,211 @@ describe("runWrap persists a LocalAgentRecord (Finding Z)", () => {
     expect(persisted!.capabilities.can_lockdown).toBe(
       persisted!.protection_subject !== undefined,
     );
+  });
+
+  // Adjacent fixture accounts above the descriptor's system band avoid using any host account.
+  const firstUid = 503;
+  const otherUid = firstUid + 1;
+
+  function descriptorPath(): string {
+    return join(storagePath(), "policy", "egress", "agent-origin.json");
+  }
+
+  async function writeDescriptor(uid = firstUid): Promise<void> {
+    await mkdir(dirname(descriptorPath()), { recursive: true });
+    writeFileSync(descriptorPath(), JSON.stringify({
+      mode: "uid", agent_uid: uid, system_uid_allow_ceiling: firstUid - 1,
+    }));
+  }
+
+  function armed(uid = firstUid): AutoProvisionSummary {
+    return {
+      ran: true,
+      outcome: {
+        kind: "armed", uid: uid as never,
+        liveness: { kind: "cos_liveness_unverified", reason: "no_channel_configured" },
+      },
+    };
+  }
+
+  async function protect(
+    summary: AutoProvisionSummary,
+    noDashboard = true,
+    beforeOutcome?: () => void | Promise<void>,
+  ): Promise<void> {
+    let readerError: unknown;
+    await runWrap(
+      options({ claudeCode: false, hermes: true, noDashboard }),
+      { ...deps(), runAutoProvisionForWrap: async () => {
+        // Keep reader assertions outside the command's best-effort provisioning error handler.
+        try { await beforeOutcome?.(); } catch (error) { readerError = error; }
+        return summary;
+      } },
+    );
+    if (readerError !== undefined) throw readerError;
+  }
+
+  function expectBound(uid = firstUid): LocalAgentRecord {
+    const record = readPersistedLocalAgents(storagePath()).find((row) => row.harness === "hermes")!;
+    expect(record.protection_subject).toBe(`${fortressIdFromStoragePath(storagePath())}/uid-${uid}`);
+    expect(record.capabilities.can_lockdown).toBe(true);
+    return record;
+  }
+
+  async function firstProtect(): Promise<void> {
+    await installFixture(".hermes/cli-config.json", "hermes.json");
+    await writeDescriptor();
+    await protect(armed());
+    expectBound();
+  }
+
+  it.each([true, false])("second protect keeps the account from its first write (noDashboard=%s)", async (noDashboard) => {
+    await firstProtect();
+    const prior = expectBound();
+    writePersistedLocalAgents(storagePath(), [{ ...prior, status: "paused", policy_id: "old-policy" }]);
+    let readDuringProvision = false;
+    await protect({ ran: false }, noDashboard, () => {
+      expectBound();
+      readDuringProvision = true;
+    });
+    expect(readDuringProvision).toBe(true);
+    const current = expectBound();
+    expect(current.status).toBe("active");
+    expect(current.policy_id).toBe("unbound");
+    expect(current.wrapped_at).toBe(prior.wrapped_at);
+  });
+
+  it("second protect replaces the account when provisioning reports another uid", async () => {
+    await firstProtect();
+    await protect(armed(otherUid), true, () => { expectBound(); });
+    expectBound(otherUid);
+  });
+
+  it.each(["absent", "unreadable", "malformed", "another account"] as const)(
+    "second protect drops a prior account with a descriptor that is %s and explains recovery once",
+    async (descriptor) => {
+      await firstProtect();
+      if (descriptor === "absent" || descriptor === "unreadable") {
+        await rm(descriptorPath());
+        // A directory deterministically fails the custody read even when the test runner is root.
+        if (descriptor === "unreadable") await mkdir(descriptorPath());
+      } else if (descriptor === "malformed") {
+        writeFileSync(descriptorPath(), "{not-json");
+      } else {
+        await writeDescriptor(otherUid);
+      }
+      stderrSpy.mockClear();
+      await expect(protect({ ran: false })).resolves.toBeUndefined();
+      const [record] = readPersistedLocalAgents(storagePath());
+      expect(record!.protection_subject).toBeUndefined();
+      expect(record!.capabilities.can_lockdown).toBe(false);
+      const notes = stderrSpy.mock.calls.flat().filter((line: unknown) => String(line).includes("Agent account binding dropped"));
+      expect(notes).toEqual([
+        "Agent account binding dropped because its descriptor is missing, unreadable, invalid, or names another account; run sanctuary protect again to bind the account.",
+      ]);
+    },
+  );
+
+  it("never binds from the descriptor alone, including a second harness in the same vault", async () => {
+    await installFixture(".hermes/cli-config.json", "hermes.json");
+    await writeDescriptor();
+    await protect({ ran: false });
+    expect(readPersistedLocalAgents(storagePath())[0]!.protection_subject).toBeUndefined();
+    expect(readPersistedLocalAgents(storagePath())[0]!.capabilities.can_lockdown).toBe(false);
+    await protect(armed());
+    await installFixture(".cursor/mcp.json", "flat-mcp.json");
+    await runWrap(options({ claudeCode: false, cursor: true, noDashboard: true }), deps());
+    await protect({ ran: false });
+    expectBound();
+    const rows = readPersistedLocalAgents(storagePath());
+    expect(rows.map((row) => row.harness).sort()).toEqual(["cursor", "hermes"]);
+    const cursor = rows.find((row) => row.harness === "cursor")!;
+    expect(cursor.protection_subject).toBeUndefined();
+    expect(cursor.capabilities.can_lockdown).toBe(false);
+  });
+
+  it.each<AutoProvisionSummary>([
+    { ran: true },
+    { ran: true, outcome: { kind: "skipped-already-dedicated", reason: "fixture" } },
+    { ran: true, outcome: { kind: "skipped-non-tty-cooperative-only", reason: "fixture" } },
+    { ran: true, outcome: { kind: "declined-by-operator" } },
+    { ran: true, outcome: { kind: "aborted", stage: "root-check", reason: "fixture", rolledBack: false, rehomeAttempted: false } },
+    { ran: true, outcome: { kind: "aborted", stage: "exclusive-egress-preflight", reason: "fixture", rolledBack: false, rehomeAttempted: false } },
+    { ran: true, outcome: { kind: "aborted", stage: "detect", reason: "fixture", rolledBack: false, rehomeAttempted: false } },
+    { ran: true, outcome: { kind: "aborted", stage: "shutdown-in-flight", reason: "fixture", rolledBack: false, rehomeAttempted: false } },
+    // A second protect on a confined host stops here: the observe half judged the live routing and removed nothing.
+    { ran: true, outcome: { kind: "aborted", stage: "exclusive-routing-residue", reason: "fixture", rolledBack: false, rehomeAttempted: false, residueGate: "observe" } },
+  ])("keeps a matching prior account for no-uid outcome %j", async (summary) => {
+    await firstProtect();
+    await protect(summary);
+    expectBound();
+  });
+
+  it.each<AutoProvisionSummary>([
+    { ran: true, outcome: { kind: "armed-then-rolled-back", uid: firstUid, reason: "fixture", disarmOutcome: "corroborated_off" } },
+    { ran: true, outcome: { kind: "egress-unprovisioned-rolled-back", uid: firstUid, reason: "fixture", egressRestoredToPreRunState: true, disarmOutcome: "corroborated_off" } },
+    { ran: true, outcome: { kind: "armed-rollback-failed", uid: firstUid, reason: "fixture", disarmError: "fixture" } },
+    { ran: true, provisionThrew: true },
+    { ran: true, outcome: { kind: "aborted", stage: "arm", reason: "fixture", rolledBack: true, wallMayBeArmed: true } },
+    { ran: true, outcome: { kind: "aborted", stage: "rehome", reason: "fixture", rolledBack: "partial", rehomeAttempted: true } },
+    // The real producers: account creation that failed after the account existed, and a partly cleared routing residue.
+    { ran: true, outcome: { kind: "aborted", stage: "create-account", reason: "fixture", rolledBack: false, rehomeAttempted: false } },
+    { ran: true, outcome: { kind: "aborted", stage: "exclusive-routing-residue", reason: "fixture", rolledBack: false, rehomeAttempted: false, residueGate: "clear" } },
+    { ran: true, outcome: { kind: "aborted", stage: "exclusive-routing-residue", reason: "fixture", rolledBack: false, rehomeAttempted: false } },
+    { ran: true, outcome: { kind: "aborted", stage: "root-check", reason: "fixture", rolledBack: false, rehomeAttempted: true } },
+  ] as AutoProvisionSummary[])("a run that rolled back, failed to roll back, may have left the wall armed, changed something before aborting, or threw leaves the agent unbound: %j", async (summary) => {
+    await firstProtect();
+    stderrSpy.mockClear();
+    await protect(summary);
+    const [record] = readPersistedLocalAgents(storagePath());
+    expect(record!.protection_subject).toBeUndefined();
+    expect(record!.capabilities.can_lockdown).toBe(false);
+    // The run's own output explains a disarm or a throw; the descriptor note is not printed for it.
+    expect(stderrSpy.mock.calls.flat().filter((line: unknown) => String(line).includes("Agent account binding dropped"))).toEqual([]);
+  });
+
+  it("decides at the end of the run from the binding the agent had before it, not from the first write", async () => {
+    await firstProtect();
+    await writeDescriptor(otherUid);
+    stderrSpy.mockClear();
+    // The descriptor names the original account again by the time provisioning ends.
+    await protect({ ran: true }, true, () => writeDescriptor(firstUid));
+    expectBound();
+    expect(stderrSpy.mock.calls.flat().filter((line: unknown) => String(line).includes("Agent account binding dropped"))).toEqual([]);
+  });
+
+  it.each(["corroborated_off", "save_accepted_inconclusive", "fail_open_deadman"] as const)(
+    "drops the account after no-uid disarm %s even when the descriptor survives",
+    async (disarmOutcome) => {
+      await firstProtect();
+      await protect({ ran: true, outcome: {
+        kind: "aborted", stage: "arm", reason: "fixture", rolledBack: true, disarmOutcome,
+      } }, true, () => { expectBound(); });
+      const [record] = readPersistedLocalAgents(storagePath());
+      expect(record!.protection_subject).toBeUndefined();
+      expect(record!.capabilities.can_lockdown).toBe(false);
+    },
+  );
+
+  it("drops the account when the uid existence gate rejects it despite a surviving descriptor", async () => {
+    await firstProtect();
+    await protect({ ran: true, outcome: {
+      kind: "aborted", stage: "uid-existence-gate", reason: "fixture account absent", rolledBack: true,
+    } }, true, () => { expectBound(); });
+    const [record] = readPersistedLocalAgents(storagePath());
+    expect(record!.protection_subject).toBeUndefined();
+    expect(record!.capabilities.can_lockdown).toBe(false);
+  });
+
+  it("rechecks the descriptor after provisioning changes it without reporting a uid", async () => {
+    await firstProtect();
+    await protect({ ran: true }, true, async () => {
+      expectBound();
+      await writeDescriptor(otherUid);
+    });
+    const [record] = readPersistedLocalAgents(storagePath());
+    expect(record!.protection_subject).toBeUndefined();
+    expect(record!.capabilities.can_lockdown).toBe(false);
   });
 
   it("no-dashboard wrap records the harness as a declared workload in the audit chain", async () => {

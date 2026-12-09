@@ -1681,13 +1681,6 @@
       "path": "server/src/cognitive/tools.ts",
       "rule": "@typescript-eslint/no-floating-promises",
       "kind": "floating",
-      "fingerprint": "0198fa88984d178289fcb20de0cda5fd3f58c310b385696310d13d7119e71251",
-      "preimage": "{\"context\":[[\"named\",\"ClassDeclaration\",[[\"Identifier\",\"IdentityManager\"]]],[\"named\",\"MethodDeclaration\",[[\"Identifier\",\"save\"]]],[\"branch\",[[\"ExclamationToken\",\"!\"],[\"ThisKeyword\",\"this\"],[\"DotToken\",\".\"],[\"Identifier\",\"primaryIdentityId\"]],\"then\"]],\"statement\":[\"statement\",[[\"VoidKeyword\",\"void\"],[\"ThisKeyword\",\"this\"],[\"DotToken\",\".\"],[\"Identifier\",\"savePrimaryIdentityId\"],[\"OpenParenToken\",\"(\"],[\"CloseParenToken\",\")\"],[\"SemicolonToken\",\";\"]]],\"tokenPosition\":0}"
-    },
-    {
-      "path": "server/src/cognitive/tools.ts",
-      "rule": "@typescript-eslint/no-floating-promises",
-      "kind": "floating",
       "fingerprint": "13ab7bd0d49fc6b39897df8a7dd3179d6dc5173426caefc3c5e8000d11320f48",
       "preimage": "{\"context\":[[\"named\",\"FunctionDeclaration\",[[\"Identifier\",\"createCognitiveTools\"]]],[\"named\",\"VariableDeclaration\",[[\"Identifier\",\"tools\"]]],[\"named\",\"PropertyAssignment\",[[\"Identifier\",\"handler\"]]]],\"statement\":[\"statement\",[[\"VoidKeyword\",\"void\"],[\"Identifier\",\"auditLog\"],[\"QuestionDotToken\",\"?.\"],[\"Identifier\",\"append\"],[\"OpenParenToken\",\"(\"],[\"StringLiteral\",\"\\\"l1\\\"\"],[\"CommaToken\",\",\"],[\"StringLiteral\",\"\\\"state_read\\\"\"],[\"CommaToken\",\",\"],[\"Identifier\",\"result\"],[\"DotToken\",\".\"],[\"Identifier\",\"written_by\"],[\"CommaToken\",\",\"],[\"FirstPunctuation\",\"{\"],[\"Identifier\",\"namespace\"],[\"ColonToken\",\":\"],[\"Identifier\",\"args\"],[\"DotToken\",\".\"],[\"Identifier\",\"namespace\"],[\"CommaToken\",\",\"],[\"Identifier\",\"key\"],[\"ColonToken\",\":\"],[\"Identifier\",\"args\"],[\"DotToken\",\".\"],[\"Identifier\",\"key\"],[\"CommaToken\",\",\"],[\"CloseBraceToken\",\"}\"],[\"CloseParenToken\",\")\"],[\"SemicolonToken\",\";\"]]],\"tokenPosition\":0}"
     },
