@@ -13,6 +13,8 @@ export interface DashboardServiceState {
   locked: boolean;
   reason?: DashboardServiceRefusalCode;
   credentialSource?: "configured" | "saved";
+  // Must match savedDigestFingerprint in http/operator-credential.ts and credentialInForce in cli/dashboard-service.ts: owner-only evidence identifies the digest loaded by this process.
+  savedCredentialFingerprint?: string;
 }
 /** Closed set of operator-correctable startup refusals; other failures remain restartable. */
 export const DASHBOARD_SERVICE_REFUSALS = {
@@ -55,10 +57,10 @@ export function publishDashboardServiceRefusal(fortress: string, reason: Dashboa
 /** Location of the single replace-in-place non-secret service status record. */
 export function dashboardServiceStatePath(fortress: string): string { return join(fortress, DASHBOARD_SERVICE_DIRECTORY, "status.json"); }
 /** Publish after binding and after unlock; stale records never establish health without launchctl and HTTP. */
-export function publishDashboardServiceState(fortress: string, locked: boolean, credentialSource: "configured" | "saved" = "saved"): void {
+export function publishDashboardServiceState(fortress: string, locked: boolean, credentialSource: "configured" | "saved" = "saved", savedCredentialFingerprint?: string): void {
   // Configured-token services need the same owner-only metadata custody as services using a saved digest.
   if (!statusDirectorySafe(fortress, process.geteuid?.())) throw new DashboardServiceRefusal("credential-damaged");
-  writeAtomic(fs, dashboardServiceStatePath(fortress), JSON.stringify({ pid: process.pid, instance: getProcessInstance(), fortress, locked, credentialSource }), 0o600);
+  writeAtomic(fs, dashboardServiceStatePath(fortress), JSON.stringify({ pid: process.pid, instance: getProcessInstance(), fortress, locked, credentialSource, savedCredentialFingerprint }), 0o600);
 }
 /** Read bounded status metadata only; the operator credential is never serialized here. */
 export function readDashboardServiceState(fortress: string, uid: number): DashboardServiceState | undefined {

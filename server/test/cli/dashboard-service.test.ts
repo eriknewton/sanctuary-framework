@@ -1,3 +1,4 @@
+import * as locks from "../../src/storage/cross-process-lock.js";
 import { withPathLock } from "../../src/storage/cross-process-lock.js";
 import { dashboardSecurityShim } from "../helpers/dashboard-security-shim.js";
 import { tmpdir } from "node:os";
@@ -13,12 +14,13 @@ import { Writable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { establishMaster } from "../../src/core/master-custody.js";
 import { FilesystemStorage } from "../../src/storage/filesystem.js";
-import { runDashboardServiceCommand, type DashboardServiceContext } from "../../src/cli/dashboard-service.js";
+import { runDashboardServiceCommand, START_WINDOW_MS, type DashboardServiceContext } from "../../src/cli/dashboard-service.js";
 import { DASHBOARD_LAUNCHAGENT_LABEL, dashboardLaunchAgentWellFormed } from "../../src/cli/dashboard-launchagent.js";
 import { plistProgramArguments } from "../../src/cli/castle-wall-full-agent.js";
+import { dashboardServiceStatePath } from "../../src/cli/dashboard-service-state.js";
 import { dashboardCredentialPath } from "../../src/cli/dashboard-credential.js";
 
-const TEST_TIMEOUT = 60_000; // Includes real bundled CLI startup and child teardown.
+const TEST_TIMEOUT = START_WINDOW_MS + 30 * 1000; // Allow the product startup window plus thirty seconds for child teardown.
 const PASSPHRASE = "dashboard-service-test-only-custody";
 class Capture extends Writable {
   text = "";
@@ -49,16 +51,19 @@ async function freePort() {
   } finally { await new Promise<void>(done => server.close(() => done())); }
 }
 function decode(value: string) { return value.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&apos;", "'").replaceAll("&amp;", "&"); }
-async function fixture(mintRecoveryKey = false, keyringAbsent = false) {
-  // A bare mkdtemp suffix leaves room for the shared helper's hashed socket beside the injected home's plist.
+async function fixture(mintRecoveryKey = false, keyringAbsent = false, homeBytes?: number) {
+  // Homes and logs may use arbitrarily long temporary paths; only the injected socket root must be short.
   const root = fs.realpathSync(fs.mkdtempSync(`${tmpdir()}/`)); roots.push(root);
   const shim = dashboardSecurityShim(root);
   shims.push(shim);
-  const home = root, fortress = join(home, "fortress");
+  // The test-only override lets confined builders keep sockets inside their job folder; production never reads it.
+  const socketRoot = fs.realpathSync(fs.mkdtempSync(join(process.env.SANCTUARY_TEST_SOCKET_PARENT ?? "/tmp", "ds-"))); roots.push(socketRoot);
+  const home = homeBytes === undefined ? root : join(socketRoot, "h".repeat(homeBytes - Buffer.byteLength(socketRoot) - 1));
+  const fortress = join(home, "fortress");
   fs.mkdirSync(join(home, "Library", "LaunchAgents", ".d"), { recursive: true, mode: 0o700 });
   fs.mkdirSync(fortress, { recursive: true, mode: 0o700 });
   // Must match runDashboardServiceCommand in src/cli/dashboard-service.ts: prepare inert lock artifacts before byte-preservation snapshots.
-  await withPathLock(join(home, "Library", "LaunchAgents", ".d"), "lifecycle", async () => {}, { kernelBacked: true, scaffold: false, timeoutMs: 0, runtimeRoot: join(home, "Library", "LaunchAgents", ".d") });
+  await withPathLock(join(home, "Library", "LaunchAgents", ".d"), "lifecycle", async () => {}, { kernelBacked: true, scaffold: false, timeoutMs: 0, runtimeRoot: socketRoot });
   const custody = await establishMaster({ storage: new FilesystemStorage(join(fortress, "state")), passphrase: PASSPHRASE, firstRun: { installMode: "headless", mintRecoveryKey }, storagePathHint: fortress });
   custody.masterKey.fill(0); await custody.masterWriteBarrier?.release();
   const port = await freePort();
@@ -91,7 +96,7 @@ await import(${JSON.stringify(resolve("src/cli.ts"))});
     finally { fs.closeSync(stdout); fs.closeSync(stderr); }
   };
   const ctx: DashboardServiceContext = {
-    home, env: { HOME: home }, platform: "darwin", euid: process.geteuid!(), isTTY: true, out, err,
+    home, lockRuntimeRoot: socketRoot, env: { HOME: home }, platform: "darwin", euid: process.geteuid!(), isTTY: true, out, err,
     stableRuntime: () => ({ ok: true, node: process.execPath, cli, nodeVersion: process.versions.node }),
     sleep: async () => { await pending; await new Promise(done => setTimeout(done, 100)); }, // Poll real startup within the bounded test budget.
     execFileFn: (_command, args) => {
@@ -108,7 +113,7 @@ await import(${JSON.stringify(resolve("src/cli.ts"))});
   const token = () => /Operator token: ([a-f0-9]{64})/.exec(out.text)![1]!;
   const logs = () => ["dashboard.log", "dashboard.err.log"].map(name => fs.readFileSync(join(fortress, "logs", name), "utf8")).join("\n");
   const request = (path: string, bearer: string, method = "POST") => fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" }, ...(method === "GET" ? {} : { body: "{}" }), signal: AbortSignal.timeout(2000) });
-  return { setChildEnv: (env: NodeJS.ProcessEnv) => { childEnv = env; }, recoveryKey: custody.mintedRecoveryKey, shim, root, home, fortress, port, out, err, ctx, invoke, token, logs, request, plistPath, setFailure: (value: string) => { fail = value; }, child: () => child!, startChild: boot, restart: async () => { await reap(child!); boot(); for (let n = 0; n < 30; n++) { try { if ((await request("/api/health", "", "GET")).status === 200) return; } catch { /* wait for real boot */ } await ctx.sleep!(100); } throw new Error(logs()); } };
+  return { setChildEnv: (env: NodeJS.ProcessEnv) => { childEnv = env; }, recoveryKey: custody.mintedRecoveryKey, shim, root, home, fortress, port, out, err, ctx, invoke, token, logs, request, plistPath, setFailure: (value: string) => { fail = value; }, child: () => child!, startChild: boot, restart: async () => { await reap(child!); boot(); for (const deadline = performance.now() + START_WINDOW_MS; performance.now() < deadline;) { try { if ((await request("/api/health", "", "GET")).status === 200) return; } catch { /* wait for real boot */ } await ctx.sleep!(100); } throw new Error(logs()); } };
 }
 
 // The entry module owns argv parsing; this wrapper supplies only the installer's existing OS seams.
@@ -186,13 +191,23 @@ describe("dashboard installed production boot", () => {
     expect(f.logs()).not.toContain(f.token());
   }, TEST_TIMEOUT);
 
-  it("keeps a usable known credential when restart fails after rotation publication", async () => {
+  it.each(["current", "older"])("recovers the saved token after a failed restart with a %s record", async record => {
     const f = await fixture(); expect(await f.invoke("install-service"), f.err.text).toBe(0);
     const old = f.token(); f.out.text = ""; f.setFailure("kickstart");
     expect(await f.invoke("rotate-token")).toBe(1);
     expect((await f.request("/auth/session", old)).status).toBe(200);
-    const next = f.token(); await f.restart();
+    const next = f.token();
+    if (record === "older") {
+      const path = dashboardServiceStatePath(f.fortress);
+      const state = JSON.parse(fs.readFileSync(path, "utf8")); delete state.savedCredentialFingerprint;
+      fs.writeFileSync(path, JSON.stringify(state));
+    }
+    expect(await f.invoke("service-status")).toBe(1);
+    expect(f.out.text).toContain("the saved token is not in force yet");
+    f.setFailure("");
+    expect(await f.invoke("install-service"), f.err.text).toBe(0);
     expect((await f.request("/auth/session", next)).status).toBe(200);
+    expect((await f.request("/auth/session", old)).status).toBe(401);
   }, TEST_TIMEOUT);
 
   it.each(["missing", "malformed", "wrong-length", "symlink", "group-readable", "unreadable"])("refuses a %s persisted credential through the production CLI", async reason => {
@@ -345,7 +360,7 @@ it("status refuses unreadable configuration while uninstall retains it without r
   expect(fs.readFileSync(configPath, "utf8")).toBe("malformed token-bearing configuration");
 }, TEST_TIMEOUT);
 
-it.each(["logs", "plist", "health"])("late install failure at %s restores the original directory", async stage => {
+it.each(["logs", "plist", "health"])("late install failure at %s restores artifacts and retains populated logs", async stage => {
   const f = await fixture(); const before = snapshot(f.home);
   const io = { ...fs };
   io.mkdirSync = ((...args: Parameters<typeof fs.mkdirSync>) => {
@@ -358,7 +373,18 @@ it.each(["logs", "plist", "health"])("late install failure at %s restores the or
   };
   f.ctx.fs = io;
   const exec = f.ctx.execFileFn!;
+  const retainedLogs: Record<string, string> = {};
   f.ctx.execFileFn = (command, args) => {
+    if (stage === "health" && args[0] === "bootout") {
+      const beforeUnload = snapshot(f.home);
+      for (const name of ["dashboard.log", "dashboard.err.log"]) {
+        const path = join(f.fortress, "logs", name);
+        if (fs.statSync(path).size > 0) {
+          retainedLogs["/fortress/logs"] = beforeUnload["/fortress/logs"]!;
+          retainedLogs[`/fortress/logs/${name}`] = beforeUnload[`/fortress/logs/${name}`]!;
+        }
+      }
+    }
     const result = exec(command, args);
     // A live listener with a different launchctl PID must never establish this service's health.
     return stage === "health" && args[0] === "print"
@@ -367,7 +393,8 @@ it.each(["logs", "plist", "health"])("late install failure at %s restores the or
   };
   expect(await f.invoke("install-service"), f.err.text).toBe(1);
   if (f.child()) await reap(f.child());
-  expect(snapshot(f.home)).toEqual(before);
+  if (stage === "health") expect(Object.keys(retainedLogs).length).toBeGreaterThan(1); // A nonempty log and its parent must survive.
+  expect(snapshot(f.home)).toEqual({ ...before, ...retainedLogs });
 }, TEST_TIMEOUT);
 
 it("rotates while unloaded, then reinstalls using the same new credential without printing another", async () => {
@@ -615,7 +642,7 @@ const jobPath = ${JSON.stringify(join(f.root, "job.json"))};
 const plistPath = ${JSON.stringify(f.plistPath)};
 const sink = new Writable({ write(bytes, encoding, done) { output += String(bytes); done(); } });
 const ctx = {
-  home: ${JSON.stringify(f.home)}, platform: "darwin", euid: process.geteuid(), env: { HOME: ${JSON.stringify(f.home)} }, isTTY: true, out: sink, err: sink,
+  lockRuntimeRoot: ${JSON.stringify(f.ctx.lockRuntimeRoot)}, home: ${JSON.stringify(f.home)}, platform: "darwin", euid: process.geteuid(), env: { HOME: ${JSON.stringify(f.home)} }, isTTY: true, out: sink, err: sink,
   stableRuntime: () => ({ ok: true, node: process.execPath, cli: ${JSON.stringify(resolve("dist/cli.js"))}, nodeVersion: process.versions.node }),
   sleep: async ms => {
     if (stopped) throw new Error("fixture stopped");
@@ -653,10 +680,11 @@ if (start === "go" && !stopped) {
 }
 `);
   const installers = [0, 1].map(index => {
-    const temp = join(f.root, `tmp-${index}`);
+    // Both subprocess environments remain distinct while their unrelated custody sockets retain a bounded path.
+    const temp = join(f.ctx.lockRuntimeRoot!, `tmp-${index}`);
     fs.mkdirSync(temp, { mode: 0o700 });
     const child = spawn(process.execPath, ["--import", "tsx", harness], {
-      env: f.shim.env({ VITEST: process.env.VITEST, HOME: f.home, TMPDIR: temp, SANCTUARY_CUSTODY_LOCK_ROOT: join(f.root, `k${index}`), SANCTUARY_STORAGE_PATH: f.fortress }), stdio: ["ignore", "pipe", "pipe", "ipc"],
+      env: f.shim.env({ VITEST: process.env.VITEST, HOME: f.home, TMPDIR: temp, SANCTUARY_CUSTODY_LOCK_ROOT: join(f.ctx.lockRuntimeRoot!, `k${index}`), SANCTUARY_STORAGE_PATH: f.fortress }), stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
     children.push(child);
     return child;
@@ -675,7 +703,7 @@ if (start === "go" && !stopped) {
     for (const child of installers) child.send("go");
     const messages = await messagesPromise;
     for (const [message] of messages) results.push(message);
-    expect(results.map(result => result.code).sort()).toEqual([0, 1]);
+    expect(results.map(result => result.code).sort(), results.map(result => result.output.replace(/Operator token: [a-f0-9]+/g, "Operator token: [fixture redacted]")).join("\n")).toEqual([0, 1]);
     expect(results.find(result => result.code !== 0)!.output).toContain("Another dashboard command is running; try again");
     const winner = results.find(result => result.code === 0)!;
     const token = /Operator token: ([a-f0-9]{64})/.exec(winner.output)![1]!;
@@ -1025,9 +1053,10 @@ it("fallback install diagnostics redact secret-bearing log lines before rollback
     return exec(command, args);
   };
   expect(await f.invoke("install-service")).toBe(1);
-  expect(f.err.text).toContain("[diagnostic line redacted]");
+  expect(f.err.text).not.toContain("[diagnostic line redacted]");
+  expect(f.err.text).toContain(join(f.fortress, "logs", "dashboard.err.log"));
   for (const secret of ["fixture-token", "fixture-passphrase", "fixture-key"]) expect(f.err.text).not.toContain(secret);
-  expect(fs.existsSync(join(f.fortress, "logs", "dashboard.err.log"))).toBe(false);
+  expect(fs.existsSync(join(f.fortress, "logs", "dashboard.err.log"))).toBe(true);
 }, TEST_TIMEOUT);
 
 
@@ -1083,4 +1112,158 @@ it("general uninstall uses the account home despite HOME overrides", async () =>
   } finally {
     vi.doUnmock("node:os"); vi.unstubAllEnvs(); vi.resetModules();
   }
+}, TEST_TIMEOUT);
+
+
+it("uses a sixty-byte home for install, rotate and uninstall", async () => {
+  const f = await fixture(false, false, 60); // Sixty bytes models a supported long account path.
+  expect(Buffer.byteLength(f.home)).toBe(60);
+  for (const verb of ["install-service", "rotate-token", "uninstall-service"] as const) {
+    expect(await f.invoke(verb), f.err.text).toBe(0);
+  }
+}, TEST_TIMEOUT);
+
+it("the production Darwin socket default uses the environment-free OS root", async () => {
+  const f = await fixture();
+  const runtimeRoot = f.ctx.lockRuntimeRoot!;
+  delete f.ctx.lockRuntimeRoot;
+  const directory = vi.spyOn(locks, "auditGuardDarwinUserTempDir").mockResolvedValue(runtimeRoot);
+  const resolver = vi.spyOn(locks, "resolveAuditGuardRuntimeRoot");
+  const lock = vi.spyOn(locks, "withPathLock");
+  f.ctx.env = { TMPDIR: join(f.root, "other-temp"), SANCTUARY_CUSTODY_LOCK_ROOT: join(f.root, "other-lock") };
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  expect(directory).toHaveBeenCalledOnce();
+  expect(resolver).toHaveBeenCalledWith(process.geteuid!(), "darwin", runtimeRoot);
+  expect(lock).toHaveBeenCalledWith(join(f.home, "Library", "LaunchAgents", ".d"), "lifecycle", expect.any(Function), expect.objectContaining({ runtimeRoot }));
+}, TEST_TIMEOUT);
+
+it.each(["socket", "identity"])("explains a non-contention %s lock failure and its next step", async kind => {
+  const f = await fixture();
+  if (kind === "socket") f.ctx.lockRuntimeRoot = join(f.root, "missing-parent", "socket");
+  else {
+    const identity = join(f.home, "Library", "LaunchAgents", ".d");
+    fs.rmSync(identity, { recursive: true }); fs.writeFileSync(identity, "fixture non-directory");
+  }
+  expect(await f.invoke("install-service")).toBe(1);
+  expect(f.err.text).toContain("The dashboard lock could not be taken:");
+  expect(f.err.text).toContain("Check the user runtime directory and retry in your login session");
+  expect(fs.existsSync(f.plistPath)).toBe(false);
+}, TEST_TIMEOUT);
+
+it.each(["auto", "tls"].flatMap(setting => ["service-status", "install-service", "rotate-token"].map(verb => [setting, verb] as const)))("%s is refused by %s while the running service is retained", async (setting, verb) => {
+  const f = await fixture();
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  const child = f.child(), before = await (await f.request("/api/health", "", "GET")).json() as { instance: string };
+  const digest = fs.readFileSync(dashboardCredentialPath(f.fortress));
+  fs.writeFileSync(join(f.fortress, "sanctuary.json"), JSON.stringify({ dashboard: setting === "auto" ? { auth_token: "auto" } : { tls: { cert: "fixture-cert", key: "fixture-key" } } }));
+  f.out.text = ""; f.err.text = "";
+  expect(await f.invoke(verb as Parameters<typeof f.invoke>[0])).toBe(1);
+  expect(f.err.text).toContain(setting === "auto" ? "Set a fixed dashboard.auth_token" : "plain HTTP on loopback only");
+  expect(f.out.text + f.err.text).not.toMatch(/Operator token:|not in force yet/);
+  expect(f.child()).toBe(child); expect(child.exitCode).toBeNull(); expect(child.signalCode).toBeNull();
+  expect((await (await f.request("/api/health", "", "GET")).json() as { instance: string }).instance).toBe(before.instance);
+  expect(fs.readFileSync(dashboardCredentialPath(f.fortress))).toEqual(digest);
+}, TEST_TIMEOUT);
+
+// Eleven seconds is one second beyond the initial-pid window; zero still includes an old-pid sample.
+it.each([0, 11])("waits for launchd's old pid without a record and a %s-second departure", async departureSeconds => {
+  const f = await fixture();
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  fs.unlinkSync(dashboardServiceStatePath(f.fortress));
+  const exec = f.ctx.execFileFn!, sleep = f.ctx.sleep!;
+  let elapsed = 0, requested = false, restarted = false, gap = false;
+  const second = 1000; // Injected milliseconds per launchd poll.
+  f.ctx.now = () => elapsed;
+  f.ctx.execFileFn = (command, args) => {
+    if (args[0] === "kickstart") { requested = true; return { code: 0, stdout: "", stderr: "" }; }
+    const result = exec(command, args);
+    if (args[0] === "print" && gap) return { ...result, stdout: result.stdout.replace(/pid = \d+\n/, "") };
+    return result;
+  };
+  f.ctx.sleep = async ms => {
+    // First observe the old pid, then one empty sample, then the real replacement process.
+    if (requested && !restarted) {
+      elapsed += ms;
+      if (gap) { gap = false; restarted = true; exec("launchctl", ["kickstart", "-k", "fixture"]); }
+      else if (elapsed >= departureSeconds * second) gap = true;
+    }
+    await sleep(ms);
+  };
+  expect(await f.invoke("rotate-token"), f.err.text).toBe(0);
+  expect((await f.request("/auth/session", f.token())).status).toBe(401); // The first printed token was replaced.
+}, TEST_TIMEOUT);
+
+it.each([false, true])("waits through unreadable launchctl samples, persistent=%s", async persistent => {
+  const f = await fixture(); const exec = f.ctx.execFileFn!, sleep = f.ctx.sleep!;
+  let requested = false, elapsed = 0, samples = 0;
+  f.ctx.now = () => elapsed;
+  f.ctx.sleep = async ms => { elapsed += ms; await sleep(ms); };
+  f.ctx.execFileFn = (command, args) => {
+    if (args[0] === "bootstrap") requested = true;
+    if (args[0] === "bootout") requested = false;
+    const result = exec(command, args);
+    if (args[0] === "print" && requested && (persistent || ++samples === 2)) return { code: 1, stdout: "", stderr: "unreadable fixture reply" };
+    return result;
+  };
+  expect(await f.invoke("install-service"), f.err.text).toBe(persistent ? 3 : 0);
+  if (persistent) {
+    // Rollback cannot confirm an unreadable job; both the deadline diagnosis and retained artifacts must be visible.
+    expect(elapsed).toBeGreaterThanOrEqual(START_WINDOW_MS);
+    expect(f.err.text).toContain("launchctl state could not be read within three minutes");
+  } else expect(samples).toBeGreaterThan(2);
+}, TEST_TIMEOUT);
+
+it("keeps and names a first child's startup log without repeating unknown text", async () => {
+  const f = await fixture();
+  const preload = join(f.root, "early-exit.cjs");
+  fs.writeFileSync(preload, 'process.stderr.write("fixture-private-startup-detail\\n"); process.exit(1);');
+  f.setChildEnv({ NODE_OPTIONS: `--require=${preload}` });
+  expect(await f.invoke("install-service"), f.err.text).toBe(1);
+  const log = join(f.fortress, "logs", "dashboard.err.log");
+  expect(fs.readFileSync(log, "utf8")).toContain("fixture-private-startup-detail");
+  expect(f.err.text).toContain(log);
+  expect(f.err.text).not.toMatch(/fixture-private-startup-detail|diagnostic line redacted/);
+  expect(fs.existsSync(f.plistPath)).toBe(false);
+}, TEST_TIMEOUT);
+
+it("does not attribute a refused bootstrap to a previous recorded reason", async () => {
+  const f = await fixture();
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  const exec = f.ctx.execFileFn!; exec("launchctl", ["bootout", "fixture"]); await reap(f.child());
+  const record = JSON.parse(fs.readFileSync(dashboardServiceStatePath(f.fortress), "utf8")); record.reason = "port-taken";
+  fs.writeFileSync(dashboardServiceStatePath(f.fortress), JSON.stringify(record));
+  f.err.text = ""; f.setFailure("bootstrap");
+  expect(await f.invoke("install-service")).toBe(1);
+  expect(f.err.text).not.toContain("The dashboard port is occupied");
+}, TEST_TIMEOUT);
+
+it("status without a plist does not direct the operator to an absent startup log", async () => {
+  const f = await fixture();
+  expect(await f.invoke("service-status")).toBe(1);
+  expect(f.out.text).toContain("not installed");
+  expect(f.out.text).not.toContain("No recorded reason");
+}, TEST_TIMEOUT);
+
+
+it("a foreign unreadable digest is a permanent credential-damaged refusal through the service child", async () => {
+  const f = await fixture(false, true);
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  await reap(f.child());
+  const preload = join(f.root, "foreign-credential.cjs");
+  fs.writeFileSync(preload, `const fs = require("node:fs");
+const open = fs.openSync, lstat = fs.lstatSync;
+fs.openSync = function(path, ...args) {
+  if (String(path).endsWith("/operator.sha256")) throw Object.assign(new Error("fixture permission denied"), { code: "EACCES" });
+  return open.call(this, path, ...args);
+};
+fs.lstatSync = function(path, ...args) {
+  const info = lstat.call(this, path, ...args);
+  if (String(path).endsWith("/operator.sha256")) Object.defineProperty(info, "uid", { value: process.geteuid() + 1 });
+  return info;
+};
+require("node:module").syncBuiltinESMExports();
+`);
+  f.setChildEnv({ NODE_OPTIONS: `--require=${preload}` }); f.startChild();
+  expect((await once(f.child(), "exit"))[0]).toBe(0);
+  expect(JSON.parse(fs.readFileSync(dashboardServiceStatePath(f.fortress), "utf8")).reason).toBe("credential-damaged");
 }, TEST_TIMEOUT);

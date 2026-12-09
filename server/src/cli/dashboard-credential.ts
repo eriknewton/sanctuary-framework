@@ -33,10 +33,10 @@ export function readDashboardCredential(fortress: string, uid = process.geteuid?
     // A symlink is persistently unsafe; other operating-system failures remain retryable.
     if ((error as NodeJS.ErrnoException).code === "ELOOP") throw new DashboardCredentialDamage("Dashboard credential file must not be a symlink.");
     if (["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) {
-      let mode: number | undefined;
-      try { mode = io.lstatSync(path).mode & 0o7777; } catch { /* Preserve the original read fault when ownership cannot be inspected. */ }
-      // A proven unsafe mode is persistent damage even when it also prevents opening the file.
-      if (mode !== undefined && mode !== 0o600) throw new DashboardCredentialDamage("Dashboard credential file must be mode 0600.");
+      let info: fs.Stats | undefined;
+      try { info = io.lstatSync(path); } catch { /* Preserve the original read fault when ownership cannot be inspected. */ }
+      // A proven foreign owner or unsafe mode is permanent damage even when it prevents opening the file.
+      if (info && (info.uid !== uid || (info.mode & 0o7777) !== 0o600)) throw new DashboardCredentialDamage("Dashboard credential file must be owner-owned and mode 0600.");
     }
     throw error;
   }

@@ -34,6 +34,12 @@ export class OperatorCredential {
     return timingSafeEqual(createHash("sha256").update(presented).digest(), this.digest!);
   }
 
+  /** Identify the loaded saved digest in owner-only service metadata without exposing the digest itself. */
+  savedDigestFingerprint(): string | undefined {
+    // Must match savedCredentialFingerprint in cli/dashboard-service-state.ts: hash the loaded binary SHA-256 digest, never a later file read.
+    return this.digest === undefined ? undefined : createHash("sha256").update(this.digest).digest("hex");
+  }
+
   /** Existing interactive hint; one-way credentials have no printable token fragment. */
   hint(): string | undefined {
     return this.raw === undefined ? undefined : this.raw.slice(0, HINT_CHARS) + "..." + this.raw.slice(-HINT_CHARS);

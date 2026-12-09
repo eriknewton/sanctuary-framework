@@ -308,3 +308,32 @@ it("a transient saved credential read error stays restartable", async () => {
   vi.spyOn(credentialStore, "readDashboardCredential").mockImplementation(() => { throw Object.assign(new Error("temporary read failure"), { code: "EIO" }); });
   await expect(f.boot()).rejects.toMatchObject({ message: "temporary read failure" });
 }, 60_000);
+
+
+it("public status and install token proofs leave browser sessions unchanged", async () => {
+  const f = await fixture();
+  fs.writeFileSync(join(f.fortress, "sanctuary.json"), JSON.stringify({ dashboard: { auth_token: f.token } }));
+  const dashboard = await f.boot();
+  const { runDashboardServiceCommand } = await import("../src/cli/dashboard-service.js");
+  const { generateDashboardLaunchAgentPlist, DASHBOARD_LAUNCHAGENT_LABEL } = await import("../src/cli/dashboard-launchagent.js");
+  const { Writable } = await import("node:stream");
+  const args = [process.execPath, join(f.root, "cli.js"), "dashboard", "--service-managed", "--fortress", f.fortress, "--port", String(f.port), "--host", "127.0.0.1", "--allow-park", "--no-open"];
+  const agents = join(f.root, "Library", "LaunchAgents"); fs.mkdirSync(agents, { recursive: true });
+  fs.writeFileSync(join(agents, `${DASHBOARD_LAUNCHAGENT_LABEL}.plist`), generateDashboardLaunchAgentPlist({ programArguments: args, fortressPath: f.fortress, nodeBinDir: dirname(process.execPath), extraEnv: [["HOME", f.root]] }));
+  const socketRoot = fs.mkdtempSync(join(process.env.SANCTUARY_TEST_SOCKET_PARENT ?? "/tmp", "ds-")); roots.push(socketRoot);
+  let output = "";
+  const sink = new Writable({ write(chunk, _encoding, done) { output += String(chunk); done(); } });
+  const sessions = (dashboard as unknown as { sessions: Map<string, unknown> }).sessions;
+  expect((await f.request("/auth/session", f.token, "POST")).status).toBe(200);
+  const before = [...sessions.keys()];
+  for (const verb of ["service-status", "install-service"] as const) {
+    expect(await runDashboardServiceCommand(verb, ["--fortress", f.fortress, "--port", String(f.port)], {
+      home: f.root, env: {}, platform: "darwin", euid: process.geteuid!(), out: sink, err: sink, lockRuntimeRoot: socketRoot,
+      execFileFn: (_command, argv) => {
+        expect(argv[0]).toBe("print");
+        return { code: 0, stderr: "", stdout: `service = {\npid = ${process.pid}\narguments = {\n${args.map(arg => JSON.stringify(arg)).join("\n")}\n}\n}\n` };
+      },
+    }), output).toBe(0);
+    expect([...sessions.keys()]).toEqual(before);
+  }
+}, 60_000);

@@ -7314,6 +7314,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
         // position alone is refused, because a co-resident agent uid holds it
         // too. See isApprovalQueueReadRoute for why this one needed a paired
         // client change before it could be gated.
+        // Must match request in cli/dashboard-service.ts: this operator-only bearer read creates no browser session.
         this.handlePendingList(res);
       } else if (method === "GET" && url.pathname === "/api/fleet/roster") {
         // Dashboard-fold PR-2: the wrap dashboard's standalone-parity roster

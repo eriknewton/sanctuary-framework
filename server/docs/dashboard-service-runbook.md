@@ -59,11 +59,13 @@ Failure modes:
   process accepts it, status says it is not in force yet and exits non-zero.
   Removing it restores the saved credential after install-service restarts;
   if there is no saved credential, run rotate-token. `auto` and a token present only in
-  the calling shell's environment are refused. launchd does not inherit that
+  the calling shell's environment are refused. For `auto`, status exits non-zero
+  with the setting to correct; install and rotation retain the running service. launchd does not inherit that
   shell's token. Hand starts, protect, demo and MCP keep their prior token
   behavior and do not read the service credential.
 - The service uses plain HTTP on loopback only. A configured `dashboard.tls`
-  is refused at install and service start. Remove that setting for this service,
+  is refused by install, rotation, status and service start. Status exits non-zero;
+  install and rotation leave the running process and saved token alone. Remove that setting for this service,
   or use a hand-started dashboard when TLS is required.
 - If this fortress's MCP config enables its dashboard, or its policy selects
   that approval channel, use a different service `--port`. When the service
@@ -75,7 +77,8 @@ Failure modes:
   explicitly pass `--allow-token-output`. That flag authorizes the destination to receive the
   token; choose its destination deliberately.
 - A bootstrap or verification failure reports rollback. Only artifacts this
-  invocation created are removed. Exit 3 means rollback did not complete;
+  invocation created are removed, except logs with content. The command names
+  the startup log path; unknown log text is kept off the terminal. Exit 3 means rollback did not complete;
   inspect status before retrying.
 
 ## Check, rotate, remove
@@ -90,6 +93,8 @@ Status reports installation, running state, locked/unlocked state, the address,
 fortress, saved credential state and last reported launchd exit. It reads no
 Keychain secret. It exits 0 only when the installed process is running and its
 own HTTP instance answers and the configured credential, if present, is accepted.
+For a saved token, the process must report the fingerprint of the saved digest.
+An older process without that metadata needs one restart through install-service.
 A stale status record alone is not health evidence.
 
 If you lose the token, run `sanctuary dashboard rotate-token`. No old-token
@@ -98,11 +103,17 @@ restarts a loaded job even if stopped, and verifies a new process and instance,
 new-token acceptance and random wrong-token rejection. Retain the printed token
 if any publication or restart step fails: it may now be valid, and rotate-token
 can be run again. An interrupted operation leaves the old or new digest. An
-already running process can still accept the old token until it restarts.
+already running process can still accept the old token until it restarts. Status
+says "the saved token is not in force yet" and exits non-zero when the saved
+digest differs from the one loaded by the process. Run install-service to
+restart and confirm the saved token.
 There is no plaintext token backup on disk.
 
 Uninstall unloads the job and removes the plist, credential and service status
-record. It leaves fortress data and logs and is safe to repeat. The general
+record. It leaves fortress data and logs and is safe to repeat. The inert lock
+folder `~/Library/LaunchAgents/.d` remains for later commands; it is not a
+LaunchAgent. Empty `*.reaper` lock bookkeeping files can also remain in the
+per-user OS runtime directory. The general
 `sanctuary uninstall` attempts this removal only after enforcement is confirmed
 disabled. No installed evidence is reported as "skipped: not installed" and
 another fortress's service is named and left alone. Under sudo, an installed
@@ -142,7 +153,9 @@ Its `SuccessfulExit=false` KeepAlive condition stops automatic retry on that
 exit; named permanent refusals also stop with a reason in the owner-only status
 record. Other failures and crashes remain eligible for restart, throttled to five
 seconds. Status reports not running, the reason, and the last exit or signal.
-When a reason could not be recorded, status says so and names dashboard.err.log.
+For an installed service with no recorded reason, status says so and names
+dashboard.err.log. A failed first install keeps startup logs with content even
+when the plist is removed; use the path printed by the failed install.
 Free the port, then request a start in the installing user's session:
 
 ```sh
@@ -152,10 +165,16 @@ sanctuary dashboard service-status
 
 Install, uninstall and rotation share a process-owned lock under the account
 database home, beside the LaunchAgent plist. Shell environment settings do not
-move it. A concurrent command refuses; a dead process does not keep the lock forever. Startup allows
+move it. Only its socket uses the environment-free per-user OS temporary root;
+home path length does not limit installation. A lock failure names its reason
+and asks you to check the runtime directory and retry in your login session.
+A concurrent command refuses; a dead process does not keep the lock forever. Startup allows
 three minutes and reports progress every fifteen seconds; a stopped job fails
-immediately once a pid has been observed or a new refusal is published. Before
-the first pid, launchd has ten seconds to start the job. Removal waits for open
+immediately once a new pid has been observed and then disappears, or a new
+refusal is published. A restart ignores the old pid; launchd has ten seconds
+after it disappears to supply the new pid, within the same three-minute total.
+Unreadable launchctl answers are retried within that total window. If the last
+answer is still unreadable at the deadline, the command reports that separately. Removal waits for open
 page streams to close before deleting files.
 
 File ownership and a one-way digest

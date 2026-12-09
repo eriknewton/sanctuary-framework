@@ -1118,7 +1118,7 @@ export async function startStandaloneDashboard(
           }
           if (stopping) return false;
           dashboard.setParked(false);
-          if (options.serviceMode) publishDashboardServiceState(config.storage_path, false, config.dashboard.auth_token ? "configured" : "saved");
+          if (options.serviceMode) publishDashboardServiceState(config.storage_path, false, config.dashboard.auth_token ? "configured" : "saved", storedCredential?.savedDigestFingerprint());
           return true;
         } catch (error) {
           if (attemptSession.attached || attemptSession.exitCode !== undefined) {
@@ -1156,7 +1156,7 @@ export async function startStandaloneDashboard(
       return dashboard;
     }
 
-    if (options.serviceMode) publishDashboardServiceState(config.storage_path, true, config.dashboard.auth_token ? "configured" : "saved");
+    if (options.serviceMode) publishDashboardServiceState(config.storage_path, true, config.dashboard.auth_token ? "configured" : "saved", storedCredential?.savedDigestFingerprint());
     // SAFETY: stderr / stdout is the operator-facing CLI channel for this subcommand.
     console.error(`Sanctuary Dashboard v${SANCTUARY_VERSION} (standalone mode, PARKED)`);
     console.error(`Storage: ${config.storage_path}`);
@@ -1224,7 +1224,7 @@ export async function startStandaloneDashboard(
     // SAFETY: stderr is the operator-facing CLI channel for this generated token.
     console.error(`Operator token: ${authToken}`);
   }
-  if (options.serviceMode) publishDashboardServiceState(config.storage_path, false, config.dashboard.auth_token ? "configured" : "saved");
+  if (options.serviceMode) publishDashboardServiceState(config.storage_path, false, config.dashboard.auth_token ? "configured" : "saved", storedCredential?.savedDigestFingerprint());
   return dashboard;
   } catch (error) {
     const errors: unknown[] = [error];
