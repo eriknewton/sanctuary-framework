@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import * as fs from "node:fs/promises";
 import * as childProcess from "node:child_process";
 import * as anchor from "../../src/cli/castle-wall-trust-anchor.js";
-import { CASTLE_WALL_BOOT_PLIST_PATH, renderBootLaunchDaemonPlist } from "../../src/cli/castle-wall-boot.js";
+import { bootServiceInstalled, CASTLE_WALL_BOOT_PLIST_PATH, renderBootLaunchDaemonPlist } from "../../src/cli/castle-wall-boot.js";
 import { CASTLE_WALL_BOOT_RUNTIME_DIR, CASTLE_WALL_PROTECTED_DIR } from "../../src/cli/castle-wall-boot-runtime.js";
 import { ED25519_PUBLIC_KEY_BYTES } from "../../src/core/crypto-suite-registry.js";
 import { createTrustAnchorObserver } from "../../src/dashboard/trust-anchor-observer.js";
@@ -27,6 +27,10 @@ const PIN = Buffer.alloc(ED25519_PUBLIC_KEY_BYTES, 1); // Public fixture bytes, 
 const SIGNER_BYTES = Buffer.from("fixture signed client");
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const signer = join(CASTLE_WALL_BOOT_RUNTIME_DIR, `signer-client-${digest(SIGNER_BYTES)}`);
+const NODE_BYTES = Buffer.from("fixture node");
+const CLI_BYTES = Buffer.from("fixture daemon");
+const node = join(CASTLE_WALL_BOOT_RUNTIME_DIR, `node-${digest(NODE_BYTES)}`);
+const cli = join(CASTLE_WALL_BOOT_RUNTIME_DIR, `cli-${digest(CLI_BYTES)}.js`);
 const parents = ["/Library/Application Support", CASTLE_WALL_PROTECTED_DIR, CASTLE_WALL_BOOT_RUNTIME_DIR];
 const steps = [...parents, signer];
 const app = "/Applications/Sanctuary-CastleWall.app/Contents/MacOS/castle-wall-signer-client";
@@ -63,12 +67,8 @@ beforeEach(async () => {
   });
   await actual.mkdir(fixturePath(CASTLE_WALL_BOOT_RUNTIME_DIR), { recursive: true });
   await actual.mkdir(fixturePath(dirname(CASTLE_WALL_BOOT_PLIST_PATH)), { recursive: true });
-  const nodeBytes = Buffer.from("fixture node");
-  const cliBytes = Buffer.from("fixture daemon");
-  const node = join(CASTLE_WALL_BOOT_RUNTIME_DIR, `node-${digest(nodeBytes)}`);
-  const cli = join(CASTLE_WALL_BOOT_RUNTIME_DIR, `cli-${digest(cliBytes)}.js`);
-  await actual.writeFile(fixturePath(node), nodeBytes, { mode: 0o555 }); // Match the installed executable's read/execute-only mode.
-  await actual.writeFile(fixturePath(cli), cliBytes, { mode: 0o444 }); // Match the installed JavaScript snapshot's read-only mode.
+  await actual.writeFile(fixturePath(node), NODE_BYTES, { mode: 0o555 }); // Match the installed executable's read/execute-only mode.
+  await actual.writeFile(fixturePath(cli), CLI_BYTES, { mode: 0o444 }); // Match the installed JavaScript snapshot's read-only mode.
   await actual.writeFile(fixturePath(signer), SIGNER_BYTES, { mode: 0o555 });
   await actual.writeFile(fixturePath(CASTLE_WALL_BOOT_PLIST_PATH), renderBootLaunchDaemonPlist({
     programArguments: [node, cli, "castle-wall", "daemon", "--safe-mode", "--launchd"],
@@ -112,6 +112,25 @@ describe("dashboard installed boot-runtime evidence", () => {
     for (const step of steps) expect(fs.lstat).toHaveBeenCalledWith(step);
     expect(fs.stat).not.toHaveBeenCalled();
     expect(codesign.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(childProcess.spawn).mock.invocationCallOrder[0]!);
+  });
+  it("never opens the node or CLI snapshots and reads the signer once per query", async () => {
+    expect(await observe()).toBe("consistent");
+    const touched = [...vi.mocked(fs.open).mock.calls, ...vi.mocked(fs.lstat).mock.calls].map(([path]) => String(path));
+    // The dashboard never runs these snapshots, so reading or hashing them is pure cost (the bundled node is over 100 MB).
+    expect(touched).not.toContain(node);
+    expect(touched).not.toContain(cli);
+    // One read means one hash, in the check that guards the run.
+    expect(vi.mocked(fs.open).mock.calls.filter(([path]) => String(path) === signer)).toHaveLength(1);
+  });
+  it("status inspection still verifies the node and CLI snapshots exactly as before", async () => {
+    expect(await bootServiceInstalled()).toBe(true);
+    const opened = vi.mocked(fs.open).mock.calls.map(([path]) => String(path));
+    expect(opened).toContain(node);
+    expect(opened).toContain(cli);
+    await fs.chmod(fixturePath(node), 0o755); // Permit fixture replacement, then restore the required executable mode.
+    await fs.writeFile(fixturePath(node), "wrong contents");
+    await fs.chmod(fixturePath(node), 0o555);
+    expect(await bootServiceInstalled()).toBe(false);
   });
   it("no boot service reads unknown even with an available Applications client", async () => {
     await fs.rm(fixturePath(CASTLE_WALL_BOOT_PLIST_PATH));

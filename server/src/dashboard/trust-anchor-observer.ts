@@ -15,6 +15,8 @@ export function createTrustAnchorObserver(options: TrustAnchorQueryOptions & { n
   const queryOptions: TrustAnchorQueryOptions = { ...options, platform, env: { ...(options.env ?? process.env) }, signerClientDiscovery: "boot-runtime" };
   const now = options.now ?? (() => performance.now());
   let remembered: { verdict: TrustAnchorVerdictObservation; at: number } | undefined;
+  // Kept apart from remembered because an unknown completion never restamps it, so remembered age alone cannot throttle a persistent failure.
+  let lastStartedAt: number | undefined;
   let inFlight = false;
   return () => {
     // Other platforms cannot observe this macOS machine-wide anchor and must never invoke its helper.
@@ -24,9 +26,14 @@ export function createTrustAnchorObserver(options: TrustAnchorQueryOptions & { n
     // Pins can change between reads, so only a fresh remembered comparison may clear a vault note.
     const verdict = remembered && age >= 0 && age < TRUST_ANCHOR_MAX_AGE_MS ? remembered.verdict : "unknown";
     if (remembered && age >= 0 && age < TRUST_ANCHOR_REFRESH_AGE_MS) return verdict;
+    const sinceStart = lastStartedAt === undefined ? Infinity : readAt - lastStartedAt;
+    // At most one query starts per query deadline, so a persistently failing helper costs one query per ten seconds however often panels read;
+    // a clock that moved backward admits once and restamps, rather than stalling refresh until it catches up.
+    const admissible = sinceStart < 0 || sinceStart >= TRUST_ANCHOR_QUERY_TIMEOUT_MS;
     // Keep admission until actual settlement, including after timeout, so a stuck operation cannot spawn overlapping queries.
-    if (!inFlight) {
+    if (!inFlight && admissible) {
       inFlight = true;
+      lastStartedAt = readAt;
       const startedAt = readAt; // Query latency consumes freshness because the pin is read before the helper replies.
       let expired = false;
       const timer = setTimeout(() => {

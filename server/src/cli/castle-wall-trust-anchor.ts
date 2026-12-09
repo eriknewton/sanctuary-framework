@@ -47,7 +47,7 @@ export async function observeTrustAnchor(
     if (pin === "none") return "unprovisioned";
     if (pin === "unreadable") return "unknown";
     const env = options.env ?? process.env;
-    // Resolver precedence must match resolveSignerClientPath in cli/castle-wall-signer-client-path.ts.
+    // Dashboards accept only the installed boot service's verified signer; the status branch's resolver precedence must match resolveSignerClientPath in cli/castle-wall-signer-client-path.ts.
     const path = options.signerClientDiscovery === "boot-runtime"
       // An injected invoker supplies fixture replies without inspecting or executing any host client.
       ? options.signerClientInvoke ? undefined : await resolveInstalledBootSignerClient(async (cmd, args) => {

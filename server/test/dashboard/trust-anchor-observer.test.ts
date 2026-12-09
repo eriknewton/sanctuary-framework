@@ -157,6 +157,28 @@ describe("bounded remembered dashboard observation", () => {
     expect(read()).toBe("unknown");
     await Promise.resolve();
   });
+  it.each(["consistent", "unknown"] as const)("after %s, persistent unknown starts at most one query per query deadline across a freshness window", async first => {
+    let now = 0;
+    const starts: number[] = [];
+    const query = vi.spyOn(anchor, "observeTrustAnchor").mockImplementation(async () => {
+      starts.push(now);
+      return starts.length === 1 ? first : "unknown"; // Every refresh after the first fails fast, as when the helper is not loaded.
+    });
+    const read = createTrustAnchorObserver({ ...options, now: () => now });
+    const second = TRUST_ANCHOR_QUERY_TIMEOUT_MS / 10; // One second is one tenth of the ten-second query bound.
+    read();
+    await query.mock.results[0]!.value;
+    // Read every second from the first refresh through one full freshness window, letting each started query settle.
+    for (now = TRUST_ANCHOR_REFRESH_AGE_MS; now <= TRUST_ANCHOR_REFRESH_AGE_MS + TRUST_ANCHOR_MAX_AGE_MS; now += second) {
+      read();
+      await query.mock.results.at(-1)!.value;
+    }
+    const refreshes = starts.slice(1);
+    expect(refreshes.length).toBeGreaterThan(0);
+    // A window that includes both endpoints holds one start per deadline plus the start at its opening edge.
+    expect(refreshes.length).toBeLessThanOrEqual(TRUST_ANCHOR_MAX_AGE_MS / TRUST_ANCHOR_QUERY_TIMEOUT_MS + 1);
+    for (let i = 1; i < starts.length; i++) expect(starts[i]! - starts[i - 1]!).toBeGreaterThanOrEqual(TRUST_ANCHOR_QUERY_TIMEOUT_MS);
+  });
   it("a broken refresh replaces fresh consistent evidence immediately", async () => {
     let now = 0;
     const refresh = deferred<"broken">();

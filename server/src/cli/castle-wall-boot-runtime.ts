@@ -469,8 +469,9 @@ export async function verifyInstalledBootSignerClient(
 ): Promise<boolean> {
   // Only the installed service's selected signer can supply dashboard evidence.
   for (const directory of [DEFAULT_TRUSTED_ANCESTOR, CASTLE_WALL_PROTECTED_DIR, CASTLE_WALL_BOOT_RUNTIME_DIR]) {
-    await ensureCustodyDirectory(directory, 0, false); // Root custody at every parent prevents path substitution between checking and execution.
+    await ensureCustodyDirectory(directory, 0, false); // Root custody from /Library/Application Support down prevents path substitution between checking and execution.
   }
+  // The only signer read and hash per dashboard query; installedBootSignerClientPath defers it here so the check guarding the run is the one that counts.
   if (!(await contentAddressedRuntimeFileValid(path, "signer-client"))) return false; // The digest and leaf custody bind the executable to its installed name.
   await verifyCodeRequirement(path, "Signer client", SIGNER_REQUIREMENT, execFileFn); // The installed bytes must still carry the signer client's designated identity.
   return true;
@@ -638,17 +639,21 @@ export async function resolveInstalledBootSignerClient(
   }
 }
 
-/** Share installed-service validation with bootServiceInstalled without importing boot commands into observation. */
+/**
+ * Share installed-service validation with bootServiceInstalled without importing boot commands into observation.
+ * dashboardEvidence selects the dashboard path: a root-custody service definition, and no read of any snapshot here,
+ * because the dashboard never runs the node or CLI snapshots and verifyInstalledBootSignerClient checks the signer.
+ */
 export async function installedBootSignerClientPath(
   plistPath: string = CASTLE_WALL_BOOT_PLIST_PATH,
   expectedFortressPath?: string,
-  requireRootCustody = false,
+  dashboardEvidence = false,
 ): Promise<string | undefined> {
   let contents: string;
   try {
     contents = await readFileCustody(plistPath, {
       // Dashboard selection trusts only the root service definition, never an operator replacement.
-      ...(requireRootCustody ? { uid: 0, mode: { rejectGroupOrOtherWrite: true }, parent: { uid: 0, mode: { rejectGroupOrOtherWrite: true } } } : {}),
+      ...(dashboardEvidence ? { uid: 0, mode: { rejectGroupOrOtherWrite: true }, parent: { uid: 0, mode: { rejectGroupOrOtherWrite: true } } } : {}),
       encoding: "utf8",
       verifyPathIdentity: true,
     });
@@ -666,7 +671,9 @@ export async function installedBootSignerClientPath(
     !programArguments ||
     !programArgumentsRunCastleWallDaemon(programArguments, nonProductionPlistOverride)
   ) return undefined;
+  // The node and CLI snapshots are boot-service evidence only; the dashboard never executes them, so it never reads or hashes them (AGENTS rule 8).
   if (
+    !dashboardEvidence &&
     plistPath === CASTLE_WALL_BOOT_PLIST_PATH &&
     (
       !(await contentAddressedRuntimeFileValid(programArguments[0]!, "node")) ||
@@ -684,7 +691,9 @@ export async function installedBootSignerClientPath(
     !nonProductionPlistOverride &&
     !isContentAddressedBootRuntimePath(signerClientPath, "signer-client")
   ) return undefined;
+  // The dashboard hashes the signer once, in verifyInstalledBootSignerClient, which guards the run.
   if (
+    !dashboardEvidence &&
     plistPath === CASTLE_WALL_BOOT_PLIST_PATH &&
     !(await contentAddressedRuntimeFileValid(signerClientPath, "signer-client"))
   ) return undefined;
