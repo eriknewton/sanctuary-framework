@@ -1298,6 +1298,8 @@ export interface RunAutoProvisionForWrapOptions {
  */
 export interface AutoProvisionSummary {
   ran: boolean;
+  /** Set when provisioning threw after it may have changed the machine; its outcome is unknown. Must match wrap/cli.ts. */
+  provisionThrew?: true;
   outcome?: ProvisionFlowOutcome;
   custodyNormalize?: NormalizeFortressCustodyOutcome;
 }

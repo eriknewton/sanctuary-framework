@@ -616,6 +616,32 @@ describe("runWrap persists a LocalAgentRecord (Finding Z)", () => {
     expectBound();
   });
 
+  it.each<AutoProvisionSummary>([
+    { ran: true, outcome: { kind: "armed-then-rolled-back", uid: firstUid, reason: "fixture", disarmOutcome: "corroborated_off" } },
+    { ran: true, outcome: { kind: "egress-unprovisioned-rolled-back", uid: firstUid, reason: "fixture", egressRestoredToPreRunState: true, disarmOutcome: "corroborated_off" } },
+    { ran: true, outcome: { kind: "armed-rollback-failed", uid: firstUid, reason: "fixture", disarmError: "fixture" } },
+    { ran: true, provisionThrew: true },
+  ] as AutoProvisionSummary[])("a run that rolled back, failed to roll back or threw leaves the agent unbound: %j", async (summary) => {
+    await firstProtect();
+    stderrSpy.mockClear();
+    await protect(summary);
+    const [record] = readPersistedLocalAgents(storagePath());
+    expect(record!.protection_subject).toBeUndefined();
+    expect(record!.capabilities.can_lockdown).toBe(false);
+    // The run's own output explains a disarm or a throw; the descriptor note is not printed for it.
+    expect(stderrSpy.mock.calls.flat().filter((line: unknown) => String(line).includes("Agent account binding dropped"))).toEqual([]);
+  });
+
+  it("decides at the end of the run from the binding the agent had before it, not from the first write", async () => {
+    await firstProtect();
+    await writeDescriptor(otherUid);
+    stderrSpy.mockClear();
+    // The descriptor names the original account again by the time provisioning ends.
+    await protect({ ran: true }, true, () => writeDescriptor(firstUid));
+    expectBound();
+    expect(stderrSpy.mock.calls.flat().filter((line: unknown) => String(line).includes("Agent account binding dropped"))).toEqual([]);
+  });
+
   it.each(["corroborated_off", "save_accepted_inconclusive", "fail_open_deadman"] as const)(
     "drops the account after no-uid disarm %s even when the descriptor survives",
     async (disarmOutcome) => {
