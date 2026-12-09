@@ -38,6 +38,7 @@
  * without a live HTTP server or a running daemon.
  */
 
+import { FLOW_COALESCE_SUMMARY_OPERATION, FLOW_COALESCE_MAX_RECORD_BYTES } from "../castle-wall/runtime/macos-flow-coalescing.js";
 import type { LivenessVerdicts, WallState, AgentState, CoverageState } from "../castle-wall/liveness/constants.js";
 import { parseIsoInstantWithOffset } from "../core/index.js";
 import {
@@ -1034,7 +1035,30 @@ function signedOperationMatchesEntry(
 
 // ── G2: today's audit story digest ──────────────────────────────────
 
+/** Operator activity counts from this verified read, independent of protection state.
+ * Must match blockedActivityReason/renderBlockedActivity in dashboard/v1_1/client.ts. */
+export interface BlockedActivity {
+  today_start: string;
+  time_zone: string;
+  as_of: string;
+  counted_since: string | null;
+  basis: "producer_signed" | "channel";
+  unavailable_reason: string | null;
+  today: number | null;
+  hour: number | null;
+  hour_rows: Array<{ destination: string | null; captured_at: string }>;
+  hour_left_out: number | null;
+  repeats_today: number | null;
+  repeats_hour: number | null;
+  repeat_rows: Array<{ destination: string | null; count: number; last_at: string }>;
+  repeats_left_out: number | null;
+  /** Legacy drop summaries lacking provenance or capture bounds, omitted from both totals. */
+  older_repeat_reports: number;
+}
+
 export interface AuditDigest {
+  /** Absent on older servers; absence never means zero. */
+  blocked_activity?: BlockedActivity;
   origin_machine: string;
   window_start: string;
   window_end: string;
@@ -1119,6 +1143,20 @@ export interface BuildAuditDigestInput {
 const DIGEST_QUERY_ENTRY_LIMIT = 50_000;
 // Must match OUTBOUND_DESTINATION_LIMIT in dashboard/v1_1/client.ts.
 const BLOCKED_DESTINATION_SERVED_LIMIT = 10; // Ten rows fit the Enforcement detail card.
+// Fifty = five screens of ten rows; insertion evicts the oldest during the scan.
+// Must match BLOCKED_HOUR_LIMIT in dashboard/v1_1/client.ts.
+const BLOCKED_HOUR_LIMIT = 5 * BLOCKED_DESTINATION_SERVED_LIMIT;
+// A repeat preview occupies one ten-row screen and evicts its oldest summary.
+// Must match BLOCKED_REPEAT_LIMIT in dashboard/v1_1/client.ts.
+const BLOCKED_REPEAT_LIMIT = BLOCKED_DESTINATION_SERVED_LIMIT;
+const BLOCKED_HOUR_MS = 60 * 60 * 1000; // Sixty minutes, each with sixty seconds.
+
+/** Keep only the newest bounded preview; sequence breaks equal capture times. */
+function retainNewest<T extends { at: number; sequence: number }>(rows: T[], row: T, limit: number): void {
+  rows.push(row);
+  rows.sort((a, b) => b.at - a.at || b.sequence - a.sequence);
+  if (rows.length > limit) rows.pop();
+}
 const DESTINATION_HOST_MAX_CHARS = 253; // DNS name maximum.
 const DESTINATION_LABEL_MAX_CHARS = DESTINATION_HOST_MAX_CHARS + 1 + 5; // Host, colon, 5 port digits = 259.
 const DESTINATION_PORT_MAX = 65535; // Maximum unsigned 16-bit port.
@@ -1154,6 +1192,7 @@ function blockedDestinationLabel(details: Record<string, unknown> | undefined): 
  */
 async function routineWindowCoverage(
   auditLog: AuditLog, windowStart: string, readRetained: (limit: number) => ReturnType<AuditLog["query"]>,
+  observation: { oldest: string | null; moved: boolean; cut: boolean; failed: boolean },
 ): Promise<AuditDigest["window_incomplete_reason"]> {
   try {
     const floor = await auditLog.authenticatedRotationFloor();
@@ -1169,7 +1208,15 @@ async function routineWindowCoverage(
     // read cannot support a complete window, and coverage is unknown. Must match "withholds coverage for an append
     // between the chain head and eager view reads" and
     // "withholds coverage when a reloaded view races an append" in test/principal-policy/overview-digest.test.ts.
-    if ((await auditLog.getChainHead()).sequence !== head.sequence) return "coverage_unknown";
+    observation.oldest = retained.entries[0]?.timestamp ?? null;
+    observation.cut = retained.entries.length !== retained.total;
+    // Findings in either of the two existing reads must withhold the new count, including a changed retained view.
+    // audit-chokepoint-exempt: retained findings only deny counts; buildAuditDigest still requires getAuditChainVerdict before serving them.
+    observation.failed = retained.integrity_findings.length > 0;
+    if ((await auditLog.getChainHead()).sequence !== head.sequence) {
+      observation.moved = true;
+      return "coverage_unknown";
+    }
     // The floor entry is found by position, so every entry in the view must be in hand; an empty log has none to prove from.
     if (retained.entries.length === 0 || retained.entries.length !== retained.total) return "coverage_unknown";
     // A verified chain is contiguous, so the view's oldest sequence follows from the head and the count. The view may
@@ -1187,6 +1234,7 @@ async function routineWindowCoverage(
     // test/principal-policy/overview-digest.test.ts: the full view supplies the counts.
     return viewOldestSequence === firstSequence ? null : "retention";
   } catch {
+    observation.failed = true;
     return "coverage_unknown";
   }
 }
@@ -1198,6 +1246,18 @@ export async function buildAuditDigest(
   const now = input.now ?? Date.now();
   const windowMs = input.windowMs ?? DEFAULT_DIGEST_WINDOW_MS;
   const windowStart = new Date(now - windowMs).toISOString();
+  // Calendar midnight follows the dashboard machine's DST transitions, including 23-hour and 25-hour days.
+  const midnight = new Date(now);
+  midnight.setHours(0, 0, 0, 0);
+  const todayStartMs = midnight.getTime();
+  const queryStartMs = Math.min(now - windowMs, todayStartMs);
+  const activity: BlockedActivity = {
+    today_start: midnight.toISOString(), time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    as_of: new Date(now).toISOString(), counted_since: null,
+    basis: input.pinnedProducerKeyB64url ? "producer_signed" : "channel",
+    unavailable_reason: "chain not verified", today: null, hour: null, hour_rows: [], hour_left_out: null,
+    repeats_today: null, repeats_hour: null, repeat_rows: [], repeats_left_out: null, older_repeat_reports: 0,
+  };
   // window_end is this build's instant and the verdict is read in this build;
   // must match AUDIT_CHAIN_VERIFIED_MAX_AGE_MS in dashboard/v1_1/client.ts.
   // AuditLog's DEFAULT_AUDIT_EAGER_REVERIFY_INTERVAL_MS is the eager re-verify backstop.
@@ -1212,6 +1272,7 @@ export async function buildAuditDigest(
   // channel-basis (possibly forged) entries inflate kernel verdict counts.
   if (input.producerKeyExpectedButUnavailable === true) {
     return {
+      blocked_activity: activity,
       origin_machine: input.originMachine,
       window_start: windowStart,
       window_end: windowEnd,
@@ -1235,6 +1296,8 @@ export async function buildAuditDigest(
   }
 
   let windowIncompleteReason: AuditDigest["window_incomplete_reason"];
+  let readCut: boolean;
+  const observation = { oldest: null as string | null, moved: false, cut: false, failed: false };
   let entries;
   let integrityFindings;
   // BLOCKER-1 (round 3): fold the sealed-region verdict into the digest's
@@ -1246,25 +1309,29 @@ export async function buildAuditDigest(
   let chainVerdict: AuditChainVerdict | null;
   try {
     const result = await input.auditLog.query({
-      since: windowStart,
+      since: new Date(queryStartMs).toISOString(),
       limit: DIGEST_QUERY_ENTRY_LIMIT,
     });
     entries = result.entries;
+    readCut = result.entries.length !== result.total;
     integrityFindings = result.integrity_findings;
     chainVerdict = await input.auditLog.getAuditChainVerdict();
     // Coverage needs an uncut query, no sealed entries per getAuditChainVerdict,
     // and authenticatedRotationFloor's entry located in the eager view by getChainHead and the retained count.
     // Sealed-region time bounds remain an audit-module follow-up; no nonempty status qualifies.
+    // Reuse the existing retained-view read even for a sealed suffix: the new counts need its oldest record.
+    // No third query or additional verification is performed.
+    const routineCoverage = readCut ? "read_limit"
+      : await routineWindowCoverage(input.auditLog, windowStart,
+        (limit) => input.auditLog.query({ limit, include_outcome_markers: true }), observation);
+    // Preserve the old coverage reason's sealed-region precedence, including when both reads are cut.
     windowIncompleteReason = chainVerdict.sealed_region.status !== "not_present" && chainVerdict.sealed_region.status !== "empty" ? "sealed_region"
-      : result.entries.length !== result.total ? "read_limit"
-      // The view read stays in this builder, the caller-wrapped site the eager-read chokepoint registers; the helper
-      // only decides when it runs (after the head read).
-      // This path counts stored rows, so it reads outcome markers too.
-      : await routineWindowCoverage(input.auditLog, windowStart, (limit) => input.auditLog.query({ limit, include_outcome_markers: true }));
+      : readCut ? "read_limit" : routineCoverage;
   } catch {
     // A tainted/unreadable read is reported as an unverified chain with zero
     // counts — never as a clean day.
     return {
+      blocked_activity: activity,
       origin_machine: input.originMachine,
       window_start: windowStart,
       window_end: windowEnd,
@@ -1287,6 +1354,13 @@ export async function buildAuditDigest(
     };
   }
 
+  let todayBlocks = 0, hourBlocks = 0, repeatsToday = 0, repeatsHour = 0, hourSummaries = 0;
+  let olderRepeatReports = 0;
+  const oldestReadMs = observation.oldest === null ? NaN : parseIsoInstantWithOffset(observation.oldest) ?? NaN;
+  const recent: Array<{ destination: string | null; captured_at: string; at: number; sequence: number }> = [];
+  const repeats: Array<{ destination: string | null; count: number; last_at: string; at: number; sequence: number }> = [];
+  // Both duplicate sets retain at most one key per query row and are discarded after this pass.
+  const seenSummaries = new Set<string>();
   let totalOperations = 0;
   let failures = 0;
   let kernelBlocks = 0;
@@ -1300,7 +1374,7 @@ export async function buildAuditDigest(
   const windowEndMs = now;
   // Dedup of re-verified producer-signed tuples so a copied genuine entry counts
   // at most once toward kernel_blocks/allows (codex round-4 HIGH).
-  const seenSignedKeys = new Set<string>();
+  const seenSignedKeys = new Map<string, { oldWindow: boolean }>();
 
   for (const entry of entries) {
     // Bound the window's UPPER edge: the query only filters `since`, so a
@@ -1310,9 +1384,10 @@ export async function buildAuditDigest(
     // own integrity machinery owns malformed-entry detection).
     const ts = Date.parse(entry.timestamp);
     if (!Number.isNaN(ts) && ts > windowEndMs) continue;
+    const oldRowWindow = !Number.isFinite(ts) || ts >= now - windowMs;
 
-    totalOperations += 1;
-    if (entry.result === "failure") failures += 1;
+    if (oldRowWindow) totalOperations += 1;
+    if (oldRowWindow && entry.result === "failure") failures += 1;
 
     // Kernel block/allow counts require Castle Wall provenance AND a re-verified
     // producer signature (same gate as the G4 arm-state). The provenance marker
@@ -1324,6 +1399,40 @@ export async function buildAuditDigest(
       isRecord(entry.details) &&
       entry.details[CASTLE_WALL_AUDIT_PROVENANCE_KEY] ===
         CASTLE_WALL_AUDIT_PROVENANCE_VALUE;
+    // Summaries describe admitted repeat observations, not individually signed blocks.
+    // Must match FlowCoalescedSummary in castle-wall/runtime/macos-flow-coalescing.ts.
+    // Must match flushCoalescedFlowSummaries in castle-wall/runtime/macos-flow-events.ts.
+    if (entry.operation === FLOW_COALESCE_SUMMARY_OPERATION && entry.details?.decision === "drop" &&
+        !isMonitoringOriginDrop("egress_blocked", entry.details)) {
+      const d = entry.details;
+      const first = typeof d.first_captured_at === "string" ? parseIsoInstantWithOffset(d.first_captured_at) : undefined;
+      const last = typeof d.last_captured_at === "string" ? parseIsoInstantWithOffset(d.last_captured_at) : undefined;
+      // Older reports cannot supply repeat counts; disclose each encountered row without borrowing its receipt time.
+      if (!hasCastleWallProvenance || first === undefined || last === undefined) olderRepeatReports++;
+      else {
+        const count = d.coalesced_count;
+        const sequence = d.summary_seq;
+        const instance = d.consumer_instance_id;
+        // Only exact positive counts with a stable summary identity and coherent capture bounds can contribute.
+        if (typeof count === "number" && Number.isSafeInteger(count) && count > 0 &&
+            typeof sequence === "number" && Number.isSafeInteger(sequence) && sequence > 0 &&
+            // The producer's whole-record bound also caps retained duplicate-key bytes from a claimed wall report.
+            typeof instance === "string" && instance.length > 0 && instance.length <= FLOW_COALESCE_MAX_RECORD_BYTES &&
+            Buffer.byteLength(instance, "utf8") <= FLOW_COALESCE_MAX_RECORD_BYTES && first <= last && last <= now) {
+          const key = JSON.stringify([instance, sequence]);
+          if (!seenSummaries.has(key)) {
+            seenSummaries.add(key);
+            // A period crossing midnight or the hour boundary belongs to its last capture time.
+            if (last >= todayStartMs) repeatsToday += count;
+            if (last >= now - BLOCKED_HOUR_MS) {
+              repeatsHour += count; hourSummaries++;
+              retainNewest(repeats, { destination: blockedDestinationLabel(d), count,
+                last_at: new Date(last).toISOString(), at: last, sequence }, BLOCKED_REPEAT_LIMIT);
+            }
+          }
+        }
+      }
+    }
     // Provenance alone can only suppress Allowed, never increase an enforcement claim.
     if (hasCastleWallProvenance && entry.operation === ALLOW_OVERRIDE_OPERATION &&
         Number.isFinite(ts) && ts > now - windowMs && ts <= windowEndMs) kernelAllowOverrides += 1;
@@ -1335,6 +1444,7 @@ export async function buildAuditDigest(
       (entry.operation === "egress_blocked" ||
         entry.operation === "egress_allowed");
     let kernelCounts = !isCastleWallKernelVerdict;
+    let oldKernelCounts = kernelCounts && oldRowWindow;
     let signedAttribution =
       null as ReturnType<typeof reverifyEntryProducerSignature> | null;
     let signedOperationBoundForAttribution = false;
@@ -1357,6 +1467,7 @@ export async function buildAuditDigest(
           re.basis,
           pinnedProducerKey !== null,
         );
+        oldKernelCounts = kernelCounts && oldRowWindow;
       }
       // For a re-verified producer-signed entry, bind the count to the SIGNATURE
       // rather than the forgeable top-level fields (codex re-review HIGH): (a)
@@ -1370,15 +1481,15 @@ export async function buildAuditDigest(
       if (isCastleWallKernelVerdict && re.basis === "producer_signed_verified") {
         const signedMs = re.signedCapturedAtMs;
         const inWindow =
-          signedMs !== null && signedMs > now - windowMs && signedMs <= windowEndMs;
+          signedMs !== null && signedMs >= queryStartMs && signedMs <= windowEndMs;
         const dedupKey = producerSignedDedupKey(entry.details ?? {});
-        const isDuplicate = dedupKey !== null && seenSignedKeys.has(dedupKey);
-        if (dedupKey !== null) seenSignedKeys.add(dedupKey);
-        kernelCounts =
-          kernelCounts &&
-          inWindow &&
-          signedOperationBoundForAttribution &&
-          !isDuplicate;
+        const seen = dedupKey === null ? undefined : seenSignedKeys.get(dedupKey);
+        if (dedupKey !== null) seenSignedKeys.set(dedupKey, { oldWindow: !!seen?.oldWindow || oldRowWindow });
+        // One duplicate observation serves both windows; an extra previous-day row cannot change the old window's count.
+        const eligible = kernelCounts && signedOperationBoundForAttribution;
+        oldKernelCounts = eligible && oldRowWindow && signedMs !== null && signedMs > now - windowMs &&
+          signedMs <= windowEndMs && !seen?.oldWindow;
+        kernelCounts = eligible && inWindow && seen === undefined;
       }
     }
     // A canary drop is the wall's own heartbeat: it stays enforcement evidence above but leaves kernel_blocks and the
@@ -1387,8 +1498,7 @@ export async function buildAuditDigest(
     const digestSigned = signedAttribution?.basis === "producer_signed_verified";
     const digestCanaryDrop = entry.operation === "egress_blocked" &&
       isMonitoringOriginDrop("egress_blocked", digestSigned ? parseCastleWallSignedCanonicalBody(entry.details ?? {})?.details : entry.details);
-    if (isCastleWallKernelVerdict && kernelCounts && entry.operation === "egress_blocked" && !digestCanaryDrop) {
-      kernelBlocks += 1;
+    if (isCastleWallKernelVerdict && (kernelCounts || oldKernelCounts) && entry.operation === "egress_blocked" && !digestCanaryDrop) {
       // Every counted block enters exactly one row and only counted blocks enter;
       // the sum before the cap equals kernel_blocks under the same evidence gate.
       // A producer-verified destination describes this signed flow, never stored top-level metadata.
@@ -1397,13 +1507,26 @@ export async function buildAuditDigest(
       const destination = blockedDestinationLabel(isRecord(bodyDetails) ? bodyDetails : undefined);
       const capturedAt = signed ? signedAttribution?.signedCapturedAtMs ?? null : ts;
       const last = capturedAt !== null && Number.isFinite(capturedAt) ? new Date(capturedAt).toISOString() : null;
-      const row = destinations.get(destination) ?? { destination, blocks: 0, last_blocked_at: null };
-      row.blocks += 1;
-      if (last !== null && (row.last_blocked_at === null || last > row.last_blocked_at)) row.last_blocked_at = last;
-      destinations.set(destination, row);
-    } else if (isCastleWallKernelVerdict && kernelCounts && entry.operation === "egress_allowed")
+      // The common provenance/signature/operation/duplicate/probe gate above is evaluated only once.
+      if (kernelCounts && capturedAt !== null && Number.isFinite(capturedAt) && capturedAt <= now) {
+        if (capturedAt >= todayStartMs) todayBlocks++;
+        if (capturedAt >= now - BLOCKED_HOUR_MS) {
+          hourBlocks++;
+          const sequence = typeof entry.details?.seq === "number" && Number.isSafeInteger(entry.details.seq) ? entry.details.seq : 0;
+          retainNewest(recent, { destination, captured_at: new Date(capturedAt).toISOString(), at: capturedAt, sequence }, BLOCKED_HOUR_LIMIT);
+        }
+      }
+      // The widened read must not extend the existing rolling-window fields.
+      if (oldKernelCounts) {
+        kernelBlocks++;
+        const row = destinations.get(destination) ?? { destination, blocks: 0, last_blocked_at: null };
+        row.blocks += 1;
+        if (last !== null && (row.last_blocked_at === null || last > row.last_blocked_at)) row.last_blocked_at = last;
+        destinations.set(destination, row);
+      }
+    } else if (isCastleWallKernelVerdict && oldKernelCounts && entry.operation === "egress_allowed")
       kernelAllows += 1;
-    else if (entry.operation === APPROVAL_RESOLVED_OPERATION) {
+    else if (oldRowWindow && entry.operation === APPROVAL_RESOLVED_OPERATION) {
       // Split by the recorded decision; fall back to the entry result
       // (success = approved, failure = denied) when the detail is absent.
       const decision =
@@ -1440,11 +1563,47 @@ export async function buildAuditDigest(
         attributionIdentityId = null;
       }
     }
-    if (attributionIdentityId !== null) {
+    if (oldRowWindow && attributionIdentityId !== null) {
       perAgent.set(
         attributionIdentityId,
         (perAgent.get(attributionIdentityId) ?? 0) + 1,
       );
+    }
+  }
+
+  /* Count gate table (must match blockedActivityReason in dashboard/v1_1/client.ts and the full-set test):
+   * Reason                         Old numbers                New numbers
+   * verified, complete, current     shown                      shown
+   * retention                      withheld                   shown, kept-since qualification
+   * sealed_region (clean suffix)   withheld                   shown, kept-since qualification
+   * moving head                    coverage_unknown withheld  shown, as-of qualification
+   * other coverage_unknown         withheld                   withheld, window coverage not established
+   * findings / missing key / read  withheld                   withheld, chain not verified
+   * read_limit (even with sealed)  withheld                   withheld, window larger than one read
+   * stale/missing panel            withheld                   withheld, audit check not current
+   * missing counts                 withheld                   withheld, count not served
+   * missing old coverage flag/start withheld                   shown if the new window is stated
+   * missing new today/as-of time    old gate unchanged         withheld, window not stated
+   * missing shared read-end time   withheld                   withheld, audit check not current
+   * allowed overrides              Allowed withheld only      no effect on blocked activity
+   * Legacy repeat reports          omitted from old counts    omitted from totals, counted as older reports
+   * Repeat total overflow          no effect                  repeats withheld only; signed counts unchanged
+   */
+  const clean = integrityFindings.length === 0 && chainVerdict !== null &&
+    (chainVerdict.status === "verified" || chainVerdict.status === "verified_suffix_only");
+  activity.unavailable_reason = !clean || observation.failed ? "chain not verified" : readCut || observation.cut ? "window larger than one read"
+    : !Number.isFinite(oldestReadMs) || (windowIncompleteReason === "coverage_unknown" && !observation.moved) ? "window coverage not established" : null;
+  if (Number.isFinite(oldestReadMs) && oldestReadMs > todayStartMs) activity.counted_since = new Date(oldestReadMs).toISOString();
+  activity.older_repeat_reports = olderRepeatReports;
+  if (activity.unavailable_reason === null) {
+    activity.today = todayBlocks; activity.hour = hourBlocks;
+    activity.hour_rows = recent.map(({ destination, captured_at }) => ({ destination, captured_at }));
+    activity.hour_left_out = hourBlocks - recent.length;
+    // Overflow cannot silently turn wall-reported repeats into an approximate integer.
+    if (Number.isSafeInteger(repeatsToday) && Number.isSafeInteger(repeatsHour)) {
+      activity.repeats_today = repeatsToday; activity.repeats_hour = repeatsHour;
+      activity.repeat_rows = repeats.map(({ destination, count, last_at }) => ({ destination, count, last_at }));
+      activity.repeats_left_out = hourSummaries - repeats.length;
     }
   }
 
@@ -1453,6 +1612,7 @@ export async function buildAuditDigest(
     .sort((a, b) => b.operations - a.operations);
 
   return {
+    blocked_activity: activity,
     origin_machine: input.originMachine,
     window_start: windowStart,
     window_end: windowEnd,
