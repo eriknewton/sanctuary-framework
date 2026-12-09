@@ -1,3 +1,4 @@
+import { parseIsoInstantWithOffset } from "../core/time.js";
 /**
  * Sanctuary v1.1. Operator Hub Service
  *
@@ -15,7 +16,10 @@
  */
 
 import { projectHubExportResult, type HubExportDeliveryReceiver } from "./types.js";
+import { DecisionAudit, isProtectiveDecision } from "../principal-policy/decision-audit.js";
+import { AUDIT_CHAIN_VERIFIED_MAX_AGE_MS } from "../principal-policy/posture-home-types.js";
 import { randomUUID } from "node:crypto";
+import { auditChainVerdictClaimsClean } from "../operational/audit-log.js";
 
 import type {
   HubAgentStatusSnapshot,
@@ -108,6 +112,13 @@ type LockdownOutcomePayload = NonNullable<
 type HubServiceTaskDeps = HubServiceDeps & {
   taskService?: TaskService;
 };
+
+/** One entry per recorded attempt: attempts on one card share its approval id and can differ in whether they were applied.
+ * Gate-owned holds are decided once and carry no attempt id, so their approval id and decision identify the row.
+ */
+function decisionKey(approvalId: string, decision: HubApprovalPendingItem["decision"], attempt: string | undefined): string {
+  return JSON.stringify(attempt ? [approvalId, decision, attempt] : [approvalId, decision]);
+}
 
 function isTier1ControlAction(
   action: HubAgentControlAction,
@@ -221,14 +232,7 @@ export class HubService {
     const publisher = deps.streamPublisher;
     if (publisher) {
       // One synchronous attempt per mutation, no queue or retries; publication never re-enters aggregation.
-      this.inboxStore.subscribe((item) => this.publishStream(() => {
-        // Header only: loopback stream clients may lack inbox admission; details belong to the filtered refetch route.
-        // Must match dashboard/v1_1/client.ts inbox handler and extractStreamEventId in dashboard/v1_1/sse-events.ts:
-        // item_id, resolved and emitted_at dedupe together, then /inbox, /activity and /agents are refetched.
-        publisher.publishInbox({ item_id: item.item_id, kind: item.kind,
-          identity_id: item.identity_id, fortress_id: deps.fortressId,
-          emitted_at: this.nextInboxEmissionIso(), resolved: item.resolved });
-      }));
+      this.inboxStore.subscribe(item => this.publishInboxChange(item));
       // The routes serve only this hub's identity (listAgents filters, getAgent refuses), so the stream never announces
       // a record the operator's own console cannot list. A removal carries no record, so it publishes only for an id
       // this hub has announced; the set is bounded by the registry size and seeded from the records present now.
@@ -255,6 +259,19 @@ export class HubService {
         });
       }));
     }
+  }
+
+  private publishInboxChange(item: HubInboxItem): void {
+    const deps = this.deps;
+    const publisher = deps.streamPublisher;
+    if (publisher) this.publishStream(() => {
+        // Header only: loopback stream clients may lack inbox admission; details belong to the filtered refetch route.
+        // Must match dashboard/v1_1/client.ts inbox handler and extractStreamEventId in dashboard/v1_1/sse-events.ts:
+        // item_id, resolved and emitted_at dedupe together, then /inbox, /activity and /agents are refetched.
+        publisher.publishInbox({ item_id: item.item_id, kind: item.kind,
+          identity_id: item.identity_id, fortress_id: deps.fortressId,
+          emitted_at: this.nextInboxEmissionIso(), resolved: item.resolved });
+    });
   }
 
   private streamPublishErrors = 0;
@@ -321,15 +338,48 @@ export class HubService {
     this.charterDecisions = [];
   }
 
+  private readonly decisionAudit = new DecisionAudit();
+  // One count for every accepted lockdown, whichever agent or the whole fortress: a waiting grant loses to any of them.
+  // Naming the subject here would need every surface to spell it alike; a needless retry is the cheaper mistake.
+  private lockdownsStarted = 0;
+
+  /** Settle a hub-owned row on its current card, never on an obsolete resolution copy. */
+  setDecisionRecording(approvalAuditId: string, recording: NonNullable<HubApprovalPendingItem["decision_recording"]>): void {
+    this.inboxStore.setDecisionRecording(approvalAuditId, recording);
+    const item = this.charterDecisions.find(card => card.approval_audit_id === approvalAuditId);
+    if (!item) return;
+    item.decision_recording = recording;
+    this.publishInboxChange(item);
+  }
+
+  /** Share the same bounded decision writer and last-moment protective check with dashboard-owned holds. */
+  async runOwnedDecision<T>(id: string, action: string,
+    write: (attempt: string) => Promise<unknown>, effect: (check: () => void) => Promise<T>, recording?: (value: NonNullable<HubApprovalPendingItem["decision_recording"]>, attempt: string) => void,
+    withinHold: () => boolean = () => true,
+  ): Promise<{ value: T; recording: NonNullable<HubApprovalPendingItem["decision_recording"]>; attempt: string }> {
+    const attempt = randomUUID();
+    if (action === "deny" && this.decisionAudit.refuse(id)) this.inboxStore.interruptWaiting(id);
+    // Only accepted protective actions advance the count; a status check cannot distinguish a newer lockdown.
+    if (action === "lockdown") this.lockdownsStarted++;
+    const seen = this.lockdownsStarted;
+    const result = await this.decisionAudit.run(action, () => write(attempt), effect, { id,
+      current: () => this.lockdownsStarted === seen && withinHold(),
+      recording: value => { this.setDecisionRecording(id, value); recording?.(value, attempt); },
+      // Must match activity.approval.approval_not_applied in dashboard/v1_1/client.ts and templates.ts.
+      notApplied: () => this.deps.activitySources.auditLog.append("l2", "approval_not_applied", "system", { approval_audit_id: id, decision_attempt_id: attempt }),
+    });
+    return { ...result, attempt };
+  }
+
   /**
    * Keep one decided Charter card for the "Decided" view.
    *
    * Rule 8: each entry is admitted only by an operator decision that the
    * queue accepted, never by agent call volume, and the list is still capped
    * with oldest-first eviction so it cannot grow without bound. This is a
-   * convenience view of recent decisions made through this hub in this server
-   * process; the gate's decision audit row is the record, and decisions made
-   * on another surface or by timeout are not listed here.
+   * session fallback for decisions made through this hub. listInboxWithHistory
+   * merges it by decisionKey with verified durable rows, including
+   * decisions made on other surfaces and by timeout.
    */
   private rememberCharterDecision(item: HubApprovalPendingItem): void {
     this.charterDecisions.unshift(item);
@@ -400,6 +450,129 @@ export class HubService {
     return projectedItems.slice(0, limit);
   }
 
+  // One read includes the sealed-region verdict; completion replaces the only cached generation.
+  private historyRead?: Promise<void>;
+  private historyWait: Promise<void> = Promise.resolve();
+  private historyResult?: { items: HubApprovalPendingItem[]; seen: Set<string>; checked_at: string };
+  private historyState: "loading" | "verified" | "unverified" = "loading";
+  private historyCheckedAt: string | null = null;
+  private historyStartedAt: string | null = null;
+
+  private startHistoryRead(): Promise<void> {
+    if (this.historyRead) return this.historyWait;
+    const checkedAt = this.nowIso();
+    this.historyStartedAt = checkedAt;
+    this.historyRead = this.readHistory(checkedAt).finally(() => { this.historyRead = undefined; this.historyStartedAt = null; });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Must match DASHBOARD_READ_DEADLINE_MS in dashboard/v1_1/client.ts: 5 seconds / 20 = 250 ms.
+    const historyWaitMs = 5 * 1000 / 20;
+    // One bounded wait per generation prevents repeated polls retaining callbacks on a stuck read.
+    this.historyWait = Promise.race([this.historyRead, new Promise<void>(resolve => { timer = setTimeout(resolve, historyWaitMs); })])
+      .finally(() => { clearTimeout(timer); });
+    return this.historyWait;
+  }
+
+  private async readHistory(checkedAt: string): Promise<void> {
+    try {
+      const audit = this.deps.activitySources.auditLog;
+      const rows = await audit.runEagerReads(async () => {
+        const result = await audit.query({ limit: audit.getRetentionConfig().maxEntries, with_sequences: true });
+        // Routine suffix findings cannot establish trust in the sealed region.
+        if (!auditChainVerdictClaimsClean(await audit.getAuditChainVerdict())) throw new Error("Unverified history");
+        return result;
+      });
+      // Partial reads never attest an empty or complete history.
+      if (rows.integrity_findings.length || !rows.sequences || rows.entries.length !== rows.total) throw new Error("Unverified history");
+      const people: HubApprovalPendingItem[] = [];
+      const others: HubApprovalPendingItem[] = [];
+      // At most the audit retention cap; replaced on completion and discarded on any failed read.
+      const seen = new Set<string>();
+      // Bounded by the same retained audit generation; only verified activity can attest non-application.
+      const notApplied = new Set<string>();
+      for (let i = rows.entries.length - 1; i >= 0; i--) {
+        const row = rows.entries[i]!;
+        // Must match the notApplied writers here and in principal-policy/dashboard.ts: only the server's own l2 row counts.
+        if (row.operation === "approval_not_applied" && row.layer === "l2" && row.identity_id === "system" && typeof row.details?.decision_attempt_id === "string") {
+          notApplied.add(row.details.decision_attempt_id);
+          continue;
+        }
+        const decision = row.operation.startsWith("gate_approve:") ? "approve" : row.operation.startsWith("gate_deny:") ? "deny" : null;
+        if (!decision) continue;
+        const by = row.details?.decided_by;
+        // These calls never reached a person or approval channel and cannot consume history places or omitted counts.
+        if (by === "pre_gate" || row.details?.approval_proof === "invalid" || decision === "approve" && by === "auto") continue;
+        const id = typeof row.details?.approval_audit_id === "string" ? row.details.approval_audit_id : undefined;
+        const attempt = typeof row.details?.decision_attempt_id === "string" ? row.details.decision_attempt_id : undefined;
+        const key = id ? decisionKey(id, decision, attempt) : `audit:${JSON.stringify(rows.sequences[i])}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const unapplied = decision === "approve" && attempt !== undefined && notApplied.has(attempt);
+        const group = by === "human" ? people : others;
+        // Each group retains at most the entire display cap, allowing unused places to transfer to the other group.
+        if (group.length >= CHARTER_DECIDED_HISTORY_LIMIT) continue;
+        const decidedBy = by === "stderr:non-interactive" ? "auto" : by === "human" || by === "timeout" || by === "channel_failure" || by === "auto" ? by : "unknown";
+        const tier = row.details?.tier === 1 || row.details?.tier === 2 ? row.details.tier : null;
+        const card = projectCharterApproval({ id: `audit:${key}`, operation: row.operation.slice(`gate_${decision}:`.length),
+          tier: tier === 2 ? 2 : 1, created_at: row.timestamp, approval_audit_id: id }, this.deps.identityId);
+        group.push({ ...card, tier: tier === null ? "unknown" : card.tier, resolved: true, resolved_at: row.timestamp,
+          decision, ...(attempt ? { decision_attempt_id: attempt } : {}), decision_history: { source: "verified", decided_by: decidedBy, tier, ...(unapplied ? { not_applied: true as const } : {}) } });
+      }
+      this.historyResult = { items: [...people, ...others], seen, checked_at: checkedAt };
+      this.historyState = "verified";
+    } catch {
+      // A failed generation immediately revokes the previous verified projection.
+      this.historyResult = undefined;
+      this.historyState = "unverified";
+    }
+    this.historyCheckedAt = checkedAt;
+  }
+
+  /** Operator history is shared across readers; live controls wait at most a twentieth of the page read deadline.
+   * Must match decision_history in hub/api-router.ts and dashboard/v1_1/client.ts.
+   */
+  async listInboxWithHistory(limit: number): Promise<{
+    items: HubInboxItem[];
+    decision_history: { state: "loading" | "verified" | "unverified"; checked_at: string | null; started_at: string | null; verified: boolean; omitted: number };
+  }> {
+    await this.startHistoryRead();
+    // Must match AUDIT_CHAIN_VERIFIED_MAX_AGE_MS in principal-policy/posture-home-types.ts: old evidence cannot attest current history.
+    if (this.historyResult && this.now().getTime() - (parseIsoInstantWithOffset(this.historyResult.checked_at) ?? 0) > AUDIT_CHAIN_VERIFIED_MAX_AGE_MS) {
+      this.historyResult = undefined;
+      this.historyState = "loading";
+    }
+    // Snapshot after the wait so holds created or decided during verification are reflected exactly once.
+    const current = this.listInbox({ limit });
+    const live = current.filter(item => item.kind !== "approval_pending" || !item.resolved);
+    const session = [...this.charterDecisions, ...current.filter((item): item is HubApprovalPendingItem =>
+      item.kind === "approval_pending" && item.resolved === true && !isCharterApprovalItemId(item.item_id))]
+      // A session card gives way only to its own row: an older attempt on the same card proves nothing about this one.
+      // Gate-owned holds are decided once, so their approval id and decision identify that row.
+      .filter(item => !item.approval_audit_id || !this.historyResult?.seen.has(decisionKey(item.approval_audit_id, item.decision, item.decision_attempt_id)))
+      .map(item => ({
+        ...projectCharterApproval({ id: charterApprovalIdFromItemId(item.item_id) ?? item.item_id,
+          operation: item.display_template_args.find(arg => arg.kind === "operation")?.value as string ?? item.operation_category,
+          tier: item.tier === "tier1" ? 1 : 2, created_at: item.resolved_at!, approval_audit_id: item.approval_audit_id }, this.deps.identityId),
+        item_id: item.item_id, resolved: true, resolved_at: item.resolved_at, decision: item.decision,
+        decision_recording: item.decision_recording, decision_attempt_id: item.decision_attempt_id,
+        decision_history: { source: "session" as const, decided_by: item.decision_history?.decided_by ?? "unknown" as const,
+          tier: item.tier === "tier1" ? 1 : item.tier === "tier2" ? 2 : null },
+      }));
+    const decisions = [...(this.historyResult?.items ?? []), ...session].sort((a, b) =>
+      (b.resolved_at ?? "").localeCompare(a.resolved_at ?? ""));
+    const available = Math.min(CHARTER_DECIDED_HISTORY_LIMIT, Math.max(0, limit - live.length));
+    const people = decisions.filter(item => item.decision_history?.decided_by === "human");
+    const others = decisions.filter(item => item.decision_history?.decided_by !== "human");
+    // Half of the existing twenty places is reserved for each group; unused places go to the newest remaining rows.
+    const share = Math.floor(available / 2);
+    const selected = [...people.slice(0, share), ...others.slice(0, share)];
+    const selectedIds = new Set(selected.map(item => item.item_id));
+    selected.push(...decisions.filter(item => !selectedIds.has(item.item_id)).slice(0, available - selected.length));
+    selected.sort((a, b) => (b.resolved_at ?? "").localeCompare(a.resolved_at ?? ""));
+    return { items: [...live, ...selected], decision_history: { state: this.historyState,
+      checked_at: this.historyResult?.checked_at ?? this.historyCheckedAt, started_at: this.historyStartedAt, verified: this.historyState === "verified",
+      omitted: Math.max(0, (this.historyResult?.seen.size ?? 0) + session.length - selected.length) } };
+  }
+
   /** Resolve the selected item; a synchronous observer lets the router bind refusal disclosure to its stored category. */
   async resolveInboxItem(
     itemId: string,
@@ -442,7 +615,9 @@ export class HubService {
           : { public_code: "approval_not_found" });
       };
       if (!record) throw missed();
-      if (!this.charterApprovals.resolve(charterApprovalId, action)) {
+      let recording: Pick<HubApprovalPendingItem, "decision_recording" | "decision_attempt_id"> = {};
+      // runOwnedDecision updates the stored card itself; this callback only fills the answer built below.
+      if (!await this.charterApprovals.resolve(charterApprovalId, action, (value, attempt) => { recording = { decision_recording: value, decision_attempt_id: attempt }; })) {
         // Lost a race with another surface or with the queue's own timeout.
         throw missed();
       }
@@ -456,6 +631,8 @@ export class HubService {
         // it is the console's Allowed / Denied label, not a claim about what
         // the held call then did. The gate's decision audit row is the record.
         decision: action,
+        ...recording,
+        decision_history: { source: "session", decided_by: "human", tier: record.tier },
       };
       // Remembered only after resolve() returned true: a lost race or a
       // timed-out hold never enters the decided view as an operator decision.
@@ -472,7 +649,54 @@ export class HubService {
       const selected = this.inboxStore.get(itemId);
       observeApprovalCategory(selected?.kind === "approval_pending" ? selected.operation_category : undefined);
     }
+    const selected = this.inboxStore.get(itemId);
+    // Refusal can cancel a waiting grant immediately; a repeat grant cannot enqueue a second unsettled row.
+    if (action === "deny" && this.decisionAudit.refuse(itemId)) this.inboxStore.interruptWaiting(itemId);
+    if (action === "approve" && selected?.kind === "approval_pending" && !selected.resolved && !isProtectiveDecision(selected.operation_category)) this.decisionAudit.assertGrantAvailable(itemId);
     return this.inboxStore.resolve(itemId, action, this.nowIso(), receiver);
+  }
+
+  /** Admit a hub hold, retaining durable consent for grants and immediate protection for lockdown and refusal. */
+  private enqueueAuditedTier1(...[item, handler]: Parameters<HubInboxStore["enqueueTier1"]>): void {
+    // The store owns unique item ids; must match approval_audit_id preservation in inbox-store.ts.
+    item.approval_audit_id = item.item_id;
+    this.inboxStore.enqueueTier1(item, async (selected, decision, receiver, startEffect) => {
+      const operation = selected.display_template_id.endsWith(".task.ready_for_review") ? "task_review" : selected.operation_category;
+      const isExport = decision === "approve" && selected.operation_category === "exit_bundle_export";
+      const close = (recording: HubApprovalPendingItem["decision_recording"], attempt: string) => {
+        selected.decision = decision;
+        selected.decision_recording = recording;
+        selected.decision_attempt_id = attempt;
+        selected.decision_history = { source: "session", decided_by: "human", tier: selected.tier === "tier1" ? 1 : 2 };
+      };
+      let closeFailedExport = () => {};
+      // Must match recordOwnedApproval in principal-policy/dashboard.ts: grants require a critical row before their effect.
+      const result = await this.runOwnedDecision(selected.item_id, decision === "deny" ? "deny" : selected.operation_category,
+        async attempt => { await this.deps.activitySources.auditLog.appendCritical({
+          layer: "l2", operation: `gate_${decision}:${operation}`, identity_id: "system",
+          result: decision === "approve" ? "success" : "failure",
+          details: { tier: selected.tier === "tier1" ? 1 : 2, decided_by: "human", approval_audit_id: selected.approval_audit_id,
+            // Must match observationFromEntry in sentinel/sentinels/suspicious-tool-call-detector.ts: this is not a tool call.
+            decision_source: "hub", decision_attempt_id: attempt },
+        }); }, async check => {
+          // A disconnected export receiver means the export itself never started, so the card stays open.
+          if (isExport && !receiver?.isLive()) throw new HubConflictError("Export delivery unavailable.");
+          // Must match startEffect in inbox-store.ts: only execution makes an export failure terminal.
+          startEffect?.();
+          try { return await handler(selected, decision, receiver, check); }
+          catch (error) { closeFailedExport(); throw error; }
+        }, (value, attempt) => { if (isExport) closeFailedExport = () => close(value, attempt); });
+      // Only a closed card carries a decision: a completed handler, or a started export, whose failure is terminal in
+      // inbox-store.ts and whose card must still match its own audit row. The row records intent, not outcome.
+      close(result.recording, result.attempt);
+      return result.value;
+    });
+  }
+
+  /** Activity after an effect is observational and cannot change the response or skip subsequent steps. */
+  private appendActivity(...args: Parameters<HubServiceDeps["activitySources"]["auditLog"]["append"]>): void {
+    // Consume rejection immediately so an unavailable logger cannot replace the original refusal.
+    void Promise.resolve().then(() => this.deps.activitySources.auditLog.append(...args)).catch(() => {});
   }
 
   // ── Tasks ──────────────────────────────────────────────────────────
@@ -525,6 +749,7 @@ export class HubService {
       ...(task.assignee ? { agent_id: task.assignee } : {}),
       display_template_id: `${HUB_INBOX_TEMPLATE_NAMESPACES.approval_pending}.task.ready_for_review`,
       display_template_args: [
+        { kind: "operation", value: "task_review" },
         { kind: "identity_id", value: this.deps.identityId },
         { kind: "tier", value: "tier2" },
         ...(task.assignee
@@ -536,7 +761,7 @@ export class HubService {
       operation_category: "other",
     };
 
-    this.inboxStore.enqueueTier1(item, async (_item, decision) => {
+    this.enqueueAuditedTier1(item, async (_item, decision, _receiver, check) => {
       const taskService = this.requireTaskService();
       const matchingTask = (await taskService.list()).find(
         (candidate) => candidate.approval_request_id === item.item_id,
@@ -545,14 +770,19 @@ export class HubService {
         throw new HubNotFoundError(`task for inbox item ${item.item_id}`);
       }
 
+      // Last point at which a newer lockdown or refusal can stop the review; a started transition completes.
+      check?.();
       // A denied review means the task needs revision, so return it to work.
       const nextStatus = decision === "approve" ? "completed" : "in_progress";
+      // Must match updateStatus in operational/task-coordination/task-service.ts: refusal cannot wait on its lifecycle row.
       await taskService.updateStatus(matchingTask.id, {
         status: nextStatus,
         actor: this.deps.identityId,
-      });
+      }, decision === "deny" ? "deny" : undefined);
 
-      await this.deps.activitySources.auditLog.appendCritical({
+      // The decision row already follows the closed ordering table; this trailing activity cannot undo task status.
+      void Promise.resolve().then(async () => {
+        await this.deps.activitySources.auditLog.appendCritical({
         layer: "l2",
         operation: "task.review_approval_resolved",
         identity_id: this.deps.identityId,
@@ -565,7 +795,8 @@ export class HubService {
           new_status: nextStatus,
           approval_request_id: item.item_id,
         },
-      });
+        });
+      }).catch(() => {});
     });
     return itemId;
   }
@@ -780,7 +1011,7 @@ export class HubService {
       operation_category: operationCategory,
     };
 
-    this.inboxStore.enqueueTier1(item, async (approvedItem, decision) => {
+    this.enqueueAuditedTier1(item, async (approvedItem, decision, _receiver, check) => {
       if (decision === "deny") return;
       switch (action) {
         case "unwrap": {
@@ -792,7 +1023,7 @@ export class HubService {
             status,
             "operator_lockdown",
           );
-          void this.deps.activitySources.auditLog.append(
+          this.appendActivity(
             "l2",
             "agent_unwrap_engaged",
             this.deps.identityId,
@@ -820,13 +1051,14 @@ export class HubService {
               // The lift acts on the record this handler just re-authorized, never on an id read off the
               // approved card: the registry write and the audit rows below name record.agent_id, and a
               // card naming another agent must not restore that agent's egress under this one's approval.
+              check?.();
               result = await this.deps.agentController.liftLockdown(record.agent_id);
             } finally {
               this.lockdownLiftsInFlight.delete(record.agent_id);
             }
           } catch (err) {
             if (err instanceof HubCapabilityError) {
-              void this.deps.activitySources.auditLog.append(
+              this.appendActivity(
                 "l2",
                 "agent_lockdown_lift_refused",
                 this.deps.identityId,
@@ -851,7 +1083,7 @@ export class HubService {
             reload_confirmed: result.reload_confirmed === true,
             ...(result.reason_code ? { reason_code: result.reason_code } : {}),
           };
-          void this.deps.activitySources.auditLog.append(
+          this.appendActivity(
             "l2",
             restored ? "agent_lockdown_lifted" : "agent_lockdown_lift_partial",
             this.deps.identityId,
@@ -872,7 +1104,7 @@ export class HubService {
             );
           } catch (err) {
             if (err instanceof HubCapabilityError) {
-              void this.deps.activitySources.auditLog.append(
+              this.appendActivity(
                 "l2",
                 "agent_lockdown_refused",
                 this.deps.identityId,
@@ -895,7 +1127,7 @@ export class HubService {
             );
           }
           const payload = lockdownPayloadFromResult(result);
-          void this.deps.activitySources.auditLog.append(
+          this.appendActivity(
             "l2",
             payload.outcome === "partial"
               ? "agent_lockdown_partial"
@@ -952,11 +1184,11 @@ export class HubService {
       operation_category: "policy_change",
     };
 
-    this.inboxStore.enqueueTier1(item, async (_approvedItem, decision) => {
+    this.enqueueAuditedTier1(item, async (_approvedItem, decision) => {
       if (decision === "deny") return;
       await this.deps.agentController.bindPolicy(record.agent_id, policyId);
       this.deps.agentRegistry.updatePolicyBinding(record.agent_id, policyId);
-      void this.deps.activitySources.auditLog.append(
+      this.appendActivity(
         "l2",
         "agent_policy_change_engaged",
         this.deps.identityId,
@@ -1018,9 +1250,9 @@ export class HubService {
       operation_category: "policy_change",
     };
 
-    this.inboxStore.enqueueTier1(item, async (_approvedItem, decision) => {
+    this.enqueueAuditedTier1(item, async (_approvedItem, decision) => {
       if (decision === "deny") {
-        void this.deps.activitySources.auditLog.append(
+        this.appendActivity(
           "l2",
           "agent_policy_change_denied",
           this.deps.identityId,
@@ -1038,7 +1270,7 @@ export class HubService {
       this.deps.agentRegistry.updateChannelTemplateBinding(record.agent_id, templateId);
       this.deps.agentRegistry.updatePolicyBinding(record.agent_id, compiledPolicyId);
       this.deps.writePersistedLocalAgents?.(this.deps.agentRegistry.list());
-      void this.deps.activitySources.auditLog.append(
+      this.appendActivity(
         "l2",
         "agent_policy_change_engaged",
         this.deps.identityId,
@@ -1094,7 +1326,7 @@ export class HubService {
       operation_category: "lockdown",
     };
 
-    this.inboxStore.enqueueTier1(item, async (_approvedItem, decision) => {
+    this.enqueueAuditedTier1(item, async (_approvedItem, decision) => {
       if (decision === "deny") return;
       const records = this.deps.agentRegistry.list({
         identity_id: this.deps.identityId,
@@ -1144,7 +1376,7 @@ export class HubService {
       // One fortress-level activity entry, regardless of partial-failure
       // count. Per-agent failures surface as individual agent_error items
       // below.
-      void this.deps.activitySources.auditLog.append(
+      this.appendActivity(
         "l2",
         operation,
         this.deps.identityId,
@@ -1231,9 +1463,8 @@ export class HubService {
     };
 
     const fortressExportBundle = this.deps.fortressExportBundle;
-    this.inboxStore.enqueueTier1(item, async (_approvedItem, decision, receiver) => {
+    this.enqueueAuditedTier1(item, async (_approvedItem, decision, receiver) => {
       if (decision === "deny") return;
-      if (!receiver?.isLive()) throw new HubConflictError("Export delivery unavailable.");
       const result = projectHubExportResult(await fortressExportBundle(itemId, receiver));
       // Only these metadata fields may enter durable audit; keys and delivery context must never enter an audit argument.
       await this.deps.activitySources.auditLog.appendCritical({

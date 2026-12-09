@@ -141,7 +141,8 @@ export class TaskService {
     return task;
   }
 
-  async updateStatus(taskId: string, input: UpdateTaskStatusInput): Promise<Task> {
+  /** Update task state; the hub may mark a review refusal so audit availability cannot block returning it for revision. */
+  async updateStatus(taskId: string, input: UpdateTaskStatusInput, auditDecision?: "deny"): Promise<Task> {
     const actor = nonEmpty(input.actor, "actor");
     const next = normalizeStatus(input.status);
     const prior = await this.get(taskId);
@@ -164,6 +165,17 @@ export class TaskService {
       );
     }
 
+    // Must match enqueueTaskReviewApproval in hub/hub-service.ts: only its refusal selects this ordering.
+    if (auditDecision === "deny") {
+      // Only a review refusal may bypass write-before-effect; this option can never complete or grant a task.
+      if (prior.status !== "ready_for_review" || next !== "in_progress") throw new TaskValidationError("audit refusal requires a review returned for revision");
+      await this.writeTask(updated);
+      // The hub owns the bounded critical decision row; this lifecycle annotation cannot delay a completed refusal.
+      void this.auditLifecycle("task.update_status", updated, {
+        prev_status: prior.status, new_status: next, actor,
+      }).catch(() => {});
+      return updated;
+    }
     await this.auditLifecycle("task.update_status", updated, {
       prev_status: prior.status,
       new_status: next,
