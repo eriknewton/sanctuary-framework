@@ -100,7 +100,10 @@ export function readDashboardServiceState(fortress: string, uid: number): Dashbo
     if (value.reason !== undefined && !Object.hasOwn(DASHBOARD_SERVICE_REFUSALS, value.reason)) return undefined;
     return value;
   } catch { return undefined; }
-  finally { if (fd !== undefined) fs.closeSync(fd); }
+  finally {
+    // The answer is complete once the bytes are read; a failed close of a read-only file must not hide it or interrupt a stopping service.
+    if (fd !== undefined) try { fs.closeSync(fd); } catch { /* Nothing was written through this descriptor. */ }
+  }
 }
 
 /** Two launchd diagnostic files are each capped at one MiB; oldest content is discarded on overflow. */
