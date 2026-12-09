@@ -65,14 +65,18 @@ export function publishDashboardServiceState(fortress: string, locked: boolean, 
   if (!statusDirectorySafe(fortress, process.geteuid?.())) throw new DashboardServiceRefusal("credential-damaged");
   writeAtomic(fs, dashboardServiceStatePath(fortress), JSON.stringify({ pid: process.pid, instance: getProcessInstance(), fortress, locked, credentialSource, savedCredentialFingerprint }), 0o600);
 }
-/** Withdraw this process's health proof before its port becomes free; a failed write leaves the record as it was. */
-export function markDashboardServiceStopping(fortress: string): void {
-  try {
-    const record = readDashboardServiceState(fortress, process.geteuid!());
-    // Another process's record is its own evidence and is never changed here.
-    if (!record || record.reason || record.pid !== process.pid || record.instance !== getProcessInstance()) return;
-    writeAtomic(fs, dashboardServiceStatePath(fortress), JSON.stringify({ ...record, stopping: true }), 0o600);
-  } catch { /* Stopping continues; the commands also compare the launchd pid after the HTTP answer. */ }
+/** Withdraw this process's health proof before its port becomes free. */
+export function markDashboardServiceStopping(fortress: string, io: typeof fs = fs): void {
+  const record = readDashboardServiceState(fortress, process.geteuid!());
+  // Another process's record is its own evidence and is never changed here.
+  if (!record || record.reason || record.pid !== process.pid || record.instance !== getProcessInstance()) return;
+  const path = dashboardServiceStatePath(fortress);
+  try { writeAtomic(io, path, JSON.stringify({ ...record, stopping: true }), 0o600); }
+  catch {
+    // Removal needs no free space, so a full disk cannot leave a healthy-looking record behind a port that another process may take.
+    try { io.unlinkSync(path); }
+    catch (error) { process.stderr.write(`Dashboard status record could not be withdrawn (${(error as NodeJS.ErrnoException).code ?? "unknown"}).\n`); }
+  }
 }
 /** The server takes exactly one space-free bearer, so any other configured token would lock every client out. */
 export function dashboardTokenUsable(token: string): boolean { return /^[\x21-\x7e]+$/.test(token); }

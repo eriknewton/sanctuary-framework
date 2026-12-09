@@ -341,3 +341,22 @@ it("public status and install token proofs leave browser sessions unchanged, als
   }
   pending.delete("long");
 }, 60_000);
+
+it.each(["written", "removed"])("a stopping service has its health record %s before the port is free", async kind => {
+  const state = await import("../src/cli/dashboard-service-state.js");
+  const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "stopping-"))); roots.push(root);
+  const path = state.dashboardServiceStatePath(root);
+  fs.mkdirSync(dirname(path), { mode: 0o700 });
+  state.publishDashboardServiceState(root, false, "configured");
+  // A full disk refuses the replacement record; removing the old one still works.
+  const full = { ...fs, openSync: () => { throw Object.assign(new Error("fixture full disk"), { code: "ENOSPC" }); } } as unknown as typeof fs;
+  state.markDashboardServiceStopping(root, kind === "removed" ? full : fs);
+  const after = state.readDashboardServiceState(root, process.geteuid!());
+  if (kind === "removed") expect(after).toBeUndefined();
+  else expect(after).toMatchObject({ pid: process.pid, stopping: true, credentialSource: "configured" });
+  // A record of another process is that process's evidence and stays as it is.
+  const foreign = JSON.stringify({ pid: process.pid + 1, instance: "other", fortress: root, locked: false });
+  fs.writeFileSync(path, foreign, { mode: 0o600 });
+  state.markDashboardServiceStopping(root);
+  expect(fs.readFileSync(path, "utf8")).toBe(foreign);
+});
