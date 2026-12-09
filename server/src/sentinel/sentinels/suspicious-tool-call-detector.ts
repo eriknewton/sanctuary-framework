@@ -681,6 +681,8 @@ export class SuspiciousToolCallDetector extends Sentinel {
   private observationFromEntry(
     entry: AuditEntry,
   ): ToolCallObservation | null {
+    // Hub controls record decisions, not agent tool calls; must match decision_source in hub/hub-service.ts.
+    if (entry.details?.decision_source === "hub") return null;
     const op = entry.operation;
     let tool: string | null = null;
     let proxy = false;

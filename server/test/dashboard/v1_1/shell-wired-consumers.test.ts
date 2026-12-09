@@ -470,7 +470,7 @@ describe("slice 2 shell wired consumers", () => {
     // holds go through the operator audit queue.
     expect(main).not.toContain("operator key");
     expect(main).not.toContain("Every decision is signed");
-    expect(main).toContain("marked decided in this inbox");
+    expect(main).toContain("recorded in your audit log when available");
     expect(main).toContain('href="#activity">Evidence</a>');
     // Lockdown revokes network access for confined agents; agents keep running.
     runInContext('state.posture.sealOpen = true; state.tier1.lockdown.state = "engaged"; renderTopbar();', h.context);
@@ -627,7 +627,7 @@ describe("slice 2 shell wired consumers", () => {
     const main = h.el.main!.innerHTML;
     expect(main).not.toContain("signed policy");
     expect(main).not.toContain("Allow always writes");
-    expect(main).toContain("A decision on a Charter hold is recorded in your audit log; a decision on any other held item is marked decided in this inbox.");
+    expect(main).toContain("Past decisions come from your audit log, plus any made on this page that the log does not show. A decision records what was approved or refused, not the outcome of the operation.");
   });
 
   it("Approvals names Charter and hub decision records without inferring an operator outcome", async () => {
@@ -643,16 +643,16 @@ describe("slice 2 shell wired consumers", () => {
     await settle();
     h.navigate("approvals");
     let main = h.el.main!.innerHTML;
-    expect(main).toContain("A decision on a Charter hold is recorded in your audit log; a decision on any other held item is marked decided in this inbox.");
+    expect(main).toContain("Past decisions come from your audit log, plus any made on this page that the log does not show. A decision records what was approved or refused, not the outcome of the operation.");
     expect(main).toContain("Waiting on you · 2 of 2");
     expect(main).toMatch(/data-approval-row="charter\.approval\.wait"[\s\S]*?recorded in your audit log/);
-    expect(main).toMatch(/data-approval-row="hub-wait"[\s\S]*?marked decided in this inbox/);
+    expect(main).toMatch(/data-approval-row="hub-wait"[\s\S]*?recorded in your audit log when available/);
     expect(main).toMatch(/data-approval-row="charter\.approval\.decided"[\s\S]*?DECIDED[\s\S]*?outcome in your audit log[\s\S]*?href="#activity">Evidence<\/a>/);
     expect(main).toMatch(/data-approval-row="hub-decided"[\s\S]*?DECIDED[\s\S]*?outcome not reported by the inbox/);
     expect(main).not.toMatch(/ALLOWED ONCE|DENIED|ALWAYS ALLOW/);
     h.click({ "data-action": "approval-select", "data-item-id": "hub-wait" });
     main = h.el.main!.innerHTML;
-    expect(main).toMatch(/If you decide[\s\S]*?marked decided in this inbox[\s\S]*?Decision marked decided in this inbox/);
+    expect(main).toMatch(/If you decide[\s\S]*?recorded in your audit log when available[\s\S]*?Decision recorded in your audit log when available/);
   });
 
   it("Approvals uses plain operator copy for always allow and never renders route paths", async () => {
@@ -703,7 +703,7 @@ describe("slice 2 shell wired consumers", () => {
     expect(main).toContain("What it wants to do");
     expect(main).toContain("Why it is held");
     expect(main).toContain("If you decide");
-    expect(main).toContain("marked decided in this inbox");
+    expect(main).toContain("recorded in your audit log when available");
     expect(main).toContain("outcome not reported by the inbox");
     expect(main).toContain("Decided at");
     expect(main).not.toContain("Context the agent gave");
@@ -2499,7 +2499,9 @@ describe("slice 3 Overview wired consumers", () => {
     });
     await settle();
     const html = h.el.main!.innerHTML;
-    expect(html).toContain("What needs attention now. Unknown means a source has not answered or has not proven the value.");
+    expect(html).toContain("What needs attention now.</p>");
+    expect(html).not.toContain("Unknown means a source");
+    expect(html).toContain('<a href="#agent-detail" data-action="open-agent" data-agent-id="research-agent">View reach</a>');
     expect(html).not.toContain("Each tile names the served source it reads");
     for (const label of ["Castle Wall", "Approvals waiting", "Open Sentinel findings", "Audit chain"]) {
       expect(html).toContain(label);
@@ -2544,7 +2546,7 @@ describe("slice 3 Overview wired consumers", () => {
     expect(html).toContain("UNKNOWN");
     expect(html).toContain("Not evaluated");
     expect(html).toContain("approval queue did not answer");
-    expect(html).toContain("Sentinels did not answer");
+    expect(html).toContain("Anomaly findings did not answer");
     expect(html).not.toContain("0 approvals waiting");
     expect(html).not.toContain("0 open findings");
     expect(html).not.toContain("ENFORCING");
@@ -2664,12 +2666,12 @@ describe("slice 3 Overview wired consumers", () => {
     expect(html).toContain(`showing ${agentLimit} of ${agentLimit + 1}`);
   });
 
-  it("Open Sentinel findings is Not evaluated when the findings read fails", async () => {
+  it("Open Sentinel findings names the unread anomaly source when the findings read fails", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(now));
     const h = await bootOverview({ "/api/anomaly/findings": () => Promise.reject(new Error("no sentinels.")) });
-    expect(h.el.main!.innerHTML).toContain("Sentinels did not answer: no sentinels");
-    expect(h.el.main!.innerHTML).toContain("Not evaluated");
+    expect(h.el.main!.innerHTML).toContain("Anomaly findings did not answer: no sentinels");
+    expect(h.el.main!.innerHTML).toContain("Anomaly findings Unknown");
   });
 
   it("Audit chain findings verdict renders FAILED with finding count", async () => {

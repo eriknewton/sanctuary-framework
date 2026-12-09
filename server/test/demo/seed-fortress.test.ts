@@ -918,6 +918,8 @@ interface InboxCard {
   tier?: string;
   resolved: boolean;
   agent_id?: string;
+  approval_audit_id?: string;
+  decision_history?: { source: string; decided_by: string };
   display_template_id: string;
 }
 
@@ -1056,10 +1058,13 @@ describe("seeded approvals go through the real gate", () => {
     ]);
 
     const decided = (await hubInbox(seeded.apiBaseUrl, seeded.authToken)).find(
-      (card) => card.item_id === tier1!.item_id,
+      (card) => card.resolved && card.approval_audit_id === tier1!.approval_audit_id,
     );
+    expect(tier1?.approval_audit_id).toEqual(expect.any(String));
     expect(decided?.resolved).toBe(true);
-    expect(decided?.agent_id).toBe(seeded.agentIds[0]);
+    // Durable history exposes only facts carried by the audit row, which has no requesting-agent field.
+    expect(decided?.agent_id).toBeUndefined();
+    expect(decided?.decision_history).toMatchObject({ source: "verified", decided_by: "human" });
   });
 });
 

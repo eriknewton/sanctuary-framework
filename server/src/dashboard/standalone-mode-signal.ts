@@ -1,10 +1,13 @@
 import type { ServerResponse } from "node:http";
+import { SENTINEL_API_PREFIX } from "../sentinel/sentinel-routes.js";
 
 import { AUTO_TRIGGER_API_PREFIX } from "../auto-trigger/auto-trigger-routes.js";
 import { HONEYPOT_API_PREFIX } from "../honeypot/runtime-trap-handler.js";
 import { UNIFIED_INBOX_PREFS_API_PATH } from "../principal-policy/unified-inbox-routes.js";
 
-export const DASHBOARD_MODE_NOT_SERVED_STATUS = 503;
+/** Optional mode availability is a successful answer; consumers inspect the typed body. */
+// Must match DASHBOARD_CLIENT_MODE_NOT_SERVED_STATUS in dashboard/v1_1/client.ts.
+export const DASHBOARD_MODE_NOT_SERVED_STATUS = 200;
 export const DASHBOARD_MODE_NOT_SERVED_ERROR = "dashboard_mode_not_served";
 export const DASHBOARD_MODE_NOT_SERVED_MESSAGE =
   "Not available in this dashboard mode.";
@@ -24,6 +27,7 @@ export interface DashboardModeNotServedResponse {
 // mounted. Each path is derived from the owning route module's exported
 // contract so a route rename cannot strand this signal on a dead literal.
 export const STANDALONE_OPTIONAL_PANEL_PATHS = [
+  `${SENTINEL_API_PREFIX}/findings`,
   UNIFIED_INBOX_PREFS_API_PATH,
   `${AUTO_TRIGGER_API_PREFIX}/rules`,
   `${AUTO_TRIGGER_API_PREFIX}/recommendations`,
@@ -35,6 +39,7 @@ export function isStandaloneOptionalPanelPath(path: string): boolean {
   return (STANDALONE_OPTIONAL_PANEL_PATHS as readonly string[]).includes(path);
 }
 
+// Must match isDashboardModeNotServedResponse in dashboard/v1_1/client.ts; consumers identify availability by this body.
 export function dashboardModeNotServedBody(
   mode: DashboardModeNotServedMode,
 ): DashboardModeNotServedResponse {

@@ -474,7 +474,7 @@ describe("Fortress lockdown partial failure (Test 3)", () => {
       data: { items: HubInboxItem[] };
     };
     const original = inbox.data.items.find(
-      (i) => i.item_id === enqueueBody.data.inbox_item_id,
+      (i) => i.kind === "approval_pending" && i.approval_audit_id === enqueueBody.data.inbox_item_id,
     );
     expect(original?.resolved).toBe(true);
 

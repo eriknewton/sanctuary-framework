@@ -1203,6 +1203,7 @@ function withDerivedKeyRestriction(deps: PostureRouteDeps): PostureRouteDeps {
   };
 }
 
+/** Audit-dependent home panels; must match deriveAuditReaders in test/structure/posture-home-panel-inputs.test.ts. */
 // Must match the audit readers in buildHome's producer table below; query_privacy reads header-strip evidence and federation enters runEagerReads through buildFleet.
 export const AUDIT_READING_HOME_PANELS = ["castle_wall", "digest", "feature_health", "query_privacy", "custody_exit", "federation"] as const;
 
@@ -1403,12 +1404,75 @@ async function buildFederationSummary(
 
 // ── Real-data sourcing ───────────────────────────────────────────────
 
+// Each log retains at most one slot per server-owned origin, with idle least-recently-used eviction.
+// Sixty-four origins allow a local dashboard plus a small fleet without unbounded caller retention.
+const HARNESS_AUDIT_ORIGIN_CAP = 64;
+// Retain sixty-four waiting transitions plus the active transition; evict the oldest waiting transition at capacity.
+// Must match TRANSITION_CAP in test/dashboard/overview-review.test.ts.
+const HARNESS_AUDIT_TRANSITION_CAP = HARNESS_AUDIT_ORIGIN_CAP;
+interface HarnessAuditTask {
+  pending: string[][];
+  running: boolean;
+  active?: string[];
+  recorded?: string;
+  lastDetected?: string;
+}
+const harnessAuditTasks = new WeakMap<AuditLog, Map<string, HarnessAuditTask>>();
+
+// Must match the detached-task rule in test/structure/posture-home-panel-inputs.test.ts.
+// The roster never depends on this task; every rejection is absorbed here and retried by a later scan.
+async function recordInstalledHarnesses(auditLog: AuditLog, originMachine: string, detectedHarnesses: string[]): Promise<void> {
+  try {
+    let origins = harnessAuditTasks.get(auditLog);
+    if (!origins) { origins = new Map(); harnessAuditTasks.set(auditLog, origins); }
+    let task = origins.get(originMachine);
+    if (!task) {
+      if (origins.size >= HARNESS_AUDIT_ORIGIN_CAP) {
+        const idle = [...origins].find(([, candidate]) => !candidate.running);
+        // Never evict an active writer: that would admit a second writer for the same origin.
+        if (!idle) return;
+        origins.delete(idle[0]);
+      }
+      task = { pending: [], running: false };
+    }
+    origins.delete(originMachine); origins.set(originMachine, task);
+    const detectedSet = JSON.stringify(detectedHarnesses);
+    if (task.lastDetected !== detectedSet) {
+      // Preserve the newest observation under a burst without evicting the active write.
+      if (task.pending.length >= HARNESS_AUDIT_TRANSITION_CAP) task.pending.shift();
+      task.pending.push(detectedHarnesses);
+      task.lastDetected = detectedSet;
+    }
+    // One writer drains transitions in detection order, so an older set cannot finish after a newer one.
+    if (task.running) return;
+    task.running = true;
+    try {
+      while (task.active || task.pending.length) {
+        task.active ??= task.pending.shift()!;
+        const harnesses = task.active;
+        const canonicalSet = (values: string[]) => JSON.stringify([...new Set(values)].sort());
+        const previous = await auditLog.runEagerReads(() =>
+          auditLog.query({ operation_type: "posture_unwrapped_scan", identity_id: originMachine, limit: 1 }));
+        const last = previous.entries[0]?.details?.detected_harnesses;
+        const recorded = Array.isArray(last) && last.every(value => typeof value === "string") ? canonicalSet(last) : task.recorded;
+        const next = canonicalSet(harnesses);
+        // The existing verified reader compares persisted state after restart without changing the roster's budget.
+        if (recorded !== next) await auditLog.append("l2", "posture_unwrapped_scan", originMachine,
+          { detected_harnesses: harnesses, detection_method: "config_file_presence" }, "success");
+        task.recorded = next;
+        task.active = undefined;
+      }
+    } finally { task.running = false; }
+  } catch {
+    // A damaged or unavailable log cannot deny the roster; retain pending transitions for the next scan.
+  }
+}
+
 /**
  * Scan for installed harnesses by config-file presence (review finding M1:
  * config detection of installed products, NOT live process inspection). Each
  * detected harness is recorded against the platform paths the config-reader
- * already knows. The scan itself is audit-logged (open question 5: the scan is
- * a local-machine read worth recording).
+ * already knows. Changes in the detected harness set are audit-logged; an idle page read is not a change.
  */
 async function scanInstalledHarnesses(
   auditLog: AuditLog,
@@ -1428,21 +1492,12 @@ async function scanInstalledHarnesses(
     }
   }
 
-  // Audit-log the scan (best-effort; never block the response on the write).
-  try {
-    await auditLog.append(
-      "l2",
-      "posture_unwrapped_scan",
-      originMachine,
-      {
-        detected_harnesses: detected.map((d) => d.harness),
-        detection_method: "config_file_presence",
-      },
-      "success",
-    );
-  } catch {
-    // A failed audit write must not deny the operator the roster.
-  }
+  // Must match the detached-task rule in test/structure/posture-home-panel-inputs.test.ts.
+  // Detection is complete: audit latency and integrity must never gate the roster answer.
+  const detectedHarnesses = [...new Set(detected.map(d => d.harness))].sort();
+  void recordInstalledHarnesses(auditLog, originMachine, detectedHarnesses).catch(() => {
+    // The detached call boundary also absorbs unexpected rejections.
+  });
 
   return detected;
 }

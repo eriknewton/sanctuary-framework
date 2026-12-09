@@ -85,11 +85,11 @@ describe("v1.1 dashboard standalone-mode panel signal", () => {
     );
   });
 
-  it("renders the typed standalone-mode signal without Retry", async () => {
+  it.each([200, 503])("renders the typed standalone-mode signal without Retry at HTTP %s", async (status) => {
     const { readAndRender } = liftReadRenderer();
 
     const html = await readAndRender("/api/honeypot/tool-traps", {
-      status: DASHBOARD_MODE_NOT_SERVED_STATUS,
+      status,
       body: dashboardModeNotServedBody("standalone"),
     });
 
@@ -112,10 +112,10 @@ describe("v1.1 dashboard standalone-mode panel signal", () => {
 
   it.each([
     [
-      "non-503 status",
+      "untyped server failure",
       {
         status: 500,
-        body: dashboardModeNotServedBody("standalone"),
+        body: { error: "read_failed" },
       },
       "Read failed (HTTP 500).",
     ],
@@ -130,7 +130,7 @@ describe("v1.1 dashboard standalone-mode panel signal", () => {
           message: DASHBOARD_MODE_NOT_SERVED_MESSAGE,
         },
       },
-      "Read failed (HTTP 503).",
+      "The latest result is unavailable.",
     ],
     [
       "spoofed message",
@@ -141,7 +141,7 @@ describe("v1.1 dashboard standalone-mode panel signal", () => {
           message: "0",
         },
       },
-      "Read failed (HTTP 503).",
+      "The latest result is unavailable.",
     ],
   ])("keeps %s on the existing read-failure surface", async (_name, response, expected) => {
     const { readAndRender } = liftReadRenderer();

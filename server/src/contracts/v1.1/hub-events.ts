@@ -124,8 +124,9 @@ export interface HubApprovalPendingItem extends HubInboxItemHeader {
   /** Must match ApprovalRequest.operator_preview in principal-policy/types.ts and CharterApprovalRecord.operator_preview in hub/charter-approval-bridge.ts. */
   operator_preview?: HubApprovalPreviewArg[];
   /** Policy tier the underlying operation falls under. */
-  tier: "tier1" | "tier2";
+  tier: "tier1" | "tier2" | "unknown";
   /**
+   * Must match DECISION_AUDIT_ORDER in principal-policy/decision-audit.ts.
    * Coarse operation category. Stable enum so the UI can group consistently;
    * does not reveal underlying tool args. Names align with the canonical
    * Tier 1 / Tier 2 sets in `server/src/principal-policy/loader.ts`. Names
@@ -217,12 +218,32 @@ export interface HubApprovalPendingItem extends HubInboxItemHeader {
    */
   operation_truncated?: true;
   /**
-   * The operator decision the hub delivered for a decided Charter card, set
-   * only by `HubService.resolveInboxItem` after the approval queue accepted that
-   * decision. Absent on open cards and on cards decided anywhere else; the
-   * gate's `gate_approve:*` / `gate_deny:*` audit row remains the record.
+   * The recorded approve/refuse decision. decision_history identifies its source
+   * and deciding party; a decision alone must not imply human consent.
+   * The gate's gate_approve:* / gate_deny:* audit row remains the record.
    */
   decision?: "approve" | "deny";
+  /** Whether this hub-owned decision row landed, remains unsettled, or failed.
+   * Must match approvalOutcomeLine in dashboard/v1_1/client.ts.
+   */
+  decision_recording?: "recorded" | "pending" | "failed";
+  /** One attempt at deciding a hub-owned card. A card whose effect failed can be decided again under the same
+   * approval_audit_id, so only this id links a card to its own audit row. Must match details.decision_attempt_id
+   * in hub/hub-service.ts and principal-policy/dashboard.ts, and applyInboxPayload in dashboard/v1_1/client.ts.
+   */
+  decision_attempt_id?: string;
+  /** Stable decision identity; must match ApprovalRequest.approval_audit_id in principal-policy/types.ts. */
+  approval_audit_id?: string;
+  /** Decision facts only, verified from this fortress's audit log or explicitly limited to this session.
+   * Must match approvalDecisionLabel in dashboard/v1_1/client.ts and listInboxWithHistory in hub/hub-service.ts.
+   */
+  decision_history?: {
+    source: "verified" | "session";
+    decided_by: "human" | "timeout" | "auto" | "stderr:non-interactive" | "channel_failure" | "unknown";
+    tier: number | null;
+    /** A verified activity row for this approval id confirms the grant was abandoned before its effect. */
+    not_applied?: true;
+  };
 }
 
 /**

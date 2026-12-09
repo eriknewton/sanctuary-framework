@@ -24,8 +24,8 @@
  * the store would instead retain one unresolved phantom card per agent-raised
  * approval, forever, driven by agent-controlled call volume. The hub keeps a
  * separate, capped list of cards IT decided (`HubService.rememberCharterDecision`)
- * so the Decided view can show them; those entries are resolved cards admitted
- * only by an accepted operator decision, so they never read as open holds.
+ * as the session fallback for the verified durable Decided view; those entries
+ * are matched only by approval_audit_id and never read as open holds.
  */
 
 import type {
@@ -46,6 +46,8 @@ import { HUB_INBOX_TEMPLATE_NAMESPACES } from "./constants.js";
  */
 export interface CharterApprovalRecord {
   id: string;
+  /** Must match charterApprovalRecord in principal-policy/dashboard.ts and HubApprovalPendingItem in contracts/v1.1/hub-events.ts. */
+  approval_audit_id?: string;
   operation: string;
   tier: 1 | 2;
   created_at: string;
@@ -107,7 +109,9 @@ export interface CharterApprovalBridge {
   get(approvalId: string): CharterApprovalRecord | null;
   /** Must match DashboardApprovalChannel.closedApproval in principal-policy/dashboard.ts. Null after bounded retention. */
   closed?(approvalId: string): ClosedCharterApproval | null;
-  resolve(approvalId: string, decision: "approve" | "deny"): boolean;
+  /** Dashboard-owned decisions wait for their bounded writer; gate-owned decisions remain queue acknowledgements. */
+  resolve(approvalId: string, decision: "approve" | "deny",
+    recording?: (value: NonNullable<HubApprovalPendingItem["decision_recording"]>, attempt: string) => void): boolean | Promise<boolean>;
 }
 
 /**
@@ -530,6 +534,7 @@ export function projectCharterApproval(
     item_id: charterApprovalItemId(record.id),
     kind: "approval_pending",
     created_at: record.created_at,
+    ...(record.approval_audit_id ? { approval_audit_id: record.approval_audit_id } : {}),
     ...(record.expires_at ? { expires_at: record.expires_at } : {}),
     ...(record.operator_preview ? { operator_preview: record.operator_preview } : {}),
     identity_id: identityId,
