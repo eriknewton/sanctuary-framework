@@ -98,6 +98,12 @@ import {
 // shorter per-operation deadline used after admission.
 export const DIRECTORY_CAPABILITY_READY_TIMEOUT_MS = 15_000;
 
+/** File lookups one `list` call keeps in flight. */
+// 16 is empirical: over about 26,000 entry files on an Apple M4, looking them up one at a time took about 220 ms and
+// 16 at a time about 80 ms. A lookup holds only a path and its result, never file contents.
+// Must match P in test/storage/filesystem-list-lookups.test.ts.
+export const FILESYSTEM_LIST_STAT_CONCURRENCY = 16;
+
 // Legacy whitelist sanitizers, used ONLY for read-fallback against fortresses
 // written before full-sweep #41. write() never produces these paths.
 function legacyNamespaceSanitize(name: string): string {
@@ -1570,21 +1576,39 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw err;
     }
-    const entries: StorageEntryMeta[] = [];
-    for (const file of files) {
-      if (!file.endsWith(".enc")) continue;
-      const encodedKey = file.slice(0, -4); // Four characters in the .enc suffix.
-      const key = decodeRawFilesystemStorageName(encodedKey, "key");
-      if (prefix && !key.startsWith(prefix)) continue;
-      let fileStat;
+    type Lookup = { entry?: StorageEntryMeta } | { error: unknown };
+    const lookUp = async (file: string, key: string): Promise<Lookup> => {
       try {
-        fileStat = await stat(join(dirPath, file));
-      } catch (err: unknown) {
+        const fileStat = await stat(join(dirPath, file));
+        return { entry: { key, namespace, size_bytes: fileStat.size, modified_at: fileStat.mtime.toISOString() } };
+      } catch (error: unknown) {
         // A vanished candidate cannot discard surviving entries; the Darwin directory-capability worker delegates list here too.
-        if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
-        throw err;
+        return (error as NodeJS.ErrnoException).code === "ENOENT" ? {} : { error };
       }
-      entries.push({ key, namespace, size_bytes: fileStat.size, modified_at: fileStat.mtime.toISOString() });
+    };
+    const entries: StorageEntryMeta[] = [];
+    const inFlight: Array<Promise<Lookup>> = [];
+    let next = 0;
+    for (;;) {
+      while (next < files.length && inFlight.length < FILESYSTEM_LIST_STAT_CONCURRENCY) {
+        const file = files[next++]!;
+        if (!file.endsWith(".enc")) continue;
+        try {
+          const key = decodeRawFilesystemStorageName(file.slice(0, -".enc".length), "key");
+          if (!prefix || key.startsWith(prefix)) inFlight.push(lookUp(file, key));
+        } catch (error: unknown) {
+          // The bad name waits its turn behind the lookups before it, and nothing after it is read.
+          inFlight.push(Promise.resolve({ error }));
+          next = files.length;
+        }
+      }
+      const due = inFlight.shift();
+      if (due === undefined) break;
+      // Lookups run together but are taken in directory order, so the rows, their tie order and the reported failure are
+      // those of a one-at-a-time listing, and a lookup that hangs can delay only what comes after it.
+      const outcome = await due;
+      if ("error" in outcome) throw outcome.error;
+      if (outcome.entry) entries.push(outcome.entry);
     }
     return entries.sort((a, b) => a.key.localeCompare(b.key));
   }

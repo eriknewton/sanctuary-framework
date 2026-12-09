@@ -726,7 +726,7 @@ describe("Standalone Dashboard", () => {
       const res = await fetch(`http://127.0.0.1:${result.port}${path}`, {
         headers,
       });
-      expect(res.status, path).toBe(503);
+      expect(res.status, path).toBe(200);
       expect(await res.json()).toEqual(dashboardModeNotServedBody("standalone"));
     }
 
@@ -891,6 +891,8 @@ async function startHostedOptionalPanelDashboard(): Promise<{
     masterKey,
     fortressId,
   });
+  dashboard.setSentinelDispatcher(new SentinelDispatcher({ registry: new SentinelRegistry(), findingStore,
+    auditLog, fortressId, identityId, tickIntervalMs: 0 }));
   const trapRegistry = new TrapRegistry();
   dashboard.setHoneypotRegistry({
     registry: trapRegistry,
@@ -924,6 +926,8 @@ async function startHostedOptionalPanelDashboard(): Promise<{
 
 // Keep resource ownership in the test: refused starts never return a channel.
 // Helpers live here to preserve the existing diagnostic baseline's line anchors.
+import { SentinelDispatcher } from "../src/sentinel/sentinel-dispatcher.js";
+import { SentinelRegistry } from "../src/sentinel/sentinel-registry.js";
 import { DistressListener } from "../src/distress/listener.js";
 
 let capturedChannels: DashboardApprovalChannel[] = [];

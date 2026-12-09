@@ -2499,7 +2499,9 @@ describe("slice 3 Overview wired consumers", () => {
     });
     await settle();
     const html = h.el.main!.innerHTML;
-    expect(html).toContain("What needs attention now. Unknown means a source has not answered or has not proven the value.");
+    expect(html).toContain("What needs attention now.</p>");
+    expect(html).not.toContain("Unknown means a source");
+    expect(html).toContain('<a href="#agent-detail" data-action="open-agent" data-agent-id="research-agent">View reach</a>');
     expect(html).not.toContain("Each tile names the served source it reads");
     for (const label of ["Castle Wall", "Approvals waiting", "Open Sentinel findings", "Audit chain"]) {
       expect(html).toContain(label);
@@ -2544,7 +2546,7 @@ describe("slice 3 Overview wired consumers", () => {
     expect(html).toContain("UNKNOWN");
     expect(html).toContain("Not evaluated");
     expect(html).toContain("approval queue did not answer");
-    expect(html).toContain("Sentinels did not answer");
+    expect(html).toContain("Anomaly findings did not answer");
     expect(html).not.toContain("0 approvals waiting");
     expect(html).not.toContain("0 open findings");
     expect(html).not.toContain("ENFORCING");
@@ -2664,12 +2666,12 @@ describe("slice 3 Overview wired consumers", () => {
     expect(html).toContain(`showing ${agentLimit} of ${agentLimit + 1}`);
   });
 
-  it("Open Sentinel findings is Not evaluated when the findings read fails", async () => {
+  it("Open Sentinel findings names the unread anomaly source when the findings read fails", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(now));
     const h = await bootOverview({ "/api/anomaly/findings": () => Promise.reject(new Error("no sentinels.")) });
-    expect(h.el.main!.innerHTML).toContain("Sentinels did not answer: no sentinels");
-    expect(h.el.main!.innerHTML).toContain("Not evaluated");
+    expect(h.el.main!.innerHTML).toContain("Anomaly findings did not answer: no sentinels");
+    expect(h.el.main!.innerHTML).toContain("Anomaly findings Unknown");
   });
 
   it("Audit chain findings verdict renders FAILED with finding count", async () => {
