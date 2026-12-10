@@ -117,14 +117,17 @@ await import(${JSON.stringify(resolve("src/cli.ts"))});
 }
 
 // The entry module owns argv parsing; this wrapper supplies only the installer's existing OS seams.
-async function installThroughCli(f: Awaited<ReturnType<typeof fixture>>, verb = "install-service"): Promise<number> {
+async function installThroughCli(f: Awaited<ReturnType<typeof fixture>>, verb = "install-service", selection?: { topLevel?: string; local?: string; env?: string }): Promise<number> {
   const argv = process.argv, exitCode = process.exitCode;
   vi.doMock("../../src/cli/dashboard-service.js", async () => {
     const original = await vi.importActual<typeof import("../../src/cli/dashboard-service.js")>("../../src/cli/dashboard-service.js");
-    return { ...original, runDashboardServiceCommand: (verb: Parameters<typeof runDashboardServiceCommand>[0], args: string[]) => original.runDashboardServiceCommand(verb, args, f.ctx) };
+    return { ...original, runDashboardServiceCommand: (verb: Parameters<typeof runDashboardServiceCommand>[0], args: string[]) => original.runDashboardServiceCommand(verb, args, { ...f.ctx, env: { ...f.ctx.env, SANCTUARY_STORAGE_PATH: process.env.SANCTUARY_STORAGE_PATH } }) };
   });
-  vi.stubEnv("HOME", f.home); vi.stubEnv("SANCTUARY_STORAGE_PATH", f.fortress);
-  process.argv = [process.execPath, "sanctuary", "dashboard", verb, "--fortress", f.fortress, "--port", String(f.port)];
+  vi.stubEnv("HOME", f.home); vi.stubEnv("SANCTUARY_STORAGE_PATH", selection ? selection.env : f.fortress);
+  vi.stubEnv("SANCTUARY_FORTRESS_PATH", undefined);
+  const globalArgs = selection?.topLevel ? ["--fortress", selection.topLevel] : [];
+  const local = selection ? selection.local : f.fortress;
+  process.argv = [process.execPath, "sanctuary", ...globalArgs, "dashboard", verb, ...(local ? ["--fortress", local] : []), "--port", String(f.port)];
   try {
     vi.resetModules();
     await (await import("../../src/cli.js")).cliEntryInvocation;
@@ -1366,4 +1369,92 @@ require("node:module").syncBuiltinESMExports();
   f.setChildEnv({ NODE_OPTIONS: `--require=${preload}` }); f.startChild();
   expect((await once(f.child(), "exit"))[0]).toBe(0);
   expect(JSON.parse(fs.readFileSync(dashboardServiceStatePath(f.fortress), "utf8")).reason).toBe("credential-damaged");
+}, TEST_TIMEOUT);
+
+
+it.each(["install-service", "service-status", "rotate-token", "unlock", "uninstall-service"].flatMap(verb =>
+  ["top-level", "local", "environment"].map(selection => [verb, selection] as const)))
+("keeps installed identity for %s with a different %s selection", async (verb, selection) => {
+  const f = await fixture();
+  expect(await installThroughCli(f), f.err.text).toBe(0);
+  const other = join(f.home, "other-fortress");
+  fs.mkdirSync(other, { mode: 0o700 });
+  const before = snapshot(f.home);
+  const pid = f.child().pid;
+  const exec = vi.fn(f.ctx.execFileFn!); f.ctx.execFileFn = exec;
+  f.ctx.readOperatorToken = vi.fn(async () => f.token());
+  f.ctx.readUnlockCredential = vi.fn(async () => PASSPHRASE);
+  f.err.text = "";
+  expect(await installThroughCli(f, verb, selection === "top-level" ? { topLevel: other } : selection === "local" ? { local: other } : { env: other })).toBe(1);
+  expect(f.err.text).toContain("Dashboard fortress mismatch:");
+  for (const fortress of [other, f.fortress]) expect(f.err.text).toContain(fortress);
+  expect(exec).not.toHaveBeenCalled();
+  expect(f.ctx.readOperatorToken).not.toHaveBeenCalled();
+  expect(f.ctx.readUnlockCredential).not.toHaveBeenCalled();
+  expect(snapshot(f.home)).toEqual(before);
+  expect(f.child().pid).toBe(pid);
+  expect(f.child().exitCode).toBeNull();
+}, TEST_TIMEOUT);
+
+it.each([undefined, ""])("uses the installed fortress when the public command has no selection and environment %s", async env => {
+  const f = await fixture();
+  expect(await installThroughCli(f), f.err.text).toBe(0);
+  expect(await installThroughCli(f, "service-status", { env }), f.err.text).toBe(0);
+  expect(f.out.text).toContain(f.fortress);
+}, TEST_TIMEOUT);
+
+it("boots the public service command with the fixture observation", async () => {
+  const f = await fixture();
+  const cli = join(f.root, "fixture-observer-cli.mjs");
+  fs.writeFileSync(cli, `
+if (process.env.VITEST !== "true") throw new Error("Fixture observation marker is required");
+const { register } = await import(${JSON.stringify(resolve("node_modules/tsx/dist/esm/api/index.mjs"))});
+register();
+const { dashboardTrustAnchorObserver } = await import(${JSON.stringify(resolve("src/dashboard/trust-anchor-observer.ts"))});
+if (dashboardTrustAnchorObserver()() !== "unknown") throw new Error("Fixture observation is required");
+await import(${JSON.stringify(resolve("src/cli.ts"))});
+`);
+  f.ctx.stableRuntime = () => ({ ok: true, node: process.execPath, cli, nodeVersion: process.versions.node });
+  expect(await installThroughCli(f), f.err.text + f.logs()).toBe(0);
+  expect((await f.request("/api/pending", "fixture-wrong-credential", "GET")).status).toBe(401);
+}, TEST_TIMEOUT);
+
+it.each(["unchanged", "configured", "older-record", "unexpected-acceptance"])("proves a reused saved credential after bootstrap with %s state", async change => {
+  const f = await fixture();
+  expect(await installThroughCli(f), f.err.text).toBe(0);
+  const token = f.token();
+  const exec = f.ctx.execFileFn!;
+  exec("launchctl", ["bootout", "fixture"]); await reap(f.child());
+  if (change === "unexpected-acceptance") {
+    const preload = join(f.root, "fixture-pending-response.cjs");
+    fs.writeFileSync(preload, `const { Server } = require("node:http");
+const emit = Server.prototype.emit;
+Server.prototype.emit = function(event, ...args) {
+  if (event === "request" && args[0].url === "/api/pending") { args[1].writeHead(200); args[1].end("{}"); return true; }
+  return emit.call(this, event, ...args);
+};
+`);
+    f.setChildEnv({ NODE_OPTIONS: `--require=${preload}` });
+  }
+  f.ctx.execFileFn = (command, args) => {
+    if (args[0] === "bootstrap" && change === "configured") fs.writeFileSync(join(f.fortress, "sanctuary.json"), JSON.stringify({ dashboard: { auth_token: "fixture-changed-at-boot" } }));
+    const result = exec(command, args);
+    if (args[0] === "print" && change === "older-record") {
+      const path = dashboardServiceStatePath(f.fortress);
+      const state = JSON.parse(fs.readFileSync(path, "utf8"));
+      delete state.savedCredentialFingerprint;
+      fs.writeFileSync(path, JSON.stringify(state));
+    }
+    return result;
+  };
+  f.out.text = ""; f.err.text = "";
+  expect(await installThroughCli(f), f.err.text).toBe(change === "unchanged" ? 0 : 1);
+  if (change === "unchanged") {
+    expect((await f.request("/api/pending", token, "GET")).status).toBe(200);
+    expect((await f.request("/api/pending", "fixture-wrong-credential", "GET")).status).toBe(401);
+    expect(f.out.text).toContain("installed and answering");
+  } else {
+    expect(f.err.text).toContain("credential is not in force");
+    expect(f.out.text).not.toContain("installed and answering");
+  }
 }, TEST_TIMEOUT);

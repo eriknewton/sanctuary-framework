@@ -40,7 +40,8 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync"]) {
 syncBuiltinESMExports();
 `, { mode: 0o600 });
   return {
-    env: (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ ...env, TMPDIR: env.TMPDIR ?? process.env.TMPDIR ?? root, SANCTUARY_CUSTODY_LOCK_ROOT: env.SANCTUARY_CUSTODY_LOCK_ROOT ?? process.env.SANCTUARY_CUSTODY_LOCK_ROOT, PATH: `${bin}:${env.PATH ?? process.env.PATH ?? "/usr/bin:/bin"}`, NODE_OPTIONS: `${env.NODE_OPTIONS ?? ""} --require=${preload}` }),
+    // Must match processObserver in src/dashboard/trust-anchor-observer.ts: every descendant selects the fixture observation.
+    env: (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ ...env, VITEST: "true", CI: "1", SANCTUARY_DASHBOARD_AUTO_OPEN: "false", TMPDIR: env.TMPDIR ?? process.env.TMPDIR ?? root, SANCTUARY_CUSTODY_LOCK_ROOT: env.SANCTUARY_CUSTODY_LOCK_ROOT ?? process.env.SANCTUARY_CUSTODY_LOCK_ROOT, PATH: `${bin}:${env.PATH ?? process.env.PATH ?? "/usr/bin:/bin"}`, NODE_OPTIONS: `${env.NODE_OPTIONS ?? ""} --require=${preload}` }),
     check: () => {
       for (const call of fs.readFileSync(attempts, "utf8").split("\n").filter(Boolean)) expect([executable, linuxKeyring], "security executable must resolve to the fixture shim").toContain(call);
       for (const call of fs.readFileSync(calls, "utf8").split("\n").filter(Boolean)) expect(call).toBe(executable);

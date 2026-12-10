@@ -168,9 +168,14 @@ function resolveTarget(input: DashboardServiceContext, flags: ReturnType<typeof 
   const existingPlist = readOptional(plistPath, io);
   if (existingPlist !== undefined && !dashboardLaunchAgentWellFormed(existingPlist)) throw new Error("Installed dashboard plist is malformed; it was retained.");
   const expectedArgs = existingPlist === undefined ? undefined : plistProgramArguments(existingPlist);
-  const requested = flags.values["--fortress"] ?? consumeFlagValue(expectedArgs ?? [], "--fortress").value ?? resolveStoragePath(env, home);
+  const installedFortress = consumeFlagValue(expectedArgs ?? [], "--fortress").value;
+  // Must match cli.ts: a top-level --fortress selects SANCTUARY_STORAGE_PATH before dispatch.
+  const selectedFortress = flags.values["--fortress"] ?? (env.SANCTUARY_STORAGE_PATH || undefined);
+  const requested = selectedFortress ?? installedFortress ?? resolveStoragePath(env, home);
   if (!isAbsolute(requested)) throw new Error("Dashboard service fortress must be an absolute path.");
   const fortress = resolve(requested);
+  // An explicit selection must agree with the installed identity before any service effect or prompt.
+  if (installedFortress && fortress !== resolve(installedFortress)) throw new Error(`Dashboard fortress mismatch: selected ${JSON.stringify(fortress)}; installed ${JSON.stringify(resolve(installedFortress))}. Nothing was changed; select the installed fortress.`);
   let config = defaultConfig();
   let configError: string | undefined;
   if (verb !== "uninstall-service" && verb !== "unlock") {
@@ -287,7 +292,9 @@ async function credentialInForce(ctx: Target, state: NonNullable<ReturnType<type
   if (ctx.config.dashboard.auth_token) return tokenAccepted(ctx, ctx.config.dashboard.auth_token);
   const credential = readDashboardCredential(ctx.fortress, ctx.uid, ctx.io);
   // Must match savedCredentialFingerprint in cli/dashboard-service-state.ts: the live process must attest to this exact saved digest.
-  return !!credential && state.credentialSource === "saved" && state.savedCredentialFingerprint === credential.savedDigestFingerprint();
+  // A matching fingerprint needs a refused random bearer too, so readiness alone cannot substitute for authentication.
+  return !!credential && state.credentialSource === "saved" && state.savedCredentialFingerprint === credential.savedDigestFingerprint()
+    && (await request(ctx.port, mintDashboardToken())).status === 401;
 }
 
 function requireExistingCredential(ctx: Target): void {
@@ -567,7 +574,8 @@ async function installService(ctx: Target): Promise<number> {
     // state_PROVE: readiness binds launchd, owner-only metadata and the listener instance.
     const state = await waitHealthy(ctx, () => true, before);
     const token = ctx.config.dashboard.auth_token ?? newToken;
-    if (token && !await tokenAccepted(ctx, token)) throw new Error("Dashboard credential verification failed.");
+    // Every completed install proves the credential in force, including a saved digest with no plaintext bearer.
+    if (token ? !await tokenAccepted(ctx, token) : !await credentialInForce(ctx, state)) throw new Error("Dashboard credential is not in force; inspect service-status and retry install-service.");
     ctx.out.write(`Dashboard service installed and answering at http://127.0.0.1:${ctx.port}; ${lockGuidance(state.locked)}.\n`);
     return 0;
   } catch (error) {

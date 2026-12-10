@@ -72,7 +72,8 @@ describe("the local task in the production graph", () => {
       records: [RECORD],
       policy: (text) => text.replace("type: callback", "type: dashboard"),
       // The fork seam, with one extra preload that records network calls inside the worker.
-      seams: { spawnWorker: (modulePath, args, options) => fork(modulePath, args, { ...options, execArgv: [...(options.execArgv ?? []), "--import", PRELOAD] }) },
+      // Must match processObserver in src/dashboard/trust-anchor-observer.ts: descendants retain the fixture observation.
+      seams: { spawnWorker: (modulePath, args, options) => fork(modulePath, args, { ...options, env: { ...options.env, VITEST: "true", CI: "1", SANCTUARY_DASHBOARD_AUTO_OPEN: "false" }, execArgv: [...(options.execArgv ?? []), "--import", PRELOAD] }) },
     });
     const server = world.server;
 
