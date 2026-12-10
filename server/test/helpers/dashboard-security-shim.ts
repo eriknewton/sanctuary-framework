@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { strict as assert } from "node:assert";
 import * as cp from "node:child_process";
 export type { ChildProcess } from "node:child_process";
@@ -9,23 +10,47 @@ function fixtureChildEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return { ...env, SANCTUARY_DASHBOARD_TEST_OBSERVER: "1" };
 }
 
-/** All listed test launches, including generated harnesses, keep the fixture observer after caller options. */
-function isolatedLaunch<T extends typeof cp.spawn | typeof cp.spawnSync | typeof cp.fork>(launch: T): T {
-  return new Proxy(launch, {
-    apply(target, receiver, args) {
-      const options = args.at(-1);
-      // An explicit options object keeps the environment seam reviewable at every call site.
-      assert.ok(options && typeof options === "object" && !Array.isArray(options), "Fixture launch requires options");
-      args[args.length - 1] = { ...options, env: fixtureChildEnv(options.env ?? process.env) };
-      return Reflect.apply(target, receiver, args);
-    },
-  });
+let launchFence: ReturnType<typeof dashboardSecurityShim> & { home: string } | undefined;
+function fencedEnvironment(): NodeJS.ProcessEnv {
+  if (!launchFence) {
+    const root = fs.mkdtempSync(join(tmpdir(), "dashboard-launch-fence-"));
+    launchFence = { ...dashboardSecurityShim(root), home: root };
+    process.once("exit", () => fs.rmSync(root, { recursive: true, force: true }));
+  }
+  // A fixture home and the shim defaults keep parent credentials outside children that omit env.
+  return launchFence.env({ HOME: launchFence.home, USERPROFILE: launchFence.home });
+}
+
+/** Every launcher starts with the shim fence, even when the caller supplies only stdio. */
+function isolatedLaunch<T extends (...args: any[]) => any>(launch: T): T {
+  // A plain wrapper keeps promisify on this call path instead of inheriting a built-in custom launcher.
+  return function(this: unknown, ...args: Parameters<T>) {
+    const index = args.findIndex(value => value && typeof value === "object" && !Array.isArray(value));
+    const options = args[index];
+    assert.ok(options, "Fixture launch requires options");
+    const fenced = fencedEnvironment();
+    // Caller overrides retain the observer and preload even when the browser witness clears runner markers.
+    const env = fixtureChildEnv({ ...fenced, ...options.env });
+    env.NODE_OPTIONS = `${fenced.NODE_OPTIONS} ${options.env?.NODE_OPTIONS ?? ""}`;
+    args[index] = { ...options, env };
+    return Reflect.apply(launch, this, args);
+  } as T;
 }
 export const spawn = isolatedLaunch(cp.spawn);
 export const spawnSync = isolatedLaunch(cp.spawnSync);
 export const fork = isolatedLaunch(cp.fork);
-/** Probe text belongs with the only helper permitted to launch credential-store subprocesses. */
-export const securitySelectionProbe = 'require("node:child_process").spawnSync("security", [])';
+export const execFile = isolatedLaunch(cp.execFile);
+// The child refuses an unfenced launch before the executable argument can be used.
+const selectionProbe = `
+const { strict: assert } = require("node:assert");
+assert.ok(process.env.NODE_OPTIONS?.includes("audit-security.cjs"), "Fixture preload is required");
+assert.equal(process.env.SANCTUARY_DASHBOARD_TEST_OBSERVER, "1");
+// 44 is errSecItemNotFound modulo 256, matching the fixture executable below.
+assert.equal(require("node:child_process").spawnSync(process.argv[1], []).status, 44);
+`;
+/** Audit executable selection using the same fenced launch as every CLI descendant. */
+export const securitySelectionProbe = isolatedLaunch((options: cp.SpawnSyncOptions) =>
+  cp.spawnSync(process.execPath, ["-e", selectionProbe, "security"], { ...options, encoding: "utf8" }));
 
 /** Fence CLI descendants from credential stores and browser launchers, and audit executable selection. */
 export function dashboardSecurityShim(root: string) {

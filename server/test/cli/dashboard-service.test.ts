@@ -74,8 +74,8 @@ async function fixture(mintRecoveryKey = false, keyringAbsent = false, homeBytes
     // The production source entry shares its credential chokepoint with this injected, read-only absent store.
     fs.writeFileSync(cli, `import { register } from ${JSON.stringify(resolve("node_modules/tsx/dist/esm/api/index.mjs"))};
 register();
-const { setKeychainExec } = await import(${JSON.stringify(resolve("src/wrap/keychain-exec.ts"))});
-setKeychainExec(async () => ({ code: 44, stdout: "", stderr: "" }));
+const { installInMemoryKeychainStore } = await import(${JSON.stringify(resolve("test/setup/keychain-memory-store.ts"))});
+installInMemoryKeychainStore();
 await import(${JSON.stringify(resolve("src/cli.ts"))});
 `);
   }
@@ -120,13 +120,13 @@ async function installThroughCli(f: Awaited<ReturnType<typeof fixture>>, verb = 
   const argv = process.argv, exitCode = process.exitCode;
   vi.doMock("../../src/cli/dashboard-service.js", async () => {
     const original = await vi.importActual<typeof import("../../src/cli/dashboard-service.js")>("../../src/cli/dashboard-service.js");
-    return { ...original, runDashboardServiceCommand: (verb: Parameters<typeof runDashboardServiceCommand>[0], args: string[]) => original.runDashboardServiceCommand(verb, args, { ...f.ctx, env: { ...f.ctx.env, SANCTUARY_STORAGE_PATH: process.env.SANCTUARY_STORAGE_PATH } }) };
+    return { ...original, runDashboardServiceCommand: (verb: Parameters<typeof runDashboardServiceCommand>[0], args: string[], context: DashboardServiceContext = {}) => original.runDashboardServiceCommand(verb, args, { ...f.ctx, ...context, env: { ...f.ctx.env, SANCTUARY_STORAGE_PATH: process.env.SANCTUARY_STORAGE_PATH } }) };
   });
   vi.stubEnv("HOME", f.home); vi.stubEnv("SANCTUARY_STORAGE_PATH", selection ? selection.env : f.fortress);
   vi.stubEnv("SANCTUARY_FORTRESS_PATH", undefined);
-  const globalArgs = selection?.topLevel ? ["--fortress", selection.topLevel] : [];
+  const globalArgs = selection?.topLevel !== undefined ? ["--fortress", selection.topLevel] : [];
   const local = selection ? selection.local : f.fortress;
-  process.argv = [process.execPath, "sanctuary", ...globalArgs, "dashboard", verb, ...(local ? ["--fortress", local] : []), "--port", String(f.port)];
+  process.argv = [process.execPath, "sanctuary", ...globalArgs, "dashboard", verb, ...(local !== undefined ? ["--fortress", local] : []), "--port", String(f.port)];
   try {
     vi.resetModules();
     await (await import("../../src/cli.js")).cliEntryInvocation;
@@ -994,7 +994,7 @@ it("the security audit rejects an executable selected outside the shim folder", 
   const planted = join(f.root, "planted");
   fs.mkdirSync(planted);
   fs.writeFileSync(join(planted, "security"), "#!/bin/sh\nexit 99\n", { mode: 0o700 });
-  const child = spawnSync(process.execPath, ["-e", securitySelectionProbe], { env: { ...f.shim.env({ HOME: f.home }), PATH: planted }, encoding: "utf8" });
+  const child = securitySelectionProbe({ env: { ...f.shim.env({ HOME: f.home }), PATH: planted }, encoding: "utf8" });
   expect(child.status, child.stderr).toBe(0);
   expect(() => f.shim.check()).toThrow("security executable must resolve to the fixture shim");
   fs.writeFileSync(join(f.root, "security-attempts"), ""); // The deliberately rejected probe has been asserted before ordinary teardown.
@@ -1525,5 +1525,42 @@ it("names the environment source for a relative fortress selection", async () =>
   const before = snapshot(f.home);
   expect(await installThroughCli(f, "service-status", { env: "relative-fortress" })).toBe(1);
   expect(f.err.text).toContain("from SANCTUARY_STORAGE_PATH must be an absolute path");
+  expect(snapshot(f.home)).toEqual(before);
+}, TEST_TIMEOUT);
+
+
+it("fences a child with only stdio options", async () => {
+  const descendant = securitySelectionProbe({ stdio: "ignore" });
+  expect(descendant.status, descendant.stderr).toBe(0);
+});
+
+it.each([
+  { local: "", env: "/absolute-fixture" },
+  { local: "" },
+  { topLevel: "relative-fixture" },
+])("names the command-line source for selection %j", async selection => {
+  const f = await fixture();
+  const before = snapshot(f.home);
+  expect(await installThroughCli(f, "service-status", selection)).toBe(selection.local === "" ? 2 : 1);
+  expect(f.err.text).toContain(selection.local === "" ? "--fortress requires a value" : "from --fortress must be an absolute path");
+  expect(f.err.text).not.toContain("from SANCTUARY_STORAGE_PATH");
+  expect(snapshot(f.home)).toEqual(before);
+}, TEST_TIMEOUT);
+
+it("retains the dashboard refusal reason in general uninstall", async () => {
+  const f = await fixture();
+  expect(await f.invoke("install-service"), f.err.text).toBe(0);
+  f.ctx.env = { HOME: f.home, SANCTUARY_STORAGE_PATH: join(f.root, "other-fortress") };
+  const before = snapshot(f.home);
+  const { runUninstallCommand } = await import("../../src/cli/uninstall.js");
+  const { removeDashboardForUninstall } = await import("../../src/cli/dashboard-service.js");
+  const code = await runUninstallCommand({ argv: ["--fortress", f.fortress], platform: "darwin", out: f.out, err: f.err,
+    ops: { uninstallDashboardService: () => removeDashboardForUninstall(f.fortress, f.ctx),
+      disarm: async () => "corroborated_off", uninstallHarnessDaemon: async () => {},
+      scrubProvisionedEgressRules: async () => ({ removedRuleIds: [], reloadOk: true }),
+      bootServiceStatus: async () => "absent", globalPinStatus: async () => "absent", systemExtensionStatus: async () => "absent" } });
+  expect(code).toBe(1);
+  expect(f.out.text).toContain("Dashboard fortress selections conflict:");
+  expect(f.out.text).toContain("SANCTUARY_STORAGE_PATH");
   expect(snapshot(f.home)).toEqual(before);
 }, TEST_TIMEOUT);

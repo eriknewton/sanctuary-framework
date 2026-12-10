@@ -3,6 +3,7 @@ import { loadPrincipalPolicy, MalformedPrincipalPolicyError } from "../principal
 /** Install, observe, rotate and remove the operator's standalone macOS dashboard service. */
 import * as fs from "node:fs";
 import { createServer } from "node:net";
+import { Writable } from "node:stream";
 import { userInfo } from "node:os";
 import { Agent, request as httpRequest } from "node:http";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -34,6 +35,8 @@ export const DASHBOARD_ROLLBACK_INCOMPLETE = 3;
 /** Host seams match the existing full-agent installer; tokens stay within memory and the terminal. */
 export interface DashboardServiceContext extends Pick<FullAgentCommandContext, "out" | "err" | "env" | "home" | "platform" | "euid" | "execFileFn" | "sleep" | "stableRuntime" | "execPath" | "cliPath"> {
   isTTY?: boolean;
+  /** Source of the promoted environment selection, supplied by the CLI entry point. */
+  fortressSource?: "--fortress";
   /** Test host socket root; production resolves the environment-free per-user OS root. */
   lockRuntimeRoot?: string;
   /** Filesystem seam used by transaction fault tests. */
@@ -169,14 +172,15 @@ function resolveTarget(input: DashboardServiceContext, flags: ReturnType<typeof 
   if (existingPlist !== undefined && !dashboardLaunchAgentWellFormed(existingPlist)) throw new Error("Installed dashboard plist is malformed; it was retained.");
   const expectedArgs = existingPlist === undefined ? undefined : plistProgramArguments(existingPlist);
   const installedFortress = consumeFlagValue(expectedArgs ?? [], "--fortress").value;
-  // Must match cli.ts: a top-level --fortress selects SANCTUARY_STORAGE_PATH before dispatch.
+  // Must match runStandaloneDashboard in cli.ts: a promoted top-level --fortress retains its source label.
   const localFortress = flags.values["--fortress"];
   const environmentFortress = env.SANCTUARY_STORAGE_PATH || undefined;
+  const environmentSource = input.fortressSource ?? "SANCTUARY_STORAGE_PATH";
   // Both explicit selections must name one identity before any service effect or prompt.
-  if (localFortress && environmentFortress && resolve(localFortress) !== resolve(environmentFortress)) throw new Error(`Dashboard fortress selections conflict: --fortress ${JSON.stringify(localFortress)}; SANCTUARY_STORAGE_PATH ${JSON.stringify(environmentFortress)}. Nothing was changed.`);
+  if (localFortress && environmentFortress && resolve(localFortress) !== resolve(environmentFortress)) throw new Error(`Dashboard fortress selections conflict: --fortress ${JSON.stringify(localFortress)}; ${environmentSource} ${JSON.stringify(environmentFortress)}. Nothing was changed.`);
   const selectedFortress = localFortress ?? environmentFortress;
   const requested = selectedFortress ?? installedFortress ?? resolveStoragePath(env, home);
-  if (!isAbsolute(requested)) throw new Error(`Dashboard service fortress from ${localFortress ? "--fortress" : environmentFortress ? "SANCTUARY_STORAGE_PATH" : "installed plist or default"} must be an absolute path.`);
+  if (!isAbsolute(requested)) throw new Error(`Dashboard service fortress from ${localFortress !== undefined ? "--fortress" : environmentFortress !== undefined ? environmentSource : "installed plist or default"} must be an absolute path.`);
   const fortress = resolve(requested);
   // An explicit selection must agree with the installed identity before any service effect or prompt.
   if (installedFortress && fortress !== resolve(installedFortress)) throw new Error(`Dashboard fortress mismatch: selected ${JSON.stringify(fortress)}; installed ${JSON.stringify(resolve(installedFortress))}. Nothing was changed; select the installed fortress.`);
@@ -638,8 +642,8 @@ export async function runDashboardServiceCommand(verb: DashboardServiceVerb, arg
     flags = parse(argv);
     if (flags.tokenOutput && verb !== "install-service" && verb !== "rotate-token") throw new Error();
     if (flags.recovery && verb !== "unlock") throw new Error();
-  } catch {
-    err.write("Invalid dashboard service arguments. Use --help.\n");
+  } catch (error) {
+    err.write(`Invalid dashboard service arguments${error instanceof Error && error.message ? `: ${error.message}` : "."} Use --help.\n`);
     return 2;
   }
   if (flags.help) {
@@ -746,7 +750,10 @@ export async function removeDashboardForUninstall(fortress: string, input: Dashb
       if (installed && resolve(installed) !== resolve(fortress)) return { state: "other-fortress", fortress: installed };
     }
     if (uid === 0) return { state: "cannot-remove", nextStep };
-    const code = await runDashboardServiceCommand("uninstall-service", ["--fortress", fortress], { ...input, home });
-    return code === 0 ? { state: "removed" } : { state: "cannot-remove", nextStep };
-  } catch { return { state: "cannot-remove", nextStep }; }
+    let reason = "";
+    // General uninstall must retain the same refusal explanation even when its caller silences command output.
+    const err = new Writable({ write(chunk, _encoding, done) { reason += String(chunk); done(); } });
+    const code = await runDashboardServiceCommand("uninstall-service", ["--fortress", fortress], { ...input, home, err });
+    return code === 0 ? { state: "removed" } : { state: "cannot-remove", nextStep: `${reason.trim()} ${nextStep}`.trim() };
+  } catch (error) { return { state: "cannot-remove", nextStep: `${error instanceof Error ? error.message : "Dashboard removal failed."} ${nextStep}` }; }
 }

@@ -1,4 +1,4 @@
-import { createRequire } from "node:module";
+import ts from "typescript";
 import { dashboardSecurityShim } from "./helpers/dashboard-security-shim.js";
 import { tmpdir } from "node:os";
 /** Credential propagation through the actual standalone composition root and its HTTP consumers. */
@@ -227,7 +227,6 @@ it("the served root token dialog supplies a credential accepted for a read, an a
   expect(html).toContain('id="operator-token-dialog"');
   expect(html).toContain("Paste operator token");
   const script = /<script type="module">([\s\S]*?)<\/script>/.exec(html)![1]!;
-  const ts = createRequire(import.meta.url)("typescript") as typeof import("typescript");
   const source = ts.createSourceFile("served-client.js", script, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
   const names = new Set(["operatorTokenDialogParts", "operatorTokenSendable", "openOperatorTokenDialog", "closeOperatorTokenDialog", "submitOperatorToken"]);
   const functions = source.statements.filter(node => ts.isFunctionDeclaration(node) && node.name && names.has(node.name.text)).map(node => node.getText(source)).join("\n");

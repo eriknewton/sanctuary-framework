@@ -153,7 +153,7 @@ async function main(): Promise<void> {
   // Check for subcommands first
   if (args[0] === "dashboard") {
     serverBootStarted = true;
-    await runStandaloneDashboard(args.slice(1));
+    await runStandaloneDashboard(args.slice(1), fortressFlag.fortressPath !== undefined);
     return;
   }
 
@@ -947,10 +947,11 @@ Commands:
  * the dashboard shows historical data from the audit log. Live monitoring
  * requires running the dashboard alongside the MCP server (--dashboard flag).
  */
-async function runStandaloneDashboard(args: string[]): Promise<void> {
+async function runStandaloneDashboard(args: string[], topLevelFortress = false): Promise<void> {
   const { isDashboardServiceVerb, runDashboardServiceCommand } = await import("./cli/dashboard-service.js");
   if (isDashboardServiceVerb(args[0])) {
-    process.exitCode = await runDashboardServiceCommand(args[0], args.slice(1));
+    // Must match resolveTarget in cli/dashboard-service.ts: promotion preserves the command-line source.
+    process.exitCode = await runDashboardServiceCommand(args[0], args.slice(1), topLevelFortress ? { fortressSource: "--fortress" } : {});
     return;
   }
   const serviceMode = args.includes("--service-managed");
