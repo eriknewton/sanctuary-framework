@@ -1,3 +1,4 @@
+import type { TrustAnchorResolver } from "./trust-anchor-observer.js";
 import type { ProtectionRuntimeProvider } from "../agent-native/protection-observations.js";
 /**
  * Sanctuary Dashboard — Protection Snapshot Aggregator
@@ -318,6 +319,8 @@ export interface AggregatorSources {
    * fortress that predates the state gets. It is never a claim of protection.
    */
   resolveVaultProvisionClaimed?: () => Promise<boolean>;
+  /** Shared synchronous observation, used only by the vault-wall derivation. */
+  resolveTrustAnchor?: TrustAnchorResolver;
 }
 
 /**
@@ -356,6 +359,7 @@ export interface AggregatorSourcesInput {
     | undefined;
   /** Mirror of AggregatorSources.resolveVaultProvisionClaimed. */
   resolveVaultProvisionClaimed?: (() => Promise<boolean>) | undefined;
+  resolveTrustAnchor?: TrustAnchorResolver | undefined;
   activity?: ActivityEntry[] | undefined;
   pendingApprovals?: PendingApproval[] | undefined;
 }
@@ -420,6 +424,7 @@ export function composeAggregatorSources(
     ...(input.resolveEnforcementAvailability
       ? { resolveEnforcementAvailability: input.resolveEnforcementAvailability }
       : {}),
+    ...(input.resolveTrustAnchor ? { resolveTrustAnchor: input.resolveTrustAnchor } : {}),
     ...(input.resolveVaultProvisionClaimed
       ? { resolveVaultProvisionClaimed: input.resolveVaultProvisionClaimed }
       : {}),
@@ -1116,6 +1121,7 @@ export async function getProtectionSnapshot(
         buildCastleWallPosture({
           auditLog: sources.auditLog as AuditLog,
           originMachine: agent.primary_identity_id ?? "local",
+          trustAnchor: sources.resolveTrustAnchor?.() ?? "unknown",
           ...(vaultProvisionClaimed ? { vaultProvisionClaimed: true } : {}),
           ...(sources.platform !== undefined ? { platform: sources.platform } : {}),
           pinnedProducerKeyB64url,

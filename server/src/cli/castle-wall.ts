@@ -1,3 +1,5 @@
+import { observeTrustAnchor, CASTLE_GLOBAL_PINNED_PUBKEY_PATH, CASTLE_GLOBAL_PINNED_PUBKEY_DIR, CASTLE_PINNED_PUBKEY, type GlobalPinObservation } from "./castle-wall-trust-anchor.js";
+export { CASTLE_GLOBAL_PINNED_PUBKEY_PATH } from "./castle-wall-trust-anchor.js";
 // Resolver precedence must match resolveSignerClientPath in server/src/cli/castle-wall-signer-client-path.ts.
 import { resolveSignerClientPath, isOwnerTrustedExecutable } from "./castle-wall-signer-client-path.js";
 import {requireCliTestRunner} from "./argv.js";
@@ -170,8 +172,7 @@ export { requestPolicyReload, type PolicyReloadResult };
  * pin already authenticates this fortress; re-spelling the literal there
  * would let init compare against a file Castle Wall does not write.
  */
-export const CASTLE_PINNED_PUBKEY = "castle-pinned-pubkey.bin";
-
+export { CASTLE_PINNED_PUBKEY } from "./castle-wall-trust-anchor.js";
 /**
  * The word the operator types to confirm `castle-wall re-pin`. A word, not a
  * bare "y": the failure mode this exists for is a stray keystroke or a
@@ -201,8 +202,7 @@ export const RE_PIN_CONFIRMATION_WORD = "re-pin";
  */
 const RE_PIN_SHIM_CONFIRMATION_TIMEOUT_MS = 120_000;
 const CASTLE_PINNED_PRIVKEY = "castle-pinned-privkey.enc";
-const CASTLE_GLOBAL_PINNED_PUBKEY_DIR = "/Library/Application Support/Sanctuary";
-export const CASTLE_GLOBAL_PINNED_PUBKEY_PATH = `${CASTLE_GLOBAL_PINNED_PUBKEY_DIR}/${CASTLE_PINNED_PUBKEY}`;
+
 const DENY_ALL_QUARANTINE_PROBE_TIMEOUT_MS = 12_000;
 
 export interface CastleWallCommandContext {
@@ -2199,37 +2199,9 @@ export async function runRePin(
 }
 
 /**
- * Read the global enforcement pin without ever throwing out of `status`.
- * Returns the 32-byte key on success, `"none"` when no global pin is
- * provisioned (ENOENT), or `"unreadable"` when it exists but is root-owned and
- * not readable without elevation (EACCES/EPERM). Any other error also degrades
- * to `"unreadable"` rather than throwing - status is a diagnostic, not a gate.
- * Test-injectable via `ctx.globalPinReader`.
- */
-async function readGlobalPinForStatus(
-  ctx: CastleWallCommandContext,
-): Promise<Uint8Array | "none" | "unreadable"> {
-  const reader =
-    ctx.globalPinReader ?? (() => readFile(CASTLE_GLOBAL_PINNED_PUBKEY_PATH));
-  try {
-    const key = await reader();
-    if (key.length !== ED25519_PUBLIC_KEY_BYTES) return "unreadable";
-    return key;
-  } catch (error) {
-    const code =
-      error instanceof Error && "code" in error
-        ? (error as NodeJS.ErrnoException).code
-        : undefined;
-    if (code === "ENOENT") return "none";
-    if (code === "EACCES" || code === "EPERM") return "unreadable";
-    return "unreadable";
-  }
-}
-
-/**
  * F3 - print the global enforcement pin and a trust-anchor consistency verdict.
- * AUTHORITATIVE approach: the signer helper exposes a non-mutating `get-pubkey`
- * query (`HelperSignerClient.getPublicKey`), so when a signer-client shim is
+ * AUTHORITATIVE approach: the signer helper exposes a `get-pubkey`
+ * query that may create its key on first use, so when a signer-client shim is
  * resolvable we compare the global pin against the live helper key and print
  * CONSISTENT / BROKEN. If no helper query is reachable (no shim resolvable, or
  * the query fails), we fall back to comparing the global pin against the local
@@ -2243,7 +2215,9 @@ async function reportGlobalPinAndVerdict(
   ctx: CastleWallCommandContext,
   localFingerprint: string | null,
 ): Promise<void> {
-  const global = await readGlobalPinForStatus(ctx);
+  let observedPin: GlobalPinObservation = "unreadable";
+  const verdict = await observeTrustAnchor({ ...ctx, env, platform }, pin => { observedPin = pin; });
+  const global = observedPin as GlobalPinObservation;
   if (global === "none") {
     write(out, "Global pin (enforcement anchor): none (no global pin provisioned)\n");
     write(
@@ -2263,32 +2237,13 @@ async function reportGlobalPinAndVerdict(
   const globalFingerprint = fingerprintFromPublicKey(global);
   write(out, `Global pin (enforcement anchor): ${globalFingerprint}\n`);
 
-  // Try the AUTHORITATIVE read-only helper query first.
-  const shimPath = await resolveSignerClientPath(env, platform, ctx);
-  if (shimPath || ctx.signerClientInvoke) {
-    try {
-      const client = new HelperSignerClient({
-        clientBinaryPath: shimPath ?? "castle-wall-signer-client",
-        ...(ctx.signerClientInvoke ? { invoke: ctx.signerClientInvoke } : {}),
-      });
-      const helperPub = await client.getPublicKey();
-      const helperFingerprint = fingerprintFromPublicKey(helperPub);
-      if (helperFingerprint === globalFingerprint) {
-        // These two authoritative verdict lines are parsed byte-for-byte by
-        // TRUST_ANCHOR_AUTHORITATIVE_CONSISTENT / _BROKEN in cli/install.ts;
-        // must match those constants. A wording drift there downgrades every
-        // read to `unknown` (a silent no-remedy), never a false verdict.
-        write(out, "Trust anchor: CONSISTENT (global pin == signer-helper key)\n");
-      } else {
-        write(
-          out,
-          "Trust anchor: BROKEN (global pin != signer-helper key; box cannot arm until re-pinned)\n",
-        );
-      }
-      return;
-    } catch {
-      // Helper query unreachable - fall through to the softer local comparison.
-    }
+  // The helper comparison may initialize its key; the dashboard and status share this authoritative verdict.
+  if (verdict === "consistent" || verdict === "broken") {
+    // Must match TRUST_ANCHOR_AUTHORITATIVE_CONSISTENT / _BROKEN in cli/install.ts byte-for-byte.
+    write(out, verdict === "consistent"
+      ? "Trust anchor: CONSISTENT (global pin == signer-helper key)\n"
+      : "Trust anchor: BROKEN (global pin != signer-helper key; box cannot arm until re-pinned)\n");
+    return;
   }
 
   // Fallback: compare global pin vs local fortress key (softer, non-authoritative).
@@ -2411,9 +2366,8 @@ export async function runStatus(
   // 06-11b→06-13 situation). Reading the global pin NEVER throws out of status:
   // ENOENT = no global pin provisioned; EACCES/EPERM = root-owned and
   // unreadable without elevation. The consistency check is AUTHORITATIVE: the
-  // signer helper exposes a non-mutating `get-pubkey` query (HelperSignerClient
-  // .getPublicKey - NOT installPin(), which would MUTATE the pin), so we compare
-  // the global pin against the live helper key directly.
+  // signer helper exposes get-pubkey, which may create its key on first use,
+  // so the shared observation compares that live key with the existing pin.
   await reportGlobalPinAndVerdict(out, env, platform, ctx, localFingerprint);
 
   let sysextState: SysextState;

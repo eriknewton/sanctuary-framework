@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+- A second `sanctuary protect` keeps the agent's account.
+- A process that waits for a local lock now uses its full waiting time when it sees the lock while another process is still setting it up. It could refuse after a few hundredths of a second on a busy machine.
+- Overview shows blocks counted today and the newest blocked destinations from the last hour, with times and separate repeat reports.
+- Retained records can supply these counts, with their available time range stated on the page.
+- With the boot service installed, the dashboard now makes the same trust-anchor comparison as status, so a new vault clears its not-yet-walled note when the machine-wide pin matches the live signer helper and this vault's own wall is armed.
 - Agents enrolled with `protect` appear in the dashboard.
 - A locked-down agent stays shown as locked down.
 - Agent posture can show confirmed macOS protection with its evidence time, or a specific reason confirmation is unavailable. Confirmation expires when the evidence does.
