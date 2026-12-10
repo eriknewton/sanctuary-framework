@@ -1,3 +1,4 @@
+import { prepareFortressDirectoryCustody } from "../../storage/custody-fs.js"; // A root writer lock requires a checked fortress directory.
 /**
  * Auto-provision Step 2 (Build 1): lockfile around detect + create +
  * uid-selection (fix L1).
@@ -137,6 +138,7 @@ export function egressPolicyWriterLock(
   const lockPath = join(fortressPath, EGRESS_POLICY_WRITER_LOCK_FILE);
   return {
     async acquire() {
+      await prepareFortressDirectoryCustody(fortressPath, fortressPath, false); // A root writer lock requires a checked fortress directory.
       try {
         // 0644 (round-5 RC3a): the holder metadata is pid + timestamp, not
         // secret, and the two writers run as DIFFERENT users (provisioning

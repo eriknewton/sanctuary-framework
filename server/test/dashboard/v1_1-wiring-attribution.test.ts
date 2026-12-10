@@ -271,7 +271,7 @@ describe("v1.1 dashboard wiring Castle Wall attribution", () => {
         identity_id: identityId,
         protection_subject: protectionSubject,
       });
-      writePersistedLocalAgents(storagePath, [record]);
+      await writePersistedLocalAgents(storagePath, [record]); // Fixture observations follow completed custody writes.
 
       const signed = withProducerSignature(
         {
@@ -334,7 +334,7 @@ describe("v1.1 dashboard wiring Castle Wall attribution", () => {
         identity_id: identityId,
         protection_subject: protectionSubject,
       });
-      writePersistedLocalAgents(storagePath, [record]);
+      await writePersistedLocalAgents(storagePath, [record]); // Fixture observations follow completed custody writes.
 
       const signed = signedMacOSEgressEntry({ fortressId, uid: 503 });
       await auditLog.appendCritical(signed);
@@ -391,7 +391,7 @@ describe("v1.1 dashboard wiring Castle Wall attribution", () => {
         identity_id: identityId,
         protection_subject: protectionSubject,
       });
-      writePersistedLocalAgents(storagePath, [record]);
+      await writePersistedLocalAgents(storagePath, [record]); // Fixture observations follow completed custody writes.
 
       const signed = signedMacOSEgressEntry({ fortressId, uid: 503 });
       await auditLog.appendCritical(signed);
@@ -431,7 +431,7 @@ describe("v1.1 dashboard wiring Castle Wall attribution", () => {
         identity_id: identityId,
         protection_subject: subjectForUid(fortressId, 777),
       });
-      writePersistedLocalAgents(storagePath, [unrelatedRecord]);
+      await writePersistedLocalAgents(storagePath, [unrelatedRecord]); // Fixture observations follow completed custody writes.
 
       const signed = signedMacOSEgressEntry({ fortressId, uid: 503 });
       await auditLog.appendCritical(signed);
@@ -474,7 +474,7 @@ describe("v1.1 dashboard wiring Castle Wall attribution", () => {
         identity_id: identityId,
         protection_subject: subjectForUid(fortressId, 777),
       });
-      writePersistedLocalAgents(storagePath, [unrelatedRecord]);
+      await writePersistedLocalAgents(storagePath, [unrelatedRecord]); // Fixture observations follow completed custody writes.
 
       const signed = signedMacOSEgressEntry({ fortressId, uid: 503 });
       await auditLog.appendCritical(signed);

@@ -820,7 +820,7 @@ export class HubService {
     try {
       if (!write) throw new Error("Agent status writer unavailable");
       // The control belongs to the owned agent's single row, never another identity sharing its id.
-      write(records!.map(record => record === ownedRow ? savedRow : record));
+      await write(records!.map(record => record === ownedRow ? savedRow : record)); // Roster consumers observe completed custody writes.
     } catch {
       // FAILED: the read settled the owned row; the stored status, set first, rides on its projection.
       return this.recordStatusSaveFailure(agentId, status, reason, () => publishOwned(ownedRow));
@@ -1840,7 +1840,7 @@ export class HubService {
         phase = "WRITE";
         if (records && write) {
           // Re-read before changing only this binding so skipped or newly enrolled records survive intact.
-          write(records.map(current => current === previous
+          await write(records.map(current => current === previous // Roster consumers observe completed custody writes.
             ? { ...current, channel_template_id: templateId, policy_id: compiledPolicyId } : current));
         }
         // APPLY: live control follows the durable write so a failed save cannot apply a rejected template.
@@ -1896,7 +1896,7 @@ export class HubService {
             // Compare the entire approved binding so a later enrollment or protect re-run is never erased.
             if (settled.state === "OWNED" && templateRowState(settled, templateId, compiledPolicyId) === "HOLDS_PAIR") {
               const restored = withTemplateBinding(settled.row, pin);
-              write(onDisk.map(current => current === settled.row ? restored : current));
+              await write(onDisk.map(current => current === settled.row ? restored : current)); // Roster consumers observe completed custody writes.
               restoreRead = { state: "OWNED", row: restored };
               compensation.roster = "restored";
             } else {

@@ -10,6 +10,7 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { generateKeyPairSync } from "node:crypto";
+import { CUSTODY_ATOMIC_WRITE_STAGING_SUFFIX } from "../../src/storage/custody-fs.js"; // Atomic key fixtures consume the custody staging suffix.
 
 const fsState: {
   files: Map<string, string>;
@@ -41,7 +42,18 @@ vi.mock("node:fs/promises", () => ({
     fsState.renames.push({ from, to });
   }),
   rm: vi.fn(async (path: string) => void fsState.files.delete(path)),
-  open: vi.fn(async () => ({ close: async () => undefined })),
+  open: vi.fn(async (path: string, _flags: number | string, initialMode?: number) => { // Descriptor fixtures retain the mode and bytes of each newly opened file.
+    let mode = initialMode; // The descriptor mode is observed before its publication.
+    return { // Atomic key tests observe the real custody descriptor operations.
+      chmod: async (value: number) => { mode = value; }, // Metadata belongs to the newly opened descriptor.
+      writeFile: async (content: string | Buffer) => { // Publication carries the complete descriptor contents.
+        fsState.files.set(path, content.toString()); // The temporary entry owns the bytes until rename.
+        fsState.writes.push({ path, mode }); // Existing mode assertions observe the descriptor's final mode.
+      }, // Atomic key tests retain their complete-content witness.
+      sync: async () => undefined, // The fixture permits the custody durability barrier.
+      close: async () => undefined, // The fixture permits deterministic descriptor cleanup.
+    }; // Publication assertions continue to observe the filesystem recorder.
+  }), // Key writers use the same descriptor path as production custody.
   unlink: vi.fn(async () => undefined),
   access: vi.fn(async () => undefined),
 }));
@@ -75,7 +87,7 @@ describe("ensureSupervisorOracleKeys (fix-round-2 LOW-8: atomic key writes)", ()
     // The healed file is a complete PEM (the rename landed the full content).
     expect(fsState.files.get(GATE_ORACLE_PUBLIC_KEY_PATH)).toContain("BEGIN PUBLIC KEY");
     // No tmp residue left behind.
-    expect([...fsState.files.keys()].filter((p) => p.includes(".tmp-"))).toEqual([]);
+    expect([...fsState.files.keys()].filter((p) => p.endsWith(CUSTODY_ATOMIC_WRITE_STAGING_SUFFIX))).toEqual([]); // Atomic key publication leaves no custody staging entries.
   });
 
   it("fresh key generation writes BOTH halves atomically with the right modes (0600 private, 0644 public)", async () => {
@@ -88,8 +100,8 @@ describe("ensureSupervisorOracleKeys (fix-round-2 LOW-8: atomic key writes)", ()
     expect(directWrites).not.toContain(GATE_ORACLE_PRIVATE_KEY_PATH);
     expect(directWrites).not.toContain(GATE_ORACLE_PUBLIC_KEY_PATH);
     // The tmp files carried the intended modes (rename preserves them).
-    const privTmp = fsState.writes.find((w) => w.path.startsWith(GATE_ORACLE_PRIVATE_KEY_PATH));
-    const pubTmp = fsState.writes.find((w) => w.path.startsWith(GATE_ORACLE_PUBLIC_KEY_PATH));
+    const privTmp = fsState.writes.find((w) => fsState.renames.some((r) => r.from === w.path && r.to === GATE_ORACLE_PRIVATE_KEY_PATH)); // The private key mode belongs to the descriptor actually published at its final path.
+    const pubTmp = fsState.writes.find((w) => fsState.renames.some((r) => r.from === w.path && r.to === GATE_ORACLE_PUBLIC_KEY_PATH)); // The public key mode belongs to the descriptor actually published at its final path.
     expect(privTmp?.mode).toBe(0o600);
     expect(pubTmp?.mode).toBe(0o644);
     // Idempotent second call loads the persisted private key back.

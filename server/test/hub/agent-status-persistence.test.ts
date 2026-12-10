@@ -14,11 +14,11 @@ import { buildLocalAgentRecord } from "../../src/wrap/cli.js";
 import { HUB_ROSTER_ROW_CHAIN_CAP, type HubAgentControlAction } from "../../src/hub/constants.js";
 import type { HubStreamPublisher } from "../../src/hub/types.js";
 import { renderTemplate } from "../../src/dashboard/v1_1/templates.js";
-function rig(storagePath?: string, streamPublisher?: HubStreamPublisher) {
+async function rig(storagePath?: string, streamPublisher?: HubStreamPublisher) { // Fixture observations follow completed custody writes.
   const record = buildLocalAgentRecord({ storagePath: "/fixture", platform: "hermes" });
   record.capabilities = { ...record.capabilities, can_lockdown: true, can_pause: true, can_resume: true, can_restart: true };
   let disk = [structuredClone(record)], fail = false;
-  if (storagePath) writePersistedLocalAgents(storagePath, disk);
+  if (storagePath) await writePersistedLocalAgents(storagePath, disk); // Fixture observations follow completed custody writes.
   const read = () => {
     if (!storagePath) return structuredClone(disk);
     const result = readPersistedLocalAgentsStrict(storagePath);
@@ -28,9 +28,9 @@ function rig(storagePath?: string, streamPublisher?: HubStreamPublisher) {
   const bind = vi.fn(async (_agentId: string, _templateId: string) => {});
   const registry = new InMemoryLocalAgentRegistry([record]);
   const auditLog = new AuditLog(new MemoryStorage(), randomBytes(32)); // AES-256 key, in memory only.
-  const writer = vi.fn((records: typeof disk) => {
+  const writer = vi.fn(async (records: typeof disk) => { // Fixture observations follow completed custody writes.
     if (fail) throw new Error("write failure");
-    if (storagePath) writePersistedLocalAgents(storagePath, records);
+    if (storagePath) await writePersistedLocalAgents(storagePath, records); // Fixture observations follow completed custody writes.
     disk = structuredClone(records);
   });
   const controller = { supports: () => true, pause: async (): Promise<HubAgentStatus> => "paused", resume: async (): Promise<HubAgentStatus> => "active", restart: async (): Promise<HubAgentStatus> => "error",
@@ -44,7 +44,7 @@ function rig(storagePath?: string, streamPublisher?: HubStreamPublisher) {
     inboxSources: { listPendingApprovals: () => [], listRecentBlockedEgress: () => [], listRecentPrivacyEvents: () => [], listActiveBudgetWarnings: () => [], listActiveRecoveryPrompts: () => [], listRecentAgentErrors: () => [] },
     activitySources: { auditLog, identityId: record.identity_id }, policyBudgetSources: { listPolicySummaries: () => [], listBudgetSummaries: () => [] },
   });
-  return { service, record, registry, writer, bind, auditLog, controller, get disk() { return storagePath ? read() : disk; }, setDisk(records: typeof disk) { disk = records; if (storagePath) writePersistedLocalAgents(storagePath, records); }, fail(value: boolean) { fail = value; },
+  return { service, record, registry, writer, bind, auditLog, controller, get disk() { return storagePath ? read() : disk; }, async setDisk(records: typeof disk) { disk = records; if (storagePath) await writePersistedLocalAgents(storagePath, records); }, fail(value: boolean) { fail = value; }, // Fixture observations follow completed custody writes.
     async control(action: HubAgentControlAction) {
       const result = await service.controlAgent(record.agent_id, action);
       if ("inbox_item_id" in result) await service.resolveInboxItem(result.inbox_item_id, "approve");
@@ -53,7 +53,7 @@ function rig(storagePath?: string, streamPublisher?: HubStreamPublisher) {
 describe("roster status persistence at the applied-control boundary", () => {
   it.each<[HubAgentControlAction, HubAgentStatus]>([["pause", "paused"], ["resume", "active"], ["restart", "error"], ["unwrap", "unwrapping"], ["lockdown", "locked_down"], ["lockdown_lift", "active"]])
     ("persists %s while preserving the latest enrollment fields", async (action, status) => {
-      const f = rig(); if (action === "lockdown_lift") await f.control("lockdown");
+      const f = await rig(); if (action === "lockdown_lift") await f.control("lockdown"); // Fixture observations follow completed custody writes.
       const concurrent = { ...structuredClone(f.record), agent_id: "concurrent", policy_id: "new-policy" };
       f.setDisk([{ ...f.disk[0], harness_version: "concurrent-change" }, concurrent]);
       const before = structuredClone(f.disk);
@@ -66,13 +66,13 @@ describe("roster status persistence at the applied-control boundary", () => {
       expect(f.service.listAgents().find(row => row.agent_id === f.record.agent_id)?.status).toBe("active");
     });
   it("persists fortress lockdown for every owned roster member", async () => {
-    const f = rig();
+    const f = await rig(); // Fixture observations follow completed custody writes.
     const result = f.service.enqueueFortressLockdown();
     await f.service.resolveInboxItem(result.inbox_item_id, "approve");
     expect(f.disk[0].status).toBe("locked_down");
   });
   it("bounds failed-write overrides by the roster and evicts on disappearance or successful control", async () => {
-    const f = rig(); f.fail(true);
+    const f = await rig(); f.fail(true); // Fixture observations follow completed custody writes.
     for (let wave = 0; wave < 20; wave++) { await f.control("pause"); expect(f.service.listAgents()[0].status).toBe("paused"); }
     const retained = (f.service as unknown as { failedStatusWrites: Map<string, HubAgentStatus> }).failedStatusWrites;
     expect(retained.size).toBe(1);
@@ -84,7 +84,7 @@ describe("roster status persistence at the applied-control boundary", () => {
 });
 
 it("removes a cleared reason from the failed-write overlay after refresh", async () => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   await f.control("lockdown"); f.fail(true);
   await f.control("lockdown_lift");
   f.service.listAgents();
@@ -94,12 +94,12 @@ it("removes a cleared reason from the failed-write overlay after refresh", async
 it("template approval writes, binds, publishes the registry, then records engagement while preserving enrollment", async () => {
   const fortress = await createTempFortress("template-success");
   try {
-    const f = rig(fortress.storagePath);
+    const f = await rig(fortress.storagePath); // Fixture observations follow completed custody writes.
     const old = structuredClone(f.record);
     const queued = f.service.bindAgentChannelTemplate(f.record.agent_id, "request-approve-act");
     const skipped = { ...structuredClone(f.record), agent_id: "skipped", identity_id: undefined } as unknown as typeof f.record;
     const concurrent = { ...structuredClone(f.record), agent_id: "concurrent" };
-    f.setDisk([{ ...f.disk[0], harness_version: "concurrent-change" }, skipped, concurrent]);
+    await f.setDisk([{ ...f.disk[0], harness_version: "concurrent-change" }, skipped, concurrent]); // Fixture observations follow completed custody writes.
     const expected = [{ ...f.record, harness_version: "concurrent-change", channel_template_id: "request-approve-act", policy_id: queued.compiled_policy_id }, skipped, concurrent];
     const order: string[] = [];
     f.bind.mockImplementation(async () => {
@@ -109,7 +109,7 @@ it("template approval writes, binds, publishes the registry, then records engage
       order.push("bind");
     });
     const write = f.writer.getMockImplementation()!;
-    f.writer.mockImplementation(records => { write(records); order.push("write"); });
+    f.writer.mockImplementation(async records => { await write(records); order.push("write"); }); // Fixture observations follow completed custody writes.
     const updateTemplate = f.registry.updateChannelTemplateBinding.bind(f.registry);
     vi.spyOn(f.registry, "updateChannelTemplateBinding").mockImplementation((...args) => {
       order.push("registry-template"); return updateTemplate(...args);
@@ -136,13 +136,13 @@ it("template approval writes, binds, publishes the registry, then records engage
 it.each(["read", "write"] as const)("template approval retains the old registry and audits a %s failure", async failure => {
   const fortress = await createTempFortress("template-persistence");
   try {
-    const f = rig();
+    const f = await rig(); // Fixture observations follow completed custody writes.
     // The lockdown is saved to the roster the way production saves it, so the file and the registry agree on it.
     await f.control("lockdown");
     const queued = f.service.bindAgentChannelTemplate(f.record.agent_id, "request-approve-act");
     const old = structuredClone(f.registry.get(f.record.agent_id)!);
     const internals = f.service as unknown as { deps: { readPersistedLocalAgents: () => typeof f.disk } };
-    writePersistedLocalAgents(fortress.storagePath, f.disk);
+    await writePersistedLocalAgents(fortress.storagePath, f.disk); // Fixture observations follow completed custody writes.
     if (failure === "read") await writeFile(localAgentsFilePath(fortress.storagePath), "{");
     else f.fail(true);
     internals.deps.readPersistedLocalAgents = () => {
@@ -168,7 +168,7 @@ it.each(["read", "write"] as const)("template approval retains the old registry 
   } finally { await fortress.cleanup(); }
 });
 it("preserves the disk reason when a failed-write overlay omits the reason field", async () => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   await f.control("lockdown");
   const overlays = (f.service as unknown as { failedStatusWrites: Map<string, { status: HubAgentStatus }> }).failedStatusWrites;
   overlays.set(f.record.agent_id, { status: "paused" });
@@ -179,9 +179,9 @@ it("preserves the disk reason when a failed-write overlay omits the reason field
 it.each(["removed", "foreign"] as const)("template approval refuses a %s enrollment without changing file or live control", async state => {
   const fortress = await createTempFortress("template-no-match");
   try {
-    const f = rig(fortress.storagePath);
+    const f = await rig(fortress.storagePath); // Fixture observations follow completed custody writes.
     const queued = f.service.bindAgentChannelTemplate(f.record.agent_id, "request-approve-act");
-    f.setDisk(state === "removed" ? [] : [{ ...f.record, identity_id: "fortress:/other" }]);
+    await f.setDisk(state === "removed" ? [] : [{ ...f.record, identity_id: "fortress:/other" }]); // Fixture observations follow completed custody writes.
     // Neither is on this operator's dashboard.
     expect(f.service.listAgents()).toEqual([]);
     const old = structuredClone(f.registry.get(f.record.agent_id));
@@ -204,15 +204,15 @@ it.each(["removed", "foreign"] as const)("template approval refuses a %s enrollm
 it.each(["absent", "present"] as const)("template bind failure restores the %s previous binding and records the current status", async binding => {
   const fortress = await createTempFortress("template-bind-failure");
   try {
-    const f = rig(fortress.storagePath);
+    const f = await rig(fortress.storagePath); // Fixture observations follow completed custody writes.
     const queued = f.service.bindAgentChannelTemplate(f.record.agent_id, "request-approve-act");
     const prior = { ...f.disk[0], policy_id: "latest-policy" };
     if (binding === "absent") delete prior.channel_template_id;
     else prior.channel_template_id = "observe-only";
-    f.setDisk([prior]);
+    await f.setDisk([prior]); // Fixture observations follow completed custody writes.
     f.bind.mockImplementation(async () => {
       expect(f.disk[0]).toMatchObject({ channel_template_id: "request-approve-act", policy_id: queued.compiled_policy_id });
-      f.setDisk([{ ...f.disk[0], harness_version: "changed-during-bind" }, { ...prior, agent_id: "new-during-bind" }]);
+      await f.setDisk([{ ...f.disk[0], harness_version: "changed-during-bind" }, { ...prior, agent_id: "new-during-bind" }]); // Fixture observations follow completed custody writes.
       // A control during the bind is saved to the file the way production saves it.
       await f.control("pause");
       throw new Error("bind failed");
@@ -233,7 +233,7 @@ it.each(["absent", "present"] as const)("template bind failure restores the %s p
 });
 
 it.each(["owned-first", "foreign-first"] as const)("ordinary refresh preserves the prior duplicate entry in %s order and notes each episode once", async order => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const old = structuredClone(f.registry.get(f.record.agent_id));
   const owned = { ...f.record, status: "paused" as const, policy_id: "new-owned-policy" };
   const foreign = { ...f.record, identity_id: "fortress:/other", status: "error" as const, policy_id: "foreign-policy" };
@@ -259,7 +259,7 @@ it.each(["owned-first", "foreign-first"] as const)("ordinary refresh preserves t
 });
 
 it.each(["pause", "lockdown"] as const)("%s with a repeated id writes neither row: the read is UNSETTLED and the stored status keeps the control visible", async action => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const foreign = { ...structuredClone(f.record), identity_id: "fortress:/other", policy_id: "foreign-policy" };
   const before = [structuredClone(f.record), foreign];
   f.setDisk(structuredClone(before));
@@ -276,7 +276,7 @@ it.each(["pause", "lockdown"] as const)("%s with a repeated id writes neither ro
 });
 
 it("template approval refuses a foreign registry entry even when an owned disk row exists", async () => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const queued = f.service.bindAgentChannelTemplate(f.record.agent_id, "request-approve-act");
   const foreign = { ...structuredClone(f.record), identity_id: "fortress:/other", policy_id: "foreign-policy" };
   f.setDisk([foreign]); f.service.listAgents();
@@ -300,7 +300,7 @@ function deferred() {
 }
 
 it.each(["success", "failure"] as const)("refresh during a slow template bind keeps the previous binding until %s", async outcome => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const prior = structuredClone(f.record);
   const entered = deferred(), finish = deferred();
   const queued = f.service.bindAgentChannelTemplate(f.record.agent_id, "request-approve-act");
@@ -324,7 +324,7 @@ it.each(["success", "failure"] as const)("refresh during a slow template bind ke
 it.each(["read", "write"] as const)("a failed template write-back %s retains the live binding after refresh and records the stranded file", async failure => {
   const fortress = await createTempFortress("template-rollback");
   try {
-    const f = rig(fortress.storagePath);
+    const f = await rig(fortress.storagePath); // Fixture observations follow completed custody writes.
     const prior = structuredClone(f.record);
     const queued = f.service.bindAgentChannelTemplate(f.record.agent_id, "request-approve-act");
     const deps = (f.service as unknown as { deps: { readPersistedLocalAgents: () => typeof f.disk } }).deps;
@@ -357,7 +357,7 @@ it.each(["read", "write"] as const)("a failed template write-back %s retains the
 });
 
 it("a failed first template bind removes an absent prior policy and template on restore", async () => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const prior = structuredClone(f.record);
   delete prior.channel_template_id;
   delete (prior as Partial<typeof prior>).policy_id;
@@ -371,7 +371,7 @@ it("a failed first template bind removes an absent prior policy and template on 
 });
 
 it("a second template approval while one is in flight is refused before any write, and the slot is released", async () => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const first = f.service.bindAgentChannelTemplate(f.record.agent_id, "request-approve-act");
   const second = f.service.bindAgentChannelTemplate(f.record.agent_id, "read-then-report");
   const entered = deferred(), finish = deferred();
@@ -402,7 +402,7 @@ it("a second template approval while one is in flight is refused before any writ
 });
 
 it.each(["bind failure", "prepare refusal"] as const)("the template approval slot is released after a %s", async exit => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const failing = f.service.bindAgentChannelTemplate(f.record.agent_id, "request-approve-act");
   if (exit === "bind failure") f.bind.mockRejectedValueOnce(new Error("bind failed"));
   else f.setDisk([]);
@@ -415,7 +415,7 @@ it.each(["bind failure", "prepare refusal"] as const)("the template approval slo
 });
 
 it.each(["identity", "template", "policy"] as const)("write-back preserves a concurrent %s replacement", async field => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const queued = f.service.bindAgentChannelTemplate(f.record.agent_id, "request-approve-act");
   let replacement = structuredClone(f.record);
   f.bind.mockImplementation(async () => {
@@ -429,7 +429,7 @@ it.each(["identity", "template", "policy"] as const)("write-back preserves a con
 });
 
 it.each(["approval", "status write"] as const)("repeated failed approvals retain one pin until a successful %s", async recovery => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const prior = structuredClone(f.record);
   const pins = (f.service as unknown as { templateBindingPins: Map<string, unknown> }).templateBindingPins;
   const waves = 20; // Repeated admission waves exceed a single retained pin by an order of magnitude.
@@ -457,7 +457,7 @@ it.each(["approval", "status write"] as const)("repeated failed approvals retain
 });
 
 it("failed status persistence cannot overlay a foreign registry replacement", async () => {
-  const f = rig(); f.fail(true);
+  const f = await rig(); f.fail(true); // Fixture observations follow completed custody writes.
   await f.control("pause");
   const foreign = { ...structuredClone(f.record), identity_id: "fortress:/other" };
   f.setDisk([foreign]); f.service.listAgents();
@@ -475,7 +475,7 @@ const SUPERSEDED_REMOVED = "this operator's roster row was removed, so the roste
 it.each([
   ["absent", "foreign"], ["absent", "replaced"], ["absent", "removed"], ["absent", "kept"], ["rebind fails", "foreign"],
 ] as const)("a bind that succeeded but cannot be published (prior template %s, owned row %s) reports what the file holds", async (prior, row) => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   if (prior === "rebind fails") { f.setDisk([{ ...structuredClone(f.record), channel_template_id: "scheduled-digest" }]); f.service.listAgents(); }
   const queued = f.service.bindAgentChannelTemplate(f.record.agent_id, "request-approve-act");
   const foreign = { ...structuredClone(f.record), identity_id: "fortress:/other", policy_id: "foreign-policy" };
@@ -520,7 +520,7 @@ it.each([
 });
 
 it("a bind that cannot be published in the in-memory configuration says there is no roster file", async () => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const deps = (f.service as unknown as { deps: { readPersistedLocalAgents?: () => typeof f.disk; writePersistedLocalAgents?: unknown } }).deps;
   const read = deps.readPersistedLocalAgents;
   deps.readPersistedLocalAgents = undefined; deps.writePersistedLocalAgents = undefined;
@@ -539,7 +539,7 @@ it("a bind that cannot be published in the in-memory configuration says there is
 });
 
 it("a bind that succeeded but cannot be published rebinds the prior template and leaves the replacement row intact", async () => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const withTemplate = { ...structuredClone(f.record), channel_template_id: "scheduled-digest" };
   f.setDisk([withTemplate]); f.service.listAgents();
   const queued = f.service.bindAgentChannelTemplate(f.record.agent_id, "request-approve-act");
@@ -565,7 +565,7 @@ it("a bind that succeeded but cannot be published rebinds the prior template and
 });
 
 it.each(["re-protected", "removed"] as const)("a bind that returns after the owned row was %s records the split and never stamps the registry", async change => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   // The prior binding differs from the re-protected row, so a pin painted over that row would be visible.
   const prior: typeof f.record = { ...structuredClone(f.record), channel_template_id: "scheduled-digest", policy_id: "prior-policy" };
   f.setDisk([prior]); f.service.listAgents();
@@ -608,7 +608,7 @@ it.each(["re-protected", "removed"] as const)("a bind that returns after the own
 });
 
 it("superseded compensation drops the pin, so a later refresh and pause keep the concurrent binding", async () => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const queued = f.service.bindAgentChannelTemplate(f.record.agent_id, "request-approve-act");
   const concurrent = { ...structuredClone(f.record), channel_template_id: "plan-draft-only", policy_id: "concurrent-policy" };
   f.bind.mockImplementation(async () => { f.setDisk([concurrent]); throw new Error("bind failed"); });
@@ -623,7 +623,7 @@ it("superseded compensation drops the pin, so a later refresh and pause keep the
 });
 
 it("a forward write that never reached the file reports not saved and leaves the binding to the disk row", async () => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const prior = structuredClone(f.record);
   const queued = f.service.bindAgentChannelTemplate(f.record.agent_id, "request-approve-act");
   f.fail(true);
@@ -640,7 +640,7 @@ it("a forward write that never reached the file reports not saved and leaves the
 });
 
 it.each(["re-protected", "removed"] as const)("a stranded pin is dropped once its row is %s, and a later pause never writes it back", async change => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const prior = structuredClone(f.record);
   const pins = (f.service as unknown as { templateBindingPins: Map<string, unknown> }).templateBindingPins;
   const queued = f.service.bindAgentChannelTemplate(f.record.agent_id, "request-approve-act");
@@ -661,7 +661,7 @@ it.each(["re-protected", "removed"] as const)("a stranded pin is dropped once it
 });
 
 it("a stranded pin found moved on by a status write is dropped without writing its prior binding", async () => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const pins = (f.service as unknown as { templateBindingPins: Map<string, unknown> }).templateBindingPins;
   const queued = f.service.bindAgentChannelTemplate(f.record.agent_id, "request-approve-act");
   f.bind.mockImplementation(async () => { f.fail(true); throw new Error("bind failed"); });
@@ -682,7 +682,7 @@ it.each([
   ["pause", "foreign"], ["lockdown", "foreign"], ["fortress lockdown", "foreign"],
   ["pause", "removed"], ["lockdown", "removed"], ["fortress lockdown", "removed"],
 ] as const)("%s whose roster row became %s during the actuator await records a failure, never success", async (action, row) => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const foreign = { ...structuredClone(f.record), identity_id: "fortress:/other", policy_id: "foreign-policy" };
   const prior = structuredClone(f.registry.get(f.record.agent_id));
   const actuator = action === "pause" ? "pause" : "lockdown";
@@ -723,7 +723,7 @@ it.each([
 it("fortress lockdown where every agent is UNOWNED counts them as locked, writes the fortress flag, and keeps each agent's row", async () => {
   const fortress = await createTempFortress("fortress-unowned");
   try {
-    const f = rig();
+    const f = await rig(); // Fixture observations follow completed custody writes.
     (f.service as unknown as { deps: { storagePath?: string } }).deps.storagePath = fortress.storagePath;
     const second = { ...structuredClone(f.record), agent_id: "second-agent" };
     f.setDisk([structuredClone(f.record), second]); f.service.listAgents();
@@ -747,7 +747,7 @@ it("fortress lockdown where every agent is UNOWNED counts them as locked, writes
 });
 
 it.each(["owned row", "foreign row", "row removed"] as const)("a status write after a registry swap with the %s on file is decided by the file", async state => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const owned = structuredClone(f.record);
   const foreign = { ...structuredClone(f.record), identity_id: "fortress:/other", policy_id: "foreign-policy" };
   f.controller.pause = async () => {
@@ -791,7 +791,7 @@ it.each(["owned row", "foreign row", "row removed"] as const)("a status write af
 // removed: the entry stays for lockdown), a refused status is stored only while a read is UNSETTLED, and another
 // identity's row is worded as its own case.
 it.each(["foreign", "replaced", "removed"] as const)("a bind that returns after the owned row became %s with no refresh during the wait records the split and shows the file row at once", async change => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const prior: typeof f.record = { ...structuredClone(f.record), channel_template_id: "scheduled-digest", policy_id: "prior-policy" };
   f.setDisk([prior]); f.service.listAgents();
   const foreign = { ...structuredClone(prior), identity_id: "fortress:/other", policy_id: "foreign-policy" };
@@ -820,20 +820,20 @@ it.each(["repeated id", "unidentifiable row", "unreadable file"] as const)("a %s
   // Only the unreadable case needs a real file; the partial rows go through the in-memory roster as the reader returns them.
   const fortress = kind === "unreadable file" ? await createTempFortress("roster-unreadable") : undefined;
   try {
-    const f = rig(fortress?.storagePath);
+    const f = await rig(fortress?.storagePath); // Fixture observations follow completed custody writes.
     const overlays = (f.service as unknown as { failedStatusWrites: Map<string, unknown> }).failedStatusWrites;
     // A lockdown whose save failed: the stored status keeps it visible on the owned row.
     f.fail(true); await f.control("lockdown"); f.fail(false);
     expect(overlays.has(f.record.agent_id)).toBe(true);
     const other = { ...structuredClone(f.record), agent_id: "other-agent" };
-    if (kind === "repeated id") f.setDisk([other, { ...other, identity_id: "fortress:/other" }]);
-    else if (kind === "unidentifiable row") f.setDisk([{ ...other, identity_id: undefined } as unknown as typeof other]);
+    if (kind === "repeated id") await f.setDisk([other, { ...other, identity_id: "fortress:/other" }]); // Fixture observations follow completed custody writes.
+    else if (kind === "unidentifiable row") await f.setDisk([{ ...other, identity_id: undefined } as unknown as typeof other]); // Fixture observations follow completed custody writes.
     else writeFileSync(localAgentsFilePath(fortress!.storagePath), "{");
     const listed = f.service.listAgents();
     // UNSETTLED: still listed, and the stored status still shows, because the read settles nothing about this agent.
     expect(listed.find(row => row.agent_id === f.record.agent_id)).toMatchObject({ status: "locked_down" });
     expect(overlays.has(f.record.agent_id)).toBe(true);
-    f.setDisk([other]);
+    await f.setDisk([other]); // Fixture observations follow completed custody writes.
     expect(f.service.listAgents()).toEqual([other]);
     // Hidden, not removed: the entry stays for lockdown, and the settled read dropped the stored status.
     expect(f.registry.get(f.record.agent_id)).not.toBeNull();
@@ -842,7 +842,7 @@ it.each(["repeated id", "unidentifiable row", "unreadable file"] as const)("a %s
 });
 
 it.each(["pause", "fortress lockdown"] as const)("%s with the row removed hides the agent, and a later fortress lockdown still reaches it", async action => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const second = { ...structuredClone(f.record), agent_id: "second-agent" };
   f.setDisk([structuredClone(f.record), second]); f.service.listAgents();
   const locked: string[] = [];
@@ -880,7 +880,7 @@ it.each(["pause", "fortress lockdown"] as const)("%s with the row removed hides 
 });
 
 it.each(["foreign", "removed"] as const)("a lockdown whose status save is refused (%s) stores no status for a later re-protected row", async row => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const foreign = { ...structuredClone(f.record), identity_id: "fortress:/other", policy_id: "foreign-policy" };
   const overlays = (f.service as unknown as { failedStatusWrites: Map<string, unknown> }).failedStatusWrites;
   const original = f.controller.lockdown;
@@ -902,13 +902,13 @@ it.each(["foreign", "removed"] as const)("a lockdown whose status save is refuse
 it("a lockdown refused as UNREAD keeps the stored status, because ownership is unsettled", async () => {
   const fortress = await createTempFortress("roster-unread");
   try {
-    const f = rig(fortress.storagePath);
+    const f = await rig(fortress.storagePath); // Fixture observations follow completed custody writes.
     const foreign = { ...structuredClone(f.record), identity_id: "fortress:/other", policy_id: "foreign-policy" };
     const overlays = (f.service as unknown as { failedStatusWrites: Map<string, unknown> }).failedStatusWrites;
     const original = f.controller.lockdown;
     f.controller.lockdown = async () => {
       // Production path: the file changes, a refresh copies it into the registry, then the file becomes unreadable.
-      f.setDisk([foreign]); f.service.listAgents();
+      await f.setDisk([foreign]); f.service.listAgents(); // Fixture observations follow completed custody writes.
       writeFileSync(localAgentsFilePath(fortress.storagePath), "{");
       return original();
     };
@@ -924,7 +924,7 @@ it("a lockdown refused as UNREAD keeps the stored status, because ownership is u
         message: "Agent control applied and in force; the roster could not be read to confirm this operator still owns the agent, so its status was not saved." } },
     ]);
     // Like the FAILED path, the kept status shows once this operator's row is readable again.
-    f.setDisk([structuredClone(f.record)]);
+    await f.setDisk([structuredClone(f.record)]); // Fixture observations follow completed custody writes.
     expect(f.service.listAgents()).toMatchObject([{ status: "locked_down", status_reason_class: "operator_lockdown" }]);
   } finally { await fortress.cleanup(); }
 });
@@ -932,10 +932,10 @@ it("a lockdown refused as UNREAD keeps the stored status, because ownership is u
 it.each(["prior template known", "no prior template"] as const)("a PUBLISH read that throws with the %s is compensated as a refused publication", async prior => {
   const fortress = await createTempFortress("publish-unread");
   try {
-    const f = rig(fortress.storagePath);
+    const f = await rig(fortress.storagePath); // Fixture observations follow completed custody writes.
     const before: typeof f.record = prior === "prior template known"
       ? { ...structuredClone(f.record), channel_template_id: "scheduled-digest", policy_id: "prior-policy" } : structuredClone(f.record);
-    f.setDisk([before]); f.service.listAgents();
+    await f.setDisk([before]); f.service.listAgents(); // Fixture observations follow completed custody writes.
     const pins = (f.service as unknown as { templateBindingPins: Map<string, { state: string }> }).templateBindingPins;
     const queued = f.service.bindAgentChannelTemplate(f.record.agent_id, "request-approve-act");
     f.bind.mockImplementation(async (_id, template) => {
@@ -965,7 +965,7 @@ it.each(["prior template known", "no prior template"] as const)("a PUBLISH read 
 });
 
 it.each(["pause", "fortress lockdown"] as const)("%s keeps the typed UNOWNED refusal when the audit sink fails", async action => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const foreign = { ...structuredClone(f.record), identity_id: "fortress:/other", policy_id: "foreign-policy" };
   const append = f.auditLog.append.bind(f.auditLog);
   vi.spyOn(f.auditLog, "append").mockImplementation((...args) => args[1] === "agent_status_persistence_failed"
@@ -1003,7 +1003,7 @@ const isHidden = (service: HubService, agentId: string) =>
   (service as unknown as { absentAgentIds: Set<string> }).absentAgentIds.has(agentId);
 
 it.each(["another id repeated", "this agent's id repeated", "this agent's row unidentifiable"] as const)("a lockdown whose post-await read is partial (%s) is UNSETTLED: never worded removed or foreign, and its stored status stays", async kind => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const owned = structuredClone(f.record);
   const other = { ...structuredClone(f.record), agent_id: "other-agent" };
   const overlays = (f.service as unknown as { failedStatusWrites: Map<string, unknown> }).failedStatusWrites;
@@ -1035,7 +1035,7 @@ it.each(["another id repeated", "this agent's id repeated", "this agent's row un
 });
 
 it.each(["another id repeated", "this agent's row unidentifiable"] as const)("a PUBLISH read that is partial (%s) is a refused publication, never worded removed or foreign", async kind => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const prior = structuredClone(f.registry.get(f.record.agent_id)!);
   const other = { ...structuredClone(f.record), agent_id: "other-agent" };
   const queued = f.service.bindAgentChannelTemplate(f.record.agent_id, "request-approve-act");
@@ -1059,7 +1059,7 @@ it.each(["another id repeated", "this agent's row unidentifiable"] as const)("a 
 });
 
 it.each(["a refresh", "the restore read"] as const)("an agent hidden by one read is listed again when %s shows its row", async path => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   if (path === "a refresh") {
     f.setDisk([]);
     expect(f.service.listAgents()).toEqual([]);
@@ -1088,7 +1088,7 @@ it.each(["a refresh", "the restore read"] as const)("an agent hidden by one read
 });
 
 it("a protect run that rewrites the roster with one row hides the other agent, writes one activity row, keeps it in fortress lockdown, and lists it again when its row returns", async () => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const a = structuredClone(f.record);
   const b = { ...structuredClone(f.record), agent_id: "agent-b" };
   const ids = (rows: Array<{ agent_id: string }>) => rows.map(row => row.agent_id).sort();
@@ -1124,14 +1124,14 @@ it("a protect run that rewrites the roster with one row hides the other agent, w
 it.each(["UNREAD", "FAILED"] as const)("a status stored under %s is dropped by a later settled foreign read, so a re-protected row shows the file's status", async kind => {
   const fortress = await createTempFortress("roster-settles");
   try {
-    const f = rig(fortress.storagePath);
+    const f = await rig(fortress.storagePath); // Fixture observations follow completed custody writes.
     const foreign = { ...structuredClone(f.record), identity_id: "fortress:/other", policy_id: "foreign-policy" };
     const overlays = (f.service as unknown as { failedStatusWrites: Map<string, unknown> }).failedStatusWrites;
     const original = f.controller.lockdown;
     f.controller.lockdown = async () => {
       // UNREAD: a refresh copies another identity's row, then the file becomes unreadable. FAILED: the entry stays owned
       // and the file becomes unreadable.
-      if (kind === "UNREAD") { f.setDisk([foreign]); f.service.listAgents(); }
+      if (kind === "UNREAD") { await f.setDisk([foreign]); f.service.listAgents(); } // Fixture observations follow completed custody writes.
       writeFileSync(localAgentsFilePath(fortress.storagePath), "{");
       return original();
     };
@@ -1139,19 +1139,19 @@ it.each(["UNREAD", "FAILED"] as const)("a status stored under %s is dropped by a
     else await f.control("lockdown");
     expect(overlays.get(f.record.agent_id)).toEqual({ status: "locked_down", status_reason_class: "operator_lockdown" });
     // Readable again, and it settles the id under another identity: the stored status has no row it could describe.
-    f.setDisk([foreign]);
+    await f.setDisk([foreign]); // Fixture observations follow completed custody writes.
     expect(f.service.listAgents()).toEqual([]);
     expect(overlays.has(f.record.agent_id)).toBe(false);
     // This operator re-protects the agent: the dashboard shows the file's status, never the refused lockdown.
     const fresh = structuredClone(f.record);
-    f.setDisk([fresh]);
+    await f.setDisk([fresh]); // Fixture observations follow completed custody writes.
     expect(f.service.listAgents()).toEqual([fresh]);
     expect(f.registry.get(f.record.agent_id)).not.toHaveProperty("status_reason_class");
   } finally { await fortress.cleanup(); }
 });
 
 it("a PREPARE read that shows the agent ABSENT hides it at once, before any refresh", async () => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const queued = f.service.bindAgentChannelTemplate(f.record.agent_id, "request-approve-act");
   f.setDisk([]); // No refresh: only the PREPARE read sees the agent gone.
   const hiddenAtRefusal: boolean[] = [];
@@ -1175,7 +1175,7 @@ it("a PREPARE read that shows the agent ABSENT hides it at once, before any refr
 });
 
 it.each(["holding this approval's pair", "re-protected"] as const)("an agent hidden during the bind wait whose row returns %s before PUBLISH is shown again by the PUBLISH read", async returned => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const prior: typeof f.record = { ...structuredClone(f.record), channel_template_id: "scheduled-digest", policy_id: "prior-policy" };
   f.setDisk([prior]); f.service.listAgents();
   const queued = f.service.bindAgentChannelTemplate(f.record.agent_id, "request-approve-act");
@@ -1207,9 +1207,9 @@ it.each(["holding this approval's pair", "re-protected"] as const)("an agent hid
   expect(f.service.listAgents()).toHaveLength(1);
 });
 
-it("the stream withdraws an agent hidden as ABSENT and announces it again when its row returns", () => {
+it("the stream withdraws an agent hidden as ABSENT and announces it again when its row returns", async () => { // Fixture observations follow completed custody writes.
   const frames: Array<{ agent_id: string; status: string }> = [];
-  const f = rig(undefined, { publishInbox: () => {}, publishAgentStatus: frame => { frames.push(frame); } });
+  const f = await rig(undefined, { publishInbox: () => {}, publishAgentStatus: frame => { frames.push(frame); } }); // Fixture observations follow completed custody writes.
   f.service.listAgents();
   frames.length = 0;
   f.setDisk([]); f.service.listAgents();
@@ -1227,14 +1227,14 @@ it("the stream withdraws an agent hidden as ABSENT and announces it again when i
 // Round 12: a control applied to a hidden agent stamps its entry (so a lift reaches what lockdown reached), its return
 // says when the wall disagreed with the file, an owned agent leaving this dashboard is announced, every roster row is
 // committed only after its append, and each row renders on the activity feed with its agent id.
-const rosterRows = async (f: ReturnType<typeof rig>, operation: string) => {
+const rosterRows = async (f: Awaited<ReturnType<typeof rig>>, operation: string) => { // Fixture observations follow completed custody writes.
   await f.auditLog.flush();
   return (await f.auditLog.query({})).entries.filter(entry => entry.operation === operation);
 };
 const agentIds = (rows: Array<{ agent_id: string }>) => rows.map(row => row.agent_id).sort();
 
 it("a fortress lockdown that reaches a hidden agent stamps its entry, so a lift by id reaches it and the actuator lift runs", async () => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const b = { ...structuredClone(f.record), agent_id: "agent-b" };
   f.setDisk([structuredClone(f.record), b]); f.service.listAgents();
   // A lost update: the roster keeps only B, so this agent is hidden with its entry still active.
@@ -1263,7 +1263,7 @@ it.each([
   ["locked before it was hidden, lifted while hidden, the file row returns locked", "agent_roster_returned_active", "locked_down"],
   ["locked while hidden, the file row returns locked", null, "locked_down"],
 ] as const)("a hidden agent whose row returns (%s) shows the file's status, with one row when the wall disagrees", async (path, operation, fileStatus) => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   if (path.startsWith("locked before")) await f.control("lockdown");
   const row = structuredClone(f.disk[0]!);
   f.setDisk([]); f.service.listAgents();
@@ -1292,7 +1292,7 @@ it.each([
 
 it("an owned agent that leaves this dashboard is withdrawn from the stream with one row per departure; owned again ends the departure", async () => {
   const frames: Array<{ agent_id: string; status: string }> = [];
-  const f = rig(undefined, { publishInbox: () => {}, publishAgentStatus: frame => { frames.push(frame); } });
+  const f = await rig(undefined, { publishInbox: () => {}, publishAgentStatus: frame => { frames.push(frame); } }); // Fixture observations follow completed custody writes.
   const owned = structuredClone(f.record);
   const foreign = { ...structuredClone(f.record), identity_id: "fortress:/other" };
   f.service.listAgents();
@@ -1324,7 +1324,7 @@ it("an owned agent that leaves this dashboard is withdrawn from the stream with 
 });
 
 it("an absence row whose append throws neither aborts the refresh nor counts as written: later ids are projected and the next settled read writes it", async () => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const a = structuredClone(f.record);
   const b = { ...structuredClone(f.record), agent_id: "agent-b" };
   const c = { ...structuredClone(f.record), agent_id: "agent-c" };
@@ -1358,7 +1358,7 @@ it("an absence row whose append throws neither aborts the refresh nor counts as 
 });
 
 it("the absence, departure and return rows render on the activity feed with their agent id", async () => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const b = { ...structuredClone(f.record), agent_id: "agent-b" };
   f.setDisk([structuredClone(f.record), b]); f.service.listAgents();
   f.setDisk([b]); f.service.listAgents();
@@ -1378,8 +1378,8 @@ it("the absence, departure and return rows render on the activity feed with thei
   expect(feed.every(entry => entry.agent_id === undefined)).toBe(true);
 });
 
-it("a page of the agent list counts visible rows when an agent is hidden, and its cursor pages past the hidden one", () => {
-  const f = rig();
+it("a page of the agent list counts visible rows when an agent is hidden, and its cursor pages past the hidden one", async () => { // Fixture observations follow completed custody writes.
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const rows = ["agent-1", "agent-2", "agent-3", "agent-4"].map(agent_id => ({ ...structuredClone(f.record), agent_id }));
   f.setDisk([structuredClone(f.record), ...rows]);
   const all = f.service.listAgents().map(row => row.agent_id);
@@ -1399,13 +1399,13 @@ it("a page of the agent list counts visible rows when an agent is hidden, and it
 // moment, and the stamped entry is the one record of what the wall was last told), and roster rows are past-tense events
 // appended in order per agent, never cancelled, with a failed append retried on the next settled read ahead of later
 // rows. Fault schedules hold one append on a deferred promise, act during the hold, then release it.
-const rosterOrder = async (f: ReturnType<typeof rig>) => {
+const rosterOrder = async (f: Awaited<ReturnType<typeof rig>>) => { // Fixture observations follow completed custody writes.
   await f.auditLog.flush();
   return (await f.auditLog.query({})).entries.filter(entry => entry.operation.startsWith("agent_roster_"));
 };
 // Lets rejected appends reach their handlers: a macrotask turn runs every queued microtask first.
 const settle = () => new Promise<void>(resolve => { setImmediate(resolve); });
-function holdAppend(f: ReturnType<typeof rig>, operation: string) {
+function holdAppend(f: Awaited<ReturnType<typeof rig>>, operation: string) { // Fixture observations follow completed custody writes.
   const entered = deferred(), release = deferred();
   const append = f.auditLog.append.bind(f.auditLog);
   const rosterCalls: string[] = [];
@@ -1423,7 +1423,7 @@ function holdAppend(f: ReturnType<typeof rig>, operation: string) {
 }
 
 it("a control whose actuator wait sees the hidden agent's row put for another identity never stamps that entry", async () => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const foreign = { ...structuredClone(f.record), identity_id: "fortress:/other", policy_id: "foreign-policy" };
   f.setDisk([]); f.service.listAgents();
   expect(isHidden(f.service, f.record.agent_id)).toBe(true);
@@ -1441,7 +1441,7 @@ it("a control whose actuator wait sees the hidden agent's row put for another id
 });
 
 it("a hidden agent whose row returns while the lockdown's refusal is still being recorded gets exactly one return row", async () => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const row = structuredClone(f.disk[0]!);
   f.setDisk([]); f.service.listAgents();
   const hold = holdAppend(f, "agent_status_persistence_failed");
@@ -1467,7 +1467,7 @@ it.each([
   ["leaves this dashboard", "agent_roster_left_dashboard"],
   ["returns after a lockdown applied while it was hidden", "agent_roster_returned_locked_down"],
 ] as const)("an absence row still in flight when the agent %s lands first, and the later row after it", async (_path, later) => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const row = structuredClone(f.disk[0]!);
   const hold = holdAppend(f, "agent_roster_absent");
   f.setDisk([]); f.service.listAgents();
@@ -1492,7 +1492,7 @@ it.each([
 });
 
 it("a failed absence row is never dropped by the agent's return: the next settled read writes it ahead of the return row, one attempt per read", async () => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const row = structuredClone(f.disk[0]!);
   const append = f.auditLog.append.bind(f.auditLog);
   let sinkDown = true;
@@ -1530,7 +1530,7 @@ it("a failed absence row is never dropped by the agent's return: the next settle
 });
 
 it.each(["shows it again directly", "reads it absent first"] as const)("a control on a hidden agent whose read is UNSETTLED is applied, stamped and stored; when the file %s, the return row follows what the dashboard shows", async path => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const row = structuredClone(f.disk[0]!);
   const overlays = (f.service as unknown as { failedStatusWrites: Map<string, unknown> }).failedStatusWrites;
   f.setDisk([]); f.service.listAgents();
@@ -1569,7 +1569,7 @@ it.each(["shows it again directly", "reads it absent first"] as const)("a contro
 // roster row is always its newest event.
 const rosterChain = (service: HubService, agentId: string) =>
   (service as unknown as { rosterRowChains: Map<string, unknown[]> }).rosterRowChains.get(agentId) ?? [];
-function rejectRosterAppends(f: ReturnType<typeof rig>) {
+function rejectRosterAppends(f: Awaited<ReturnType<typeof rig>>) { // Fixture observations follow completed custody writes.
   const append = f.auditLog.append.bind(f.auditLog);
   const sink = { down: true, attempts: 0 };
   vi.spyOn(f.auditLog, "append").mockImplementation((...args) => {
@@ -1583,7 +1583,7 @@ function rejectRosterAppends(f: ReturnType<typeof rig>) {
 }
 
 it("with the audit sink rejecting, an agent that leaves this dashboard, returns, leaves the roster file, returns and leaves this dashboard again gets every row in order, the newest last, once the sink recovers", async () => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const owned = structuredClone(f.disk[0]!);
   const elsewhere = { ...owned, identity_id: "fortress:/other" };
   const sink = rejectRosterAppends(f);
@@ -1607,7 +1607,7 @@ it("with the audit sink rejecting, an agent that leaves this dashboard, returns,
 });
 
 it.each(["rejects every roster row", "holds the first roster row"] as const)("a roster flip storm while the audit sink %s keeps each agent's unwritten rows within the cap, never touches the head, and writes the newest event last", async mode => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const owned = structuredClone(f.disk[0]!);
   const elsewhere = { ...owned, identity_id: "fortress:/other" };
   const sink = mode === "rejects every roster row" ? rejectRosterAppends(f) : undefined;
@@ -1645,7 +1645,7 @@ it.each(["rejects every roster row", "holds the first roster row"] as const)("a 
 // Round 15: at the cap with three kinds of row, the newest event replaces the OWED tail without folding, so the
 // agent's last row is that newest event even when it is a kind the dropped tail was not.
 it("at the cap, a return row decided after an absence replaces the waiting absence and is written last, with the head untouched", async () => {
-  const f = rig();
+  const f = await rig(); // Fixture observations follow completed custody writes.
   const owned = structuredClone(f.disk[0]!);
   const elsewhere = { ...owned, identity_id: "fortress:/other" };
   const sink = rejectRosterAppends(f);

@@ -270,7 +270,7 @@ describe("F-1: a corrupt local-agents.json is a disclosed read failure, never 'N
 
   it("a VALID registry written by the shipped writer renders its rows (populated path intact)", async () => {
     const root = await tmpDir("sanctuary-post969-f1-valid-");
-    writePersistedLocalAgents(root, [agentRecord()]);
+    await writePersistedLocalAgents(root, [agentRecord()]); // Fixture observations follow completed custody writes.
     const source = readHubAgentsSource(root);
     expect(source.ok).toBe(true);
     expect(source.records).toHaveLength(1);
@@ -281,7 +281,7 @@ describe("F-1: a corrupt local-agents.json is a disclosed read failure, never 'N
 
   it("probe-10: Markdown-hostile persisted fields are neutralized before the signed table", async () => {
     const root = await tmpDir("sanctuary-post969-f1-md-");
-    writePersistedLocalAgents(root, [
+    await writePersistedLocalAgents(root, [ // Fixture observations follow completed custody writes.
       agentRecord({ agent_id: "evil|agent\ninjected-row" }),
     ]);
     const report = reportText(packWithAgentsFrom(root));
@@ -296,7 +296,7 @@ describe("F-1: a corrupt local-agents.json is a disclosed read failure, never 'N
   // backslash followed by a LIVE `|` delimiter, shifting cells within the row.
   it("G4: a crafted backslash-pipe field cannot re-arm the cell delimiter", async () => {
     const root = await tmpDir("sanctuary-post969-g4-");
-    writePersistedLocalAgents(root, [
+    await writePersistedLocalAgents(root, [ // Fixture observations follow completed custody writes.
       // agent_id carries a literal backslash followed by a pipe.
       agentRecord({ agent_id: "evil\\|shift" }),
     ]);

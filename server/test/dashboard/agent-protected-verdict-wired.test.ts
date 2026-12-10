@@ -1,7 +1,7 @@
 import { agreeingHermesParity, installHermesParityHook, clearHermesParityHook } from "../helpers/hermes-parity.js";
 import { POSTURE_AUDIT_TIMESTAMP_PARSER_SOURCE } from "../../src/principal-policy/posture-home-types.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdir, writeFile, readFile, rm, symlink } from "node:fs/promises";
+import { mkdir, writeFile, readFile, rm, symlink, rename } from "node:fs/promises"; // Fixture observations follow completed custody writes.
 import { createServer, createConnection, type Socket, type Server } from "node:net";
 import { runInNewContext } from "node:vm";
 import { AGENT_PILL_FN_SOURCE } from "../../src/principal-policy/posture-html-shared.js";
@@ -105,7 +105,7 @@ async function rig(options: { evidenceAge?: number; evidenceUid?: number; unsign
   });
   let dashboard = await start();
   cleanups.push(() => dashboard.stop());
-  writePersistedLocalAgents(fortress.storagePath, [record, second]);
+  await writePersistedLocalAgents(fortress.storagePath, [record, second]); // Fixture observations follow completed custody writes.
   type Internals = { auditLog: AuditLog; panelStore: PosturePanelStore; httpServer: Server; v11Bindings: V11Bindings; identityManager: IdentityManager };
   let internals = dashboard as unknown as Internals;
   const audit = internals.auditLog;
@@ -310,7 +310,7 @@ describe("ordinary enrollment and durable HTTP controls", () => {
   it.each(["another-operator", "fortress:/another-fortress"])("hides and refuses foreign owner %s on every roster surface", async owner => {
     const f = await rig({ ownerMismatch: true });
     const records = readPersistedLocalAgents(f.storagePath).map(row => ({ ...row, identity_id: owner }));
-    writePersistedLocalAgents(f.storagePath, records);
+    await writePersistedLocalAgents(f.storagePath, records); // Fixture observations follow completed custody writes.
     const home = await f.read(); expect(home.agents).toEqual([]);
     expect(home.protection_requested_count).toBe(0); expect(home.enforcement_confirmed_count).toBe(0);
     const agents = await fetch(f.url + "/api/hub/agents", { headers: auth }); expect(await agents.text()).not.toContain(f.record.agent_id);
@@ -338,15 +338,16 @@ describe("ordinary enrollment and durable HTTP controls", () => {
   });
   it("retains failed-write lockdown in this process and audits it into activity", async () => {
     mockActuator(); const f = await rig();
-    // A directory at the writer's temp path makes the real atomic roster write fail without losing readable state.
-    const tmp = localAgentsFilePath(f.storagePath) + ".tmp"; await mkdir(tmp);
+    // A readable linked roster retains its prior bytes while custody refuses publication.
+    const roster = localAgentsFilePath(f.storagePath), prior = roster + ".prior"; // The prior fixture keeps the readable roster available during refusal.
+    await rename(roster, prior); await symlink(prior, roster); // A linked publication entry is refused without changing its readable target.
     await f.approve("lockdown");
     expect(readPersistedLocalAgents(f.storagePath)[0].status).toBe("active");
     for (let read = 0; read < 3; read++) expect((await f.read()).agents[0]).toMatchObject({ status: "locked_down", enforcement_reason: "agent_state" });
     await f.audit.flush();
     expect((await f.audit.query({})).entries.filter(row => row.operation === "agent_status_persistence_failed")).toHaveLength(1);
     const activity = await fetch(f.url + "/api/hub/activity", { headers: auth }); expect(await activity.text()).toContain("agent_status_persistence_failed");
-    await rm(tmp, { recursive: true }); await f.approve("lockdown_lift");
+    await rm(roster); await rename(prior, roster); await f.approve("lockdown_lift"); // Restoring the regular fixture permits the subsequent custody publication.
     expect((await f.read()).agents[0].enforcement_active).toBe("active");
   });
 });
@@ -377,7 +378,7 @@ describe("wired refusal observations", () => {
 
 it("normalizes only this fortress's owner path at the shared persistence boundary", async () => {
   const f = await rig();
-  writePersistedLocalAgents(f.storagePath, readPersistedLocalAgents(f.storagePath).map(row => ({ ...row, identity_id: `fortress:${f.storagePath}/../.sanctuary` })));
+  await writePersistedLocalAgents(f.storagePath, readPersistedLocalAgents(f.storagePath).map(row => ({ ...row, identity_id: `fortress:${f.storagePath}/../.sanctuary` }))); // Fixture observations follow completed custody writes.
   expect((await f.read()).agents[0].enforcement_active).toBe("active");
 });
 
@@ -421,7 +422,7 @@ it("maps a symlinked storage owner through the shared real-path label", async ()
   const f = await rig();
   const alias = f.storagePath + "-alias";
   await symlink(f.storagePath, alias); cleanups.push(() => rm(alias));
-  writePersistedLocalAgents(f.storagePath, readPersistedLocalAgents(f.storagePath).map(row => ({ ...row, identity_id: `fortress:${alias}` })));
+  await writePersistedLocalAgents(f.storagePath, readPersistedLocalAgents(f.storagePath).map(row => ({ ...row, identity_id: `fortress:${alias}` }))); // Fixture observations follow completed custody writes.
   expect((await f.read()).agents[0].enforcement_active).toBe("active");
 });
 
@@ -430,7 +431,7 @@ it("hides one unresolvable foreign owner without making the roster unreadable", 
   const records = readPersistedLocalAgents(f.storagePath);
   const foreign = { ...records[0], agent_id: "foreign", protection_subject: "other-account",
     identity_id: `fortress:${localAgentsFilePath(f.storagePath)}/child` };
-  writePersistedLocalAgents(f.storagePath, [...records, foreign]);
+  await writePersistedLocalAgents(f.storagePath, [...records, foreign]); // Fixture observations follow completed custody writes.
   expect((await f.read()).agents[0].enforcement_reason).toBe("confirmed");
   expect(f.internals.v11Bindings.hubService.listAgents().some(row => row.agent_id === "foreign")).toBe(false);
 });
@@ -442,7 +443,7 @@ it("notes each roster failure episode after a complete successful read", async (
     f.internals.v11Bindings.hubService.listAgents(); f.internals.v11Bindings.hubService.listAgents();
     await f.audit.flush();
     expect((await f.audit.query({})).entries.filter(row => row.operation === "agent_roster_read_failed")).toHaveLength(expected);
-    writePersistedLocalAgents(f.storagePath, records);
+    await writePersistedLocalAgents(f.storagePath, records); // Fixture observations follow completed custody writes.
     f.internals.v11Bindings.hubService.listAgents();
   }
 });

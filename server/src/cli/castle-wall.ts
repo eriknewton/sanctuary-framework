@@ -4475,6 +4475,7 @@ async function writeAgentOriginDescriptor(
   const originPath = agentOriginDescriptorPath(fortressPath);
   try {
     await writeFileCustody(originPath, JSON.stringify(validated, null, 2) + "\n", {
+      fortressBase: fortressPath, // Origin and lease publication require the declared fortress custody boundary.
       mode: 0o600,
       parentMode: 0o700,
       ...(owner !== undefined ? { owner, ownerBase: fortressPath } : {}),
@@ -5760,7 +5761,7 @@ async function writeLeaseStatusBestEffort(
     await writeFileCustody(
       leaseStatusPath(fortressPath),
       JSON.stringify(lease, null, 2) + "\n",
-      { mode: 0o600, createParent: false },
+      { mode: 0o600, createParent: false, fortressBase: fortressPath }, // Origin and lease publication require the declared fortress custody boundary.
     );
   } catch {
     // Advisory-only status surface; enforcement rides authenticated IPC.

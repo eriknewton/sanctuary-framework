@@ -47,7 +47,7 @@ export async function boot(seed?: (storage: FilesystemStorage, key: Uint8Array, 
     firstRun: { installMode: "headless", mintRecoveryKey: false }, storagePathHint: fortress });
   key = new Uint8Array(custody.masterKey);
   cleanups.push(async () => { await custody.masterWriteBarrier?.release(); custody.masterKey.fill(0); });
-  writePersistedLocalAgents(fortress, [{ version: "1.1", agent_id: "fixture-agent", identity_id: `fortress:${fortress}`,
+  await writePersistedLocalAgents(fortress, [{ version: "1.1", agent_id: "fixture-agent", identity_id: `fortress:${fortress}`, // Fixture observations follow completed custody writes.
     harness: "generic_mcp", model_provider: { vendor: "local", model_id: "fixture", runs_locally: true },
     policy_id: "fixture-policy", status: "active", budget_summary: { last_refreshed_at: new Date().toISOString() },
     last_activity_at: new Date().toISOString(), wrapped_at: new Date().toISOString(),

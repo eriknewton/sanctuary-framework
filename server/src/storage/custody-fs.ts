@@ -105,6 +105,10 @@ export type ReadFileCustodyOptions =
   | ReadFileCustodyTextOptions;
 
 export interface WriteFileCustodyOptions {
+  /** Fortress writes verify the complete directory chain before any filesystem effect. */
+  fortressBase?: string; // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+  /** In-place rule writers retain the prior regular file metadata on their new descriptor. */
+  preserveExistingMetadata?: boolean; // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
   /** Must match strictDurability in filesystem.ts and directory-capability-worker.ts. */
   strictDurability?: boolean;
   /** Existing held boundary through which strict directory barriers are repeated. */
@@ -841,6 +845,52 @@ async function withOwnerEffectiveIdentity<T>(
   }
 }
 
+/** Fortress writers accept only real, privately writable directories owned by root or the operator. */
+export async function prepareFortressDirectoryCustody(base: string, directory: string, create = true): Promise<void> { // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+  const root = resolvePath(base); // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+  const leaf = resolvePath(directory); // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+  const suffix = relative(root, leaf); // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+  if (suffix === ".." || suffix.startsWith(`..${sep}`) || resolvePath(root, suffix) !== leaf) { // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+    throw new CustodyFsError("directory_not_directory", "directory_not_directory: fortress boundary required"); // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+  } // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+  const paths = [root]; // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+  for (const part of suffix.split(sep).filter(Boolean)) paths.push(join(paths[paths.length - 1]!, part)); // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+  const rootWrite = process.geteuid?.() === 0; // Zero is the POSIX root effective uid.
+  let operatorUid: number | undefined; // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+  const missing: string[] = []; // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+  for (const path of paths) { // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+    let stats: Stats; // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+    try { stats = await lstat(path); } catch (error) { // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+      missing.push(path); // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+      continue; // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+    } // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+    if (stats.isSymbolicLink()) throw new CustodyFsError("directory_symlink_rejected", "directory_symlink_rejected: fortress directories must be real"); // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+    if (!stats.isDirectory()) throw new CustodyFsError("directory_not_directory", "directory_not_directory: fortress directories must be directories"); // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+    if (path === root) operatorUid = /^\d+$/.test(process.env.SUDO_UID ?? "") ? Number(process.env.SUDO_UID) : stats.uid; // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+    if (rootWrite && stats.uid !== 0 && stats.uid !== operatorUid) throw new CustodyFsError("directory_uid_rejected", "directory_uid_rejected: fortress directory ownership required"); // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+    if (rootWrite && modeRejected(fileMode(stats), { rejectGroupOrOtherWrite: true })) throw new CustodyFsError("directory_mode_rejected", "directory_mode_rejected: fortress directories must be privately writable"); // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+  } // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+  if (create) { // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+    for (const path of missing) { // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+      // Each new directory has owner-only access and all existing ancestors passed before creation.
+      try { await mkdir(path, { mode: 0o700 }); } catch (error) { // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+        await prepareFortressDirectoryCustody(root, path, false); // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+      } // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+    } // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+  } // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+} // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+
+/** A custody replacement never accepts a linked final entry. */
+export async function rejectLinkedWriteLeaf(path: string): Promise<void> { // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+  try { // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+    if ((await lstat(path)).isSymbolicLink()) throw new CustodyFsError("symlink_rejected", "symlink_rejected: custody write requires an unlinked leaf"); // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+  } catch (error) { // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+  } // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+} // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+
 export async function writeFileCustody(
   path: string,
   data: string | Uint8Array,
@@ -869,6 +919,20 @@ export async function writeFileCustodyWithDurability(
   options: WriteFileCustodyOptions & { strictDurability: boolean },
 ): Promise<Stats | undefined> {
   const dir = dirname(path);
+  const fortressBase = options.fortressBase ?? (process.geteuid?.() === 0 && !options.stableDirectoryCapability ? options.ownerBase : undefined); // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+  if (fortressBase !== undefined) { // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+    await prepareFortressDirectoryCustody(fortressBase, dir, false); // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+    await rejectLinkedWriteLeaf(path); // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+    if (options.createParent !== false && options.owner === undefined) await prepareFortressDirectoryCustody(fortressBase, dir); // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+  } // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+  let previousFile: Stats | undefined; // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+  if (options.preserveExistingMetadata) { // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+    try { previousFile = await lstat(path); } catch (error) { // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+    } // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+    if (previousFile && !previousFile.isFile()) throw new CustodyFsError("not_regular_file", "not_regular_file: custody replacement requires a regular file"); // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+  } // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+  const writeMode = previousFile ? fileMode(previousFile) : options.mode; // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
   let publishedDirectory: Stats | undefined;
   let ownerGuard: NoFollowDirectoryGuard | undefined;
   if (options.strictDurability && options.owner !== undefined && options.createParent !== false) {
@@ -888,7 +952,7 @@ export async function writeFileCustodyWithDurability(
   const failures: unknown[] = [];
   try {
     await withOwnerEffectiveIdentity(options.owner, async (droppedToOwner) => {
-      if (options.createParent !== false && options.owner === undefined) {
+      if (options.createParent !== false && options.owner === undefined && fortressBase === undefined) { // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
         if (options.strictDurability) {
           // A strict write needs the caller's held boundary so retries cannot forget a failed parent barrier.
           if (!options.strictDirectoryBase) throw new Error("strict directory setup requires a held boundary");
@@ -911,7 +975,7 @@ export async function writeFileCustodyWithDurability(
       let handle;
       let directoryHandle;
       let directoryIdentity: Stats | undefined;
-      let cleanupTemp = true;
+      let cleanupTemp = false; // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
       const writeFailures: unknown[] = [];
       try {
         await ownerGuard?.revalidate();
@@ -923,15 +987,18 @@ export async function writeFileCustodyWithDurability(
           if (!directoryIdentity.isDirectory() || !sameFile(directoryIdentity, await directoryHandle.stat())) throw new Error("strict publication directory changed");
           publishedDirectory = directoryIdentity;
         }
+        if (fortressBase !== undefined) await prepareFortressDirectoryCustody(fortressBase, dir, false); // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
         handle = await open(
           tempPath,
           fsConstants.O_WRONLY |
             fsConstants.O_CREAT |
             fsConstants.O_EXCL |
             O_NOFOLLOW,
-          options.mode,
+          writeMode, // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
         );
-        await handle.chmod(options.mode);
+        cleanupTemp = true; // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+        await handle.chmod(writeMode); // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+        if (previousFile && process.geteuid?.() === 0) await handle.chown(previousFile.uid, previousFile.gid); // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
         if (options.owner !== undefined && !droppedToOwner) {
           // Create-with-fchown: applied on the DESCRIPTOR before the atomic
           // rename, so the destination never exists with the wrong owner. A
@@ -947,6 +1014,10 @@ export async function writeFileCustodyWithDurability(
         handle = undefined;
         await completedHandle.close();
         await ownerGuard?.revalidate();
+        if (fortressBase !== undefined) { // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+          await prepareFortressDirectoryCustody(fortressBase, dir, false); // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+          await rejectLinkedWriteLeaf(path); // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+        } // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
         await rename(tempPath, path);
         cleanupTemp = false;
         if (directoryHandle) {
@@ -955,7 +1026,11 @@ export async function writeFileCustodyWithDurability(
           const directoryPath = /^\/(?:proc\/self\/fd|dev\/fd)\/\d+$/.test(dir) ? `${dir}/.` : dir;
           if (!sameFile(directoryIdentity!, await lstat(directoryPath))) throw new Error("strict publication directory changed");
         } else await fsyncDirectoryLegacy(dir);
-      } catch (error) { writeFailures.push(error); }
+      } catch (error) { // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+        const code = (error as NodeJS.ErrnoException).code; // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+        writeFailures.push(fortressBase !== undefined && (code === "EEXIST" || code === "ELOOP") // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+          ? new CustodyFsError("symlink_rejected", "symlink_rejected: custody staging requires exclusive creation", { cause: error }) : error); // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
+      } // Fortress publication accepts checked paths and applies metadata only to newly created descriptors.
       finally {
         // Deferred close and cleanup errors retain the primary failure as evidence of uncertain durability.
         try { await handle?.close(); } catch (error) { if (options.strictDurability) writeFailures.push(error); }

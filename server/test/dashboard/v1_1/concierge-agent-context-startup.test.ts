@@ -14,7 +14,7 @@ describe("concierge agent context at dashboard startup", () => {
     const fortress = await createTempFortress("concierge-startup");
     try {
       const owned = buildLocalAgentRecord({ storagePath: fortress.storagePath, platform: "hermes" });
-      writePersistedLocalAgents(fortress.storagePath, [owned]);
+      await writePersistedLocalAgents(fortress.storagePath, [owned]); // Fixture observations follow completed custody writes.
       const auditLog = new AuditLog(new MemoryStorage(), randomBytes(32)); // AES-256 fixture key, no keychain.
       const bindings = await buildV11Bindings({
         identityId: "operator", fortressId: "fixture", storagePath: fortress.storagePath, auditLog,

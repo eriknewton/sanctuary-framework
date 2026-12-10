@@ -116,7 +116,7 @@ describe("v1.1 Agents empty-state canary (Finding Z regression)", () => {
     it("seeded LocalAgentRecord shows in /api/hub/agents (no empty-state regression)", async () => {
       // 1. Seed a record on disk via the production write path.
       const seedRecord = buildSeedRecord("agent:claude_code:fortress-canary-z");
-      upsertPersistedLocalAgent(storagePath, seedRecord);
+      await upsertPersistedLocalAgent(storagePath, seedRecord); // Fixture observations follow completed custody writes.
 
       // 2. Boot the dashboard with v1.1 bindings rehydrated from disk.
       const storage = new MemoryStorage();

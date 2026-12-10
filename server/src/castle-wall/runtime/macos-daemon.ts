@@ -2790,6 +2790,7 @@ async function publishFortressAuditProducerPublicKey(
   owner?: { uid: number; gid: number },
 ): Promise<void> {
   await writeFileCustody(resolveProducerPubKeyPath(fortressPath), publicKey, {
+    fortressBase: fortressPath, // Producer key publication requires the declared fortress custody boundary.
     mode: 0o644,
     createParent: true,
     // The fortress is the containment base for this owner-write.

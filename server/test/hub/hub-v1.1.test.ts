@@ -511,7 +511,7 @@ describe("Hub agent listing persisted refresh (Finding BB)", () => {
       const service = makeRefreshService(storagePath);
       const wrappedAfterBoot = makeAgent({ agent_id: "agent-after-boot" });
 
-      writePersistedLocalAgents(storagePath, [wrappedAfterBoot]);
+      await writePersistedLocalAgents(storagePath, [wrappedAfterBoot]); // Fixture observations follow completed custody writes.
 
       expect(service.listAgents().map((agent) => agent.agent_id)).toEqual([
         "agent-after-boot",
@@ -531,12 +531,12 @@ describe("Hub agent listing persisted refresh (Finding BB)", () => {
         harness: "openclaw",
       });
 
-      writePersistedLocalAgents(storagePath, [first]);
+      await writePersistedLocalAgents(storagePath, [first]); // Fixture observations follow completed custody writes.
       expect(service.listAgents().map((agent) => agent.agent_id)).toEqual([
         "agent-claude-code",
       ]);
 
-      writePersistedLocalAgents(storagePath, [first, second]);
+      await writePersistedLocalAgents(storagePath, [first, second]); // Fixture observations follow completed custody writes.
       expect(service.listAgents().map((agent) => agent.agent_id)).toEqual([
         "agent-claude-code",
         "agent-openclaw",
@@ -548,7 +548,7 @@ describe("Hub agent listing persisted refresh (Finding BB)", () => {
     await withTmpFortress(async (storagePath) => {
       const service = makeRefreshService(storagePath);
       const record = makeAgent({ agent_id: "agent-idempotent" });
-      writePersistedLocalAgents(storagePath, [record]);
+      await writePersistedLocalAgents(storagePath, [record]); // Fixture observations follow completed custody writes.
 
       const first = service.listAgents().map((agent) => agent.agent_id);
       const second = service.listAgents().map((agent) => agent.agent_id);

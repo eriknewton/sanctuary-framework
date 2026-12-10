@@ -43,6 +43,7 @@ import {
   createPublicKey,
   type KeyObject,
 } from "node:crypto";
+import { writeFileCustody } from "../storage/custody-fs.js"; // Root fortress publication uses descriptor custody within its declared boundary.
 import { chmod, chown, lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, normalize as normalizePath } from "node:path";
 
@@ -544,15 +545,9 @@ export function realHoldDirWriteOps(): HoldDirWriteOps {
   };
 }
 
-async function atomicRootWrite(path: string, content: string, mode: number): Promise<void> {
-  const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
-  await writeFile(tmp, content, { mode });
-  try {
-    await rename(tmp, path);
-  } catch (err) {
-    await rm(tmp, { force: true }).catch(() => undefined);
-    throw err;
-  }
+/** Install and repair publish complete files through descriptor custody. */
+export async function atomicRootWrite(path: string, content: string, mode: number, fortressBase?: string): Promise<void> { // Root fortress publication uses descriptor custody within its declared boundary.
+  await writeFileCustody(path, content, { mode, createParent: fortressBase !== undefined, fortressBase }); // Root fortress publication uses descriptor custody within its declared boundary.
 }
 
 /** Everything the install/repair wiring needs to know about one agent. */
@@ -840,10 +835,7 @@ async function productionBringUp(
         "egress",
         EXCLUSIVE_EGRESS_GATE_FILENAME,
       );
-      await mkdir(join(input.fortressPath, "policy", "egress"), { recursive: true }).catch(
-        () => undefined,
-      );
-      await atomicRootWrite(fortressPolicyPath, policyDoc, 0o600);
+      await atomicRootWrite(fortressPolicyPath, policyDoc, 0o600, input.fortressPath); // Root fortress publication uses descriptor custody within its declared boundary.
       // (c) ...and the gate-readable runtime copies (policy + rules) for the
       // non-root gate daemon, which cannot read the operator fortress. The
       // runtime dir layout (modes + per-uid gate-owned subdir) was asserted
@@ -864,6 +856,7 @@ async function productionBringUp(
           agent_template: input.agentTemplate,
         }),
         0o600,
+        input.fortressPath, // Root fortress publication uses descriptor custody within its declared boundary.
       );
       // (e) Reload: the daemon re-composes (exclusive assertion runs), re-signs,
       // broadcasts. A reload failure fails the G4 transition (recovery

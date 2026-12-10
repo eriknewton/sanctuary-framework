@@ -32,15 +32,9 @@
  * blocking the fortress).
  */
 
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs"; // Roster consumers observe completed custody writes.
+import { join } from "node:path"; // Roster consumers observe completed custody writes.
+import { writeFileCustody } from "../storage/custody-fs.js"; // Roster consumers observe completed custody writes.
 
 import type { LocalAgentRecord } from "../contracts/v1.1/local-agent-records.js";
 
@@ -199,23 +193,20 @@ export function readPersistedLocalAgentsStrict(
  * a half-written replacement. Creates the parent directory chain with
  * mode 0700 if missing.
  */
-export function writePersistedLocalAgents(
+// Must match writePersistedLocalAgents in hub/types.ts so consumers await durable publication.
+export async function writePersistedLocalAgents( // Roster consumers observe completed custody writes.
   storagePath: string,
   agents: LocalAgentRecord[],
-): void {
+): Promise<void> { // Roster consumers observe completed custody writes.
   const filePath = localAgentsFilePath(storagePath);
-  const dir = dirname(filePath);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
   const payload: PersistedHubAgents = {
     version: PERSISTED_VERSION,
     agents,
   };
-  const tmpPath = `${filePath}.tmp`;
-  writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, {
+  await writeFileCustody(filePath, `${JSON.stringify(payload, null, 2)}\n`, { // Roster consumers observe completed custody writes.
     mode: 0o600,
+    fortressBase: storagePath, // Roster consumers observe completed custody writes.
   });
-  renameSync(tmpPath, filePath);
-  chmodSync(filePath, 0o600);
 }
 
 /**
@@ -227,10 +218,10 @@ export function writePersistedLocalAgents(
  * persisted state into an in-memory registry (e.g. wrap setting up the
  * v1.1 hub bindings on the wrap-auto dashboard) avoid a re-read race.
  */
-export function upsertPersistedLocalAgent(
+export async function upsertPersistedLocalAgent( // Roster consumers observe completed custody writes.
   storagePath: string,
   record: LocalAgentRecord,
-): LocalAgentRecord[] {
+): Promise<LocalAgentRecord[]> { // Roster consumers observe completed custody writes.
   const existing = readPersistedLocalAgents(storagePath);
   const idx = existing.findIndex((r) => r.agent_id === record.agent_id);
   let next: LocalAgentRecord[];
@@ -250,6 +241,6 @@ export function upsertPersistedLocalAgent(
   } else {
     next = [...existing, record];
   }
-  writePersistedLocalAgents(storagePath, next);
+  await writePersistedLocalAgents(storagePath, next); // Roster consumers observe completed custody writes.
   return next;
 }

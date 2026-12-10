@@ -38,8 +38,9 @@
  * fail-closed refusal, never a silent pass (AGENTS.md invariant #5).
  */
 
-import { readdir, mkdir, writeFile, unlink, readFile } from "node:fs/promises";
+import { readdir, unlink, readFile } from "node:fs/promises"; // Rule publication and removal require checked fortress directories.
 import { join } from "node:path";
+import { prepareFortressDirectoryCustody, rejectLinkedWriteLeaf, writeFileCustody } from "../../storage/custody-fs.js"; // Rule publication and removal require checked fortress directories.
 
 import { egressPolicyWriterLock } from "./lockfile.js";
 
@@ -545,11 +546,13 @@ export async function publishProvisionedEgressRules(
       now().toISOString(),
       input.routing ?? { mode: "coarse" },
     );
-    await mkdir(dir, { recursive: true, mode: 0o700 });
+    await prepareFortressDirectoryCustody(input.fortressPath, dir, false); // Rule publication and removal require checked fortress directories.
+    for (const rule of rules) await rejectLinkedWriteLeaf(join(dir, `${rule.id}.json`)); // Rule publication and removal require checked fortress directories.
+    await prepareFortressDirectoryCustody(input.fortressPath, dir); // Rule publication and removal require checked fortress directories.
     const wantedFilenames = new Set(rules.map((rule) => `${rule.id}.json`));
     for (const rule of rules) {
-      await writeFile(join(dir, `${rule.id}.json`), stringToBytes(canonicalize(rule)), {
-        mode: 0o600,
+      await writeFileCustody(join(dir, `${rule.id}.json`), stringToBytes(canonicalize(rule)), { // Rule publication and removal require checked fortress directories.
+        mode: 0o600, fortressBase: input.fortressPath, preserveExistingMetadata: true, // Rule publication and removal require checked fortress directories.
       });
     }
     // Currency scrub: a stale provisioned rule for this harness (an endpoint
@@ -559,6 +562,7 @@ export async function publishProvisionedEgressRules(
     for (const filename of await readdir(dir)) {
       if (!filename.startsWith(prefix) || !filename.endsWith(".json")) continue;
       if (wantedFilenames.has(filename)) continue;
+      await prepareFortressDirectoryCustody(input.fortressPath, dir, false); // Rule publication and removal require checked fortress directories.
       await unlink(join(dir, filename));
       staleRuleIdsRemoved.push(filename.slice(0, -".json".length));
     }
@@ -684,6 +688,7 @@ export async function scrubProvisionedEgressRules(
     }
     for (const filename of filenames) {
       if (!(await select(filename))) continue;
+      await prepareFortressDirectoryCustody(input.fortressPath, dir, false); // Rule publication and removal require checked fortress directories.
       await unlink(join(dir, filename));
       removedRuleIds.push(filename.slice(0, -".json".length));
     }
@@ -879,8 +884,10 @@ export async function restoreProvisionedEgressRules(
   }
 
   try {
+    await prepareFortressDirectoryCustody(input.fortressPath, dir, false); // Rule publication and removal require checked fortress directories.
+    for (const filename of wanted.keys()) await rejectLinkedWriteLeaf(join(dir, filename)); // Rule publication and removal require checked fortress directories.
     if (wanted.size > 0) {
-      await mkdir(dir, { recursive: true, mode: 0o700 });
+      await prepareFortressDirectoryCustody(input.fortressPath, dir); // Rule publication and removal require checked fortress directories.
     }
     let present: string[] = [];
     try {
@@ -890,14 +897,16 @@ export async function restoreProvisionedEgressRules(
     }
     for (const filename of present) {
       if (wanted.has(filename)) continue;
+      await prepareFortressDirectoryCustody(input.fortressPath, dir, false); // Rule publication and removal require checked fortress directories.
       await unlink(join(dir, filename));
       removedRuleIds.push(ruleIdOf(filename));
     }
     for (const [filename, content] of wanted) {
-      await writeFile(join(dir, filename), stringToBytes(content), { mode: 0o600 });
+      await writeFileCustody(join(dir, filename), stringToBytes(content), { mode: 0o600, fortressBase: input.fortressPath, preserveExistingMetadata: true }); // Rule publication and removal require checked fortress directories.
     }
   } catch (err) {
     problems.push(`rewriting the provisioned rule files failed: ${(err as Error).message}`);
+    return { restored: false, reloadOk: false, restoredRuleIds: [], removedRuleIds, problems }; // Rule publication and removal require checked fortress directories.
   }
 
   // Verified read-back. The claim "restored" is only ever made about state

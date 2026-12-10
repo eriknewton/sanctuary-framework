@@ -792,7 +792,7 @@ describe("wired approval refusal rendering", () => {
     const f = await liftFixture();
     try {
       const id = await f.enqueue();
-      if (reason === LIFT_REASONS[0]) f.setStatus("active");
+      if (reason === LIFT_REASONS[0]) await f.setStatus("active"); // Fixture observations follow completed custody writes.
       let receivedStatus: number | undefined;
       const completed = gate<void>();
       const h = boot({

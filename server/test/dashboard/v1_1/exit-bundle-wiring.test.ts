@@ -148,7 +148,7 @@ describe("v1.1 dashboard exit-bundle wiring", () => {
         capabilities: { can_pause: false, can_resume: false, can_restart: false, can_unwrap: false,
           can_lockdown: false, can_chat: false, can_change_template: false },
       };
-      writePersistedLocalAgents(storagePath, [record]);
+      await writePersistedLocalAgents(storagePath, [record]); // Fixture observations follow completed custody writes.
       const { hubService } = await buildV11Bindings({ identityId, fortressId, auditLog, storagePath });
       const items = hubService.listInbox();
       expect(items.map((item) => item.kind)).toEqual(["budget_warning", "agent_error"]);
@@ -216,7 +216,7 @@ describe("v1.1 dashboard exit-bundle wiring", () => {
       vi.useFakeTimers({ toFake: ["Date"] });
       vi.setSystemTime(timestamp);
       try {
-        writePersistedLocalAgents(storagePath, [{ version: "1.1", agent_id: "agent-stream", identity_id: "operator-stream",
+        await writePersistedLocalAgents(storagePath, [{ version: "1.1", agent_id: "agent-stream", identity_id: "operator-stream", // Fixture observations follow completed custody writes.
           harness: "other", model_provider: { vendor: "local", model_id: "test", runs_locally: true },
           policy_id: "policy", status: "error", status_reason_class: "harness_error",
           last_activity_at: timestamp, wrapped_at: timestamp, budget_summary: { last_refreshed_at: timestamp },

@@ -14,7 +14,7 @@ describe("dashboard startup roster projection", () => {
       const owned = buildLocalAgentRecord({ storagePath: fortress.storagePath, platform: "hermes" });
       const foreign = { ...structuredClone(owned), identity_id: "fortress:/other" };
       const unique = { ...structuredClone(owned), agent_id: "unique" };
-      writePersistedLocalAgents(fortress.storagePath, [...(order === "owned-first" ? [owned, foreign] : [foreign, owned]), unique]);
+      await writePersistedLocalAgents(fortress.storagePath, [...(order === "owned-first" ? [owned, foreign] : [foreign, owned]), unique]); // Fixture observations follow completed custody writes.
       const auditLog = new AuditLog(new MemoryStorage(), randomBytes(32)); // AES-256 fixture key, no keychain.
       const { hubService } = await buildV11Bindings({ identityId: "operator", fortressId: "fixture", storagePath: fortress.storagePath, auditLog });
       // getAgent does not refresh, so these assertions inspect the actual startup projection.

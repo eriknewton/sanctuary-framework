@@ -41,7 +41,7 @@ export async function liftFixture(lift?: Parameters<typeof buildV11Bindings>[0][
     last_activity_at: new Date().toISOString(), wrapped_at: new Date().toISOString(),
     capabilities: { can_pause: false, can_resume: false, can_restart: false, can_unwrap: false, can_lockdown: true, can_chat: false, can_change_template: false },
   };
-  writePersistedLocalAgents(storagePath, [record]);
+  await writePersistedLocalAgents(storagePath, [record]); // Fixture observations follow completed custody writes.
   // The real lift refuses off darwin before reading the snapshot, so the default pins darwin to reach the snapshot arm on every CI host.
   const realLift: NonNullable<typeof lift> = input => liftAgentEgressStop({ ...input, platform: "darwin" });
   const bindings = await buildV11Bindings({ identityId: record.identity_id, fortressId: fortressIdFromStoragePath(storagePath), storagePath, auditLog, liftAgentEgressStop: lift ?? realLift });
@@ -58,7 +58,7 @@ export async function liftFixture(lift?: Parameters<typeof buildV11Bindings>[0][
     return result.inbox_item_id;
   };
   return { storagePath, auditLog, record, bindings, service, ...internals, call, enqueue,
-    setStatus(status: LocalAgentRecord["status"]) { record.status = status; writePersistedLocalAgents(storagePath, [record]); internals.deps.agentRegistry.updateStatus(record.agent_id, status); },
+    async setStatus(status: LocalAgentRecord["status"]) { record.status = status; await writePersistedLocalAgents(storagePath, [record]); internals.deps.agentRegistry.updateStatus(record.agent_id, status); }, // Fixture observations follow completed custody writes.
     async close() { await auditLog.flush(); await rm(storagePath, { recursive: true, force: true }); },
   };
 }

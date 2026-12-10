@@ -5096,7 +5096,7 @@ export async function runWrap(
   }
 
   try {
-    upsertPersistedLocalAgent(storagePath, localAgentRecord);
+    await upsertPersistedLocalAgent(storagePath, localAgentRecord); // Roster consumers observe completed custody writes.
   } catch (err) {
     // SAFETY: stderr / stdout is the operator-facing CLI channel for this subcommand; no logger module is in scope yet.
     console.error(
@@ -6959,7 +6959,7 @@ async function bestEffortUpsertLocalAgentProtectionSubject(input: {
     if (dropped) console.error("Agent account binding dropped because its descriptor is missing, unreadable, invalid, or names another account; run sanctuary protect again to bind the account.");
     // The first write of the run already stored `written`; only a different decision needs a second write.
     if (next.protection_subject === written) return;
-    upsertPersistedLocalAgent(input.storagePath, next);
+    await upsertPersistedLocalAgent(input.storagePath, next); // Roster consumers observe completed custody writes.
   } catch (err) {
     // SAFETY: stderr / stdout is the operator-facing CLI channel for this subcommand; no logger module is in scope yet.
     console.error(

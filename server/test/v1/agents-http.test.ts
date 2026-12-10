@@ -102,7 +102,7 @@ async function startRig(opts?: {
   spentSetStorage?: MemoryStorage;
   withV11Bindings?: boolean;
   withSupervisor?: boolean;
-}): Promise<TestRig> {
+}): Promise<Promise<TestRig>> { // Fixture observations follow completed custody writes.
   const storage = opts?.spentSetStorage ?? new MemoryStorage();
   const masterKey = randomBytes(32);
   const auditLog = new AuditLog(storage, masterKey);
@@ -142,7 +142,7 @@ async function startRig(opts?: {
     OperatorAuthorizationSpentStore.durableFromBoot(storage, masterKey),
   );
   if (storagePath) {
-    writePersistedLocalAgents(storagePath, [agentRecord()]);
+    await writePersistedLocalAgents(storagePath, [agentRecord()]); // Fixture observations follow completed custody writes.
     const bindings = await buildV11Bindings({
       identityId: "op-1",
       fortressId: "fortress-http-test",

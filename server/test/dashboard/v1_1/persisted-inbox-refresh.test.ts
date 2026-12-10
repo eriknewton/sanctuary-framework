@@ -40,7 +40,7 @@ describe("persisted agents on production inbox reads", () => {
 
   it("reads a post-boot append on listInbox and keeps unchanged refreshes silent", async () => {
     const known = agent("known-before-boot");
-    upsertPersistedLocalAgent(storagePath, known);
+    await upsertPersistedLocalAgent(storagePath, known); // Fixture observations follow completed custody writes.
     // Audit storage is in memory; 32 bytes is the required 256-bit test key.
     const auditLog = new AuditLog(new MemoryStorage(), Buffer.alloc(32));
     const publisher = { publishInbox: vi.fn(), publishAgentStatus: vi.fn() };
@@ -54,7 +54,7 @@ describe("persisted agents on production inbox reads", () => {
       expect(publisher.publishAgentStatus).not.toHaveBeenCalled();
 
       const appended = agent("wrapped-after-boot");
-      upsertPersistedLocalAgent(storagePath, appended);
+      await upsertPersistedLocalAgent(storagePath, appended); // Fixture observations follow completed custody writes.
       const items = hubService.listInbox();
       expect(items.filter((item) => item.agent_id === appended.agent_id).map((item) => item.kind).sort())
         .toEqual(["agent_error", "budget_warning"]);
