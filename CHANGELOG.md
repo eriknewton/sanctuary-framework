@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+- Updated tar and ws runtime dependencies; moved unused networking packages to development dependencies and refreshed cross-spawn in the lockfile.
+
 - A second `sanctuary protect` keeps the agent's account.
 - A process that waits for a local lock now uses its full waiting time when it sees the lock while another process is still setting it up. It could refuse after a few hundredths of a second on a busy machine.
 - Overview shows blocks counted today and the newest blocked destinations from the last hour, with times and separate repeat reports.
