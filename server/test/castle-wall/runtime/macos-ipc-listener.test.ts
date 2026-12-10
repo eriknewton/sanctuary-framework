@@ -524,6 +524,7 @@ describe("MacOSFlowIpcListener", () => {
         signAvailabilityReport({
           visibleReport: availabilitySnapshot(),
           privateKey,
+          capturedAtUnixMs: Date.now(),
           seq: 0,
         }),
       ),
@@ -536,6 +537,7 @@ describe("MacOSFlowIpcListener", () => {
             lease_reason: "not_armed",
           }),
           privateKey,
+          capturedAtUnixMs: Date.now(),
           seq: 0,
         }),
       ),

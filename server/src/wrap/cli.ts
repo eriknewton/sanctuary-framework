@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fortressOwnerLabel } from "../paths.js";
 import {WRAP_PROFILE_REFUSAL_EXIT_STATUS, appliesLinuxProfileSelection, selectLinuxProfile, defaultSelectorRoots, rawCandidates, profileRefusalText, type SelectorRoots} from "../linux-business/index.js";
 /**
  * Sanctuary wrap - CLI Entry Point
@@ -6827,7 +6828,7 @@ export function buildLocalAgentRecord(input: {
     version: "1.1",
     // Must equal `agent:` + the SANCTUARY_AGENT_ID written by buildSanctuaryEnv.
     agent_id: `agent:${wrappedAgentId(input.platform, input.storagePath)}`,
-    identity_id: `fortress:${input.storagePath}`,
+    identity_id: fortressOwnerLabel(input.storagePath),
     harness,
     model_provider: {
       vendor: "unknown",

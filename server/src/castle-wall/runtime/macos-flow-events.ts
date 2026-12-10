@@ -1031,7 +1031,7 @@ export class MacOSFlowEventConsumer {
    * Cross-stream re-delivery is rejected earlier by the verifiers' signed
    * `operation` binding. Never-green-on-absence is untouched: acceptance still
    * requires a verified, signed, fortress-bound report inside the
-   * consumer-observed freshness window.
+   * signed capture window, capped by elapsed time.
    */
   private recordVerifiedAvailability(
     subscriberId: string,
@@ -1039,7 +1039,8 @@ export class MacOSFlowEventConsumer {
     stream: EnforcementAvailabilityStream,
   ): void {
     if (!verified.ok) {
-      this.enforcementAvailability.recordInvalidReport(subscriberId, verified.reason);
+      // Failure attribution must stay on the stream whose carriage was checked.
+      this.enforcementAvailability.recordInvalidReport(subscriberId, verified.reason, undefined, stream);
       this.stats.enforcementAvailabilityReportsRejected += 1;
       return;
     }
@@ -1057,6 +1058,8 @@ export class MacOSFlowEventConsumer {
       this.enforcementAvailability.recordInvalidReport(
         subscriberId,
         "producer_sequence_replay",
+        undefined,
+        stream, // A replay cannot alter the other stream's diagnostic slot.
       );
       this.stats.enforcementAvailabilityReportsRejected += 1;
       return;
@@ -1067,6 +1070,7 @@ export class MacOSFlowEventConsumer {
       this.now(),
       verified.seq,
       stream,
+      verified.capturedAtMs,
     );
     this.stats.enforcementAvailabilityReportsRecorded += 1;
   }

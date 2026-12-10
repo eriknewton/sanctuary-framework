@@ -198,6 +198,7 @@ describe("Castle Wall lease-delivery watchdog", () => {
       signAvailabilityReport({
         visibleReport: input.snapshot,
         privateKey: input.producer.privateKey,
+        capturedAtUnixMs: Date.now(),
         seq: input.seq,
         fortressId: FORTRESS_ID,
       }),

@@ -17,7 +17,7 @@ import type { DetectedHarness } from "../../src/principal-policy/posture.js";
 import type { FleetRoster } from "../../src/principal-policy/fleet-roster.js";
 import { createDashboardReadFlightMap } from "../../src/dashboard/read-response.js"; import { createPosturePanelStore } from "../../src/principal-policy/panel-producer.js";
 const FORTRESS = "fortress:test";
-// fail-before-exempt: supplies the required fixture liveness source; existing behavior assertions are unchanged.
+// The owner-roster absence case below requires a failed observation before content checks.
 function subjectForUid(uid: number): string {
   const subject = protectionSubjectForUid(FORTRESS, uid);
   if (subject === null) throw new Error("test subject could not be derived");
@@ -962,4 +962,11 @@ it.each(["castle-wall", "digest", "feature-health"])("direct %s derives restrict
       }
     }
   } finally { await log.flush(); }
+});
+
+
+it("marks the roster observation unavailable when an owner lacks the all-owner reader", async () => {
+  const home = await buildHome(baseDeps(newLog(), [wrappedAgent("a1", "claude_code")], { ownerIdentityId: FORTRESS }));
+  expect(home.panels.agents_roster.state).toBe("unavailable");
+  expect(home.agents[0].enforcement_reason).toBe("observation_not_current");
 });

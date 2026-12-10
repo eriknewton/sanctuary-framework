@@ -174,6 +174,7 @@ export class InMemoryLocalAgentRegistry implements HubAgentRegistrySource {
     }
 
     if (filter?.limit !== undefined) {
+      // Must match the over-fetch in HubService.listAgents (hub-service.ts), which hides ABSENT agents after paging.
       const limit = Math.max(0, Math.floor(filter.limit));
       entries = entries.slice(0, limit);
     }

@@ -433,7 +433,7 @@ export interface HubServiceDeps {
   /** Local agent registry source. */
   agentRegistry: HubAgentRegistrySource;
   /**
-   * Optional best-effort persisted agent reader. When supplied, list
+   * Optional persisted agent reader; unreadable state throws. When supplied, list
    * operations merge records written after hub construction before
    * returning the in-memory projection.
    */

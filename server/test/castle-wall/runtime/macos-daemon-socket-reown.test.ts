@@ -1,4 +1,4 @@
-// fail-before-exempt: type-forced stub only — the fake listener gains an inert recycleConnection() because MacOSCastleWallListenerHandle widened in this PR; nothing this file locks changed. The behavior change fails-before in lease-delivery-watchdog.test.ts (W1/W4/W6 RED on base).
+// fail-before-exempt: supplies the existing temporary global-pin seam to both daemon fixtures so required tests never attempt a system-directory write; socket-owner assertions are unchanged and pass on the starting source.
 import { afterEach, describe, expect, it } from "vitest";
 import { mkdir, mkdtemp, rm, stat, symlink } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
@@ -285,14 +285,16 @@ describe("startMacOSCastleWallDaemon threads the re-own uid (Slice M Layer-2)", 
       auditLog,
       platform: "darwin",
       activeConfigPath: join(fortressPath, "active.json"),
+      // Keep the daemon's signing pin inside the same isolated fortress as provisioning.
+      globalPinnedPublicKeyPath: join(fortressPath, "test-system", "global-pin.bin"),
       socketOwnerUid: 4242,
       listenerFactory(options) {
         captured = options;
         return realFakeListener(options, liveServers);
       },
     });
-    expect(captured?.socketOwnerUid).toBe(4242);
-    await handle.stop();
+    try { expect(captured?.socketOwnerUid).toBe(4242); }
+    finally { await handle.stop(); }
     await expect(stat(join(fortressPath, "castle.sock"))).rejects.toMatchObject({
       code: "ENOENT",
     });
@@ -313,16 +315,17 @@ describe("startMacOSCastleWallDaemon threads the re-own uid (Slice M Layer-2)", 
       auditLog,
       platform: "darwin",
       activeConfigPath: join(fortressPath, "active.json"),
+      // Keep the daemon's signing pin inside the same isolated fortress as provisioning.
+      globalPinnedPublicKeyPath: join(fortressPath, "test-system", "global-pin.bin"),
       listenerFactory(options) {
         captured = options;
         return realFakeListener(options, liveServers);
       },
     });
     // On a non-root test process the daemon must leave ownership untouched.
-    if (process.getuid?.() !== 0) {
-      expect(captured?.socketOwnerUid).toBeUndefined();
-    }
-    await handle.stop();
+    try {
+      if (process.getuid?.() !== 0) expect(captured?.socketOwnerUid).toBeUndefined();
+    } finally { await handle.stop(); }
   });
 });
 

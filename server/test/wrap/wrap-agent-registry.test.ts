@@ -292,7 +292,7 @@ describe("buildV11Bindings rehydrates from local-agents.json", () => {
     ]);
   });
 
-  it("degrades to empty registry when the file is corrupted (best-effort)", async () => {
+  it("keeps empty-boot hub reads available while refusing a current corrupt-roster observation", async () => {
     const path = localAgentsFilePath(tmpFortress);
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     writeFileSync(path, "{ not valid json", { mode: 0o600 });
@@ -304,6 +304,10 @@ describe("buildV11Bindings rehydrates from local-agents.json", () => {
       storagePath: tmpFortress,
     });
     expect(hubService.listAgents()).toEqual([]);
+    expect(hubService.listInbox()).toEqual([]);
+    expect(() => hubService.listEnforcementRoster()).toThrow("Agent roster is unreadable");
+    await auditLog.flush();
+    expect((await auditLog.query({})).entries.filter(row => row.operation === "agent_roster_read_failed")).toHaveLength(1);
   });
 });
 

@@ -1346,6 +1346,7 @@ export async function createSanctuaryServer(options?: {
   // Identity binding for every intelligence-layer construction below. Pure
   // function of state already resolved above, so computing it here rather
   // than inside the dashboard branch is value-identical.
+  // Must match aggregatorIdentityId in index.ts because the hub filters its audit rows by this identity.
   const intelligenceIdentityId =
     identityManager.getPrimaryIdentityId() ??
     `fortress:${config.storage_path}`;
@@ -1600,6 +1601,7 @@ export async function createSanctuaryServer(options?: {
   // surface that lets operator decisions through the inbox actually
   // resolve a blocked Tier 1/2 gate call.
   const fortressIdForAggregator = fortressIdFromStoragePath(config.storage_path);
+  // Must match intelligenceIdentityId in index.ts so aggregator audit rows reach the embedded hub.
   const aggregatorIdentityId =
     identityManager.getPrimaryIdentityId() ?? `fortress:${config.storage_path}`;
   // v1.3 WP-V1.3-10 Upsilon-3: at-rest payload persistence so the operator

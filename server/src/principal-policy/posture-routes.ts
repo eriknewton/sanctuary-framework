@@ -173,6 +173,8 @@ export interface PostureRouteDeps {
   auditLog: AuditLog | null;
   /** Origin-machine attribution for `/v1`-compatible shapes. */
   originMachine: string;
+  /** Trusted operator identity for the subject enrollment join. */
+  ownerIdentityId?: string;
   /** Owning dashboard instance's bounded-read flights (one map per running dashboard server). */
   // Required: each dashboard instance owns its flight map (must match the required
   // `readFlights` option in src/dashboard/read-response.ts).
@@ -232,6 +234,8 @@ export interface PostureRouteDeps {
   resolveVaultProvisionClaimed?: () => Promise<boolean>;
   /** Live wrapped-agent roster from the hub registry. */
   listAgents: () => LocalAgentRecord[];
+  /** All-owner records count shared accounts; an owner without this reader cannot produce a current observation. */
+  listEnforcementRoster?: () => LocalAgentRecord[];
   /**
    * Fleet Console Slice 1: build the federation-backed fleet roster on demand.
    * Supplied by the dashboard, which holds the live federation deps; the route
@@ -1125,18 +1129,8 @@ function buildReach(
           ? deps.listEnabledCuratedRuleIds()
           : null,
       );
-  // #641 honesty gate: derive enforcement_confirmed from the SAME per-agent
-  // signal the agent pill uses, via the canonical row shaper (single source of
-  // truth: never re-implement the policy-vs-enforcement split). Today this is
-  // always false (no per-agent live enforcement signal exists), so the reach
-  // view renders rules as configured, not as confirmed OS enforcement. Routing
-  // it through `buildPostureAgentRows` means any future per-agent enforcement
-  // probe lights up the pill AND the reach view together, with no second path.
-  const [row] = buildPostureAgentRows({
-    originMachine: deps.originMachine,
-    records: [agent],
-  });
-  const enforcementConfirmed = row?.enforcement_active === "active";
+  // One observed decision does not prove every configured rule, so reach stays unconfirmed.
+  const enforcementConfirmed = false;
   return buildAgentReach({
     originMachine: deps.originMachine,
     agentId,
@@ -1203,6 +1197,12 @@ function withDerivedKeyRestriction(deps: PostureRouteDeps): PostureRouteDeps {
   };
 }
 
+function buildAgentRoster(deps: PostureRouteDeps) {
+  // Must match agentVerdict in posture.ts: an owner-filtered roster cannot prove account uniqueness.
+  if (deps.ownerIdentityId && !deps.listEnforcementRoster) throw new Error("Complete agent roster unavailable");
+  return { records: deps.listAgents(), all: deps.listEnforcementRoster?.() };
+}
+
 /** Audit-dependent home panels; must match deriveAuditReaders in test/structure/posture-home-panel-inputs.test.ts. */
 // Must match the audit readers in buildHome's producer table below; query_privacy reads header-strip evidence and federation enters runEagerReads through buildFleet.
 export const AUDIT_READING_HOME_PANELS = ["castle_wall", "digest", "feature_health", "query_privacy", "custody_exit", "federation"] as const;
@@ -1215,6 +1215,10 @@ export function reconcilePostureHomeJoiner(home: PostureHome, admissionSequence:
     Object.assign(result, { [id]: capStalePanel(id, home[id]) });
     result.panels[id] = { ...home.panels[id], state: home.panels[id].state === "unavailable" ? "unavailable" : "stale",
       reason: home.panels[id].reason ?? "observation_superseded" };
+  }
+  if (arrivalSequence > admissionSequence) {
+    result.agents = capStalePanel("agents", home.agents);
+    result.enforcement_confirmed_count = 0;
   }
   // Must match associateProtectionHome in protection-observations.ts: every copy keeps its own runtime association.
   const { snapshot, observation } = observeProtectionJoiner(home, { featureHealth: result.feature_health, custodyExit: result.custody_exit,
@@ -1279,9 +1283,11 @@ export async function buildHome(initialDeps: PostureRouteDeps): Promise<PostureH
   const fallback = unavailableHomeValues(deps);
   // Either unresolved key keeps dependent claims restrictive; only positive absence permits the no-key path.
   const keysRestricted = keyRestricted(deps.producerKeyObservation) || keyRestricted(deps.brokerProducerKeyObservation);
+  // Include resolver and composition time in the elapsed cap so a clock reversal during this request cannot renew a report.
+  const sharedReadStarted = performance.now();
   // S5-P: one fresh-or-capped snapshot is shared by wall and feature health.
   const [roster, exclusive, subject, availability, provision] = await Promise.all([
-    store.read("agents_roster", sequence(), () => deps.listAgents(), NO_PANEL_INPUTS), // Roster has no shared resolver inputs.
+    store.read("agents_roster", sequence(), () => buildAgentRoster(deps), NO_PANEL_INPUTS), // Roster has no shared resolver inputs.
     store.read("exclusive_egress", sequence(), () => deps.exclusiveEgressPosture?.() ?? null, NO_PANEL_INPUTS), // Egress is an independent resolver.
     store.read("protection_subject", sequence(), () => deps.resolveProtectionClaimSubject?.() ?? null, NO_PANEL_INPUTS), // Subject is an independent resolver.
     store.read("enforcement_availability", sequence(), () => deps.resolveEnforcementAvailability
@@ -1300,7 +1306,10 @@ export async function buildHome(initialDeps: PostureRouteDeps): Promise<PostureH
   // A previous identity binding is reusable; no binding observation means no dependent green.
   const subjectMissing = subject.status.state !== "fresh" && subject.value === undefined;
   const subjectValue = subject.value ?? null;
-  const records = roster.value ?? [];
+  // Last-known hub rows remain visible with an unavailable observation, including after panel invalidation.
+  const records = roster.value?.records ?? (() => {
+    try { return deps.listAgents(); } catch { return []; }
+  })();
   const snapshotDeps = { ...deps, resolveVaultProvisionClaimed: async () => provisionValue };
   // Must match the inputKey reuse check in panel-producer.ts: resolver values can change without an append.
   // observed_at is part of this key, so live resolver timestamps usually prevent dependent reuse; this is fail-safe.
@@ -1326,7 +1335,10 @@ export async function buildHome(initialDeps: PostureRouteDeps): Promise<PostureH
     result.status = { ...result.status, state: result.value === undefined ? "unavailable" : "stale",
       reason: result.status.reason ?? "upstream_unavailable" };
   }
-  let castleWall = value("castle_wall", wall);
+  // Preserve actual observation success before display-only caps lower dependent panel statuses.
+  const agentObservationCurrent = [roster, subject, wall, availability, provision].every(panel => panel.status.state === "fresh");
+  const agentWall = value("castle_wall", wall);
+  let castleWall = agentWall;
   let featureHealth = value("feature_health", health);
   // Even a reused completed panel must respect this payload's shared resolver snapshot.
   if (exclusive.status.state !== "fresh" || availability.status.state !== "fresh" || subjectMissing ||
@@ -1350,7 +1362,15 @@ export async function buildHome(initialDeps: PostureRouteDeps): Promise<PostureH
     digest.status = { ...digest.status, state: "unavailable", completed_at: null, age_ms: null,
       reason: digest.status.reason ?? "upstream_unavailable" };
   }
-  const agentsRaw = buildPostureAgentRows({ originMachine: deps.originMachine, records });
+  const liveness = await deps.livenessSource.readProjection();
+  const serverNow = deps.now?.() ?? Date.now();
+  const agentsRaw = buildPostureAgentRows({ originMachine: deps.originMachine, records,
+    ownerIdentityId: deps.ownerIdentityId, claimSubject: subjectValue, wall: agentWall, now: serverNow,
+    enforcementRoster: roster.value?.all, producerKeyUnavailable: keysRestricted,
+    availabilityObservedAt: availability.status.completed_at,
+    availabilityElapsedMs: (availability.status.age_ms ?? 0) + Math.max(0, performance.now() - sharedReadStarted),
+    observationCurrent: agentObservationCurrent,
+  });
   const agents = roster.status.state === "fresh" ? agentsRaw : capStalePanel("agents", agentsRaw);
   const unwrappedValue = value("unwrapped", unwrapped);
   const runtime = deps.protectionRuntime ?? (() => protectionRuntimeUnavailable);
@@ -1359,10 +1379,10 @@ export async function buildHome(initialDeps: PostureRouteDeps): Promise<PostureH
   // Must match custodyObservation in protectionEvidenceSchema (protection-layers.ts): use the producer status, including fallback and stale reads.
   const snapshot = observeProtections(runtime(), { featureHealth, custodyExit: value("custody_exit", custody),
     custodyObservation: custody.status, now: now(), auditChain: undefined });
-  const liveness = await deps.livenessSource.readProjection();
   const home: PostureHome = {
     // Liveness is read for this response, outside every cached panel value.
     castle_wall_liveness: liveness,
+    server_now: new Date(serverNow).toISOString(),
     origin_machine: deps.originMachine, stream_available: deps.streamRegistry !== undefined,
     protection_layers: composeProtectionLayers(snapshot),
     producer_keys: { producer: deps.producerKeyObservation!, broker: deps.brokerProducerKeyObservation!,

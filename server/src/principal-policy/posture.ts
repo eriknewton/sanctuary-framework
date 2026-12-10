@@ -84,6 +84,8 @@ import {
 } from "../castle-wall/subject-binding.js";
 import {
   DEFAULT_ENFORCEMENT_AVAILABILITY_FRESHNESS_MS,
+  snapshotIsGreen,
+  validateEnforcementAvailabilitySnapshot,
   type ResolvedEnforcementAvailability,
 } from "../castle-wall/runtime/enforcement-availability.js";
 
@@ -241,7 +243,8 @@ export const DEFAULT_DIGEST_WINDOW_MS = 24 * 60 * 60 * 1000;
  * must not keep the wall green past the real freshness window. A small slack
  * accommodates legitimate clock drift between the extension and the dashboard.
  */
-export const ENFORCEMENT_FUTURE_SKEW_MS = 60 * 1000;
+export { ENFORCEMENT_FUTURE_SKEW_MS } from "../castle-wall/runtime/enforcement-time.js";
+import { ENFORCEMENT_FUTURE_SKEW_MS } from "../castle-wall/runtime/enforcement-time.js";
 
 /**
  * Arm-state verdicts. `armed` is the ONLY green value and is earned solely by
@@ -274,6 +277,14 @@ export interface CastleWallVerdictCounts {
 
 /** G4 response shape. `/v1`-compatible via `origin_machine`. */
 export interface CastleWallPosture {
+  /** Subject evidence from this wall's existing verification pass, before machine-level caps. */
+  agent_evidence?: {
+    subject: string | null;
+    captured_at: string | null;
+    signed: boolean;
+    unsigned_seen: boolean;
+    not_enforcing_at: string | null;
+  };
   origin_machine: string;
   /** ENFORCEMENT-EVIDENCED arm state. Never sourced from daemon belief. */
   arm_state: CastleWallArmState;
@@ -622,6 +633,8 @@ export async function buildCastleWallPosture(
     operator_decisions: 0,
   };
   let latestEnforcementMs: number | null = null;
+  let unsignedSeen = false;
+  let signedNotEnforcingMs: number | null = null;
   let latestNotEnforcingMs: number | null = null;
   let latestHeartbeatMs: number | null = null;
   let latestFreshHeartbeatMs: number | null = null;
@@ -698,6 +711,10 @@ export async function buildCastleWallPosture(
     // fail toward RED/degraded (a dropped fault would leave a green-while-faulted
     // wall). They keep the channel/marker basis.
     if (isArmEligible && !enforcementEntryCounts(reResult.basis, keyPresent)) {
+      // A signature refusal describes only this account's recent row, never unrelated audit traffic.
+      const rejectedSubject = castleWallEvidenceMatchesProtectionSubject(input.protectionClaimSubject,
+        subjectEvidenceForReverifiedEntry(entry, reResult));
+      if (rejectedSubject.matches && ts > now - DEFAULT_ENFORCEMENT_FRESHNESS_MS && ts <= now + ENFORCEMENT_FUTURE_SKEW_MS) unsignedSeen = true;
       continue;
     }
 
@@ -793,6 +810,16 @@ export async function buildCastleWallPosture(
         latestEnforcementWasProducerSigned =
           reResult.basis === "producer_signed_verified";
       }
+    }
+    const signedDetails = reResult.basis === "producer_signed_verified"
+      ? parseCastleWallSignedCanonicalBody(entry.details ?? {})?.details : undefined;
+    const signedCarriage = isRecord(signedDetails) ? signedDetails.enforcement : undefined;
+    const negativeCarriage = signedCarriage !== undefined && validateEnforcementAvailabilitySnapshot(signedCarriage) === null &&
+      !snapshotIsGreen(signedCarriage as import("../castle-wall/ipc/messages.js").EnforcementAvailabilitySnapshot);
+    // Negative agent evidence requires the same verified subject and signed time as positive evidence.
+    if ((isNotEnforcing || negativeCarriage) && tsValidForArm && reResult.basis === "producer_signed_verified" &&
+        castleWallEvidenceMatchesProtectionSubject(input.protectionClaimSubject, subjectEvidenceForReverifiedEntry(entry, reResult)).matches) {
+      signedNotEnforcingMs = Math.max(signedNotEnforcingMs ?? armTs, armTs);
     }
     if (isNotEnforcing && tsValidForArm) {
       if (latestNotEnforcingMs === null || armTs > latestNotEnforcingMs) {
@@ -945,6 +972,13 @@ export async function buildCastleWallPosture(
     {
       origin_machine: input.originMachine,
       arm_state: armState,
+      agent_evidence: {
+        subject: input.protectionClaimSubject,
+        captured_at: latestEnforcementMs === null ? null : new Date(latestEnforcementMs).toISOString(),
+        signed: latestEnforcementWasProducerSigned,
+        unsigned_seen: unsignedSeen,
+        not_enforcing_at: signedNotEnforcingMs === null ? null : new Date(signedNotEnforcingMs).toISOString(),
+      },
       platform,
       evidence_basis: basis,
       last_enforcement_evidence_at:
@@ -1492,89 +1526,148 @@ export async function buildAuditDigest(
 
 // ── Posture agent rows (honest policy-vs-enforcement split, #634) ─────
 
-/**
- * Per-agent enforcement state for the Home agent grid. Mirrors the
- * `EnforcementActive` tri-state from `v1/agents.ts`:
- *
- *   - `"active"`:   protection observed live AND enforcing for THIS agent
- *                   (requires a real per-agent enforcement signal — none exists
- *                   in this read path today, so it is never emitted here).
- *   - `"inactive"`: protection observed NOT enforcing for this agent (likewise
- *                   needs a per-agent signal; never emitted today).
- *   - `"unknown"`:  no per-agent live enforcement signal available (the only
- *                   value emitted today).
- *
- * HONESTY CONTRACT (the #634 fake-green fix): `enforcement_active` is
- * deliberately NOT derived from the machine-level Castle Wall arm-state. The
- * wall posture is machine-scoped; a machine that is `armed` proves the wall
- * adjudicated SOME flow recently, not that it is enforcing THIS agent's policy.
- * Inheriting the machine arm-state per agent would reintroduce exactly the
- * overclaim #634 was merged to eliminate. Until a real per-agent enforcement
- * probe lands we emit `"unknown"` rather than fabricate a green per-agent value.
- */
+/** Per-agent verdict, distinct from machine availability and configured reach rules. */
 export type AgentEnforcementActive = "active" | "inactive" | "unknown";
 
-/**
- * A single Home agent-grid row, carrying the honest policy-vs-enforcement split
- * instead of a flat `protected` boolean. The UI renders GREEN only when
- * `enforcement_active === "active"`; a `policy_protected`-only agent renders
- * amber ("protection requested"), never green.
- */
+/** Closed reason vocabulary; agentVerdict below decides applicability and precedence. */
+export const AGENT_ENFORCEMENT_REASONS = [
+  "observation_not_current", "not_supported_on_platform", "agent_not_bound", "other_account", "shared_account", "owner_mismatch",
+  "agent_state", "wall_not_enforcing", "egress_not_confirmed",
+  "live_report_future", "live_report_stale", "live_report_missing", "audit_not_verified", "evidence_not_signed",
+  "no_recent_evidence", "vault_not_confirmed", "confirmed",
+] as const;
+export type AgentEnforcementReason = typeof AGENT_ENFORCEMENT_REASONS[number];
+
+/** Home row: policy intent is independent of the subject-bound, expiring verdict. */
 export interface PostureAgentRow {
   origin_machine: string;
   agent_id: string;
   harness: string;
-  /** Current lifecycle status as surfaced by the hub registry. */
   status: string;
-  /**
-   * Policy intent: the operator REQUESTED protection and the agent is present
-   * in the wrapped roster (not mid-teardown). Computable now from the stored
-   * status. NOT a liveness or enforcement claim.
-   */
   policy_protected: boolean;
-  /**
-   * Whether protection is observed live + enforcing for this agent. `"unknown"`
-   * for every agent today (no per-agent enforcement signal exists). Never the
-   * machine-level wall arm-state.
-   */
   enforcement_active: AgentEnforcementActive;
+  enforcement_reason: AgentEnforcementReason;
+  last_enforcement_evidence_at?: string;
+  freshness_window_ms?: number;
+  valid_until?: string;
 }
-
 export interface BuildPostureAgentRowsInput {
   originMachine: string;
-  /** Wrapped agents from the hub registry. */
   records: LocalAgentRecord[];
+  /** Must match listEnforcementRoster in hub/hub-service.ts: all owners contribute only to account counts. */
+  enforcementRoster?: LocalAgentRecord[];
+  producerKeyUnavailable?: boolean;
+  /** Trusted fortress operator, never taken from the candidate record. */
+  ownerIdentityId?: string;
+  claimSubject?: string | null;
+  wall?: CastleWallPosture;
+  now?: number;
+  observationCurrent?: boolean;
+  availabilityObservedAt?: string | null;
+  availabilityElapsedMs?: number | null;
 }
 
-/**
- * Derive the Home agent-grid rows with the honest #634 split.
- *
- * `policy_protected` mirrors the canonical mapping in `v1/agents.ts`
- * (`toAgentSummary`): an agent is policy-protected when its status is not
- * `unwrapping` (the operator's protection request stands until an explicit
- * unwrap completes). `enforcement_active` is `"unknown"` for every agent
- * because no per-agent live enforcement signal exists in this read path; it is
- * NOT inherited from the machine-level Castle Wall arm-state (that inheritance
- * is the fake-green this fix removes).
- *
- * Pure over its inputs (no I/O, no machine-arm bleed-through) so it unit-tests
- * without a live server. Takes only the roster: deliberately accepts no wall
- * posture, so there is no path by which a machine-level signal could leak into
- * a per-agent enforcement claim.
- */
-export function buildPostureAgentRows(
-  input: BuildPostureAgentRowsInput,
-): PostureAgentRow[] {
-  return input.records.map((record) => ({
-    origin_machine: input.originMachine,
-    agent_id: record.agent_id,
-    harness: record.harness,
-    status: record.status,
-    // Mirror v1/agents.ts:toAgentSummary — policy intent, not liveness.
+function agentVerdict(input: BuildPostureAgentRowsInput, record: LocalAgentRecord, subjectCount: number):
+  Pick<PostureAgentRow, "enforcement_active" | "enforcement_reason" | "last_enforcement_evidence_at" | "freshness_window_ms" | "valid_until"> {
+  const unknown = (enforcement_reason: AgentEnforcementReason) => ({ enforcement_active: "unknown" as const, enforcement_reason });
+  const wall = input.wall;
+  const now = input.now ?? Date.now();
+  // Continuing/refusal table (first applicable refusal wins; the vocabulary above is not a global precedence claim):
+  // macOS / other -> continue / not_supported_on_platform
+  // bound + equal + unique + owner / each failure -> continue / agent_not_bound, other_account, shared_account, owner_mismatch
+  // protectable / suspended -> continue / agent_state
+  // fresh signed negative / none -> inactive wall_not_enforcing / continue
+  // egress null or confirmed / capped -> continue / egress_not_confirmed
+  // complete roster + current observation / absent or stale -> continue / observation_not_current (before content checks)
+  // signed live report / future, stale, absent -> continue / live_report_future, live_report_stale, live_report_missing
+  // clean audit / findings -> continue / audit_not_verified
+  // signed subject evidence / no-key or unsigned -> continue / evidence_not_signed
+  // recent evidence + armed final wall + cleared vault / failure -> active confirmed / no_recent_evidence, vault_not_confirmed or observation_not_current
+  // Continuing cross-product: status active/restarting/unknown; egress absent/no-fine-grained/all-exclusive;
+  // vault claim absent/walled. All 3 x 3 x 2 combinations require every other continuing arm.
+  // The sole active combination is every continuing arm above; machine state alone is insufficient.
+  // Must match buildAgentRoster in posture-routes.ts: filtered or stale observations cannot prove account uniqueness.
+  if (!input.observationCurrent || !input.ownerIdentityId || !input.enforcementRoster) return unknown("observation_not_current");
+  // Platforms without the signed live-report path cannot inherit an audit-only green.
+  if (wall?.platform !== "macos") return unknown("not_supported_on_platform");
+  // Missing enrollment or claim identity cannot identify a protected account.
+  if (!record.protection_subject || !input.claimSubject) return unknown("agent_not_bound");
+  // A different account has no claim on this subject's enforcement evidence.
+  if (record.protection_subject !== input.claimSubject) return unknown("other_account");
+  // Shared accounts cannot distinguish which enrolled agent generated the evidence.
+  if (subjectCount !== 1) return unknown("shared_account");
+  // Only the fortress operator's own enrollment can authorize the subject join.
+  if (!input.ownerIdentityId || record.identity_id !== input.ownerIdentityId) return unknown("owner_mismatch");
+  // Suspended or failed lifecycle states cannot advertise current protection.
+  if (!["active", "restarting", "unknown"].includes(record.status)) return unknown("agent_state");
+  const availability = wall.enforcement_availability;
+  const liveAt = parseIsoInstantWithOffset(availability?.signed_captured_at ?? "") ?? NaN;
+  const liveWindow = Math.min(availability?.freshness_window_ms ?? 0, DEFAULT_ENFORCEMENT_AVAILABILITY_FRESHNESS_MS);
+  const signedLiveEnd = liveAt + liveWindow;
+  // Cached reports retain their signed times; elapsed panel age prevents reuse across clock corrections extending them.
+  const remainingAtRead = Math.min(DEFAULT_ENFORCEMENT_AVAILABILITY_FRESHNESS_MS,
+    signedLiveEnd - (parseIsoInstantWithOffset(input.availabilityObservedAt ?? new Date(now).toISOString()) ?? NaN));
+  const liveEnd = Math.min(signedLiveEnd, now + Math.max(0, remainingAtRead - (input.availabilityElapsedMs ?? 0)));
+  // A zero signed window cannot mint a new lifetime when a clock reversal puts capture time in the future.
+  const liveFresh = liveWindow > 0 && Number.isFinite(liveAt) && liveAt <= now + ENFORCEMENT_FUTURE_SKEW_MS && now < liveEnd;
+  const evidence = wall.agent_evidence;
+  const at = parseIsoInstantWithOffset(evidence?.captured_at ?? "") ?? NaN;
+  const negativeAt = parseIsoInstantWithOffset(evidence?.not_enforcing_at ?? "") ?? NaN;
+  const negativeFresh = wall.audit_integrity_ok && evidence?.subject === input.claimSubject &&
+    Number.isFinite(negativeAt) && negativeAt <= now + ENFORCEMENT_FUTURE_SKEW_MS &&
+    // ENFORCEMENT_FUTURE_SKEW_MS bounds rewind ambiguity so a later positive can confirm recovery.
+    (!Number.isFinite(at) || at - negativeAt <= ENFORCEMENT_FUTURE_SKEW_MS) &&
+    now < negativeAt + DEFAULT_ENFORCEMENT_FRESHNESS_MS;
+  // Only the uniquely enrolled subject may inherit a verified negative report.
+  if (input.observationCurrent && ((availability?.status === "non_green" && liveFresh) || negativeFresh)) {
+    return { enforcement_active: "inactive", enforcement_reason: "wall_not_enforcing" };
+  }
+  // A failed fine-grained egress observation caps even an otherwise armed coarse wall.
+  if (wall.exclusive_egress && exclusiveEgressCapsAggregateGreen(wall.exclusive_egress)) return unknown("egress_not_confirmed");
+  // An excessive future capture names a clock refusal even when the daemon omits an unusable report.
+  if (availability?.reason === "future_report" || (Number.isFinite(liveAt) && (liveAt > now + ENFORCEMENT_FUTURE_SKEW_MS || liveAt >= now + DEFAULT_ENFORCEMENT_AVAILABILITY_FRESHNESS_MS))) return unknown("live_report_future");
+  // An explicit signed-age refusal must survive the absence of a usable report.
+  if (availability?.reason === "stale_report") return unknown("live_report_stale");
+  // Older daemons only expose delivery time, which cannot prove signed freshness.
+  if (!availability?.signed_captured_at) return unknown("live_report_missing");
+  // Neither old nor excessive future capture times can earn a live verdict.
+  if (!liveFresh) return unknown("live_report_stale");
+  // Only a verified live assertion supplies positive machine availability.
+  if (availability.status !== "live") return unknown("live_report_missing");
+  // Integrity findings invalidate the subject evidence even when availability remains live.
+  if (!wall.audit_integrity_ok) return unknown("audit_not_verified");
+  const recentSubjectEvidence = evidence?.subject === input.claimSubject && Number.isFinite(at) &&
+    at <= now + ENFORCEMENT_FUTURE_SKEW_MS && now < at + DEFAULT_ENFORCEMENT_FRESHNESS_MS;
+  // Channel-authenticated and rejected rows explain signature absence only for this account inside its evidence window.
+  if (input.producerKeyUnavailable || (!evidence?.signed && (evidence?.unsigned_seen || recentSubjectEvidence))) return unknown("evidence_not_signed");
+  // The existing verification pass must supply recent signed evidence for this exact subject.
+  if (!evidence?.signed || !recentSubjectEvidence) return unknown("no_recent_evidence");
+  // Unexplained final wall restrictions still cannot authorize protection.
+  if (wall.arm_state !== "armed") return unknown("observation_not_current");
+  // A current vault note remains a refusal even when all other evidence supports enforcement.
+  if (wall.castle_wall_provision === "not_yet_walled") return unknown("vault_not_confirmed");
+  // Signed evidence names the account the agent runs under, and that account belongs to one enrolled agent.
+  // This join, unlike inheriting machine state, requires the pinned verifier's exact subject from the existing pass.
+  // ISO timestamps serialize whole milliseconds, so the window and deadline must share that same boundary.
+  const end = Math.floor(Math.min(liveEnd, at + DEFAULT_ENFORCEMENT_FRESHNESS_MS));
+  // Must match agentCurrent in posture-html-shared.ts: valid_until is an exclusive signed deadline.
+  // The existing v1.1 client uses an inclusive evidence-age comparison; one millisecond prevents green at the exclusive end.
+  const window = end - at - 1;
+  if (window <= 0 || end <= now) return unknown("observation_not_current");
+  return { enforcement_active: "active", enforcement_reason: "confirmed", last_enforcement_evidence_at: evidence.captured_at!,
+    freshness_window_ms: window, valid_until: new Date(end).toISOString() };
+}
+
+/** Derive rows once from the same complete roster and capped wall snapshot. */
+export function buildPostureAgentRows(input: BuildPostureAgentRowsInput): PostureAgentRow[] {
+  // Request-local counts are bounded by the roster and discarded with the response, with one linear pass.
+  const counts = new Map<string, number>();
+  for (const record of input.enforcementRoster ?? []) if (record.protection_subject) counts.set(record.protection_subject, (counts.get(record.protection_subject) ?? 0) + 1);
+  return input.records.map(record => ({
+    origin_machine: input.originMachine, agent_id: record.agent_id, harness: record.harness, status: record.status,
+    // Must match toAgentSummary in v1/agents.ts: intent persists until unwrap.
     policy_protected: record.status !== "unwrapping",
-    // No per-agent live enforcement signal exists yet; never fabricate one and
-    // never inherit the machine-level wall arm-state (the #634 fake-green).
-    enforcement_active: "unknown",
+    ...agentVerdict(input, record, counts.get(record.protection_subject ?? "") ?? 0),
   }));
 }
 
@@ -2341,16 +2434,9 @@ export interface AgentEffectiveReach {
   /** Whether a Castle Wall ruleset was found at all for this agent/fortress. */
   has_wall_policy: boolean;
   /**
-   * Whether the OS-level Castle Wall is CONFIRMED to be enforcing these rules for
-   * this agent: the SAME enforcement evidence the Home/drill-down agent pill
-   * keys on (`enforcement_active === "active"`). The #641 honesty gate: when
-   * false (today: always, since no per-agent live enforcement signal exists), the
-   * reach view must render the Castle Wall layer / deny pills as amber
-   * "configured (not confirmed enforcing)" and MUST NOT claim default-deny is in
-   * effect. Green OS-enforcement coloring + the default-deny-in-effect claim are
-   * reserved for the case where enforcement is actually proven. This separates a
-   * CONFIGURED rule from a CONFIRMED-ENFORCING one (the #634/#638 evidence
-   * pattern), so curated/never-armed rules can never read as kernel-enforced.
+   * Whether every displayed rule is confirmed enforcing. A recent decision for
+   * this agent's account does not prove the whole ruleset, so buildReach in
+   * posture-routes.ts keeps this false. Render configured rules as unconfirmed.
    */
   enforcement_confirmed: boolean;
 }
@@ -2380,13 +2466,9 @@ export interface BuildAgentReachInput {
   /** All reach rules visible for the fortress. */
   rules: ReachRule[];
   /**
-   * Whether the OS-level Castle Wall is CONFIRMED to be enforcing for this agent
-   * (the #641 honesty gate). The impure caller derives this from the SAME signal
-   * the agent pill uses (`enforcement_active === "active"`), today always false,
-   * because no per-agent live enforcement signal exists. Threaded onto the
-   * payload so the reach renderer downgrades all OS-enforcement coloring + the
-   * default-deny narrative to "configured" whenever enforcement is not proven.
-   * Optional; absent is treated as `false` (honest, never-fake-green default).
+   * Whether every displayed rule has been confirmed at the enforcing layer.
+   * A subject-bound recent decision does not establish this claim; buildReach
+   * in posture-routes.ts deliberately supplies false. Absent is false.
    */
   enforcementConfirmed?: boolean;
 }

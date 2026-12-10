@@ -35,6 +35,7 @@ import {
   HUB_ACTIVITY_DEFAULT_LIMIT,
   HUB_ACTIVITY_MAX_LIMIT,
   HUB_ACTIVITY_TEMPLATE_NAMESPACES,
+  HUB_ROSTER_ACTIVITY_OPERATIONS,
 } from "./constants.js";
 
 export type HubActivityCategory = HubActivityFeedEntry["category"];
@@ -118,21 +119,49 @@ function templateIdFor(
   return `${namespace}.${operation}`;
 }
 
+// Must match HUB_ROSTER_ACTIVITY_OPERATIONS in hub/constants.ts, the one list its writer (HubService) also uses.
+const HUB_ROSTER_OPERATIONS: ReadonlySet<string> = new Set(Object.values(HUB_ROSTER_ACTIVITY_OPERATIONS));
+
+/**
+ * The agent a hub-authored roster row is about, for its display sentence only. `details` is not attribution evidence,
+ * so this never sets the entry's `agent_id` (attribution and the per-agent filter stay signature-gated). It is served
+ * only for an operation on the closed roster list, written at layer l2 under this feed's own operator identity, which
+ * HubService is the only writer of; any other row naming an agent only in its details stays on the diagnostic fallback.
+ */
+function hubRosterRowAgentId(
+  entry: AuditEntry,
+  operatorIdentityId: string,
+): string | undefined {
+  if (
+    entry.layer !== "l2" ||
+    entry.identity_id !== operatorIdentityId ||
+    !HUB_ROSTER_OPERATIONS.has(entry.operation)
+  ) {
+    return undefined;
+  }
+  const agentId = (entry.details as Record<string, unknown> | undefined)?.agent_id;
+  return typeof agentId === "string" && agentId.length > 0 ? agentId : undefined;
+}
+
 /**
  * Build the typed args array. Only safe-shape values are added; raw
- * `details` content is never copied into args. The dashboard renders the
- * template using these typed args.
+ * `details` content is never copied into args except the one typed agent
+ * id of a hub-authored roster row (hubRosterRowAgentId). The dashboard
+ * renders the template using these typed args.
  */
 function buildTemplateArgs(
   entry: AuditEntry,
   agentIdHint?: string,
+  rosterRowAgentId?: string,
 ): HubDisplayTemplateArg[] {
   const args: HubDisplayTemplateArg[] = [
     { kind: "iso8601", value: entry.timestamp },
     { kind: "identity_id", value: entry.identity_id },
   ];
-  if (agentIdHint) {
-    args.push({ kind: "agent_id", value: agentIdHint });
+  // A verified subject always wins; a roster row's own agent id is used only when there is none.
+  const agentId = agentIdHint ?? rosterRowAgentId;
+  if (agentId) {
+    args.push({ kind: "agent_id", value: agentId });
   }
   const details = entry.details as Record<string, unknown> | undefined;
   if (details) {
@@ -197,6 +226,7 @@ function projectEntry(
   entry: AuditEntry,
   attribution: AuditAttributionOptions,
   localAgents: ReadonlyArray<LocalAgentRecord>,
+  operatorIdentityId: string,
 ): HubActivityFeedEntry {
   const agentIdHint = extractAgentIdHint(entry, attribution, localAgents);
   const category = categorizeOperation(entry.layer, entry.operation);
@@ -209,7 +239,7 @@ function projectEntry(
     identity_id: entry.identity_id,
     category,
     display_template_id: templateIdFor(category, entry.operation),
-    display_template_args: buildTemplateArgs(entry, agentIdHint),
+    display_template_args: buildTemplateArgs(entry, agentIdHint, hubRosterRowAgentId(entry, operatorIdentityId)),
     attestation: {
       state: deriveAttestationState(entry, attribution),
       fragment: deriveAttestationFragment(entryId),
@@ -262,7 +292,7 @@ export async function aggregateActivity(
         e.identity_id === sources.identityId ||
         verifiedCastleWallAuditAttribution(e, attribution) !== null,
     )
-    .map((entry) => projectEntry(entry, attribution, localAgents));
+    .map((entry) => projectEntry(entry, attribution, localAgents, sources.identityId));
 
   let filtered = projected;
   if (filter.agent_id) {

@@ -1,3 +1,4 @@
+import { fortressOwnerLabel } from "../../paths.js";
 /**
  * v1.1 Server Wiring (v1.1.1 hotfix; agent-registry persistence in v1.1.5)
  *
@@ -56,6 +57,7 @@ import {
 } from "../../hub/index.js";
 import {
   readPersistedLocalAgents,
+  readPersistedLocalAgentsStrict,
   writePersistedLocalAgents,
 } from "../../hub/agent-registry-persistence.js";
 import {
@@ -447,17 +449,32 @@ function buildAuditAttributionResolver(
 export function buildV11Bindings(
   inputs: BuildV11BindingsInputs,
 ): V11Bindings {
-  // v1.1.5 (Finding Z): seed the registry from the persisted hub-layer
-  // file from the fortress storage path. Reads are best-effort; the
-  // persistence helper returns [] on missing-file or parse-error, so a
-  // first-boot or corrupted-file fortress simply starts with an empty
-  // registry instead of failing construction.
-  const seed = readPersistedLocalAgents(inputs.storagePath);
-  const registry = new InMemoryLocalAgentRegistry(seed);
   const storagePath = inputs.storagePath;
-  const readPersisted = () => readPersistedLocalAgents(storagePath);
+  // Must match fortressOwnerLabel in paths.ts: enrollment and both dashboard boots use one resolved path label.
+  const ownLabel = fortressOwnerLabel(storagePath);
+  const readPersisted = () => {
+    const read = readPersistedLocalAgentsStrict(storagePath);
+    // An unreadable roster cannot authorize a current protection observation or a destructive rewrite.
+    if (read.status === "unreadable") throw new Error("Agent roster is unreadable");
+    return (read.status === "ok" ? read.agents : []).map(record => {
+      // Only this resolved fortress path may inherit the operator's authority.
+      try {
+        const own = typeof record.identity_id === "string" && record.identity_id.startsWith("fortress:") &&
+          fortressOwnerLabel(record.identity_id.slice("fortress:".length)) === ownLabel;
+        return own ? { ...record, identity_id: inputs.identityId } : record;
+      } catch {
+        // An unresolvable foreign owner cannot inherit this fortress or disable its other records.
+        return record;
+      }
+    });
+  };
   const writePersisted = (records: ReturnType<typeof readPersistedLocalAgents>) =>
-    writePersistedLocalAgents(storagePath, records);
+    // Persist the stable fortress owner so a primary identity change cannot strand enrollment.
+    writePersistedLocalAgents(storagePath, records.map(record => record.identity_id === inputs.identityId
+      ? { ...record, identity_id: ownLabel } : record));
+  // Startup must match refreshPersistedLocalAgents in hub/hub-service.ts, including duplicate refusal and its note:
+  // the HubService constructor seeds this empty registry through that refresh before its stream observer attaches.
+  const registry = new InMemoryLocalAgentRegistry();
   inputs.constructionWork.track(pruneExpiredDidWebKeysOnUnlock(inputs));
   const resolveAuditAttribution = buildAuditAttributionResolver(inputs);
 
@@ -484,6 +501,8 @@ export function buildV11Bindings(
 
   let hubServiceForConcierge: HubService | null = null;
   let operatorChatService: OperatorChatService | undefined;
+  // The concierge's agent context reads the registry, which is empty until the HubService constructor seeds it below.
+  let agentContextCache: AgentContextCache | undefined;
   if (inputs.storage && inputs.masterKey) {
     const chatStore = new OperatorChatStore(inputs.storage, inputs.masterKey);
     // WP-V1.3-9 Tau-1: foundation memory store. Constructed alongside
@@ -500,7 +519,7 @@ export function buildV11Bindings(
         : {}),
     });
     inputs.constructionWork.track(conciergeMemory.pruneExpired());
-    const agentContextCache = new AgentContextCache({
+    agentContextCache = new AgentContextCache({
       identityId: inputs.identityId,
       agentRegistry: registry,
       auditLog: inputs.auditLog,
@@ -519,7 +538,6 @@ export function buildV11Bindings(
         warn(`agent_context_cache_refresh_failed:${message}`);
       },
     });
-    inputs.constructionWork.track(agentContextCache.refresh());
     operatorChatService = new OperatorChatService({
       store: chatStore,
       auditLog: inputs.auditLog,
@@ -807,6 +825,9 @@ export function buildV11Bindings(
     ...(statelessConcierge ? { concierge: statelessConcierge } : {}),
   });
   hubServiceForConcierge = hubService;
+  // The first context refresh reads the registry synchronously, so it runs only after the hub constructor has seeded it;
+  // must match the constructor seed in hub/hub-service.ts. An earlier refresh caches an empty agent list for the session.
+  if (agentContextCache) inputs.constructionWork.track(agentContextCache.refresh());
   return {
     hubService,
     identityId: inputs.identityId,

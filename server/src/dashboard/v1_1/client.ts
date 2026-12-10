@@ -1041,6 +1041,12 @@ const TEMPLATES = {
   "activity.lifecycle.fortress_lockdown_partial": () => "Fortress lockdown partially engaged; at least one confined agent could not be locked.",
   "activity.lifecycle.fortress_lockdown_failed": () => "Fortress lockdown failed; no confined agent was locked.",
   "activity.lifecycle.fortress_lockdown_no_agents": () => "Fortress lockdown found no confined agents to lock.",
+  // These past-tense roster rows must match the activity.lifecycle.agent_roster_* entries in templates.ts.
+  "activity.lifecycle.agent_roster_absent": (a) => (hasArgValue(a,"agent_id") ? "Agent " + arg(a,"agent_id") : "An agent") + " left the roster file. When it left, this dashboard could still reach it with lockdown and lift.",
+  "activity.lifecycle.agent_roster_left_dashboard": (a) => (hasArgValue(a,"agent_id") ? "Agent " + arg(a,"agent_id") : "An agent") + " left this dashboard, and from then on it was outside this operator's lockdown reach.",
+  "activity.lifecycle.agent_roster_returned_locked_down": (a) => (hasArgValue(a,"agent_id") ? "Agent " + arg(a,"agent_id") : "An agent") + " returned to the roster file, and the dashboard showed the file's status. When it returned, the last control applied while it was off the roster had left it locked down on the wall.",
+  "activity.lifecycle.agent_roster_returned_active": (a) => (hasArgValue(a,"agent_id") ? "Agent " + arg(a,"agent_id") : "An agent") + " returned to the roster file, and the dashboard showed the file's status. When it returned, the last control applied while it was off the roster had left it active on the wall.",
+  "activity.lifecycle.agent_roster_returned_other": (a) => (hasArgValue(a,"agent_id") ? "Agent " + arg(a,"agent_id") : "An agent") + " returned to the roster file, and the dashboard showed the file's status. When it returned, the last control applied while it was off the roster had left it in another state on the wall.",
   "activity.agent_policy_change_engaged": (a) => "Template binding changed on agent " + arg(a,"agent_id") + ": " + arg(a,"channel_template_id","default none") + " to " + arg(a,"policy_id") + ".",
   "activity.agent_policy_change_denied": (a) => "Template binding denied on agent " + arg(a,"agent_id") + ": " + arg(a,"channel_template_id","default none") + " to " + arg(a,"policy_id") + ".",
   "activity.config": (a) => "Configuration change applied. Agent: " + arg(a,"agent_id","(fortress)") + ".",
