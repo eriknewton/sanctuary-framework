@@ -49,7 +49,7 @@ test/castle-wall/runtime/macos-daemon-reload.test.ts(542,47): error TS2554: Expe
 test/castle-wall/runtime/macos-daemon-reload.test.ts(566,50): error TS2554: Expected 0 arguments, but got 1.
 test/castle-wall/runtime/macos-daemon-reload.test.ts(578,50): error TS2554: Expected 0 arguments, but got 1.
 test/castle-wall/runtime/macos-daemon-reload.test.ts(612,47): error TS2554: Expected 0 arguments, but got 1.
-test/castle-wall/runtime/macos-ipc-listener.test.ts(223,11): error TS2349: This expression is not callable.
+test/castle-wall/runtime/macos-ipc-listener.test.ts(224,11): error TS2349: This expression is not callable.
 test/chat/agent-context-cache.test.ts(122,5): error TS2322: Type '"running"' is not assignable to type '"unknown" | "error" | "active" | "paused" | "restarting" | "locked_down" | "unwrapping"'.
 test/cli/agents-config-approval-redirect.test.ts(39,35): error TS2741: Property 'state' is missing in type '{ running: false; status: null; reason: string; }' but required in type 'HealthProbeResult'.
 test/cli/agents-list-fortress-scope.test.ts(130,7): error TS2322: Type '() => Promise<{ running: true; status: number; reason: null; }>' is not assignable to type '(tenant: TenantDescriptor) => Promise<HealthProbeResult>'.
