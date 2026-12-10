@@ -62,10 +62,9 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { lstat, rm, stat } from "node:fs/promises";
 import { createConnection } from "node:net";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { Writable } from "node:stream";
 
 import { AuditLog } from "../operational/audit-log.js";
@@ -91,14 +90,17 @@ import { resolveFortressCreateOwner } from "../castle-wall/runtime/fortress-crea
 import { consumeFlagValue } from "./argv.js";
 import {
   CASTLE_WALL_BOOT_RUNTIME_DIR,
+  CASTLE_WALL_BOOT_LABEL,
+  CASTLE_WALL_BOOT_PLIST_PATH,
+  installedBootSignerClientPath,
+  fortressPathFromBootPlistContents,
   installBootRuntimeSnapshot,
-  isContentAddressedBootRuntimePath,
   removeBootRuntimeSnapshot,
   type InstallBootRuntimeOptions,
 } from "./castle-wall-boot-runtime.js";
 
-export const CASTLE_WALL_BOOT_LABEL = "ai.sanctuaryprotocol.castle-wall.daemon";
-export const CASTLE_WALL_BOOT_PLIST_PATH = `/Library/LaunchDaemons/${CASTLE_WALL_BOOT_LABEL}.plist`;
+// Must match CASTLE_WALL_BOOT_LABEL and CASTLE_WALL_BOOT_PLIST_PATH in castle-wall-boot-runtime.ts so rendering and observation name the same unit.
+export { CASTLE_WALL_BOOT_LABEL, CASTLE_WALL_BOOT_PLIST_PATH } from "./castle-wall-boot-runtime.js";
 export const LAUNCHCTL_TIMEOUT_MS = 15_000;
 export const LAUNCHCTL_KILL_SIGNAL = "SIGKILL";
 const CASTLE_GLOBAL_PINNED_PUBKEY_PATH =
@@ -209,102 +211,6 @@ function xmlEscape(value: string): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&apos;");
-}
-
-function xmlUnescape(value: string): string {
-  return value
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&");
-}
-
-type ParsedPlistValue =
-  | string
-  | number
-  | boolean
-  | ParsedPlistValue[]
-  | { [key: string]: ParsedPlistValue };
-
-type PlistToken =
-  | { type: "dict-open" }
-  | { type: "dict-close" }
-  | { type: "array-open" }
-  | { type: "array-close" }
-  | { type: "key"; value: string }
-  | { type: "string"; value: string }
-  | { type: "integer"; value: number }
-  | { type: "boolean"; value: boolean };
-
-function tokenizePlist(contents: string): PlistToken[] {
-  const tokens: PlistToken[] = [];
-  const tokenRe =
-    /<dict(?:\s[^>]*)?>|<\/dict\s*>|<array(?:\s[^>]*)?>|<\/array\s*>|<key>([\s\S]*?)<\/key>|<string>([\s\S]*?)<\/string>|<integer>([-+]?\d+)<\/integer>|<true\s*\/>|<false\s*\/>/g;
-  for (const match of contents.matchAll(tokenRe)) {
-    const raw = match[0];
-    if (raw.startsWith("<dict")) tokens.push({ type: "dict-open" });
-    else if (raw.startsWith("</dict")) tokens.push({ type: "dict-close" });
-    else if (raw.startsWith("<array")) tokens.push({ type: "array-open" });
-    else if (raw.startsWith("</array")) tokens.push({ type: "array-close" });
-    else if (raw.startsWith("<key>")) {
-      tokens.push({ type: "key", value: xmlUnescape(match[1] ?? "") });
-    } else if (raw.startsWith("<string>")) {
-      tokens.push({ type: "string", value: xmlUnescape(match[2] ?? "") });
-    } else if (raw.startsWith("<integer>")) {
-      tokens.push({ type: "integer", value: Number.parseInt(match[3] ?? "", 10) });
-    } else if (raw.startsWith("<true")) tokens.push({ type: "boolean", value: true });
-    else if (raw.startsWith("<false")) tokens.push({ type: "boolean", value: false });
-  }
-  return tokens;
-}
-
-function parseBootPlist(contents: string): Record<string, ParsedPlistValue> | null {
-  const tokens = tokenizePlist(contents);
-  let index = 0;
-
-  function parseValue(): ParsedPlistValue | null {
-    const token = tokens[index++];
-    if (!token) return null;
-    if (
-      token.type === "string" ||
-      token.type === "integer" ||
-      token.type === "boolean"
-    ) {
-      return token.value;
-    }
-    if (token.type === "array-open") {
-      const values: ParsedPlistValue[] = [];
-      while (tokens[index]?.type !== "array-close") {
-        const value = parseValue();
-        if (value === null) return null;
-        values.push(value);
-      }
-      index++;
-      return values;
-    }
-    if (token.type === "dict-open") {
-      const obj: Record<string, ParsedPlistValue> = {};
-      while (tokens[index]?.type !== "dict-close") {
-        const keyToken = tokens[index++];
-        if (!keyToken || keyToken.type !== "key") return null;
-        if (Object.prototype.hasOwnProperty.call(obj, keyToken.value)) return null;
-        const value = parseValue();
-        if (value === null) return null;
-        obj[keyToken.value] = value;
-      }
-      index++;
-      return obj;
-    }
-    return null;
-  }
-
-  while (index < tokens.length && tokens[index]?.type !== "dict-open") index++;
-  if (index >= tokens.length) return null;
-  const parsed = parseValue();
-  return parsed && !Array.isArray(parsed) && typeof parsed === "object"
-    ? (parsed as Record<string, ParsedPlistValue>)
-    : null;
 }
 
 function assertNoControlChars(value: string, what: string): void {
@@ -450,81 +356,6 @@ ${envXml}
 `;
 }
 
-function plistDictValue(
-  plist: Record<string, ParsedPlistValue>,
-  key: string,
-): Record<string, ParsedPlistValue> | null {
-  const value = plist[key];
-  return value && !Array.isArray(value) && typeof value === "object"
-    ? (value as Record<string, ParsedPlistValue>)
-    : null;
-}
-
-function plistStringArrayValue(
-  plist: Record<string, ParsedPlistValue>,
-  key: string,
-): string[] | null {
-  const value = plist[key];
-  return Array.isArray(value) && value.every((entry) => typeof entry === "string")
-    ? (value as string[])
-    : null;
-}
-
-function supportedLegacyCastleWallCliPath(path: string): boolean {
-  const name = path.split("/").pop();
-  return name === "sanctuary" || name === "sanctuary-framework" ||
-    name === "cli.js" || name === "cli.cjs";
-}
-
-function programArgumentsRunCastleWallDaemon(
-  programArguments: string[],
-  allowLegacyTestPath = false,
-): boolean {
-  const daemonArgs = ["castle-wall", "daemon", "--safe-mode", "--launchd"];
-  if (allowLegacyTestPath && programArguments.length === 5) {
-    const [program, ...args] = programArguments;
-    return Boolean(program && isAbsolute(program) && supportedLegacyCastleWallCliPath(program)) &&
-      args.every((arg, index) => arg === daemonArgs[index]);
-  }
-  if (programArguments.length === 6) {
-    const [interpreter, script, ...args] = programArguments;
-    return Boolean(
-      interpreter &&
-        script &&
-        (allowLegacyTestPath
-          ? isAbsolute(interpreter) && isAbsolute(script) &&
-            (supportedLegacyCastleWallCliPath(script) ||
-              isContentAddressedBootRuntimePath(script, "cli"))
-          : isContentAddressedBootRuntimePath(interpreter, "node") &&
-            isContentAddressedBootRuntimePath(script, "cli")),
-    ) && args.every((arg, index) => arg === daemonArgs[index]);
-  }
-  return false;
-}
-
-async function contentAddressedRuntimeFileValid(
-  path: string,
-  kind: "node" | "cli" | "signer-client",
-): Promise<boolean> {
-  if (!isContentAddressedBootRuntimePath(path, kind)) return false;
-  const name = basename(path);
-  const digest = name
-    .replace(/^(?:node|cli|signer-client)-/, "")
-    .replace(/\.js$/, "");
-  const expectedMode = kind === "cli" ? 0o444 : 0o555;
-  try {
-    const data = await readFileCustody(path, {
-      uid: 0,
-      mode: { exact: expectedMode },
-      parent: { uid: 0, mode: { rejectGroupOrOtherWrite: true } },
-      verifyPathIdentity: true,
-    });
-    return createHash("sha256").update(data).digest("hex") === digest;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Validate that a persistent, well-formed Castle Wall BOOT service is installed
  * — not merely that a file exists at the path (#450 item 5 / codex 2026-06-14).
@@ -548,54 +379,7 @@ export async function bootServiceInstalled(
   plistPath: string = CASTLE_WALL_BOOT_PLIST_PATH,
   expectedFortressPath?: string,
 ): Promise<boolean> {
-  let contents: string;
-  try {
-    contents = await readFileCustody(plistPath, {
-      encoding: "utf8",
-      verifyPathIdentity: true,
-    });
-  } catch {
-    return false;
-  }
-  const plist = parseBootPlist(contents);
-  if (!plist) return false;
-  if (plist.Label !== CASTLE_WALL_BOOT_LABEL) return false;
-  if (plist.RunAtLoad !== true) return false;
-  if (plist.KeepAlive !== true) return false;
-  const programArguments = plistStringArrayValue(plist, "ProgramArguments");
-  const nonProductionPlistOverride = plistPath !== CASTLE_WALL_BOOT_PLIST_PATH;
-  if (
-    !programArguments ||
-    !programArgumentsRunCastleWallDaemon(programArguments, nonProductionPlistOverride)
-  ) return false;
-  if (
-    plistPath === CASTLE_WALL_BOOT_PLIST_PATH &&
-    (
-      !(await contentAddressedRuntimeFileValid(programArguments[0]!, "node")) ||
-      !(await contentAddressedRuntimeFileValid(programArguments[1]!, "cli"))
-    )
-  ) return false;
-  const environment = plistDictValue(plist, "EnvironmentVariables");
-  if (!environment) return false;
-  const installedFortressPathRaw = environment.SANCTUARY_STORAGE_PATH;
-  if (typeof installedFortressPathRaw !== "string") return false;
-  if (!isAbsolute(installedFortressPathRaw)) return false;
-  const signerClientPath = environment.SANCTUARY_CASTLE_SIGNER_CLIENT;
-  if (typeof signerClientPath !== "string" || !isAbsolute(signerClientPath)) return false;
-  if (
-    !nonProductionPlistOverride &&
-    !isContentAddressedBootRuntimePath(signerClientPath, "signer-client")
-  ) return false;
-  if (
-    plistPath === CASTLE_WALL_BOOT_PLIST_PATH &&
-    !(await contentAddressedRuntimeFileValid(signerClientPath, "signer-client"))
-  ) return false;
-  if (expectedFortressPath !== undefined) {
-    const installedFortressPath = resolve(installedFortressPathRaw);
-    const expectedFortressPathResolved = resolve(expectedFortressPath);
-    if (installedFortressPath !== expectedFortressPathResolved) return false;
-  }
-  return true;
+  return (await installedBootSignerClientPath(plistPath, expectedFortressPath)) !== undefined;
 }
 
 export async function bootServicePlistPresent(
@@ -739,18 +523,6 @@ async function fileExists(path: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-function fortressPathFromBootPlistContents(contents: string | null): string | null {
-  if (contents === null) return null;
-  const plist = parseBootPlist(contents);
-  if (!plist) return null;
-  const environment = plist.EnvironmentVariables;
-  if (!environment || Array.isArray(environment) || typeof environment !== "object") {
-    return null;
-  }
-  const raw = environment.SANCTUARY_STORAGE_PATH;
-  return typeof raw === "string" && isAbsolute(raw) ? resolve(raw) : null;
 }
 
 function resolveUninstallFortressPath(

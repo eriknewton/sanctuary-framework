@@ -1,3 +1,4 @@
+// fail-before-exempt: call sites only pass the capturedAtUnixMs argument the signer now requires; no tested behavior changed.
 /**
  * Castle Wall macOS IPC listener tests.
  *
@@ -524,6 +525,7 @@ describe("MacOSFlowIpcListener", () => {
         signAvailabilityReport({
           visibleReport: availabilitySnapshot(),
           privateKey,
+          capturedAtUnixMs: Date.now(),
           seq: 0,
         }),
       ),
@@ -536,6 +538,7 @@ describe("MacOSFlowIpcListener", () => {
             lease_reason: "not_armed",
           }),
           privateKey,
+          capturedAtUnixMs: Date.now(),
           seq: 0,
         }),
       ),

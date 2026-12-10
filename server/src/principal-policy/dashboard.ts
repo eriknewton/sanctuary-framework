@@ -1,3 +1,5 @@
+import { dashboardTrustAnchorObserver, type TrustAnchorResolver } from "../dashboard/trust-anchor-observer.js";
+import { DecisionAudit, DecisionNotAppliedError } from "./decision-audit.js";
 import { FederationWork } from "../dashboard/federation-work.js";
 import { createPosturePanelStore, POSTURE_PRELUDE_BUDGET_MS } from "./panel-producer.js";
 /**
@@ -434,6 +436,8 @@ export function buildSovereigntyRoutePayload(input: {
 }
 
 export interface DashboardConfig {
+  /** Platform seam for local-socket integration tests; production uses platform(). */
+  enforcement_platform?: () => NodeJS.Platform;
   port: number;
   host: string;
   timeout_seconds: number;
@@ -498,6 +502,8 @@ function charterApprovalRecord(pending: PendingRequest): CharterApprovalRecord {
   const requestingAgentId = pending.request.requesting_agent_id;
   return {
     id: pending.id,
+    // Must match CharterApprovalRecord.approval_audit_id in hub/charter-approval-bridge.ts.
+    ...(pending.request.approval_audit_id ? { approval_audit_id: pending.request.approval_audit_id } : {}),
     operation: pending.request.operation,
     tier: pending.request.tier,
     created_at: pending.created_at,
@@ -1544,7 +1550,10 @@ export class DashboardApprovalChannel implements ApprovalChannel {
    */
   private featureFaultRaiser: FeatureFaultRaiser | null = null;
 
+  private readonly resolveTrustAnchor: TrustAnchorResolver;
+
   constructor(config: DashboardConfig) {
+    this.resolveTrustAnchor = dashboardTrustAnchorObserver();
     const { auth_token, ...publicConfig } = config;
     this.config = publicConfig;
     this.credential = OperatorCredential.from(auth_token);
@@ -1738,8 +1747,8 @@ export class DashboardApprovalChannel implements ApprovalChannel {
       list: (limit) => this.listCharterApprovals(limit),
       get: (approvalId) => this.getCharterApproval(approvalId),
       closed: (approvalId) => this.closedApproval(approvalId),
-      resolve: (approvalId, decision) =>
-        this.resolveApprovalDecision(approvalId, decision),
+      resolve: (approvalId, decision, recording) =>
+        this.resolveApprovalDecision(approvalId, decision, recording),
     });
   }
 
@@ -2455,7 +2464,8 @@ export class DashboardApprovalChannel implements ApprovalChannel {
             brokerProducerKeyObservation: this._brokerProducerKeyObservation,
           };
         },
-        platform: process.platform,
+        platform: (this.config.enforcement_platform ?? platform)(),
+        ownerIdentityId: this.v11Bindings?.identityId,
         compositionEnabled,
         // Recognition panel (P5) impure sources, resolved lazily per request so
         // post-unlock wiring is observed. Both are LOCAL reads only: a count of
@@ -2465,6 +2475,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
         countBridgeCommitments: () => this.countBridgeCommitments(),
         gatherRecognitionReputation: () => this.gatherRecognitionReputation(),
         listAgents: () => this.v11Bindings?.hubService.listAgents() ?? [],
+        listEnforcementRoster: () => this.v11Bindings?.hubService.listEnforcementRoster() ?? [],
         // Fleet Console Slice 1: present the federation-backed fleet roster over
         // the SAME live `V1FederationDeps` (and the SAME `isNodeRevoked`
         // projection) the `/v1` federation endpoints use, so the panel's trust
@@ -2509,11 +2520,12 @@ export class DashboardApprovalChannel implements ApprovalChannel {
           this._brokerProducerKeyLoad?.status === "present" ? this._brokerProducerKeyLoad.keyB64url : null,
         brokerProducerKeyObservation: loadTimedOut || loadState === "failed" ? "unknown" : this._brokerProducerKeyObservation,
         resolveProtectionClaimSubject: () =>
-          this.resolveProtectionClaimSubject(),
+          this.resolveProtectionClaimSubject(true),
         resolveEnforcementAvailability:
           this.injectedResolveEnforcementAvailability ??
           (() => this.resolveEnforcementAvailability()),
         resolveVaultProvisionClaimed: () => this.resolveVaultProvisionClaimed(),
+        resolveTrustAnchor: this.resolveTrustAnchor,
         // Wire the shared registry so the SSE live-refresh stream is available and
         // its concurrency cap is enforced server-wide. The stream reuses `buildHome`
         // (no new data, no new green paths) on a cadence plus a heartbeat.
@@ -2766,9 +2778,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
       // below, never with `absent` — see the same grouping and its rationale
       // on `resolveVaultProvisionClaimed` above (both must render identically,
       // AGENTS rule 5: one derivation, not two hand-mirrored copies).
-      // `trustAnchor` is deliberately left at its honest default here: this
-      // process cannot run the signer-helper query, so it must not assert
-      // CONSISTENT. See the stated bound on CastleWallPosture.
+      // The process observer returns immediately so this panel never waits on the helper.
       const fortressStoragePath = this._sanctuaryConfig?.storage_path;
       const vaultProvision =
         typeof fortressStoragePath === "string" && fortressStoragePath.length > 0
@@ -2778,6 +2788,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
         buildCastleWallPosture({
           auditLog: this.auditLog as AuditLog,
           originMachine,
+          trustAnchor: this.resolveTrustAnchor(),
           platform: process.platform,
           ...(vaultProvision.state !== "absent"
             ? { vaultProvisionClaimed: true }
@@ -2965,7 +2976,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
   }
 
   private async resolveEnforcementAvailability() {
-    if (platform() !== "darwin") {
+    if ((this.config.enforcement_platform ?? platform)() !== "darwin") {
       return {
         status: "undetermined" as const,
         reason: "not_macos",
@@ -3194,15 +3205,17 @@ export class DashboardApprovalChannel implements ApprovalChannel {
     }
   }
 
-  private async resolveProtectionClaimSubject(): Promise<string | null> {
+  private async resolveProtectionClaimSubject(requireCurrentRead = false): Promise<string | null> {
     const storagePath = this._sanctuaryConfig?.storage_path;
     if (storagePath === undefined || storagePath.length === 0) return null;
     const fortressId =
       this.v11Bindings?.fortressId ?? fortressIdFromStoragePath(storagePath);
-    return (await resolveProtectionSubjectFromFortressPath(
-      storagePath,
-      fortressId,
-    )).subject;
+    const observation = await resolveProtectionSubjectFromFortressPath(storagePath, fortressId);
+    // The posture panel must distinguish a failed read from a successfully observed absent binding.
+    if (requireCurrentRead && ["unreadable", "malformed_json", "invalid_descriptor"].includes(observation.status)) {
+      throw new Error("Protection subject observation unavailable");
+    }
+    return observation.subject;
   }
 
   /**
@@ -5882,6 +5895,8 @@ export class DashboardApprovalChannel implements ApprovalChannel {
   }): Promise<void> {
     if (this.startPromise) return this.startPromise;
     if (this.httpServer) return;
+    // Prime the shared observation without waiting so the first panel can use a completed startup query.
+    this.resolveTrustAnchor();
     this._addrInUse = false;
     this.startPromise = this.startHttpServer(opts);
     try {
@@ -6176,6 +6191,61 @@ export class DashboardApprovalChannel implements ApprovalChannel {
         timestamp: request.timestamp,
       });
     });
+  }
+
+  // Weak ownership follows pending request lifetime; completed holds do not retain request content.
+  private readonly auditedRequests = new WeakSet<ApprovalRequest>();
+  private readonly decisionAudit = new DecisionAudit();
+
+  /** Dashboard-owned holds record at resolution so a waiting grant remains open to refusal. */
+  private async requestAuditedApproval(request: ApprovalRequest): Promise<ApprovalResponse> {
+    if (!this.auditLog) throw new Error("Approval audit unavailable");
+    // Must match canRefuseInFlight in dashboard/v1_1/client.ts: this prefix identifies dashboard-owned holds.
+    const approvalAuditId = `dashboard-approval-${randomBytes(16).toString("hex")}`; // Same 128-bit identity strength as gate.ts.
+    Object.defineProperty(request, "approval_audit_id", { value: approvalAuditId });
+    this.auditedRequests.add(request);
+    return this.requestApproval(request);
+  }
+
+  private async recordOwnedApproval(id: string, decision: "approve" | "deny", by: ApprovalResponse["decided_by"],
+    recording?: (value: "recorded" | "pending" | "failed", attempt: string) => void,
+  ): Promise<boolean> {
+    const pending = this.pending.get(id);
+    if (!pending) return false;
+    const auditId = pending.request.approval_audit_id!;
+    const response: ApprovalResponse = { decision, decided_by: by, decided_at: new Date().toISOString() };
+    // Must match decision details in principal-policy/gate.ts and enqueueAuditedTier1 in hub/hub-service.ts.
+    const write = (attempt: string) => this.auditLog!.appendCritical({ layer: "l2", operation: `gate_${decision}:${pending.request.operation}`,
+      identity_id: "system", result: decision === "approve" ? "success" : "failure",
+      details: { tier: pending.request.tier, decided_by: by, approval_audit_id: auditId,
+        // Must match observationFromEntry in sentinel/sentinels/suspicious-tool-call-detector.ts: an operator's form is not a tool call.
+        decision_source: "hub", decision_attempt_id: attempt } });
+    const effect = async () => {
+      // A timeout or another surface may have settled the hold while consent was recording.
+      if (this.pending.get(id) !== pending) return false;
+      clearTimeout(pending.timer);
+      this.pending.delete(id);
+      this.rememberClosedApproval(id, decision, by === "timeout" ? "timeout" : "human", response.decided_at);
+      this.broadcastSSE("request-resolved", { request_id: id, decision, decided_by: by });
+      pending.resolve(response);
+      return true;
+    };
+    // Recording may outlast the hold, and its timer callback may be late: consent ends at the published deadline either way.
+    const withinHold = () => Date.now() < (parseIsoInstantWithOffset(pending.expires_at) ?? 0);
+    const service = this.v11Bindings?.hubService;
+    const action = decision === "deny" ? "deny" : "other";
+    try {
+      if (service) return (await service.runOwnedDecision(auditId, action, write, effect, recording, withinHold)).value;
+      if (decision === "deny") this.decisionAudit.refuse(auditId);
+      const attempt = randomUUID();
+      return (await this.decisionAudit.run(action, () => write(attempt), effect, { id: auditId, recording: value => recording?.(value, attempt), current: withinHold,
+        notApplied: () => this.auditLog!.append("l2", "approval_not_applied", "system", { approval_audit_id: auditId, decision_attempt_id: attempt }),
+      })).value;
+    } catch (error) {
+      // An approval that came too late also ends the hold: its caller gets the timeout refusal now, not when the timer arrives.
+      if (decision === "approve" && this.pending.get(id) === pending && !withinHold()) this.expireApproval(id);
+      throw error;
+    }
   }
 
   // ── Authentication ──────────────────────────────────────────────────
@@ -8619,6 +8689,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
         this.injectedResolveEnforcementAvailability ??
         (() => this.resolveEnforcementAvailability()),
       resolveVaultProvisionClaimed: () => this.resolveVaultProvisionClaimed(),
+      resolveTrustAnchor: this.resolveTrustAnchor,
       pendingApprovals: Array.from(this.pending.values()).map((p) => ({
         id: p.id,
         operation: p.request.operation,
@@ -8900,7 +8971,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
       // auto-denies inside requestApproval (SEC-002).
       let approval: ApprovalResponse;
       try {
-        approval = await this.requestApproval({
+        approval = await this.requestAuditedApproval({
           operation: "template_init",
           tier: 1,
           reason:
@@ -8989,6 +9060,11 @@ export class DashboardApprovalChannel implements ApprovalChannel {
 
   /** Deny a hold at its server-owned deadline even if the timer callback is delayed. */
   private expireApproval(id: string): void {
+    const owned = this.pending.get(id);
+    if (owned && this.auditedRequests.has(owned.request)) {
+      void this.recordOwnedApproval(id, "deny", "timeout").catch(() => {});
+      return;
+    }
     // This and resolveApprovalDecision are synchronous; deleting pending before resolve prevents their close paths from interleaving.
     const pending = this.pending.get(id);
     if (!pending) return;
@@ -9019,11 +9095,14 @@ export class DashboardApprovalChannel implements ApprovalChannel {
   private resolveApprovalDecision(
     id: string,
     decision: "approve" | "deny",
-  ): boolean {
+    recording?: (value: "recorded" | "pending" | "failed", attempt: string) => void,
+  ): boolean | Promise<boolean> {
     const pending = this.pending.get(id);
     if (!pending) return false;
     // Continuing paths: only a live pre-deadline hold may approve or deny as human; delayed timers never extend consent.
     if (Date.now() >= (parseIsoInstantWithOffset(pending.expires_at) ?? 0)) { this.expireApproval(id); return false; }
+
+    if (this.auditedRequests.has(pending.request)) return this.recordOwnedApproval(id, decision, "human", recording);
 
     // Clear timeout
     clearTimeout(pending.timer);
@@ -9052,7 +9131,13 @@ export class DashboardApprovalChannel implements ApprovalChannel {
   }
 
   private handleDecision(id: string, decision: "approve" | "deny", res: ServerResponse): void {
-    if (!this.resolveApprovalDecision(id, decision)) {
+    // The synchronous dispatcher transfers response ownership and consumes transport failures without leaking request data.
+    void this.sendDecision(id, decision, res).catch(() => { if (!res.destroyed) res.destroy(); });
+  }
+
+  private async sendDecision(id: string, decision: "approve" | "deny", res: ServerResponse): Promise<void> {
+    try {
+    if (!await this.resolveApprovalDecision(id, decision)) {
       res.writeHead(404, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: "Request not found or already resolved" }));
       return;
@@ -9060,6 +9145,11 @@ export class DashboardApprovalChannel implements ApprovalChannel {
 
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ success: true, decision }));
+    } catch (error) {
+      // Only a grant that never reached its effect may say that nothing was changed; a duplicate names the earlier one.
+      this.writeFoldedJSON(res, 409, { error: error instanceof DecisionNotAppliedError ? error.message
+        : "The decision could not be completed. Reload to see its current state." });
+    }
   }
 
   // ── Sovereignty Data Routes ─────────────────────────────────────────

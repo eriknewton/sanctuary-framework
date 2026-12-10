@@ -37,10 +37,49 @@ export { CONSOLE_FONT_FACE_CSS } from "../dashboard/design-fonts.js";
  * so neither surface can weaken the color model independently. A test pins the
  * two interpolations byte-identical (#641).
  */
-export const AGENT_PILL_FN_SOURCE = `function agentPill(row) {
-    if (row.enforcement_active === "active")
-      return '<span class="pill green">enforcement active</span>';
-    if (row.policy_protected && row.enforcement_active !== "active")
+export const AGENT_PILL_FN_SOURCE = `
+  // Must match POSTURE_AUDIT_TIMESTAMP_PARSER_SOURCE in posture-home-types.ts, embedded by both pages.
+  var agentClock = null;
+  var agentExpiryTimer = null;
+  var agentRedraw = null;
+  function agentRequestClock() { return { elapsed: performance.now(), wall: Date.now() }; }
+  if (typeof document !== "undefined") document.addEventListener("visibilitychange", function () {
+    if (!document.hidden && agentRedraw) agentRedraw();
+  });
+  // Wake events must recheck wall time even when the performance clock paused during sleep.
+  if (typeof window !== "undefined") ["pageshow", "focus"].forEach(function (event) {
+    window.addEventListener(event, function () { if (agentRedraw) agentRedraw(); });
+  });
+  function agentServerNow(clock) {
+    clock = clock || agentClock;
+    return clock ? clock.server + Math.max(0, performance.now() - clock.elapsed, Date.now() - clock.wall) : NaN;
+  }
+  function agentCurrent(row, clock) {
+    // Must match agentVerdict in posture.ts: browser wall-clock skew cannot extend signed validity.
+    return row.enforcement_active === "active" && Number.isFinite(parseEvidenceTimestamp(row.last_enforcement_evidence_at)) && Number.isFinite(parseEvidenceTimestamp(row.valid_until)) && agentServerNow(clock) < parseEvidenceTimestamp(row.valid_until);
+  }
+  function acceptAgentClock(home, redraw, sent) {
+    // Must match server_now in posture-home-types.ts; retain one clock and timer, replaced by each response.
+    clearTimeout(agentExpiryTimer);
+    // Each response owns its lifetime; neither an old server clock nor sleep may extend it.
+    sent = sent || { elapsed: NaN, wall: NaN }; // Missing request timing cannot confer freshness.
+    var clock = { server: parseEvidenceTimestamp(home.server_now), elapsed: sent.elapsed, wall: sent.wall };
+    agentClock = clock;
+    // Must match applyHome in posture-home-html.ts: the draw owns this response's clock across asynchronous polls.
+    function pill(row) { return agentPill(row, clock); }
+    agentRedraw = function () { redraw(pill); };
+    function schedule() {
+      var ends = (home.agents || []).filter(function (row) { return agentCurrent(row, clock); }).map(function (row) { return parseEvidenceTimestamp(row.valid_until); });
+      if (!ends.length) return;
+      agentExpiryTimer = setTimeout(function () { redraw(pill); schedule(); }, Math.max(0, Math.min.apply(null, ends) - agentServerNow(clock)));
+    }
+    schedule();
+    return pill;
+  }
+  function agentPill(row, clock) {
+    if (row.enforcement_active === "active" && agentCurrent(row, clock))
+      return '<span class="pill green">enforcement active</span> <span class="meta">' + new Date(row.last_enforcement_evidence_at).toISOString() + '</span>';
+    if (row.policy_protected && row.enforcement_active !== "inactive")
       return '<span class="pill amber">protection requested</span>';
     return '<span class="pill red">not enforcing</span>';
   }`;

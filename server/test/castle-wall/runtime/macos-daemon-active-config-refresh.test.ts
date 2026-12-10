@@ -1,3 +1,4 @@
+// fail-before-exempt: uses the existing temporary global-pin seam for daemon fixtures; discovery and shutdown assertions and implementations are unchanged from 175c4b4d.
 // The running macOS daemon renews its active-config discovery file, so macOS's
 // tmp cleaner cannot age it out, and shutdown never lets a late renewal recreate
 // a file it removed.
@@ -107,6 +108,8 @@ describe("active-config discovery renewal", () => {
     const activeConfigPath = join(fortressPath, "active.json");
     const handle = await startMacOSCastleWallDaemon({
       fortressPath, fortressId: "fortress-refresh", masterKey, localSign: true, auditLog,
+      // Keep signing pins beside the fixture's discovery file, never in a system directory.
+      globalPinnedPublicKeyPath: join(fortressPath, "test-system", "global-pin.bin"),
       platform: "darwin", activeConfigPath, activeConfigRefreshIntervalSeconds: 0.02,
       listenerFactory: fakeListener,
     });
@@ -134,6 +137,8 @@ describe("active-config discovery renewal", () => {
     let calls = 0;
     const handle = await startMacOSCastleWallDaemon({
       fortressPath, fortressId: "fortress-refresh", masterKey, localSign: true, auditLog,
+      // Keep signing pins beside the fixture's discovery file, never in a system directory.
+      globalPinnedPublicKeyPath: join(fortressPath, "test-system", "global-pin.bin"),
       platform: "darwin", activeConfigPath, activeConfigRefreshIntervalSeconds: 0.02,
       listenerFactory: fakeListener,
       // Ignores the fence on purpose: this test isolates the cleanup ordering.
@@ -182,6 +187,8 @@ describe("active-config discovery renewal", () => {
     let calls = 0;
     const handle = await startMacOSCastleWallDaemon({
       fortressPath, fortressId: "fortress-refresh", masterKey, localSign: true, auditLog,
+      // Keep signing pins beside the fixture's discovery file, never in a system directory.
+      globalPinnedPublicKeyPath: join(fortressPath, "test-system", "global-pin.bin"),
       platform: "darwin", activeConfigPath, activeConfigRefreshIntervalSeconds: 0.02,
       listenerFactory: fakeListener,
       async activeConfigRefreshForTest(path, config, fenced) {
@@ -218,6 +225,8 @@ describe("active-config discovery renewal", () => {
     let calls = 0;
     const handle = await startMacOSCastleWallDaemon({
       fortressPath, fortressId: "fortress-refresh", masterKey, localSign: true, auditLog,
+      // Keep signing pins beside the fixture's discovery file, never in a system directory.
+      globalPinnedPublicKeyPath: join(fortressPath, "test-system", "global-pin.bin"),
       platform: "darwin", activeConfigPath, activeConfigRefreshIntervalSeconds: 0.01,
       listenerFactory: fakeListener,
       async activeConfigRefreshForTest() {
@@ -257,6 +266,8 @@ describe("active-config discovery renewal", () => {
     const activeConfigPath = join(fortressPath, "active.json");
     const handle = await startMacOSCastleWallDaemon({
       fortressPath, fortressId: "fortress-refresh", masterKey, localSign: true, auditLog,
+      // Keep signing pins beside the fixture's discovery file, never in a system directory.
+      globalPinnedPublicKeyPath: join(fortressPath, "test-system", "global-pin.bin"),
       platform: "darwin", activeConfigPath, listenerFactory: fakeListener,
     });
     // A directory at the path makes the cleanup's read throw.
@@ -278,6 +289,8 @@ describe("active-config discovery renewal", () => {
     try {
       const handle = await startMacOSCastleWallDaemon({
         fortressPath, fortressId: "fortress-refresh", masterKey, localSign: true, auditLog,
+        // Keep signing pins beside the fixture's discovery file, never in a system directory.
+        globalPinnedPublicKeyPath: join(fortressPath, "test-system", "global-pin.bin"),
         platform: "darwin", activeConfigPath, activeConfigRefreshIntervalSeconds: 0.01,
         listenerFactory: fakeListener,
         async activeConfigRefreshForTest() {

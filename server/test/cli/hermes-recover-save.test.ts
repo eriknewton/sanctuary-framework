@@ -1,4 +1,4 @@
-// fail-before-exempt: test lifecycle for the recovery custody check; behavior unchanged
+// fail-before-exempt: recovery fixture setup awaits the primary identity metadata writer before releasing custody or allowing teardown.
 import { channel } from "node:diagnostics_channel";
 import * as custodyModule from "../../src/core/master-custody.js";
 import * as custodyCredentialModule from "../../src/wrap/custody-credential.js";
@@ -132,7 +132,18 @@ async function fixture(aliasedParent = false, stack = cleanups) {
     const identities = new IdentityManager(storage, custody.masterKey);
     await identities.load();
     const { storedIdentity } = createIdentity("recovery fixture", derivePurposeKey(custody.masterKey, "identity-encryption"), "passphrase");
-    await identities.save(storedIdentity);
+    const writes: Promise<void>[] = [];
+    const write = storage.write.bind(storage);
+    const writeSpy = vi.spyOn(storage, "write").mockImplementation((...args) => {
+      const pending = write(...args);
+      writes.push(pending);
+      return pending;
+    });
+    try { await identities.save(storedIdentity); }
+    finally {
+      // IdentityManager.save starts its primary pointer write without awaiting it.
+      try { await Promise.all(writes); } finally { writeSpy.mockRestore(); }
+    }
     return { root, cleanup, home, fortress, storage, env: { HOME: home, LANG: "C", TMPDIR: tmpdir(),
       HERMES_MEMORY_BRIDGE_IDENTITY: memoryProvenancePublicKeyFingerprint(fromBase64url(storedIdentity.public_key)),
       HERMES_MEMORY_AGENT_ID: "agent-recovery", HERMES_MEMORY_FORTRESS_ID: fortressId } };

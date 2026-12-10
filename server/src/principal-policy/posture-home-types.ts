@@ -40,12 +40,14 @@ import type { QueryPrivacySection } from "./posture-query-privacy.js";
 /** Maximum observation age accepted by the three posture audit displays. */
 // Must match AUDIT_CHAIN_VERIFIED_MAX_AGE_MS embedded by dashboard/v1_1/client.ts,
 // auditChainPill in posture-home-html.ts and the audit line in posture-agent-html.ts.
+// Must match listInboxWithHistory in hub/hub-service.ts, which expires completed decision history at this age.
 export const AUDIT_CHAIN_VERIFIED_MAX_AGE_MS = 10 * 60 * 1000; // Ten minutes, in milliseconds.
 
 /** Strict observation parser embedded by the SPA and both posture HTML renderers. */
 // Must match parseIsoInstantWithOffset in core/time.ts; the existing client-time-parity test
 // executes this through getClientScript, and all audit consumers embed these same bytes.
 // Must match timestamp parsing in LIVENESS_SCHEDULE_FN_SOURCE in castle-wall/liveness/browser-contract.ts.
+// Must match agentCurrent and acceptAgentClock in posture-html-shared.ts.
 export const POSTURE_AUDIT_TIMESTAMP_PARSER_SOURCE = String.raw`function parseEvidenceTimestamp(value) {
   if (typeof value !== "string") return undefined;
   const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(?:Z|([+-])(\d{2}):(\d{2}))$/.exec(value);
@@ -87,6 +89,8 @@ export const POSTURE_AUDIT_TIMESTAMP_PARSER_SOURCE = String.raw`function parseEv
  * endpoint. Built by `buildHome` in `posture-routes.ts`.
  */
 export interface PostureHome {
+  /** Server wall time at composition; must match acceptAgentClock in posture-html-shared.ts. */
+  server_now?: string;
   castle_wall_liveness?: LivenessProjection;
   /** Shared inventory; must match protection_layers in posture-home-html.ts and dashboard/v1_1/client.ts. Older producers may omit it. */
   protection_layers?: ProtectionLayerRow[];
@@ -143,8 +147,7 @@ export interface PostureHome {
   protection_detected_count: number;
   /**
    * Count of agents with CONFIRMED live enforcement (`enforcement_active ===
-   * "active"`). `0` today: no per-agent enforcement signal exists yet, so the
-   * banner never overstates confirmed enforcement.
+   * "active"`). Derived from the exact rows served in this payload.
    */
   enforcement_confirmed_count: number;
   /**

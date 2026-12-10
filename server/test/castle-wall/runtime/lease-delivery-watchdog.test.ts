@@ -1,3 +1,4 @@
+// fail-before-exempt: call sites only pass the capturedAtUnixMs argument the signer now requires; no tested behavior changed.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ed25519 } from "@noble/curves/ed25519";
 import { mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
@@ -198,6 +199,7 @@ describe("Castle Wall lease-delivery watchdog", () => {
       signAvailabilityReport({
         visibleReport: input.snapshot,
         privateKey: input.producer.privateKey,
+        capturedAtUnixMs: Date.now(),
         seq: input.seq,
         fortressId: FORTRESS_ID,
       }),

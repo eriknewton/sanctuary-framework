@@ -66,6 +66,7 @@ import { ApprovalGate } from "../../../src/principal-policy/gate.js";
 import { BaselineTracker } from "../../../src/principal-policy/baseline.js";
 import { DEFAULT_POLICY, parsePolicy } from "../../../src/principal-policy/loader.js";
 import type {
+  HubApprovalPendingItem,
   HubDisplayTemplateArg,
   HubHoldReason,
   HubInboxItem,
@@ -756,6 +757,8 @@ const REQUESTING_AGENT_ID = `agent:${WRAPPED_AGENT_ID}`;
 const DECISIONS_BEYOND_HISTORY_CAP = 2;
 
 interface AttributedCard {
+  approval_audit_id?: string;
+  decision_history?: HubApprovalPendingItem["decision_history"];
   item_id: string;
   kind: string;
   tier?: string;
@@ -875,7 +878,8 @@ describe("Charter cards name the requesting agent and stay listed once decided",
     // A caller-built reason matches no gate template, so the card carries no text from it.
     const [decided] = (await inboxCards(rig)).filter((i) => i.item_id === card!.item_id);
     expect(decided!.decision).toBe("deny");
-    expect(decided!.hold_reason).toEqual({ code: "unrecognized" });
+    // Decided history never carries the held policy reason, including an unrecognized caller-built reason.
+    expect(decided!.hold_reason).toBeUndefined();
     expect(JSON.stringify(decided)).not.toContain("never stamped");
   });
 
@@ -921,12 +925,14 @@ describe("Charter cards name the requesting agent and stay listed once decided",
     expect(audit.entries[0]!.details).toMatchObject({ tier: 2, decided_by: "human" });
 
     const decided = (await inboxCards(rig)).filter(
-      (i) => i.item_id === card!.item_id,
+      (i) => i.approval_audit_id === audit.entries[0]!.details?.approval_audit_id,
     );
     expect(decided).toHaveLength(1);
     expect(decided[0]!.resolved).toBe(true);
     expect(typeof decided[0]!.resolved_at).toBe("string");
-    expect(decided[0]!.agent_id).toBe(REQUESTING_AGENT_ID);
+    // The durable row names no requester, so history must not retain a session-only attribution.
+    expect(decided[0]!.agent_id).toBeUndefined();
+    expect(decided[0]!.decision_history).toEqual({ source: "verified", decided_by: "human", tier: 2 });
     // The decided card says which decision the hub delivered.
     expect(decided[0]!.decision).toBe("approve");
     expect(await waitForUnresolvedApprovals(rig, 1, 0)).toHaveLength(0);

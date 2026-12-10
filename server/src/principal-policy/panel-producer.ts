@@ -73,7 +73,7 @@ export const POSTURE_PANEL_BUDGETS: Record<PosturePanelId, number> = {
 export interface PanelSnapshot<T> { value: T | undefined; status: PosturePanelStatus }
 /** Explicit input-free key for producers whose only freshness input is the audit sequence. */
 export const NO_PANEL_INPUTS = "no_panel_inputs";
-interface Completed { value: unknown; at: number; sequence: number; generation: number; inputKey: string }
+interface Completed { value: unknown; at: number; elapsedAt: number; sequence: number; generation: number; inputKey: string }
 interface Slot {
   state: "state_IDLE" | "state_RUNNING" | "state_SETTLED";
   generation: number;
@@ -93,10 +93,12 @@ export interface PosturePanelStore {
 /** Create one store per composition root; no producer state is shared between servers. */
 export function createPosturePanelStore(options: {
   now?: () => number;
+  monotonicNow?: () => number;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
 } = {}): PosturePanelStore {
   const now = options.now ?? Date.now;
+  const monotonicNow = options.monotonicNow ?? (() => performance.now());
   const setTimer = options.setTimer ?? setTimeout;
   const clearTimer = options.clearTimer ?? clearTimeout;
   // Closed ids each retain exactly one last-complete result and at most one run;
@@ -107,7 +109,7 @@ export function createPosturePanelStore(options: {
     return { value: last?.value as T | undefined, status: {
       state: reason === null ? "fresh" : last ? "stale" : "unavailable",
       completed_at: last ? new Date(last.at).toISOString() : null,
-      age_ms: last ? Math.max(0, now() - last.at) : null,
+      age_ms: last ? Math.max(0, now() - last.at, monotonicNow() - last.elapsedAt) : null,
       budget_ms: POSTURE_PANEL_BUDGETS[id], reason,
     } };
   }
@@ -124,7 +126,7 @@ export function createPosturePanelStore(options: {
       // Reuse is keyed on audit state so a local append is visible next request;
       // age alone never stands in for freshness. Other-process appends remain
       // visible at the eager byte-pass cadence because they do not advance this counter.
-      if (slot.last && slot.last.sequence === sequence && slot.last.inputKey === inputKey && started - slot.last.at < POSTURE_PANEL_REUSE_MS) {
+      if (slot.last && slot.last.sequence === sequence && slot.last.inputKey === inputKey && started >= slot.last.at && started - slot.last.at < POSTURE_PANEL_REUSE_MS && monotonicNow() - slot.last.elapsedAt < POSTURE_PANEL_REUSE_MS) {
         return snapshot<T>(id, null);
       }
       if (!slot.flight) {
@@ -138,7 +140,7 @@ export function createPosturePanelStore(options: {
         void Promise.resolve().then(produce).then(value => {
           // A generation mismatch invalidates only this panel, never the whole home.
           if (slot.generation !== generation) return;
-          slot.last = { value, at: now(), sequence, generation, inputKey };
+          slot.last = { value, at: now(), elapsedAt: monotonicNow(), sequence, generation, inputKey };
           settledReason = null;
         }).catch(() => { settledReason = "producer_failed"; }).finally(() => {
           // Admission belongs to the underlying run until settlement, including late completion.
@@ -193,7 +195,14 @@ export function capStalePanel<K extends keyof CappablePosturePanels>(id: K, valu
     })), plugin_rows: panel.plugin_rows.map(row => ({ ...row, status: row.status === "active" ? "unknown" : row.status, basis: "integrity_tainted" })) } as unknown as CappablePosturePanels[K];
   }
   // The cap withholds the verdict's authority, it never changes what was observed.
-  if (id === "digest") return { ...(value as CappablePosturePanels["digest"]), chain_verified: false,
+  if (id === "digest") return { ...(value as CappablePosturePanels["digest"]),
+    // Must match blockedActivityReason in dashboard/v1_1/client.ts; stale observations never earn numeric activity claims.
+    blocked_activity: (value as CappablePosturePanels["digest"]).blocked_activity ? {
+      ...(value as CappablePosturePanels["digest"]).blocked_activity!, unavailable_reason: "audit check not current",
+      today: null, hour: null, hour_rows: [], hour_left_out: null,
+      repeats_today: null, repeats_hour: null, repeat_rows: [], repeats_left_out: null,
+    } : undefined,
+    chain_verified: false,
     window_complete: false, window_incomplete_reason: "coverage_unknown" } as unknown as CappablePosturePanels[K];
   if (id === "query_privacy") {
     const panel = value as CappablePosturePanels["query_privacy"];
@@ -204,6 +213,6 @@ export function capStalePanel<K extends keyof CappablePosturePanels>(id: K, valu
   }
   if (id === "custody_exit") return { ...(value as CappablePosturePanels["custody_exit"]), audit_integrity_ok: false, clean_exit_guaranteed: false } as unknown as CappablePosturePanels[K];
   if (id === "federation") return { ...(value as CappablePosturePanels["federation"]), available: false } as unknown as CappablePosturePanels[K];
-  if (id === "agents") return (value as CappablePosturePanels["agents"]).map(row => ({ ...row, enforcement_active: "unknown" })) as CappablePosturePanels[K];
+  if (id === "agents") return (value as CappablePosturePanels["agents"]).map(row => ({ ...row, enforcement_active: "unknown", enforcement_reason: "observation_not_current" })) as CappablePosturePanels[K];
   return value;
 }

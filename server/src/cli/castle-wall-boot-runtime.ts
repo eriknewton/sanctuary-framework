@@ -1,8 +1,12 @@
 import { createHash } from "node:crypto";
 import { lstat, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 import { readFileCustody, writeFileCustody } from "../storage/custody-fs.js";
+
+// Must match CASTLE_WALL_BOOT_LABEL and CASTLE_WALL_BOOT_PLIST_PATH re-exports in castle-wall-boot.ts so rendering and observation name the same installed unit.
+export const CASTLE_WALL_BOOT_LABEL = "ai.sanctuaryprotocol.castle-wall.daemon";
+export const CASTLE_WALL_BOOT_PLIST_PATH = `/Library/LaunchDaemons/${CASTLE_WALL_BOOT_LABEL}.plist`;
 
 export const CASTLE_WALL_PROTECTED_DIR =
   "/Library/Application Support/Sanctuary";
@@ -190,13 +194,13 @@ function verifySystemOnlyDynamicLibraries(
   }
 }
 
-function verifyCodeRequirement(
+async function verifyCodeRequirement(
   executablePath: string,
   label: string,
   requirement: string,
-  execFileFn: InstallBootRuntimeOptions["execFileFn"],
-): void {
-  const result = execFileFn("/usr/bin/codesign", [
+  execFileFn: (cmd: string, args: string[]) => BootRuntimeExecResult | Promise<BootRuntimeExecResult>,
+): Promise<void> {
+  const result = await execFileFn("/usr/bin/codesign", [
     "--verify",
     "--strict",
     `--requirement=${requirement}`,
@@ -361,13 +365,13 @@ export async function installBootRuntimeSnapshot(
       "Castle Wall signer client",
       options.execFileFn,
     );
-    verifyCodeRequirement(
+    await verifyCodeRequirement(
       nodePath,
       "App-bundled Node runtime",
       NODE_REQUIREMENT,
       options.execFileFn,
     );
-    verifyCodeRequirement(
+    await verifyCodeRequirement(
       signerClientPath,
       "Signer client",
       SIGNER_REQUIREMENT,
@@ -429,4 +433,287 @@ export async function removeBootRuntimeSnapshot(
     throw error;
   }
   throw new Error(`Boot runtime removal did not remove ${runtimeDir}.`);
+}
+
+/** Boot-service inspection and dashboard discovery share the installed snapshot digest check. */
+export async function contentAddressedRuntimeFileValid(
+  path: string,
+  kind: "node" | "cli" | "signer-client",
+): Promise<boolean> {
+  // Only a digest-named snapshot inside root boot custody is an eligible executable.
+  if (!isContentAddressedBootRuntimePath(path, kind)) return false;
+  const name = basename(path);
+  const digest = name
+    .replace(/^(?:node|cli|signer-client)-/, "")
+    .replace(/\.js$/, "");
+  const expectedMode = kind === "cli" ? 0o444 : 0o555; // Installed scripts are read-only; native executables also require execute permission.
+  try {
+    // Descriptor and pathname custody prevent a link or mutable leaf from supplying trusted bytes.
+    const data = await readFileCustody(path, {
+      uid: 0,
+      mode: { exact: expectedMode },
+      parent: { uid: 0, mode: { rejectGroupOrOtherWrite: true } },
+      verifyPathIdentity: true,
+    });
+    // The content, rather than a claimed filename alone, identifies the installed snapshot.
+    return createHash("sha256").update(data).digest("hex") === digest;
+  } catch {
+    return false;
+  }
+}
+
+/** Reuse installation custody and signature checks before the dashboard executes the installed signer. */
+export async function verifyInstalledBootSignerClient(
+  path: string,
+  execFileFn: (cmd: string, args: string[]) => Promise<BootRuntimeExecResult>,
+): Promise<boolean> {
+  // Only the installed service's selected signer can supply dashboard evidence.
+  for (const directory of [DEFAULT_TRUSTED_ANCESTOR, CASTLE_WALL_PROTECTED_DIR, CASTLE_WALL_BOOT_RUNTIME_DIR]) {
+    await ensureCustodyDirectory(directory, 0, false); // Root custody from /Library/Application Support down prevents path substitution between checking and execution.
+  }
+  // The only signer read and hash per dashboard query; installedBootSignerClientPath defers it here so the check guarding the run is the one that counts.
+  if (!(await contentAddressedRuntimeFileValid(path, "signer-client"))) return false; // The digest and leaf custody bind the executable to its installed name.
+  await verifyCodeRequirement(path, "Signer client", SIGNER_REQUIREMENT, execFileFn); // The installed bytes must still carry the signer client's designated identity.
+  return true;
+}
+
+function xmlUnescape(value: string): string {
+  return value
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
+type ParsedPlistValue =
+  | string
+  | number
+  | boolean
+  | ParsedPlistValue[]
+  | { [key: string]: ParsedPlistValue };
+
+type PlistToken =
+  | { type: "dict-open" }
+  | { type: "dict-close" }
+  | { type: "array-open" }
+  | { type: "array-close" }
+  | { type: "key"; value: string }
+  | { type: "string"; value: string }
+  | { type: "integer"; value: number }
+  | { type: "boolean"; value: boolean };
+
+function tokenizePlist(contents: string): PlistToken[] {
+  const tokens: PlistToken[] = [];
+  const tokenRe =
+    /<dict(?:\s[^>]*)?>|<\/dict\s*>|<array(?:\s[^>]*)?>|<\/array\s*>|<key>([\s\S]*?)<\/key>|<string>([\s\S]*?)<\/string>|<integer>([-+]?\d+)<\/integer>|<true\s*\/>|<false\s*\/>/g;
+  for (const match of contents.matchAll(tokenRe)) {
+    const raw = match[0];
+    if (raw.startsWith("<dict")) tokens.push({ type: "dict-open" });
+    else if (raw.startsWith("</dict")) tokens.push({ type: "dict-close" });
+    else if (raw.startsWith("<array")) tokens.push({ type: "array-open" });
+    else if (raw.startsWith("</array")) tokens.push({ type: "array-close" });
+    else if (raw.startsWith("<key>")) {
+      tokens.push({ type: "key", value: xmlUnescape(match[1] ?? "") });
+    } else if (raw.startsWith("<string>")) {
+      tokens.push({ type: "string", value: xmlUnescape(match[2] ?? "") });
+    } else if (raw.startsWith("<integer>")) {
+      tokens.push({ type: "integer", value: Number.parseInt(match[3] ?? "", 10) });
+    } else if (raw.startsWith("<true")) tokens.push({ type: "boolean", value: true });
+    else if (raw.startsWith("<false")) tokens.push({ type: "boolean", value: false });
+  }
+  return tokens;
+}
+
+function parseBootPlist(contents: string): Record<string, ParsedPlistValue> | null {
+  const tokens = tokenizePlist(contents);
+  let index = 0;
+
+  function parseValue(): ParsedPlistValue | null {
+    const token = tokens[index++];
+    if (!token) return null;
+    if (
+      token.type === "string" ||
+      token.type === "integer" ||
+      token.type === "boolean"
+    ) {
+      return token.value;
+    }
+    if (token.type === "array-open") {
+      const values: ParsedPlistValue[] = [];
+      while (tokens[index]?.type !== "array-close") {
+        const value = parseValue();
+        if (value === null) return null;
+        values.push(value);
+      }
+      index++;
+      return values;
+    }
+    if (token.type === "dict-open") {
+      const obj: Record<string, ParsedPlistValue> = {};
+      while (tokens[index]?.type !== "dict-close") {
+        const keyToken = tokens[index++];
+        if (!keyToken || keyToken.type !== "key") return null;
+        if (Object.prototype.hasOwnProperty.call(obj, keyToken.value)) return null;
+        const value = parseValue();
+        if (value === null) return null;
+        obj[keyToken.value] = value;
+      }
+      index++;
+      return obj;
+    }
+    return null;
+  }
+
+  while (index < tokens.length && tokens[index]?.type !== "dict-open") index++;
+  if (index >= tokens.length) return null;
+  const parsed = parseValue();
+  return parsed && !Array.isArray(parsed) && typeof parsed === "object"
+    ? (parsed as Record<string, ParsedPlistValue>)
+    : null;
+}
+
+function plistDictValue(
+  plist: Record<string, ParsedPlistValue>,
+  key: string,
+): Record<string, ParsedPlistValue> | null {
+  const value = plist[key];
+  return value && !Array.isArray(value) && typeof value === "object"
+    ? (value as Record<string, ParsedPlistValue>)
+    : null;
+}
+
+function plistStringArrayValue(
+  plist: Record<string, ParsedPlistValue>,
+  key: string,
+): string[] | null {
+  const value = plist[key];
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string")
+    ? (value as string[])
+    : null;
+}
+
+function supportedLegacyCastleWallCliPath(path: string): boolean {
+  const name = path.split("/").pop();
+  return name === "sanctuary" || name === "sanctuary-framework" ||
+    name === "cli.js" || name === "cli.cjs";
+}
+
+function programArgumentsRunCastleWallDaemon(
+  programArguments: string[],
+  allowLegacyTestPath = false,
+): boolean {
+  const daemonArgs = ["castle-wall", "daemon", "--safe-mode", "--launchd"];
+  if (allowLegacyTestPath && programArguments.length === 5) {
+    const [program, ...args] = programArguments;
+    return Boolean(program && isAbsolute(program) && supportedLegacyCastleWallCliPath(program)) &&
+      args.every((arg, index) => arg === daemonArgs[index]);
+  }
+  if (programArguments.length === 6) {
+    const [interpreter, script, ...args] = programArguments;
+    return Boolean(
+      interpreter &&
+        script &&
+        (allowLegacyTestPath
+          ? isAbsolute(interpreter) && isAbsolute(script) &&
+            (supportedLegacyCastleWallCliPath(script) ||
+              isContentAddressedBootRuntimePath(script, "cli"))
+          : isContentAddressedBootRuntimePath(interpreter, "node") &&
+            isContentAddressedBootRuntimePath(script, "cli")),
+    ) && args.every((arg, index) => arg === daemonArgs[index]);
+  }
+  return false;
+}
+
+/** Dashboard evidence comes only from the verified signer named by the installed root boot service. */
+export async function resolveInstalledBootSignerClient(
+  execFileFn: (cmd: string, args: string[]) => Promise<BootRuntimeExecResult>,
+): Promise<string | undefined> {
+  try {
+    const path = await installedBootSignerClientPath(CASTLE_WALL_BOOT_PLIST_PATH, undefined, true);
+    // A service-selected path supplies evidence only after runtime custody, digest and signature verification.
+    if (!path || !(await verifyInstalledBootSignerClient(path, execFileFn))) return undefined;
+    return path;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Share installed-service validation with bootServiceInstalled without importing boot commands into observation.
+ * dashboardEvidence selects the dashboard path: a root-custody service definition, and no read of any snapshot here,
+ * because the dashboard never runs the node or CLI snapshots and verifyInstalledBootSignerClient checks the signer.
+ */
+export async function installedBootSignerClientPath(
+  plistPath: string = CASTLE_WALL_BOOT_PLIST_PATH,
+  expectedFortressPath?: string,
+  dashboardEvidence = false,
+): Promise<string | undefined> {
+  let contents: string;
+  try {
+    contents = await readFileCustody(plistPath, {
+      // Dashboard selection trusts only the root service definition, never an operator replacement.
+      ...(dashboardEvidence ? { uid: 0, mode: { rejectGroupOrOtherWrite: true }, parent: { uid: 0, mode: { rejectGroupOrOtherWrite: true } } } : {}),
+      encoding: "utf8",
+      verifyPathIdentity: true,
+    });
+  } catch {
+    return undefined;
+  }
+  const plist = parseBootPlist(contents);
+  if (!plist) return undefined;
+  if (plist.Label !== CASTLE_WALL_BOOT_LABEL) return undefined;
+  if (plist.RunAtLoad !== true) return undefined;
+  if (plist.KeepAlive !== true) return undefined;
+  const programArguments = plistStringArrayValue(plist, "ProgramArguments");
+  const nonProductionPlistOverride = plistPath !== CASTLE_WALL_BOOT_PLIST_PATH;
+  if (
+    !programArguments ||
+    !programArgumentsRunCastleWallDaemon(programArguments, nonProductionPlistOverride)
+  ) return undefined;
+  // The node and CLI snapshots are boot-service evidence only; the dashboard never executes them, so it never reads or hashes them (AGENTS rule 8).
+  if (
+    !dashboardEvidence &&
+    plistPath === CASTLE_WALL_BOOT_PLIST_PATH &&
+    (
+      !(await contentAddressedRuntimeFileValid(programArguments[0]!, "node")) ||
+      !(await contentAddressedRuntimeFileValid(programArguments[1]!, "cli"))
+    )
+  ) return undefined;
+  const environment = plistDictValue(plist, "EnvironmentVariables");
+  if (!environment) return undefined;
+  const installedFortressPathRaw = environment.SANCTUARY_STORAGE_PATH;
+  if (typeof installedFortressPathRaw !== "string") return undefined;
+  if (!isAbsolute(installedFortressPathRaw)) return undefined;
+  const signerClientPath = environment.SANCTUARY_CASTLE_SIGNER_CLIENT;
+  if (typeof signerClientPath !== "string" || !isAbsolute(signerClientPath)) return undefined;
+  if (
+    !nonProductionPlistOverride &&
+    !isContentAddressedBootRuntimePath(signerClientPath, "signer-client")
+  ) return undefined;
+  // The dashboard hashes the signer once, in verifyInstalledBootSignerClient, which guards the run.
+  if (
+    !dashboardEvidence &&
+    plistPath === CASTLE_WALL_BOOT_PLIST_PATH &&
+    !(await contentAddressedRuntimeFileValid(signerClientPath, "signer-client"))
+  ) return undefined;
+  if (expectedFortressPath !== undefined) {
+    const installedFortressPath = resolve(installedFortressPathRaw);
+    const expectedFortressPathResolved = resolve(expectedFortressPath);
+    if (installedFortressPath !== expectedFortressPathResolved) return undefined;
+  }
+  return signerClientPath;
+}
+
+/** Boot install and uninstall use the same parsed fortress identity as installed-service observation. */
+export function fortressPathFromBootPlistContents(contents: string | null): string | null {
+  if (contents === null) return null;
+  const plist = parseBootPlist(contents);
+  if (!plist) return null;
+  const environment = plist.EnvironmentVariables;
+  if (!environment || Array.isArray(environment) || typeof environment !== "object") {
+    return null;
+  }
+  const raw = environment.SANCTUARY_STORAGE_PATH;
+  return typeof raw === "string" && isAbsolute(raw) ? resolve(raw) : null;
 }

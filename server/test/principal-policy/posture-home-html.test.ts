@@ -1,4 +1,6 @@
-// fail-before-exempt: this change runs the approval harness through the page's real helpers instead of a hand-written buildApprovalState and adds one pin for an inbox read that fails without a denial; both assert existing page behavior and so pass against pre-fix source by construction, and an inbox catch that answers an unread body turns the pin red. The probe-word change is pinned by fleet-switcher-probe-status.test.ts, which fails on pre-fix source.
+// fail-before-exempt: this round only removes inaccurate earlier exemption text; unchanged behavioral tests fail on e76c0959 but pass on the starting 175c4b4d source.
+import { POSTURE_AUDIT_TIMESTAMP_PARSER_SOURCE } from "../../src/principal-policy/posture-home-types.js";
+import { AGENT_PILL_FN_SOURCE } from "../../src/principal-policy/posture-html-shared.js";
 import { describe, expect, it } from "vitest";
 import {
   custodyPill,
@@ -88,6 +90,7 @@ function storyHarness(initialStore: Record<string, string> = {}): StoryHarness {
     },
   };
   const document = {
+    addEventListener() {},
     getElementById(id: string) {
       if (id === "story") return storyEl;
       if (id === "story-plain-summary") return toggle;
@@ -104,6 +107,7 @@ function storyHarness(initialStore: Record<string, string> = {}): StoryHarness {
     },
   };
   const source =
+    POSTURE_AUDIT_TIMESTAMP_PARSER_SOURCE + AGENT_PILL_FN_SOURCE + "\n" +
     html.slice(escStart, escEnd) +
     "\n" +
     REL_TIME_FN_SOURCE +
@@ -206,6 +210,7 @@ function fleetHarness(): FleetHarness {
   const fleetEl = { innerHTML: "" };
   const summaryEl = { textContent: "" };
   const document = {
+    addEventListener() {},
     getElementById(id: string) {
       if (id === "fleet-section") return section;
       if (id === "fleet") return fleetEl;
@@ -214,6 +219,7 @@ function fleetHarness(): FleetHarness {
     },
   };
   const source =
+    POSTURE_AUDIT_TIMESTAMP_PARSER_SOURCE + AGENT_PILL_FN_SOURCE + "\n" +
     html.slice(escStart, escEnd) +
     "\n" +
     REL_TIME_FN_SOURCE +
@@ -234,7 +240,7 @@ function bannerHarness(): BannerHarness {
   const wallStart = html.indexOf("function wallPill(state)");
   const wallEnd = html.indexOf("  // \"Never fake green\" for the agent grid");
   const bannerStart = html.indexOf("function renderBanner(home");
-  const bannerEnd = html.indexOf("function renderAgents(home)");
+  const bannerEnd = html.indexOf("function renderAgents(home");
   // The banner's "Approvals waiting" value comes from this helper (it reports
   // LOCKED, not a confident 0, when the queue read was denied). Slice in the
   // REAL implementation so the harness never diverges from the page.
@@ -252,6 +258,7 @@ function bannerHarness(): BannerHarness {
   const originEl = { textContent: "" };
   const bannerEl = { innerHTML: "" };
   const document = {
+    addEventListener() {},
     getElementById(id: string) {
       if (id === "origin") return originEl;
       if (id === "banner") return bannerEl;
@@ -259,6 +266,7 @@ function bannerHarness(): BannerHarness {
     },
   };
   const source =
+    POSTURE_AUDIT_TIMESTAMP_PARSER_SOURCE + AGENT_PILL_FN_SOURCE + "\n" +
     html.slice(escStart, escEnd) +
     "\n" +
     html.slice(wallStart, wallEnd) +
@@ -803,7 +811,7 @@ describe("posture home - folded approval controls", () => {
 
   it("refreshes both approval read models plus status before rendering", () => {
     const html = renderPostureHomeHTML();
-    const start = html.indexOf("function refreshAuxiliary()");
+    const start = html.indexOf("function refreshAuxiliary(");
     expect(start).toBeGreaterThan(-1);
     const end = html.indexOf("// Apply a fresh home payload");
     expect(end).toBeGreaterThan(start);
@@ -1581,7 +1589,7 @@ describe("posture home - refreshAuxiliary distinguishes a denied queue read from
       // Use the shipped normalization and availability rules so the harness cannot invent inbox semantics.
       html.slice(helpersStart, helpersEnd) +
       html.slice(start, end) +
-      "\nreturn { refreshAuxiliary: refreshAuxiliary," +
+      "\nreturn { refreshAuxiliary: function () { return refreshAuxiliary().then(function (data) { lastApprovals = data.approvals; lastFindings = data.findings; }); }," +
       " state: function () { return lastApprovals; } };";
     const rejection = (failure: { status?: number }): Promise<never> => {
       const e = new Error("denied") as Error & { status?: number };

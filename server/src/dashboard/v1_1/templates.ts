@@ -337,6 +337,8 @@ const TEMPLATES: Record<string, TemplateRenderer> = {
   // ── activity feed templates ──────────────────────────────────────────
   "activity.policy_decision": (a) =>
     `Policy gate decision on agent ${arg(a, "agent_id")}.`,
+  // Must match approval_not_applied in hub/hub-service.ts and this template in client.ts.
+  "activity.approval.approval_not_applied": () => "Approved, not applied.",
   "activity.approval": (a, ctx) => {
     const tense = ctx.surface === "activity" ? "approved" : "approve";
     return `Operator ${tense} action for agent ${arg(a, "agent_id")}.`;
@@ -375,6 +377,20 @@ const TEMPLATES: Record<string, TemplateRenderer> = {
     "Fortress lockdown failed; no confined agent was locked.",
   "activity.lifecycle.fortress_lockdown_no_agents": () =>
     "Fortress lockdown found no confined agents to lock.",
+  // Roster rows: one per HUB_ROSTER_ACTIVITY_OPERATIONS entry in hub/constants.ts, each an event HubService recorded in
+  // the past tense (a row can commit after later events, so it never claims a present state), whose agent id
+  // hub/activity-feed.ts serves from the row itself. Each must match its mirror in client.ts, and each reads "An agent"
+  // rather than a placeholder when no agent id is served.
+  "activity.lifecycle.agent_roster_absent": (a) =>
+    `${hasArgValue(a, "agent_id") ? `Agent ${arg(a, "agent_id")}` : "An agent"} left the roster file. When it left, this dashboard could still reach it with lockdown and lift.`,
+  "activity.lifecycle.agent_roster_left_dashboard": (a) =>
+    `${hasArgValue(a, "agent_id") ? `Agent ${arg(a, "agent_id")}` : "An agent"} left this dashboard, and from then on it was outside this operator's lockdown reach.`,
+  "activity.lifecycle.agent_roster_returned_locked_down": (a) =>
+    `${hasArgValue(a, "agent_id") ? `Agent ${arg(a, "agent_id")}` : "An agent"} returned to the roster file, and the dashboard showed the file's status. When it returned, the last control applied while it was off the roster had left it locked down on the wall.`,
+  "activity.lifecycle.agent_roster_returned_active": (a) =>
+    `${hasArgValue(a, "agent_id") ? `Agent ${arg(a, "agent_id")}` : "An agent"} returned to the roster file, and the dashboard showed the file's status. When it returned, the last control applied while it was off the roster had left it active on the wall.`,
+  "activity.lifecycle.agent_roster_returned_other": (a) =>
+    `${hasArgValue(a, "agent_id") ? `Agent ${arg(a, "agent_id")}` : "An agent"} returned to the roster file, and the dashboard showed the file's status. When it returned, the last control applied while it was off the roster had left it in another state on the wall.`,
   // Registered but not served: templateIdFor in hub/activity-feed.ts emits activity.lifecycle.agent_policy_change_engaged.
   // Serving this exact id is not a lookup-only change: hub-service.ts writes agent_policy_change_engaged for both policy
   // and channel-template bindings, while "Template binding changed" describes only the channel-template writer.

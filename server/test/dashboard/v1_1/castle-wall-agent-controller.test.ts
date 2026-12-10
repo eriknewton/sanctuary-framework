@@ -1,3 +1,4 @@
+// fail-before-exempt: repairs persisted provider fixtures to their declared contract; control and race assertions are unchanged.
 import { buildV11Bindings } from "../construction-work-fixture.js";
 // Snapshot restoration preserves file-specific refusal reasons. IC-11.
 // The controller preserves the lift platform refusal and stopped state. IC-11.
@@ -50,7 +51,7 @@ function makeRecord(
     agent_id: "agent-nf07",
     identity_id: "operator-nf07",
     harness: "claude_code",
-    model_provider: { provider: "anthropic", model: "claude" } as never,
+    model_provider: { vendor: "anthropic", model_id: "claude", runs_locally: false },
     policy_id: "policy-1",
     status: "active",
     budget_summary: {} as never,

@@ -27,6 +27,7 @@
 
 import type { CanarySlotPort } from "../liveness/recorder.js";
 import { randomUUID } from "node:crypto";
+import { parseIsoInstantWithOffset } from "../../core/time.js";
 import { FlowAdmission, FlowCoalescer, FLOW_COALESCE_SUMMARY_OPERATION, flowCoalescingMetadata } from "./macos-flow-coalescing.js";
 import type { FlowClassification } from "./macos-flow-coalescing.js";
 import type { AllowlistRule } from "../allowlist/schema.js";
@@ -629,7 +630,8 @@ export class MacOSFlowEventConsumer {
       classification = this.coalesceLiveFlows ? this.coalescer.classify(flowCoalescingMetadata(subject, {
         dest_ip: notification.destination.ip, dest_port: notification.destination.port,
         dest_protocol: notification.destination.protocol, dest_host: notification.destination.host,
-        decision: notification.decision,
+        // Must match FlowCoalescingMetadata.captured_at_ms in macos-flow-coalescing.ts for the legacy channel path.
+        decision: notification.decision, captured_at_ms: parseIsoInstantWithOffset(notification.recorded_at),
       })) : undefined;
       if (classification?.kind === "coalesced") {
         this.countFlow("decisionsCoalesced"); finish("coalesced"); return;
@@ -875,7 +877,11 @@ export class MacOSFlowEventConsumer {
         if (this.stopBudgetLapsed) return;
         try {
           if (!reservation.appended) {
-            await this.auditSink.append(CASTLE_WALL_AUDIT_LAYER, FLOW_COALESCE_SUMMARY_OPERATION, this.fortressId, { ...reservation.record }, "success");
+            // Must match buildAuditDigest in principal-policy/posture.ts; summaries remain unsigned observations.
+            await this.auditSink.append(CASTLE_WALL_AUDIT_LAYER, FLOW_COALESCE_SUMMARY_OPERATION, this.fortressId, {
+              ...reservation.record,
+              [CASTLE_WALL_AUDIT_PROVENANCE_KEY]: CASTLE_WALL_AUDIT_PROVENANCE_VALUE,
+            }, "success");
             reservation.markAppended();
           }
           if (this.stopBudgetLapsed) return;
@@ -1031,7 +1037,7 @@ export class MacOSFlowEventConsumer {
    * Cross-stream re-delivery is rejected earlier by the verifiers' signed
    * `operation` binding. Never-green-on-absence is untouched: acceptance still
    * requires a verified, signed, fortress-bound report inside the
-   * consumer-observed freshness window.
+   * signed capture window, capped by elapsed time.
    */
   private recordVerifiedAvailability(
     subscriberId: string,
@@ -1039,7 +1045,8 @@ export class MacOSFlowEventConsumer {
     stream: EnforcementAvailabilityStream,
   ): void {
     if (!verified.ok) {
-      this.enforcementAvailability.recordInvalidReport(subscriberId, verified.reason);
+      // Failure attribution must stay on the stream whose carriage was checked.
+      this.enforcementAvailability.recordInvalidReport(subscriberId, verified.reason, undefined, stream);
       this.stats.enforcementAvailabilityReportsRejected += 1;
       return;
     }
@@ -1057,6 +1064,8 @@ export class MacOSFlowEventConsumer {
       this.enforcementAvailability.recordInvalidReport(
         subscriberId,
         "producer_sequence_replay",
+        undefined,
+        stream, // A replay cannot alter the other stream's diagnostic slot.
       );
       this.stats.enforcementAvailabilityReportsRejected += 1;
       return;
@@ -1067,6 +1076,7 @@ export class MacOSFlowEventConsumer {
       this.now(),
       verified.seq,
       stream,
+      verified.capturedAtMs,
     );
     this.stats.enforcementAvailabilityReportsRecorded += 1;
   }
