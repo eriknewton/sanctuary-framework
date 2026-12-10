@@ -73,7 +73,8 @@ describe("the local task in the production graph", () => {
       policy: (text) => text.replace("type: callback", "type: dashboard"),
       // The fork seam, with one extra preload that records network calls inside the worker.
       // Must match processObserver in src/dashboard/trust-anchor-observer.ts: descendants retain the fixture observation.
-      seams: { spawnWorker: (modulePath, args, options) => fork(modulePath, args, { ...options, env: { ...options.env, VITEST: "true", CI: "1", SANCTUARY_DASHBOARD_AUTO_OPEN: "false" }, execArgv: [...(options.execArgv ?? []), "--import", PRELOAD] }) },
+      // TMPDIR must match `spyFile` above: without it the fence picks its own folder when the runner sets none.
+      seams: { spawnWorker: (modulePath, args, options) => fork(modulePath, args, { ...options, env: { ...options.env, TMPDIR: tmpdir(), VITEST: "true", CI: "1", SANCTUARY_DASHBOARD_AUTO_OPEN: "false" }, execArgv: [...(options.execArgv ?? []), "--import", PRELOAD] }) },
     });
     const server = world.server;
 
