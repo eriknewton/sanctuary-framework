@@ -117,9 +117,9 @@
     "it-pipe": "3.0.1",
     "libp2p": "2.10.0",
     "lmdb": "3.5.9",
-    "tar": "7.5.23",
+    "tar": "8.0.2",
     "uint8arrays": "6.1.1",
-    "viem": "2.57.14"
+    "viem": "2.58.10"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
@@ -163,8 +163,11 @@
   ],
   "author": "Erik Newton",
   "overrides": {
-    "ws": "^8.21.0",
-    "esbuild": "^0.28.1"
+    "esbuild": "^0.28.1",
+    "@libp2p/peer-store": {
+      ".": "12.0.24",
+      "@multiformats/multiaddr": "$@multiformats/multiaddr"
+    }
   },
   "//promise-hygiene": "lint must match the command contract in test/structure/promise-hygiene-wiring.test.ts; pinned tool versions must match POLICY.versions in scripts/promise-hygiene/policy.mjs"
 }

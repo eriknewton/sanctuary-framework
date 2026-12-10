@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+Runtime dependencies updated to clear known security advisories (tar 8, cross-spawn, ws, libp2p peer store).
+
 - A second `sanctuary protect` keeps the agent's account.
 - A process that waits for a local lock now uses its full waiting time when it sees the lock while another process is still setting it up. It could refuse after a few hundredths of a second on a busy machine.
 - Overview shows blocks counted today and the newest blocked destinations from the last hour, with times and separate repeat reports.

@@ -74,6 +74,20 @@ describe("refused paths", () => {
     expect(await parse(tgz([file(path)]))).toEqual({ ok: false, reason });
   });
 
+  it("preserves Windows path decoding before package checks", async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      const accepted = await parse(tgz([file("package\\file", "x")]));
+      expect(accepted.ok).toBe(true);
+      if (!accepted.ok) throw new Error(accepted.reason);
+      expect([...accepted.evidence.files.keys()]).toEqual(["file"]);
+      expect(await parse(tgz([file("\\outside")]))).toEqual({ ok: false, reason: "archive-invalid:absolute-path" });
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+  });
+
   it("archiveKey removes exactly one package/ prefix", () => {
     expect(archiveKey("package/package/x", false)).toEqual({ ok: true, key: "package/x" });
     expect(archiveKey("package/d/", true)).toEqual({ ok: true, key: "d" });
@@ -147,6 +161,10 @@ describe("caps", () => {
   it("a file declaring more than MAX_ARCHIVE_FILE_BYTES refuses archive-oversize:file-size before its body", async () => {
     const header = tarBytes([{ path: "package/big", body: "", size: MAX_ARCHIVE_FILE_BYTES + 1 }], { endBlocks: false });
     expect(await parse(gzipSync(header))).toEqual({ ok: false, reason: "archive-oversize:file-size" });
+  });
+  it("a complete file above the per-file limit refuses", async () => {
+    const body = Buffer.alloc(MAX_ARCHIVE_FILE_BYTES + 1);
+    expect(await parse(tgz([{ path: "package/large", body }]))).toEqual({ ok: false, reason: "archive-oversize:file-size" });
   });
   it("a path longer than MAX_ARCHIVE_PATH_LENGTH refuses archive-oversize:path-length", async () => {
     const long = `package/${"x".repeat(MAX_ARCHIVE_PATH_LENGTH)}`;
