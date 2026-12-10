@@ -69,6 +69,7 @@ export default defineConfig({
   // (--dts-only --no-clean). In one pass both hold their memory at once and peak near 7 GB, so an
   // 8 GB machine can kill the build; in two passes the measured peak is under 5 GB. The first pass
   // cleans dist/ and runs onSuccess; the second only adds the declaration files.
+  // Must match sourceEntries in test/structure/runtime-dependencies.test.ts: this entry map emits declarations.
   dts: true,
   sourcemap: true,
   clean: true,
@@ -79,7 +80,8 @@ export default defineConfig({
     // Must match the injected global declared in server/src/cli/install.ts.
     __SANCTUARY_SOURCE_SHA__: JSON.stringify(sourceSha),
   },
-  noExternal: ["@noble/curves", "@noble/hashes"],
+  // Must match BUNDLED_PACKAGES in test/structure/runtime-dependencies.test.ts; only these named bundles are exempt there.
+  noExternal: ["@noble/curves", "@noble/hashes", "zod"],
   async onSuccess() {
     // The native worker has its own closed bundle because it is not an entrypoint of the frozen CLI runtime.
     // Must match custody.rs WORKER_BINARY and k1-release-closure.test.ts; the installed basename is signing-worker.cjs.
