@@ -1,3 +1,4 @@
+// fail-before-exempt: call sites only pass the capturedAtUnixMs argument the signer now requires; no tested behavior changed.
 /**
  * Castle Wall macOS IPC listener tests.
  *
