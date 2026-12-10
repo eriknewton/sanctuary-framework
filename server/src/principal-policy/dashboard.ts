@@ -1,3 +1,4 @@
+import { dashboardTrustAnchorObserver, type TrustAnchorResolver } from "../dashboard/trust-anchor-observer.js";
 import { DecisionAudit, DecisionNotAppliedError } from "./decision-audit.js";
 import { FederationWork } from "../dashboard/federation-work.js";
 import { createPosturePanelStore, POSTURE_PRELUDE_BUDGET_MS } from "./panel-producer.js";
@@ -1545,7 +1546,10 @@ export class DashboardApprovalChannel implements ApprovalChannel {
    */
   private featureFaultRaiser: FeatureFaultRaiser | null = null;
 
+  private readonly resolveTrustAnchor: TrustAnchorResolver;
+
   constructor(config: DashboardConfig) {
+    this.resolveTrustAnchor = dashboardTrustAnchorObserver();
     this.config = config;
     this.authToken = config.auth_token;
     this.useTLS = !!(config.tls?.cert_path && config.tls?.key_path);
@@ -2514,6 +2518,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
           this.injectedResolveEnforcementAvailability ??
           (() => this.resolveEnforcementAvailability()),
         resolveVaultProvisionClaimed: () => this.resolveVaultProvisionClaimed(),
+        resolveTrustAnchor: this.resolveTrustAnchor,
         // Wire the shared registry so the SSE live-refresh stream is available and
         // its concurrency cap is enforced server-wide. The stream reuses `buildHome`
         // (no new data, no new green paths) on a cadence plus a heartbeat.
@@ -2766,9 +2771,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
       // below, never with `absent` — see the same grouping and its rationale
       // on `resolveVaultProvisionClaimed` above (both must render identically,
       // AGENTS rule 5: one derivation, not two hand-mirrored copies).
-      // `trustAnchor` is deliberately left at its honest default here: this
-      // process cannot run the signer-helper query, so it must not assert
-      // CONSISTENT. See the stated bound on CastleWallPosture.
+      // The process observer returns immediately so this panel never waits on the helper.
       const fortressStoragePath = this._sanctuaryConfig?.storage_path;
       const vaultProvision =
         typeof fortressStoragePath === "string" && fortressStoragePath.length > 0
@@ -2778,6 +2781,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
         buildCastleWallPosture({
           auditLog: this.auditLog as AuditLog,
           originMachine,
+          trustAnchor: this.resolveTrustAnchor(),
           platform: process.platform,
           ...(vaultProvision.state !== "absent"
             ? { vaultProvisionClaimed: true }
@@ -5882,6 +5886,8 @@ export class DashboardApprovalChannel implements ApprovalChannel {
   }): Promise<void> {
     if (this.startPromise) return this.startPromise;
     if (this.httpServer) return;
+    // Prime the shared observation without waiting so the first panel can use a completed startup query.
+    this.resolveTrustAnchor();
     this._addrInUse = false;
     this.startPromise = this.startHttpServer(opts);
     try {
@@ -8667,6 +8673,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
         this.injectedResolveEnforcementAvailability ??
         (() => this.resolveEnforcementAvailability()),
       resolveVaultProvisionClaimed: () => this.resolveVaultProvisionClaimed(),
+      resolveTrustAnchor: this.resolveTrustAnchor,
       pendingApprovals: Array.from(this.pending.values()).map((p) => ({
         id: p.id,
         operation: p.request.operation,

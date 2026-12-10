@@ -206,6 +206,25 @@ describe("getProtectionSnapshot", () => {
     expect(snap.overall.headline).toBe("All layers full, Castle Wall enforcing");
   });
 
+  it.each([
+    [true, "unknown", "yellow", "not_yet_walled"],
+    [true, "consistent", "green", "walled"],
+    [false, "unknown", "yellow", "not_yet_walled"],
+    [false, "consistent", "yellow", "not_yet_walled"],
+  ] as const)("vault provision gate: armed=%s anchor=%s", async (armed, anchor, light, provision) => {
+    const snap = await getProtectionSnapshot(baseSources({
+      identityManager: stubIdentityManager(stubIdentity()),
+      auditLog: stubAuditLog(armed ? [cwArmEntry()] : []),
+      teeAvailable: true,
+      reputation: { score: 95, profile_url: "https://verascore.ai/p/xyz" },
+      resolveProtectionClaimSubject: () => CLAIM_SUBJECT,
+      resolveVaultProvisionClaimed: async () => true,
+      resolveTrustAnchor: () => anchor,
+    }));
+    expect(snap.castle_wall_provision).toBe(provision);
+    expect(snap.overall.light).toBe(light);
+  });
+
   // Codex lens A round 2 (2026-09-10): on OTHERWISE IDENTICAL fully-armed,
   // all-layers-full evidence (the exact fixture the "flags green only when..."
   // test above proves goes green), a vault-provision claim that could not be

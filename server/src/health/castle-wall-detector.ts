@@ -1,3 +1,4 @@
+import type { TrustAnchorResolver } from "../dashboard/trust-anchor-observer.js";
 /**
  * The PRODUCTION Castle Wall runtime detector for the MCP server process.
  *
@@ -362,6 +363,8 @@ export async function castleWallSnapshotForHealthReport(input: {
   masterKey: Uint8Array;
   /** Test/caller overrides, threaded straight through to the detector. */
   overrides?: Partial<CastleWallDetectorInput>;
+  /** Shared dashboard observer when available; this detector still cannot observe armed. */
+  resolveTrustAnchor?: TrustAnchorResolver;
 }): Promise<CastleWallRuntimeSnapshot | undefined> {
   try {
     // The SAME derivation the composition root and the arming CLI use, imported
@@ -391,7 +394,7 @@ export async function castleWallSnapshotForHealthReport(input: {
     const claim = await readPersistedCastleWallProvision(input.config.storage_path);
     if (claim.state !== "not-yet-walled") return snapshot;
     const vaultProvision = deriveCastleWallProvision({
-      trustAnchor: "unknown",
+      trustAnchor: input.resolveTrustAnchor?.() ?? "unknown",
       armed: "unknown",
     });
     // A macOS host has NO runtime detector, so the detector returns undefined

@@ -1,3 +1,4 @@
+import type { TrustAnchorResolver } from "../dashboard/trust-anchor-observer.js";
 /**
  * Sovereignty Posture Dashboard - Phase 1 route layer.
  *
@@ -224,12 +225,12 @@ export interface PostureRouteDeps {
    * after the server started is observed.
    *
    * ABSENT = no claim is rendered, which is what every fortress that predates
-   * the state gets. It is NOT a claim of protection: this route can observe
-   * neither half of the `walled` pair on its own, so the additive field it
-   * renders can only ever say `not_yet_walled` (deliberate under-claiming,
-   * AGENTS.md rule 1).
+   * the state gets, never a claim of protection; a present claim clears only
+   * when the shared observer and this vault's final arm-state prove both halves.
    */
   resolveVaultProvisionClaimed?: () => Promise<boolean>;
+  /** Shared synchronous observer; missing observations retain the vault note. */
+  resolveTrustAnchor?: TrustAnchorResolver;
   /** Live wrapped-agent roster from the hub registry. */
   listAgents: () => LocalAgentRecord[];
   /**
@@ -802,6 +803,7 @@ async function buildWallPosture(
     buildCastleWallPosture({
       auditLog: deps.auditLog as AuditLog,
       originMachine: deps.originMachine,
+      trustAnchor: deps.resolveTrustAnchor?.() ?? "unknown",
       ...(vaultProvisionClaimed ? { vaultProvisionClaimed: true } : {}),
       ...(deps.platform !== undefined ? { platform: deps.platform } : {}),
       ...(deps.now ? { now: deps.now() } : {}),
@@ -1301,15 +1303,18 @@ export async function buildHome(initialDeps: PostureRouteDeps): Promise<PostureH
   const subjectMissing = subject.status.state !== "fresh" && subject.value === undefined;
   const subjectValue = subject.value ?? null;
   const records = roster.value ?? [];
-  const snapshotDeps = { ...deps, resolveVaultProvisionClaimed: async () => provisionValue };
+  const trustAnchor = deps.resolveTrustAnchor?.() ?? "unknown";
+  const snapshotDeps = { ...deps, resolveVaultProvisionClaimed: async () => provisionValue, resolveTrustAnchor: () => trustAnchor };
   // Must match the inputKey reuse check in panel-producer.ts: resolver values can change without an append.
   // observed_at is part of this key, so live resolver timestamps usually prevent dependent reuse; this is fail-safe.
   const evidenceInputKey = JSON.stringify([exclusiveValue, subjectValue, availabilityValue, provisionValue,
     deps.producerKeyObservation, deps.brokerProducerKeyObservation]);
+  // Include the remembered anchor so the wall cache cannot retain an expired or superseded vault claim.
+  const wallInputKey = JSON.stringify([evidenceInputKey, trustAnchor]);
   // Audit-reading producers must match AUDIT_READING_HOME_PANELS above.
   const [wall, digest, unwrapped, health, custody, federation] = await Promise.all([
     subjectMissing ? Promise.resolve(store.snapshot<CastleWallPosture>("castle_wall", "upstream_unavailable")) :
-      store.read("castle_wall", sequence(), () => buildWallPosture(snapshotDeps, exclusiveValue, subjectValue, availabilityValue), evidenceInputKey),
+      store.read("castle_wall", sequence(), () => buildWallPosture(snapshotDeps, exclusiveValue, subjectValue, availabilityValue), wallInputKey),
     store.read("digest", sequence(), () => buildDigest(deps, subjectValue), JSON.stringify([subjectValue, deps.producerKeyObservation, deps.brokerProducerKeyObservation])),
     store.read("unwrapped", sequence(), () => buildUnwrapped(deps, records), JSON.stringify(records)),
     subjectMissing ? Promise.resolve(store.snapshot<FeatureHealthPanel>("feature_health", "upstream_unavailable")) :
