@@ -42,9 +42,12 @@ import {
   HUB_AGENT_CONTROL_ACTIONS,
   HUB_INBOX_RESOLVED_RETENTION_MS,
   HUB_INBOX_TEMPLATE_NAMESPACES,
+  HUB_ROSTER_ACTIVITY_OPERATIONS,
+  HUB_ROSTER_ROW_CHAIN_CAP,
   HUB_TIER_1_AGENT_CONTROL_ACTIONS,
   type HubAgentControlAction,
   type HubInboxAction,
+  type HubRosterActivityOperation,
   type HubTier1AgentControlAction,
 } from "./constants.js";
 import {
@@ -208,6 +211,228 @@ function snapshotForRecord(
   return snap;
 }
 
+/**
+ * The binding the live control holds while the roster file says otherwise. Both states carry this approval's written
+ * pair (`written_template_id`, `written_policy_id`) and speak for a row only while that row still holds exactly that
+ * pair for the same identity; once the row moves on, the disk row is the truth. Named states:
+ * - IN_FLIGHT: this agent's one template approval has not finished; refresh projects the prior binding over the
+ *   approval's own pending disk write. Refresh never deletes it (the approval owns its lifetime); it just does not apply
+ *   it to a row that moved on.
+ * - STRANDED: compensation could not run, so the file may still hold this approval's unapplied pair. Refresh and status
+ *   writes drop it once the row moves on.
+ */
+type TemplateBindingPin = Pick<LocalAgentRecord, "identity_id" | "channel_template_id" | "policy_id"> & {
+  state: "IN_FLIGHT" | "STRANDED";
+  written_template_id: string;
+  written_policy_id: string;
+};
+
+// Must match the refusal reason a template approval reports in bindAgentChannelTemplate below.
+const TEMPLATE_CHANGE_IN_PROGRESS = "Another template change for this agent is still in progress; approve this one after it finishes.";
+
+/** True when the pin's prior binding may stand in for this row: the row is still this approval's own written pair. */
+function templatePinApplies(pin: TemplateBindingPin, record: LocalAgentRecord): boolean {
+  // A pin never speaks for another identity that now holds the same agent id.
+  if (pin.identity_id !== record.identity_id) return false;
+  // In flight or stranded, a pin protects only its own written pair; a later writer's row (a protect re-run, another
+  // approval path) is the truth and must never be painted over with the prior binding.
+  return record.channel_template_id === pin.written_template_id && record.policy_id === pin.written_policy_id;
+}
+
+/**
+ * What a fresh read of the roster file shows for one approval's written pair. Named states:
+ * - HOLDS_PAIR: a row with this agent id and the owned identity holds exactly the pair.
+ * - REPLACED: this identity still has a row for the agent id, but it holds another binding (a later writer, such as a
+ *   protect re-run), so this operator's dashboard shows that row.
+ * - FOREIGN: the read settled the agent id as not this operator's (see classifyRosterRead).
+ * - REMOVED: no row carries this agent id.
+ */
+type TemplateRowState = "HOLDS_PAIR" | "REPLACED" | "FOREIGN" | "REMOVED";
+
+/** How a row that moved on is worded; each value names only what the read showed. */
+type SupersededRow = "replaced" | "foreign" | "removed";
+
+const SUPERSEDED_ROW: Record<Exclude<TemplateRowState, "HOLDS_PAIR">, SupersededRow> = {
+  REPLACED: "replaced", FOREIGN: "foreign", REMOVED: "removed",
+};
+
+/** Words a settled read for one approval's written pair; an UNSETTLED read never reaches here (it is never worded). */
+function templateRowState(settled: SettledRosterRead, templateId: string, policyId: string): TemplateRowState {
+  if (settled.state === "ABSENT") return "REMOVED";
+  // A FOREIGN row is never this operator's replacement.
+  if (settled.state === "FOREIGN") return "FOREIGN";
+  return settled.row.channel_template_id === templateId && settled.row.policy_id === policyId ? "HOLDS_PAIR" : "REPLACED";
+}
+
+/**
+ * One read of the roster file, indexed once so every id is classified against the same rows. COMPLETE means every row
+ * names a string identity and no agent id repeats; only a complete read lets a missing id count as evidence.
+ */
+type RosterSnapshot = { complete: boolean; rowsById: ReadonlyMap<string, readonly LocalAgentRecord[]> };
+
+/** `null` is a read that threw. Bounded by the read: one map entry per row. */
+function indexRosterRead(records: readonly LocalAgentRecord[] | null): RosterSnapshot | null {
+  if (records === null) return null;
+  let complete = true;
+  const rowsById = new Map<string, LocalAgentRecord[]>();
+  for (const record of records) {
+    const rows = rowsById.get(record.agent_id);
+    if (rows) { rows.push(record); complete = false; } else rowsById.set(record.agent_id, [record]);
+    if (typeof record.identity_id !== "string") complete = false;
+  }
+  return { complete, rowsById };
+}
+
+/**
+ * THE settlement rule: what one read of the roster file settles for one agent id. Refresh and every post-await arm
+ * (template PREPARE, PUBLISH, live-binding and restore reads; status writes, which fortress lockdown goes through)
+ * classify with this and nothing else, and hand the result to HubService.projectRosterRead. Named states:
+ * - UNSETTLED: the read threw; or this id's rows repeat it or include one with no string identity; or this id has no row
+ *   and the read is partial. It is never worded as removed or foreign, never deletes a stored status, projects nothing.
+ * - OWNED: exactly one row for this id, under this operator's identity (with an approval's pair or not).
+ * - FOREIGN: exactly one row for this id, under another identity.
+ * - ABSENT: a complete read with no row for this id.
+ */
+type RosterRead =
+  | { state: "UNSETTLED" }
+  | { state: "OWNED" | "FOREIGN"; row: LocalAgentRecord }
+  | { state: "ABSENT" };
+type SettledRosterRead = Exclude<RosterRead, { state: "UNSETTLED" }>;
+
+const UNSETTLED_READ: RosterRead = { state: "UNSETTLED" };
+
+function classifyRosterRead(snapshot: RosterSnapshot | null, agentId: string, identityId: string): RosterRead {
+  if (snapshot === null) return UNSETTLED_READ;
+  const rows = snapshot.rowsById.get(agentId);
+  // A partial read proves nothing about absence: the missing row may be the one it could not account for.
+  if (rows === undefined) return snapshot.complete ? { state: "ABSENT" } : UNSETTLED_READ;
+  // A repeated id or a row with no identity cannot say who owns this agent, so neither ownership nor foreignness is
+  // settled. Another id's damage elsewhere in the file does not touch this id's own single row.
+  if (rows.length !== 1 || typeof rows[0]!.identity_id !== "string") return UNSETTLED_READ;
+  return { state: rows[0]!.identity_id === identityId ? "OWNED" : "FOREIGN", row: rows[0]! };
+}
+
+/**
+ * The audit `message` of each roster activity row (HUB_ROSTER_ACTIVITY_OPERATIONS in constants.ts); the feed renders the
+ * registered sentence with the row's agent id instead (dashboard/v1_1/templates.ts). Must match ROSTER_ROW_TEXT in
+ * test/hub/agent-status-persistence.test.ts. Each row records an event, worded in the past tense, that was true when the
+ * projection decided it, so a row that commits late is still a true record. No text claims reach beyond what its event
+ * showed: reach is bounded (CR-1806A).
+ */
+const ROSTER_ROW_TEXT: Record<HubRosterActivityOperation, string> = {
+  [HUB_ROSTER_ACTIVITY_OPERATIONS.ABSENT]: "This agent left the roster file. When it left, this dashboard could still reach " +
+    "it with lockdown and lift.",
+  [HUB_ROSTER_ACTIVITY_OPERATIONS.FOREIGN]: "This agent left this dashboard, and from then on it was outside this operator's " +
+    "lockdown reach.",
+  [HUB_ROSTER_ACTIVITY_OPERATIONS.RETURNED_LOCKED_DOWN]: "This agent returned to the roster file, and the dashboard showed " +
+    "the file's status. When it returned, the last control applied while it was off the roster had left it locked down " +
+    "on the wall.",
+  [HUB_ROSTER_ACTIVITY_OPERATIONS.RETURNED_ACTIVE]: "This agent returned to the roster file, and the dashboard showed the " +
+    "file's status. When it returned, the last control applied while it was off the roster had left it active on the wall.",
+  [HUB_ROSTER_ACTIVITY_OPERATIONS.RETURNED_OTHER]: "This agent returned to the roster file, and the dashboard showed the " +
+    "file's status. When it returned, the last control applied while it was off the roster had left it in another state " +
+    "on the wall.",
+};
+
+/** The return row naming the status the last control applied while the agent was hidden left on the wall. */
+function returnedRowOperation(wallStatus: HubAgentStatus): HubRosterActivityOperation {
+  if (wallStatus === "locked_down") return HUB_ROSTER_ACTIVITY_OPERATIONS.RETURNED_LOCKED_DOWN;
+  if (wallStatus === "active") return HUB_ROSTER_ACTIVITY_OPERATIONS.RETURNED_ACTIVE;
+  return HUB_ROSTER_ACTIVITY_OPERATIONS.RETURNED_OTHER;
+}
+
+/**
+ * One roster event row in an agent's ROSTER ROW CHAIN. A row leaves the chain only when its append resolved, so no later
+ * event deletes, cancels or supersedes it. Named states:
+ * - OWED: not written yet (new, or its last append failed); the next settled read for the id attempts the chain's head.
+ * - WRITING: the chain's head, with its append in flight; nothing later in the chain is appended until it resolves.
+ */
+type RosterRowState = "OWED" | "WRITING";
+interface RosterEventRow { readonly operation: HubRosterActivityOperation; state: RosterRowState }
+
+/**
+ * Why a status write found no row this operator owns. Named states, each worded only from what the read showed:
+ * - FOREIGN: the read settled this agent id under another identity.
+ * - ABSENT: the read settled no row for this agent id, or there is no roster file and the registry entry is gone.
+ * - UNREAD: the registry entry changed identity and the read was UNSETTLED (it threw or could not settle ownership).
+ */
+type UnownedStatusReason = "FOREIGN" | "ABSENT" | "UNREAD";
+
+// Must match the UNOWNED expectations in test/hub/agent-status-persistence.test.ts.
+const UNOWNED_STATUS_TEXT: Record<UnownedStatusReason, { audit: string; error: string }> = {
+  FOREIGN: {
+    audit: "Agent control applied and in force; the agent's roster row is not this operator's to update, so its status was not saved.",
+    error: "Agent control applied, but the agent's roster row is not this operator's to update.",
+  },
+  ABSENT: {
+    audit: "Agent control applied and in force; this agent is no longer on the roster, so its status was not saved.",
+    error: "Agent control applied, but this agent is no longer on the roster.",
+  },
+  UNREAD: {
+    audit: "Agent control applied and in force; the roster could not be read to confirm this operator still owns the agent, so its status was not saved.",
+    error: "Agent control applied, but the roster could not be read to confirm this operator still owns the agent.",
+  },
+};
+
+/**
+ * UNOWNED status write: the actuator applied the control, but the roster read showed no row this operator owns, so it
+ * is never reported as a success. A distinct class so fortress lockdown can count the applied control as locked rather
+ * than as an actuator failure.
+ */
+class UnownedAgentStatusError extends HubConflictError {}
+
+function withTemplateBinding(record: LocalAgentRecord, binding: Pick<LocalAgentRecord, "channel_template_id" | "policy_id">): LocalAgentRecord {
+  const restored = { ...record, channel_template_id: binding.channel_template_id, policy_id: binding.policy_id };
+  // Missing prior fields must remain absent even for persistence adapters that retain undefined keys.
+  if (binding.channel_template_id === undefined) delete restored.channel_template_id;
+  if (binding.policy_id === undefined) delete (restored as Partial<LocalAgentRecord>).policy_id;
+  return restored;
+}
+
+/**
+ * Failure-row text; it never says "not applied" while the live control still holds the binding, and every claim about
+ * the roster file comes from the fresh read that set `roster` (and `row` for a superseded row). Must match LIVE_HEAD and
+ * the message expectations in test/hub/agent-status-persistence.test.ts.
+ */
+function templateFailureMessage(compensation: { roster: string; controller: string; row?: SupersededRow; unread?: true }): string {
+  if (compensation.controller === "live_binding_remains") {
+    const head = "Agent template binding is in force on the agent but could not be published; the live binding remains";
+    // KEPT_LIVE is the only arm that may say the file keeps the binding: the read showed the owned row holding the pair.
+    if (compensation.roster === "kept_live") return `${head} and the roster file keeps it.`;
+    // The live-binding arm sets `row` in the same step as `superseded`, from the read that classified the row.
+    if (compensation.roster === "superseded") return `${head} on the agent, and ${SUPERSEDED_ROW_TEXT[compensation.row!]}.`;
+    if (compensation.roster === "not_written") return `${head} on the agent; there is no roster file.`;
+    return `${head} on the agent; the roster file could not be read, so what it holds is unknown.`;
+  }
+  if (compensation.roster === "failed") {
+    // HOLDS only when the restore read showed the owned row holding the pair and the write-back then failed.
+    return compensation.unread
+      ? "Agent template binding could not be applied; the roster file could not be read, so it may still hold a binding that is not applied."
+      : "Agent template binding could not be applied; roster file holds a binding that is not applied.";
+  }
+  if (compensation.roster === "not_written") return "Agent template binding could not be saved, so it was not applied.";
+  if (compensation.roster === "superseded") return "Agent template binding could not be applied; changed roster binding was left intact.";
+  return "Agent template binding could not be applied.";
+}
+
+/**
+ * The split a superseded roster row leaves, worded only from what the read showed. Only REPLACED may say the dashboard
+ * shows the replacement: a FOREIGN row is not this operator's, so its text makes no claim about what the dashboard shows
+ * and says that the live control still holds this operator's template. Must match LIVE_HEAD, SUPERSEDED_FOREIGN and the
+ * message expectations in test/hub/agent-status-persistence.test.ts.
+ */
+const SUPERSEDED_ROW_TEXT: Record<SupersededRow, string> = {
+  replaced: "this operator's roster row was replaced, so the dashboard shows the replacement",
+  foreign: "the roster no longer records this binding as this operator's, " +
+    "and the live control still holds this operator's template on that agent",
+  removed: "this operator's roster row was removed, so the roster no longer records this binding",
+};
+
+/** Engaged-row note when the controller took the template but the read at PUBLISH showed the owned row moved on. */
+function templateSupersededEngagedMessage(row: SupersededRow): string {
+  return `Agent template binding is in force on the agent controller, but ${SUPERSEDED_ROW_TEXT[row]}.`;
+}
+
 export class HubService {
   private deps: HubServiceDeps;
   private inboxStore: HubInboxStore;
@@ -229,36 +454,53 @@ export class HubService {
     this.inboxStore = new HubInboxStore();
     this.taskService = deps.taskService;
     this.concierge = deps.concierge;
+    // Startup seeds through the shared refresh before the stream observer attaches: records already enrolled at boot are
+    // the baseline, not changes, so they must not be announced as new agent_status frames. Must match startup
+    // initialization in dashboard/v1_1/wiring.ts, which starts the registry empty, relies on this seed, and refreshes the
+    // concierge's agent context only after this constructor returns.
+    this.refreshPersistedLocalAgents();
     const publisher = deps.streamPublisher;
     if (publisher) {
       // One synchronous attempt per mutation, no queue or retries; publication never re-enters aggregation.
       this.inboxStore.subscribe(item => this.publishInboxChange(item));
-      // The routes serve only this hub's identity (listAgents filters, getAgent refuses), so the stream never announces
-      // a record the operator's own console cannot list. A removal carries no record, so it publishes only for an id
-      // this hub has announced; the set is bounded by the registry size and seeded from the records present now.
-      const announcedAgentIds = new Set(
-        deps.agentRegistry.list({ identity_id: deps.identityId }).map((record) => record.agent_id),
-      );
-      deps.agentRegistry.subscribe?.((agentId, record) => this.publishStream(() => {
-        if (record) {
-          // A record that left the hub identity is dropped from the announced set so its later removal stays silent.
-          if (record.identity_id !== deps.identityId) { announcedAgentIds.delete(agentId); return; }
-          announcedAgentIds.add(agentId);
-        } else if (!announcedAgentIds.delete(agentId)) {
-          return;
-        }
-        // Open ids come from the store; Charter holds are route-only, so this list is a subset of the agents route's.
-        const openIds = this.inboxStore.list()
-          .filter((item) => !item.resolved && item.agent_id === agentId && item.identity_id === deps.identityId)
-          .map((item) => item.item_id);
-        // Removal invalidates the roster with unknown status; no record remains to attest activity, so last_activity_at
-        // carries the invalidation time and the consumer refetches the roster rather than trusting this snapshot.
-        publisher.publishAgentStatus(record ? snapshotForRecord(record, openIds) : {
-          version: "1.1", agent_id: agentId, status: "unknown",
-          last_activity_at: this.nowIso(), open_inbox_item_ids: openIds,
-        });
-      }));
+      // Seeded from the records present now (the seed above hides nothing: no id was projected before it).
+      for (const record of deps.agentRegistry.list({ identity_id: deps.identityId })) this.announcedAgentIds.add(record.agent_id);
+      deps.agentRegistry.subscribe?.((agentId, record) => this.announceAgent(agentId, record));
     }
+  }
+
+  // Ids this hub has announced on the stream; bounded by the registry size.
+  private readonly announcedAgentIds = new Set<string>();
+
+  /**
+   * The routes serve only this hub's identity and only agents the roster file lists (listAgents and getAgent serve only
+   * this operator's agents), so the stream never announces a record the operator's own console cannot list.
+   * A removal, or an agent hidden as ABSENT, carries no record, so it publishes only for an id this hub has announced.
+   */
+  private announceAgent(agentId: string, record: LocalAgentRecord | null): void {
+    const publisher = this.deps.streamPublisher;
+    if (!publisher) return;
+    this.publishStream(() => {
+      // HIDDEN: an ABSENT agent is withdrawn exactly like a removal; its registry entry stays for lockdown only.
+      const shown = record !== null && !this.absentAgentIds.has(agentId) ? record : null;
+      if (shown) {
+        // A record that left the hub identity is dropped from the announced set so its later removal stays silent.
+        if (shown.identity_id !== this.deps.identityId) { this.announcedAgentIds.delete(agentId); return; }
+        this.announcedAgentIds.add(agentId);
+      } else if (!this.announcedAgentIds.delete(agentId)) {
+        return;
+      }
+      // Open ids come from the store; Charter holds are route-only, so this list is a subset of the agents route's.
+      const openIds = this.inboxStore.list()
+        .filter((item) => !item.resolved && item.agent_id === agentId && item.identity_id === this.deps.identityId)
+        .map((item) => item.item_id);
+      // Removal invalidates the roster with unknown status; no record remains to attest activity, so last_activity_at
+      // carries the invalidation time and the consumer refetches the roster rather than trusting this snapshot.
+      publisher.publishAgentStatus(shown ? snapshotForRecord(shown, openIds) : {
+        version: "1.1", agent_id: agentId, status: "unknown",
+        last_activity_at: this.nowIso(), open_inbox_item_ids: openIds,
+      });
+    });
   }
 
   private publishInboxChange(item: HubInboxItem): void {
@@ -310,12 +552,317 @@ export class HubService {
     return this.now().toISOString();
   }
 
-  private refreshPersistedLocalAgents(): void {
-    const readPersistedLocalAgents = this.deps.readPersistedLocalAgents;
-    if (!readPersistedLocalAgents) return;
-    for (const record of readPersistedLocalAgents()) {
-      this.deps.agentRegistry.put(record);
+  // At most one override per agent: a save or a settled read without an owned row (FOREIGN or ABSENT) deletes it; only
+  // an UNSETTLED read keeps it. Bounded by the ids the registry and the reads name.
+  private readonly failedStatusWrites = new Map<string, Pick<LocalAgentRecord, "status" | "status_reason_class">>();
+  // One pin per agent: IN_FLIGHT only while that agent's single approval slot is held (the approval alone removes it),
+  // STRANDED only while the roster row still holds the unapplied pair (refresh, status writes and the next approval evict
+  // it once the row moves on). Either applies only to a row still holding its own written pair.
+  private readonly templateBindingPins = new Map<string, TemplateBindingPin>();
+  // One template approval in flight per agent, released on every exit path; bounded by the roster size.
+  private readonly templateApprovalsInFlight = new Set<string>();
+  // Agent ids a settled read put into the registry. Nothing removes a projected entry (absence hides it), so this set is
+  // bounded by the registry it mirrors.
+  private readonly projectedAgentIds = new Set<string>();
+  // HIDDEN: ids whose last settled read was ABSENT. A subset of projectedAgentIds, so bounded by the ids ever projected.
+  private readonly absentAgentIds = new Set<string>();
+  // ROSTER ROW CHAIN: the roster event rows each id has not yet written, oldest first. Bounded (rule 8): at most
+  // HUB_ROSTER_ROW_CHAIN_CAP rows per id, the WRITING head included (queueRosterRow), and the ids are bounded by the ids
+  // ever projected; an id's entry goes when its chain is empty.
+  private readonly rosterRowChains = new Map<string, RosterEventRow[]>();
+  // STAMPED WHILE HIDDEN: ids whose hidden entry a control stamped since the id was hidden. The marker is set and read
+  // synchronously, and the entry's status is the only record of what the wall was last told (the last stamp wins); the
+  // entry's return reads it once and clears it, and a FOREIGN read clears it. A subset of absentAgentIds, so bounded too.
+  private readonly stampedWhileHidden = new Set<string>();
+  private rosterReadNoted = false;
+
+  /**
+   * THE projection: put what one settled read says about one agent id into the hub. Refresh calls it for every id, and
+   * every post-await arm that read the file calls it for its agent before returning, so no arm decides on its own terms
+   * what the operator sees. Named arms:
+   * - UNSETTLED: projects nothing and keeps every stored status and pin.
+   * - OWNED: the file row, with this operator's stored status and an applying pin; the agent is shown again if hidden.
+   *   RETURN: when a control stamped the hidden entry and the stamped status differs from the row's, one RETURNED row
+   *   records what that control had left on the wall (the dashboard shows the file's status).
+   * - FOREIGN: the foreign row, not shown to this operator; the stored status and a stranded pin go. When
+   *   the entry was this operator's, the stream withdraws it and one FOREIGN row records that it left this dashboard, so
+   *   it never leaves silently.
+   * - ABSENT: the registry entry STAYS, hidden from listAgents, so the live controller and fortress lockdown still reach
+   *   it: a row can leave the file while the agent is still wrapped (a lost update, an external edit), and silently
+   *   narrowing emergency containment would be the must-never 5 shape. Reach is bounded (CR-1806A). The stored
+   *   status and a stranded pin go; the first time, one ABSENT row records the departure.
+   * Every settled read then attempts the id's ROSTER ROW CHAIN (writeRosterRowChain). Returns the record put, for OWNED
+   * and FOREIGN.
+   */
+  private projectRosterRead(agentId: string, read: RosterRead): LocalAgentRecord | undefined {
+    if (read.state === "UNSETTLED") return undefined;
+    const projected = this.projectSettledRead(agentId, read);
+    // A row whose append failed on an earlier read is retried by this later settled read, ahead of later rows.
+    this.writeRosterRowChain(agentId);
+    return projected;
+  }
+
+  private projectSettledRead(agentId: string, read: SettledRosterRead): LocalAgentRecord | undefined {
+    const pin = this.templateBindingPins.get(agentId);
+    if (read.state === "OWNED") {
+      // Only this operator's own row carries the control it applied but could not save.
+      const status = this.failedStatusWrites.get(agentId);
+      const updated = status === undefined ? read.row : { ...read.row, ...status };
+      // Only an explicit clear removes the disk reason; a partial override must preserve it.
+      if (status !== undefined && Object.hasOwn(status, "status_reason_class") && status.status_reason_class === undefined) delete updated.status_reason_class;
+      const pinned = pin !== undefined && templatePinApplies(pin, read.row);
+      // A pin whose row moved on (replaced, superseded or re-protected) must never overwrite that later row. A stranded
+      // pin then goes; an in-flight pin stays with its approval, which reads the file itself before it publishes.
+      if (pin?.state === "STRANDED" && !pinned) this.templateBindingPins.delete(agentId);
+      // Only this agent and identity's applied binding can override its own pending or stranded disk write.
+      const projected = pinned ? withTemplateBinding(updated, pin) : updated;
+      // A later snapshot always wins: a read that shows the row again undoes the hidden mark before the put.
+      const wasHidden = this.absentAgentIds.delete(agentId);
+      // RETURN: the stamped entry is the one record of what the wall was last told, so it is read before the put
+      // replaces it, and the marker is consumed here, synchronously, by the same read that shows the agent again.
+      const wallStatus = this.stampedWhileHidden.delete(agentId) ? this.deps.agentRegistry.get(agentId)?.status : undefined;
+      this.deps.agentRegistry.put(projected);
+      this.projectedAgentIds.add(agentId);
+      // An unchanged record does not notify the stream, so an agent shown again is announced here.
+      if (wasHidden && !this.announcedAgentIds.has(agentId)) this.announceAgent(agentId, projected);
+      // The operator sees the file's status; when the wall was left in another one, one row records that, by name.
+      if (wallStatus !== undefined && wallStatus !== projected.status) this.queueRosterRow(agentId, returnedRowOperation(wallStatus));
+      return projected;
     }
+    // FOREIGN and ABSENT both settled that no owned row exists: a stored status has no row it could truthfully describe
+    // and could only surface on a later re-protected row, showing the agent contained when the file does not (fail-open).
+    this.failedStatusWrites.delete(agentId);
+    // A pin never speaks for another identity's row or for no row; an in-flight pin stays with its approval.
+    if (pin?.state === "STRANDED") this.templateBindingPins.delete(agentId);
+    const ownedEntry = this.projectedAgentIds.has(agentId) &&
+      this.deps.agentRegistry.get(agentId)?.identity_id === this.deps.identityId;
+    if (read.state === "FOREIGN") {
+      this.absentAgentIds.delete(agentId);
+      // The put below replaces the stamped entry, so no later return can read a stamp from it.
+      this.stampedWhileHidden.delete(agentId);
+      if (ownedEntry) {
+        // WITHDRAW before the put: the registry notifies the stream with the foreign record, which announceAgent drops
+        // silently, so without this frame the console would keep showing the agent as this operator's.
+        this.announceAgent(agentId, null);
+        this.queueRosterRow(agentId, HUB_ROSTER_ACTIVITY_OPERATIONS.FOREIGN);
+      }
+      this.deps.agentRegistry.put(read.row);
+      this.projectedAgentIds.add(agentId);
+      return read.row;
+    }
+    // ABSENT: hide only an entry this hub projected for this operator, once; never invent or drop one.
+    if (!ownedEntry || this.absentAgentIds.has(agentId)) return undefined;
+    this.absentAgentIds.add(agentId);
+    this.announceAgent(agentId, null);
+    this.queueRosterRow(agentId, HUB_ROSTER_ACTIVITY_OPERATIONS.ABSENT);
+    return undefined;
+  }
+
+  /**
+   * Add one event row to the end of the id's ROSTER ROW CHAIN, in the order the projection decided it. Named outcomes:
+   * - COLLAPSED: the tail is an OWED row of the same kind, so this event repeats it with nothing between them; the
+   *   waiting row already records it in the same words. Only a consecutive duplicate collapses: a same-kind row further
+   *   back is an earlier event with others after it, and skipping this one would make an older event the agent's last.
+   * - APPENDED: below the cap, the row goes on the end.
+   * - REPLACED: at HUB_ROSTER_ROW_CHAIN_CAP (rule 8 bound), the newest event replaces the OWED tail, so the agent's last
+   *   row is always its newest event and only an intermediate event is ever lost. If that leaves it next to an OWED row of
+   *   its own kind, the two are a consecutive duplicate and collapse. The WRITING head is never touched.
+   */
+  private queueRosterRow(agentId: string, operation: HubRosterActivityOperation): void {
+    const chain = this.rosterRowChains.get(agentId) ?? [];
+    const repeats = (row: RosterEventRow | undefined) => row?.state === "OWED" && row.operation === operation;
+    // COLLAPSED: an earlier same-kind row is never consulted, so the newest event always survives.
+    if (repeats(chain.at(-1))) return;
+    if (chain.length >= HUB_ROSTER_ROW_CHAIN_CAP) {
+      // REPLACED: the cap is at least 2 and only the head is ever WRITING, so the tail dropped here is an OWED row,
+      // never the head whose append is in flight.
+      chain.pop();
+      if (repeats(chain.at(-1))) return;
+    }
+    chain.push({ operation, state: "OWED" });
+    this.rosterRowChains.set(agentId, chain);
+  }
+
+  /**
+   * Attempt the head of the id's ROSTER ROW CHAIN. Only the head is ever appended, so one agent's rows reach the audit
+   * log in order: the next row is appended only after the head's append resolved. A row leaves the chain only then; a
+   * failed append returns the head to OWED, where it waits for the next settled read and stays ahead of later rows. Each
+   * settled read makes at most one attempt per id and a failure never retries itself, so a down sink cannot loop.
+   */
+  private writeRosterRowChain(agentId: string): void {
+    const chain = this.rosterRowChains.get(agentId);
+    const head = chain?.[0];
+    if (chain === undefined || head?.state !== "OWED") return;
+    head.state = "WRITING";
+    let attempt: Promise<unknown>;
+    // An append that throws is caught here, per id, so it can never abort a refresh loop that still has ids to project.
+    try {
+      attempt = Promise.resolve(this.deps.activitySources.auditLog.append("l2", head.operation, this.deps.identityId,
+        { agent_id: agentId, message: ROSTER_ROW_TEXT[head.operation] }));
+    } catch (error) {
+      attempt = Promise.reject(error);
+    }
+    void attempt.then(() => {
+      // WRITTEN: the head leaves its chain (the map keeps this same array while it is non-empty), then the next row.
+      chain.shift();
+      if (chain.length === 0) this.rosterRowChains.delete(agentId);
+      else this.writeRosterRowChain(agentId);
+    }, () => { head.state = "OWED"; });
+  }
+
+  private noteRosterReadFailure(): void {
+    // One bit bounds each incomplete-read episode to one activity note until a complete read clears it.
+    if (this.rosterReadNoted) return;
+    this.rosterReadNoted = true;
+    void this.deps.activitySources.auditLog.append("l2", "agent_roster_read_failed", this.deps.identityId,
+      { message: "Agent roster could not be read completely; retaining the last available agents." }).catch(() => {
+        // An unavailable activity sink must not disable emergency reads.
+      });
+  }
+
+  // Must match startup initialization in dashboard/v1_1/wiring.ts: the constructor seeds through this projection, so
+  // startup and refresh share one duplicate-ID rule and one note per episode.
+  private refreshPersistedLocalAgents(strict = false): void {
+    const read = this.deps.readPersistedLocalAgents;
+    if (!read) return;
+    let snapshot: RosterSnapshot;
+    try { snapshot = indexRosterRead(read())!; }
+    catch (error) {
+      this.noteRosterReadFailure();
+      // Only the posture observation requires a current roster; controls keep the last good projection.
+      if (strict) throw error;
+      return;
+    }
+    if (snapshot.complete) this.rosterReadNoted = false;
+    else {
+      this.noteRosterReadFailure();
+      // A partial roster cannot establish account uniqueness for the posture observation.
+      if (strict) throw new Error("Agent roster is incomplete");
+    }
+    // Every id the read names, and every id the hub holds state for, so a settled read reaches stored statuses, stranded
+    // pins and the hidden mark too. These read-local sets are bounded by the read and the hub's own maps.
+    const ids = new Set([...snapshot.rowsById.keys(), ...this.projectedAgentIds, ...this.failedStatusWrites.keys(),
+      ...this.templateBindingPins.keys()]);
+    for (const id of ids) this.projectRosterRead(id, classifyRosterRead(snapshot, id, this.deps.identityId));
+  }
+
+  /** This operator's entry for the id, hidden as ABSENT, read now (FRESH OWNERSHIP for the ABSENT stamp). */
+  private ownsHiddenEntry(agentId: string): boolean {
+    return this.absentAgentIds.has(agentId) && this.deps.agentRegistry.get(agentId)?.identity_id === this.deps.identityId;
+  }
+
+  /**
+   * Record a control the actuator already applied. `ownedIdentityId` is captured by the caller before the actuator
+   * await. After that await the roster file is the truth: ownership is settled only by classifyRosterRead over a fresh
+   * read, never by the registry entry, which can lag the file in either direction, and the result is projected.
+   * Named outcomes: SAVED (the read settled an owned row, which now holds the status), FAILED (storage refused, or the
+   * read was UNSETTLED while the registry entry is still owned; the stored status keeps the control visible), and UNOWNED
+   * (the read settled no owned row, or was UNSETTLED with a foreign entry; the control is in force but never reported as a
+   * success).
+   */
+  private async applyAgentStatus(
+    agentId: string, ownedIdentityId: string, status: HubAgentStatus, reason?: LocalAgentRecord["status_reason_class"],
+  ): Promise<LocalAgentRecord> {
+    // A registry entry that changed identity during the actuator await is never stamped through the arms below that use
+    // this bit, and no await sits between this sample and their stamps. The ABSENT stamp does not use it (see there).
+    const registryOwned = this.deps.agentRegistry.get(agentId)?.identity_id === ownedIdentityId;
+    const stampRegistry = (): LocalAgentRecord => {
+      const stamped = reason === undefined
+        ? this.deps.agentRegistry.updateStatus(agentId, status) : this.deps.agentRegistry.updateStatus(agentId, status, reason);
+      // STAMPED WHILE HIDDEN: set in the same synchronous step as the stamp, so a return read during any later await of
+      // this control already sees it, and the entry's status (the last stamp) is what that return compares.
+      if (this.absentAgentIds.has(agentId)) this.stampedWhileHidden.add(agentId);
+      return stamped;
+    };
+    const read = this.deps.readPersistedLocalAgents;
+    const write = this.deps.writePersistedLocalAgents;
+    if (!read) {
+      // NO_FILE: the registry is the whole roster, so an entry that is gone or foreign means the agent left it.
+      if (!registryOwned) return this.refuseUnownedStatus(agentId, status, reason, "ABSENT");
+      return stampRegistry();
+    }
+    let records: LocalAgentRecord[] | null;
+    // Re-read at the mutation boundary so status and its reason preserve concurrent enrollment fields.
+    try { records = read(); } catch { records = null; }
+    const settled = classifyRosterRead(indexRosterRead(records), agentId, this.deps.identityId);
+    if (settled.state === "UNSETTLED") {
+      // UNSETTLED is never worded as removed or foreign and never deletes a stored status. A foreign registry entry
+      // leaves ownership open, so it cannot count as a save (UNREAD); an owned entry keeps the control visible (FAILED).
+      if (!registryOwned) return this.refuseUnownedStatus(agentId, status, reason, "UNREAD");
+      return this.recordStatusSaveFailure(agentId, status, reason, stampRegistry);
+    }
+    if (settled.state !== "OWNED") {
+      // FOREIGN or ABSENT: the projection drops the stored status and a stranded pin, and shows the foreign row or hides
+      // the absent agent, whose registry entry stays so a later fortress lockdown still reaches it.
+      this.projectRosterRead(agentId, settled);
+      // ABSENT STAMP: the hidden entry is the live controller's record (its lift support and the hub's lift check read
+      // its status), so it carries the control the wall now holds, or a lockdown applied here could never be lifted. It
+      // is stamped after the projection hid it, so the stream sees no frame, and it is not a stored status: the next
+      // OWNED read replaces it with the file row. FRESH OWNERSHIP: whether to stamp is decided only by the state at this
+      // synchronous moment (still this operator's entry, still hidden), never by a bit sampled earlier, so a status of
+      // this operator's is never written onto an entry the registry now holds for another identity.
+      if (settled.state === "ABSENT" && this.ownsHiddenEntry(agentId)) stampRegistry();
+      return this.refuseUnownedStatus(agentId, status, reason, settled.state);
+    }
+    const pin = this.templateBindingPins.get(agentId);
+    const ownedRow = settled.row;
+    // Only a stranded pin whose unapplied pair is still on this row is repaired; an in-flight approval is left alone.
+    const binding = pin?.state === "STRANDED" && templatePinApplies(pin, ownedRow) ? withTemplateBinding(ownedRow, pin) : ownedRow;
+    const savedRow: LocalAgentRecord = { ...binding, status, status_reason_class: reason };
+    // Clearing a control must also clear its persisted explanation.
+    if (savedRow.status_reason_class === undefined) delete savedRow.status_reason_class;
+    // PUBLISH_OWNED: the registry's own stamp (a fresh activity time) rides on the projected row, so one put carries the
+    // file row, pins and stored status, and the stream sees one change.
+    const publishOwned = (row: LocalAgentRecord): LocalAgentRecord => {
+      const stamped = registryOwned ? stampRegistry() : undefined;
+      return this.projectRosterRead(agentId, { state: "OWNED", row: stamped ? { ...row, last_activity_at: stamped.last_activity_at } : row })!;
+    };
+    try {
+      if (!write) throw new Error("Agent status writer unavailable");
+      // The control belongs to the owned agent's single row, never another identity sharing its id.
+      write(records!.map(record => record === ownedRow ? savedRow : record));
+    } catch {
+      // FAILED: the read settled the owned row; the stored status, set first, rides on its projection.
+      return this.recordStatusSaveFailure(agentId, status, reason, () => publishOwned(ownedRow));
+    }
+    // SAVED: the stranded pin was repaired above, or its row moved on; either way the disk row is now the truth.
+    if (pin?.state === "STRANDED") this.templateBindingPins.delete(agentId);
+    this.failedStatusWrites.delete(agentId);
+    return publishOwned(savedRow);
+  }
+
+  /** FAILED: storage refused, so the overlay keeps the applied status and the failure is recorded; the control stands. */
+  private async recordStatusSaveFailure(
+    agentId: string, status: HubAgentStatus, reason: LocalAgentRecord["status_reason_class"], publish: () => LocalAgentRecord,
+  ): Promise<LocalAgentRecord> {
+    // The actuator already ran, so retaining its status is safer than rolling the control back. Stored before `publish`
+    // so a projection of the owned row carries it.
+    this.failedStatusWrites.set(agentId, { status, status_reason_class: reason });
+    const applied = publish();
+    await this.deps.activitySources.auditLog.append("l2", "agent_status_persistence_failed", this.deps.identityId,
+      { agent_id: agentId, status, message: "Agent control applied; roster status could not be saved." });
+    return applied;
+  }
+
+  /**
+   * UNOWNED: record what the read showed and refuse success. The applied status is stored only while ownership is
+   * unsettled (UNREAD, like the FAILED path). FOREIGN and ABSENT settled that no owned row exists, so a stored status has
+   * no row it could truthfully describe and could only surface later on a re-protected row, showing the agent contained
+   * (and offering a lift) when the file does not: that direction fails open, so it is deleted.
+   */
+  private async refuseUnownedStatus(
+    agentId: string, status: HubAgentStatus, reason: LocalAgentRecord["status_reason_class"], why: UnownedStatusReason,
+  ): Promise<never> {
+    if (why === "UNREAD") this.failedStatusWrites.set(agentId, { status, status_reason_class: reason });
+    else this.failedStatusWrites.delete(agentId);
+    try {
+      await this.deps.activitySources.auditLog.append("l2", "agent_status_persistence_failed", this.deps.identityId,
+        { agent_id: agentId, status, rollback: "unowned", message: UNOWNED_STATUS_TEXT[why].audit });
+    } catch {
+      // A failing audit sink must not turn an applied control into an actuator failure: the typed refusal below is what
+      // fortress lockdown counts as locked and what a per-agent control returns as 409.
+    }
+    throw new UnownedAgentStatusError(UNOWNED_STATUS_TEXT[why].error);
   }
 
   // ── Inbox ───────────────────────────────────────────────────────────
@@ -847,13 +1394,27 @@ export class HubService {
 
   // ── Agents ──────────────────────────────────────────────────────────
 
+  /** Must match enforcementRoster in principal-policy/posture.ts: all owners contribute only to account counts. */
+  listEnforcementRoster(): LocalAgentRecord[] {
+    this.refreshPersistedLocalAgents(true);
+    return this.deps.agentRegistry.list();
+  }
+
   listAgents(filter?: LocalAgentRegistryFilter): LocalAgentRecord[] {
     this.refreshPersistedLocalAgents();
     const safeFilter: LocalAgentRegistryFilter = {
       ...(filter ?? {}),
       identity_id: this.deps.identityId,
     };
-    return this.deps.agentRegistry.list(safeFilter);
+    const hidden = this.absentAgentIds;
+    if (hidden.size === 0) return this.deps.agentRegistry.list(safeFilter);
+    // HIDDEN: an ABSENT agent keeps its registry entry for lockdown but is not on this operator's roster. The page is
+    // over-fetched by the hidden count so it still holds `limit` visible rows; the cursor still starts after its id.
+    // Must match the limit rule in InMemoryLocalAgentRegistry.list (agent-registry.ts): a non-negative whole number.
+    const limit = filter?.limit === undefined ? undefined : Math.max(0, Math.floor(filter.limit));
+    const page = this.deps.agentRegistry.list(limit === undefined ? safeFilter : { ...safeFilter, limit: limit + hidden.size })
+      .filter(record => !hidden.has(record.agent_id));
+    return limit === undefined ? page : page.slice(0, limit);
   }
 
   /** Project stored control permissions through the composed executor for console reads. */
@@ -878,6 +1439,7 @@ export class HubService {
   }
 
   getAgent(agentId: string): LocalAgentRecord {
+    // An ABSENT-hidden agent is still returned: it may still be wrapped, so a per-agent lockdown must still reach it.
     const record = this.deps.agentRegistry.get(agentId);
     if (!record) throw new HubNotFoundError(`agent ${agentId}`);
     if (record.identity_id !== this.deps.identityId) {
@@ -916,20 +1478,21 @@ export class HubService {
 
     const prior = record.status;
     let next: LocalAgentRecord;
+    // record.identity_id is the owned identity captured before the actuator await; applyAgentStatus rechecks it after.
     switch (action) {
       case "pause": {
         const status = await this.deps.agentController.pause(agentId);
-        next = this.deps.agentRegistry.updateStatus(agentId, status);
+        next = await this.applyAgentStatus(agentId, record.identity_id, status);
         break;
       }
       case "resume": {
         const status = await this.deps.agentController.resume(agentId);
-        next = this.deps.agentRegistry.updateStatus(agentId, status);
+        next = await this.applyAgentStatus(agentId, record.identity_id, status);
         break;
       }
       case "restart": {
         const status = await this.deps.agentController.restart(agentId);
-        next = this.deps.agentRegistry.updateStatus(agentId, status);
+        next = await this.applyAgentStatus(agentId, record.identity_id, status);
         break;
       }
       default:
@@ -1018,8 +1581,9 @@ export class HubService {
           const status = await this.deps.agentController.unwrap(
             approvedItem.agent_id ?? record.agent_id,
           );
-          this.deps.agentRegistry.updateStatus(
+          await this.applyAgentStatus(
             record.agent_id,
+            record.identity_id,
             status,
             "operator_lockdown",
           );
@@ -1074,7 +1638,7 @@ export class HubService {
           }
           const restored = result.outcome === "restored" && result.reload_confirmed === true;
           // On-disk rules are not live enforcement evidence; an unconfirmed lift stays locked_down for retry.
-          if (restored) this.deps.agentRegistry.updateStatus(record.agent_id, "active");
+          if (restored) await this.applyAgentStatus(record.agent_id, record.identity_id, "active");
           // Allowlist response metadata so actuator paths can never cross the API boundary.
           const payload = {
             outcome: restored ? "restored" as const : "partial" as const,
@@ -1120,8 +1684,9 @@ export class HubService {
           }
           const status = lockdownStatusFromResult(result);
           if (status !== null) {
-            this.deps.agentRegistry.updateStatus(
+            await this.applyAgentStatus(
               record.agent_id,
+              record.identity_id,
               status,
               "operator_lockdown",
             );
@@ -1210,6 +1775,183 @@ export class HubService {
   }
 
   /**
+   * Apply one approved channel-template binding while this agent's approval slot is held. Named phases: PREPARE (check
+   * persistence and ownership, then pin the prior binding), WRITE (durable roster write), BIND (live controller), and
+   * PUBLISH (recheck registry ownership, then re-read the file before publishing). A failure compensates the controller
+   * first when the bind returned, then the roster file, so the file never claims a binding the live control does not
+   * hold. Every outcome that names the roster file comes from a fresh read of it, taken after the bind await.
+   *
+   * Returns PUBLISHED (the registry now carries the pair) or SUPERSEDED (the controller took the template, but the read
+   * at PUBLISH showed this operator's row replaced, taken by another identity, or removed, so nothing was published
+   * over it). Every post-await read is settled by classifyRosterRead and, when settled, projected by projectRosterRead
+   * before the approval returns or throws, so the registry shows what that read showed at once.
+   */
+  private async applyTemplateApproval(
+    record: LocalAgentRecord, templateId: ChannelTemplateId, compiledPolicyId: string,
+  ): Promise<{ outcome: "PUBLISHED" } | { outcome: "SUPERSEDED"; row: SupersededRow }> {
+    const agentId = record.agent_id;
+    const read = this.deps.readPersistedLocalAgents;
+    const write = this.deps.writePersistedLocalAgents;
+    let pin: TemplateBindingPin | undefined;
+    let phase: "PREPARE" | "WRITE" | "BIND" | "PUBLISH" = "PREPARE";
+    const compensation: {
+      roster: "not_needed" | "restored" | "superseded" | "not_written" | "kept_live" | "unreadable" | "failed";
+      controller: "not_needed" | "rebound" | "live_binding_remains";
+      row?: SupersededRow;
+      // Set when the restore read itself was UNSETTLED, so a `failed` row cannot claim what the file holds.
+      unread?: true;
+    } = { roster: "not_needed", controller: "not_needed" };
+    const classify = (records: readonly LocalAgentRecord[] | null): RosterRead =>
+      classifyRosterRead(indexRosterRead(records), agentId, this.deps.identityId);
+    try {
+      // PREPARE: persistence and registry must name the approved enrollment before any effect.
+      let records: LocalAgentRecord[] | undefined;
+      let previous: LocalAgentRecord | undefined;
+      if (read || write) {
+        // Both persistence dependencies are required before a durable binding can be reported.
+        if (!read || !write) throw new Error("Agent roster persistence unavailable");
+        records = read();
+        const settled = classify(records);
+        // Taken before the projection, so an owned disk row cannot authorize publication onto a registry entry that was
+        // another identity's when this approval ran.
+        const registeredOwned = this.deps.agentRegistry.get(agentId)?.identity_id === record.identity_id;
+        // Projected at once, so a read that shows the agent ABSENT hides it now, not at the next refresh.
+        this.projectRosterRead(agentId, settled);
+        // Approval cannot publish a binding for an enrollment the read did not settle as this identity's.
+        if (settled.state !== "OWNED") throw new Error("Agent roster binding unavailable");
+        previous = settled.row;
+        if (!registeredOwned) throw new Error("Agent registry binding unavailable");
+      }
+      const registered = this.deps.agentRegistry.get(agentId);
+      // An owned disk row cannot authorize publication onto a foreign registry entry with the same id.
+      if (registered?.identity_id !== record.identity_id) throw new Error("Agent registry binding unavailable");
+      const held = this.templateBindingPins.get(agentId);
+      // A stranded pin speaks for the live binding only while the owned row still holds its unapplied pair; otherwise
+      // the row this approval replaces is the prior.
+      const prior = held !== undefined && previous !== undefined && templatePinApplies(held, previous) ? held : previous ?? registered;
+      pin = { identity_id: record.identity_id, channel_template_id: prior.channel_template_id, policy_id: prior.policy_id,
+        state: "IN_FLIGHT", written_template_id: templateId, written_policy_id: compiledPolicyId };
+      // PINNED: refresh keeps the previous binding over this approval's own written pair through the entire bind wait.
+      this.templateBindingPins.set(agentId, pin);
+      let superseded: SupersededRow | undefined;
+      // The settled read each exit projects after its pin is decided, so an applying pin never outlives its approval.
+      let published: SettledRosterRead | undefined;
+      try {
+        phase = "WRITE";
+        if (records && write) {
+          // Re-read before changing only this binding so skipped or newly enrolled records survive intact.
+          write(records.map(current => current === previous
+            ? { ...current, channel_template_id: templateId, policy_id: compiledPolicyId } : current));
+        }
+        // APPLY: live control follows the durable write so a failed save cannot apply a rejected template.
+        phase = "BIND";
+        await this.deps.agentController.bindChannelTemplate(agentId, templateId);
+        phase = "PUBLISH";
+        // Publication rechecks ownership because refresh can replace the registry entry during the bind await. An ABSENT
+        // agent keeps its entry (hidden), so a missing one never stands for absence here.
+        if (this.deps.agentRegistry.get(agentId)?.identity_id !== record.identity_id) {
+          throw new Error("Agent registry binding unavailable");
+        }
+        if (read) {
+          // The file is the truth after the await: a same-identity writer (a protect re-run) can replace the row without
+          // changing the registry identity, so only a fresh read can show whether the pair is still this operator's row.
+          // An unreadable file throws here and compensates, because nothing may be published that the read did not show.
+          const settled = classify(read());
+          // UNSETTLED is never worded as removed or foreign: it is a refused publication and compensates.
+          if (settled.state === "UNSETTLED") throw new Error("Agent roster could not be read completely");
+          published = settled;
+          const state = templateRowState(settled, templateId, compiledPolicyId);
+          if (state !== "HOLDS_PAIR") superseded = SUPERSEDED_ROW[state];
+        }
+      } catch (error) {
+        let restoreRead: RosterRead | undefined;
+        // RESTORE_CONTROLLER: only a bind that returned leaves this approval's template live on the agent.
+        if (phase === "PUBLISH") compensation.controller = await this.compensateTemplateController(agentId, pin);
+        // RESTORE_ROSTER: has its own handler so storage failure cannot discard the original error or the pin.
+        if (compensation.controller === "live_binding_remains") {
+          // The live control still holds this binding, so the file is never written back to a binding that is not live;
+          // the report says only what a fresh read of the file settles.
+          if (!read) compensation.roster = "not_written";
+          else {
+            let onDisk: LocalAgentRecord[] | null;
+            try { onDisk = read(); } catch { onDisk = null; }
+            const settled = classify(onDisk);
+            if (settled.state === "UNSETTLED") compensation.roster = "unreadable";
+            else {
+              restoreRead = settled;
+              const state = templateRowState(settled, templateId, compiledPolicyId);
+              // KEPT_LIVE only when the owned row still holds exactly this pair; any other row is a later writer's.
+              if (state === "HOLDS_PAIR") compensation.roster = "kept_live";
+              else { compensation.roster = "superseded"; compensation.row = SUPERSEDED_ROW[state]; }
+            }
+          }
+        } else if (previous && read && write) {
+          try {
+            let onDisk: LocalAgentRecord[];
+            try { onDisk = read(); } catch (readError) { compensation.unread = true; throw readError; }
+            const settled = classify(onDisk);
+            // An UNSETTLED read cannot show which row is this approval's, so nothing is written back over it.
+            if (settled.state === "UNSETTLED") { compensation.unread = true; throw new Error("Agent roster could not be read completely", { cause: error }); }
+            restoreRead = settled;
+            // Compare the entire approved binding so a later enrollment or protect re-run is never erased.
+            if (settled.state === "OWNED" && templateRowState(settled, templateId, compiledPolicyId) === "HOLDS_PAIR") {
+              const restored = withTemplateBinding(settled.row, pin);
+              write(onDisk.map(current => current === settled.row ? restored : current));
+              restoreRead = { state: "OWNED", row: restored };
+              compensation.roster = "restored";
+            } else {
+              // A write that threw before reaching the file left nothing to restore; any other row is a later writer's.
+              compensation.roster = phase === "WRITE" ? "not_written" : "superseded";
+            }
+          } catch {
+            compensation.roster = "failed";
+          }
+        }
+        // The slot makes this pin the map entry; a stranded pin is kept only when the file may still hold this pair.
+        if (this.templateBindingPins.get(agentId) === pin) {
+          if (compensation.roster === "failed") this.templateBindingPins.set(agentId, { ...pin, state: "STRANDED" });
+          else this.templateBindingPins.delete(agentId);
+        }
+        // PROJECTED after the pin is decided: a stranded pin still applies to its own pair; nothing else does.
+        if (restoreRead) this.projectRosterRead(agentId, restoreRead);
+        throw error;
+      }
+      // The approval ends here either way, so its in-flight pin goes; the file row is what refresh projects next.
+      if (this.templateBindingPins.get(agentId) === pin) this.templateBindingPins.delete(agentId);
+      // PROJECTED: the PUBLISH read, so a replaced, foreign or absent row shows at once and a returning row is shown again.
+      if (published) this.projectRosterRead(agentId, published);
+      // SUPERSEDED: the controller holds the template, but publishing the pair would paint it over a row that moved on.
+      if (superseded !== undefined) return { outcome: "SUPERSEDED", row: superseded };
+      // PUBLISHED: the read showed the owned row holding the pair (or there is no file), and the bind returned.
+      this.deps.agentRegistry.updateChannelTemplateBinding(agentId, templateId);
+      this.deps.agentRegistry.updatePolicyBinding(agentId, compiledPolicyId);
+      return { outcome: "PUBLISHED" };
+    } catch (error) {
+      await this.deps.activitySources.auditLog.append("l2", "agent_status_persistence_failed", this.deps.identityId,
+        { agent_id: agentId, status: this.deps.agentRegistry.get(agentId)?.status, rollback: compensation.roster,
+          controller_rollback: compensation.controller, message: templateFailureMessage(compensation) });
+      throw error;
+    }
+  }
+
+  /**
+   * Put the live control back on the prior template after a bind that returned but could not be published. The
+   * controller interface has no unbind (hub/types.ts HubAgentController), so with no prior template the live binding
+   * remains and the failure row says so.
+   */
+  private async compensateTemplateController(agentId: string, prior: TemplateBindingPin): Promise<"rebound" | "live_binding_remains"> {
+    const priorTemplate = prior.channel_template_id;
+    if (priorTemplate === undefined || !(CHANNEL_TEMPLATE_IDS as readonly string[]).includes(priorTemplate)) return "live_binding_remains";
+    try {
+      await this.deps.agentController.bindChannelTemplate(agentId, priorTemplate as ChannelTemplateId);
+      return "rebound";
+    } catch {
+      // A failed rebind cannot prove the prior template is live, so the row must not claim the new one was undone.
+      return "live_binding_remains";
+    }
+  }
+
+  /**
    * Bind a different channel template. Tier 1: enqueues a policy_change
    * approval item and only applies the binding after operator approval.
    */
@@ -1266,10 +2008,27 @@ export class HubService {
         );
         return;
       }
-      await this.deps.agentController.bindChannelTemplate(record.agent_id, templateId);
-      this.deps.agentRegistry.updateChannelTemplateBinding(record.agent_id, templateId);
-      this.deps.agentRegistry.updatePolicyBinding(record.agent_id, compiledPolicyId);
-      this.deps.writePersistedLocalAgents?.(this.deps.agentRegistry.list());
+      // SLOT: one template approval in flight per agent. The check and the claim are one synchronous step, so two
+      // approvals for one agent can never overlap their write, bind and publish, and no interleaving needs reasoning.
+      if (this.templateApprovalsInFlight.has(record.agent_id)) {
+        // REFUSED: before any roster read or write, pin, or controller call.
+        await this.deps.activitySources.auditLog.append("l2", "agent_policy_change_refused", this.deps.identityId, {
+          agent_id: record.agent_id, identity_id: record.identity_id, operator_audit_id: itemId,
+          current_template: currentTemplate ?? null, proposed_template: templateId,
+          reason: "template_change_in_progress", message: TEMPLATE_CHANGE_IN_PROGRESS,
+        }).catch(() => {
+          // An unavailable activity sink cannot turn this refusal into an apply; the conflict below still refuses.
+        });
+        throw new HubConflictError(TEMPLATE_CHANGE_IN_PROGRESS);
+      }
+      this.templateApprovalsInFlight.add(record.agent_id);
+      let applied: Awaited<ReturnType<HubService["applyTemplateApproval"]>>;
+      try {
+        applied = await this.applyTemplateApproval(record, templateId, compiledPolicyId);
+      } finally {
+        // RELEASED on success, failure and throw alike, so a failed approval never blocks the next one.
+        this.templateApprovalsInFlight.delete(record.agent_id);
+      }
       this.appendActivity(
         "l2",
         "agent_policy_change_engaged",
@@ -1281,6 +2040,9 @@ export class HubService {
           current_template: currentTemplate ?? null,
           proposed_template: templateId,
           policy_id: compiledPolicyId,
+          // Never a bare "engaged" when the read at PUBLISH showed the roster row moved on: the row states the split.
+          ...(applied.outcome === "SUPERSEDED"
+            ? { roster: "superseded", message: templateSupersededEngagedMessage(applied.row) } : {}),
         },
       );
     });
@@ -1328,6 +2090,10 @@ export class HubService {
 
     this.enqueueAuditedTier1(item, async (_approvedItem, decision) => {
       if (decision === "deny") return;
+      // CONTAINMENT REACH: ABSENT-hidden entries are included. A row can leave the roster file while its agent is still
+      // wrapped (a lost update, an external edit), so a deleted row does not take the agent out of this lockdown; such an
+      // agent's status write is refused as ABSENT, still locked, and its hidden entry is stamped so a lift reaches it
+      // too. Reach is bounded (CR-1806A).
       const records = this.deps.agentRegistry.list({
         identity_id: this.deps.identityId,
       });
@@ -1339,8 +2105,9 @@ export class HubService {
           );
           const status = lockdownStatusFromResult(result);
           if (status !== null) {
-            this.deps.agentRegistry.updateStatus(
+            await this.applyAgentStatus(
               record.agent_id,
+              record.identity_id,
               status,
               "operator_lockdown",
             );
@@ -1351,11 +2118,17 @@ export class HubService {
             });
           }
         } catch (err) {
+          // UNOWNED is an applied control: the actuator locked the agent and only the roster row was not this operator's
+          // to update, so it counts as locked (and toward the fortress flag), never as an actuator failure. Its per-agent
+          // failure row was attempted; if the audit sink itself failed, refuseUnownedStatus swallowed that so this typed
+          // refusal survives, and no such row exists.
+          if (err instanceof UnownedAgentStatusError) continue;
           const msg = err instanceof Error ? err.message : String(err);
           failed.push({ agent_id: record.agent_id, error: msg });
         }
       }
       const attempted = records.length;
+      // Locked counts every applied control, UNOWNED included; only actuator failures and refused results are subtracted.
       const locked = attempted - failed.length;
       const outcome =
         attempted === 0

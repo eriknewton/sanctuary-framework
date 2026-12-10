@@ -1,6 +1,9 @@
+// fail-before-exempt: this round only removes inaccurate earlier exemption text; unchanged behavioral tests fail on e76c0959 but pass on the starting 175c4b4d source.
+import { POSTURE_AUDIT_TIMESTAMP_PARSER_SOURCE } from "../../src/principal-policy/posture-home-types.js";
 import { describe, expect, it } from "vitest";
 
 import { renderPostureHomeHTML } from "../../src/principal-policy/posture-home-html.js";
+import { AGENT_PILL_FN_SOURCE } from "../../src/principal-policy/posture-html-shared.js";
 
 type AnomalyHarness = {
   renderAnomalies: (input: unknown) => void;
@@ -29,6 +32,7 @@ function anomalyHarness(responses: Record<string, unknown> = {}): AnomalyHarness
   const anomaliesEl = { innerHTML: "" };
   const bannerEl = { innerHTML: "" };
   const document = {
+    addEventListener() {},
     getElementById(id: string) {
       if (id === "anomalies") return anomaliesEl;
       if (id === "banner") return bannerEl;
@@ -37,7 +41,7 @@ function anomalyHarness(responses: Record<string, unknown> = {}): AnomalyHarness
     },
   };
   const api = (path: string) => Promise.resolve(responses[path] ?? []);
-  const source =
+  const source = POSTURE_AUDIT_TIMESTAMP_PARSER_SOURCE + AGENT_PILL_FN_SOURCE +
     `
 function esc(s) { return String(s == null ? "" : s); }
 function stat(value, label) { return '<span data-label="' + label + '">' + value + '</span>'; }
@@ -51,7 +55,7 @@ function buildApprovalState() { return { rows: [], can_decide: false, mode: "unk
     html.slice(anomalyStart, anomalyEnd) +
     "\n" +
     html.slice(auxiliaryStart, auxiliaryEnd) +
-    "\nreturn { renderAnomalies: renderAnomalies, renderBanner: renderBanner, refreshAuxiliary: refreshAuxiliary, lastFindings: function () { return lastFindings; } };";
+    "\nreturn { renderAnomalies: renderAnomalies, renderBanner: renderBanner, refreshAuxiliary: function () { return refreshAuxiliary().then(function (data) { lastFindings = data.findings; }); }, lastFindings: function () { return lastFindings; } };";
   const helpers = new Function("document", "api", source)(document, api) as Pick<
     AnomalyHarness,
     "renderAnomalies" | "renderBanner" | "refreshAuxiliary" | "lastFindings"

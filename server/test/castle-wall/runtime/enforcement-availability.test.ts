@@ -218,8 +218,11 @@ function makeConsumer(input: {
 
 describe("level-triggered enforcement availability store", () => {
   it("I1/I4/I6: absence is undetermined, live needs a fresh consumer-observed positive assertion", () => {
+    let elapsed = 0;
     const store = new EnforcementAvailabilityStore({
       freshnessWindowMs: FRESHNESS_MS,
+      now: () => NOW,
+      monotonicNow: () => elapsed,
     });
     expect(store.resolve(NOW).status).toBe("undetermined");
 
@@ -228,16 +231,14 @@ describe("level-triggered enforcement availability store", () => {
     expect(noReport.status).toBe("undetermined");
     expect(noReport.reason).toBe("no_report");
 
-    store.recordValidReport(
-      "ext-1",
-      greenSnapshot({ producer_claimed_at: "1999-01-01T00:00:00.000Z" }),
-      NOW,
+    store.recordValidReport("ext-1", greenSnapshot({ producer_claimed_at: "1999-01-01T00:00:00.000Z" }), NOW, undefined, "dedicated_report", NOW
     );
     const live = store.resolve(NOW + 10_000);
     expect(live.status).toBe("live");
     expect(live.observed_at).toBe(new Date(NOW).toISOString());
 
-    const stale = store.resolve(NOW + FRESHNESS_MS + 1);
+    elapsed = FRESHNESS_MS + 1;
+    const stale = store.resolve(NOW + elapsed);
     expect(stale.status).toBe("undetermined");
     expect(stale.reason).toBe("stale_report");
   });
@@ -247,6 +248,7 @@ describe("level-triggered enforcement availability store", () => {
     const store = new EnforcementAvailabilityStore({
       freshnessWindowMs: FRESHNESS_MS,
       now: () => now,
+      monotonicNow: () => now - NOW,
     });
 
     store.recordInvalidReport("ext-1", "producer_sequence_replay");
@@ -255,7 +257,7 @@ describe("level-triggered enforcement availability store", () => {
     expect(invalidOnly.reason).toBe("producer_sequence_replay");
     expect(invalidOnly.observed_at).toBeNull();
 
-    store.recordValidReport("ext-1", greenSnapshot(), NOW);
+    store.recordValidReport("ext-1", greenSnapshot(), NOW, undefined, "dedicated_report", NOW);
     now = NOW + FRESHNESS_MS + 1;
     const staleBeforeInvalid = store.resolve();
     expect(staleBeforeInvalid.status).toBe("undetermined");
@@ -281,9 +283,10 @@ describe("level-triggered enforcement availability store", () => {
     for (const [name, overrides] of cases) {
       const store = new EnforcementAvailabilityStore({
         freshnessWindowMs: FRESHNESS_MS,
+        now: () => NOW,
       });
       store.registerConnection("ext-1");
-      store.recordValidReport("ext-1", greenSnapshot(overrides), NOW);
+      store.recordValidReport("ext-1", greenSnapshot(overrides), NOW, undefined, "dedicated_report", NOW);
       const resolved = store.resolve(NOW);
       expect(resolved.status, name).toBe("non_green");
       expect(resolved.reason, name).not.toBe("ok");
@@ -291,19 +294,19 @@ describe("level-triggered enforcement availability store", () => {
   });
 
   it("I3/acceptance-8.1: continuous fail-closed reports past the old ten-minute window never clear to green", () => {
+    let now = NOW;
     const store = new EnforcementAvailabilityStore({
       freshnessWindowMs: FRESHNESS_MS,
+      now: () => now,
     });
     store.registerConnection("ext-1");
     for (let minute = 0; minute <= 12; minute += 1) {
       const observedAt = NOW + minute * 60_000;
-      store.recordValidReport(
-        "ext-1",
-        greenSnapshot({
+      now = observedAt;
+      store.recordValidReport("ext-1", greenSnapshot({
           lease_state: "missing",
           lease_reason: "arm_lease_missing",
-        }),
-        observedAt,
+        }), observedAt, undefined, "dedicated_report", observedAt
       );
       const resolved = store.resolve(observedAt);
       expect(resolved.status, `minute ${minute}`).toBe("non_green");
@@ -314,14 +317,12 @@ describe("level-triggered enforcement availability store", () => {
   it("I12: least-green-of-fresh wins across live connections and disconnect removes that connection", () => {
     const store = new EnforcementAvailabilityStore({
       freshnessWindowMs: FRESHNESS_MS,
+      now: () => NOW,
     });
     store.registerConnection("green-ext");
     store.registerConnection("unarmed-ext");
-    store.recordValidReport("green-ext", greenSnapshot(), NOW);
-    store.recordValidReport(
-      "unarmed-ext",
-      greenSnapshot({ lease_state: "unarmed", lease_reason: "not_armed" }),
-      NOW,
+    store.recordValidReport("green-ext", greenSnapshot(), NOW, undefined, "dedicated_report", NOW);
+    store.recordValidReport("unarmed-ext", greenSnapshot({ lease_state: "unarmed", lease_reason: "not_armed" }), NOW, undefined, "dedicated_report", NOW
     );
 
     expect(store.resolve(NOW).status).toBe("non_green");
@@ -420,10 +421,12 @@ describe("macOS extension-origin enforcement availability reports", () => {
     expect(consumer.resolveEnforcementAvailability().status).toBe("undetermined");
   });
 
-  it("I4: producer_claimed_at is diagnostic only; consumer observed_at is the freshness clock", async () => {
+  it("I4: producer_claimed_at and delivery are diagnostic; signed capture is the freshness clock", async () => {
     const privateKey = ed25519.utils.randomPrivateKey();
     const publicKeyB64url = toBase64url(ed25519.getPublicKey(privateKey));
     let now = NOW;
+    const elapsed = vi.spyOn(performance, "now").mockImplementation(() => now - NOW);
+    onTestFinished(() => elapsed.mockRestore());
     const consumer = makeConsumer({ publicKeyB64url, now: () => now });
 
     await consumer.handleEnforcementAvailabilityReport(
@@ -867,4 +870,32 @@ describe("macOS extension-origin enforcement availability reports", () => {
     expect(resolved.status).toBe("undetermined");
     expect(resolved.reason).toBe("no_report");
   });
+});
+
+it("a forward wall-clock step cannot expire another stream's current negative", () => {
+  let wall = NOW, elapsed = 0;
+  const store = new EnforcementAvailabilityStore({ now: () => wall, monotonicNow: () => elapsed });
+  store.recordValidReport("extension", greenSnapshot({ provider_bound: false }), wall, 1, "dedicated_report", wall);
+  wall += FRESHNESS_MS * 2;
+  store.recordValidReport("extension", greenSnapshot(), wall, 1, "flow_carried", wall);
+  expect(store.resolve().status).toBe("non_green");
+  elapsed = FRESHNESS_MS - 1;
+  expect(store.resolve().status).toBe("non_green");
+  store.recordValidReport("extension", greenSnapshot(), wall, 2, "flow_carried", wall + 1);
+  elapsed = FRESHNESS_MS;
+  expect(store.resolve().status).toBe("live");
+});
+
+it.each(["verification", "replay"] as const)("keeps flow %s failures out of the dedicated diagnostic slot", async failure => {
+  const privateKey = ed25519.utils.randomPrivateKey();
+  const consumer = makeConsumer({ publicKeyB64url: toBase64url(ed25519.getPublicKey(privateKey)) });
+  const store = (consumer as unknown as { enforcementAvailability: EnforcementAvailabilityStore }).enforcementAvailability;
+  const flow = signedFlowWithAvailability({ report: greenSnapshot(), privateKey, seq: 1, capturedAtUnixMs: NOW });
+  if (failure === "verification") flow.producer!.signature_b64url = toBase64url(new Uint8Array(ed25519.sign(new Uint8Array(), privateKey).length));
+  else store.recordInvalidReport("ext-1", "prior_flow_failure", flow.producer!.seq, "flow_carried");
+  await consumer.handleFlowDecisionRecorded(flow, "ext-1");
+  const slots = (store as unknown as { connections: Map<string, { streams: Record<string, { invalidReason: string | null; report: unknown }> }> }).connections.get("ext-1")!.streams;
+  expect(slots.dedicated_report).toMatchObject({ invalidReason: null, report: null });
+  expect(slots.flow_carried.invalidReason).toBe(failure === "replay" ? "producer_sequence_replay" : "producer_signature_invalid");
+  expect(store.resolve()).toMatchObject({ status: "undetermined", reason: slots.flow_carried.invalidReason });
 });

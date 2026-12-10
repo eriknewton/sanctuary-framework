@@ -436,6 +436,8 @@ export function buildSovereigntyRoutePayload(input: {
 }
 
 export interface DashboardConfig {
+  /** Platform seam for local-socket integration tests; production uses platform(). */
+  enforcement_platform?: () => NodeJS.Platform;
   port: number;
   host: string;
   timeout_seconds: number;
@@ -2459,7 +2461,8 @@ export class DashboardApprovalChannel implements ApprovalChannel {
             brokerProducerKeyObservation: this._brokerProducerKeyObservation,
           };
         },
-        platform: process.platform,
+        platform: (this.config.enforcement_platform ?? platform)(),
+        ownerIdentityId: this.v11Bindings?.identityId,
         compositionEnabled,
         // Recognition panel (P5) impure sources, resolved lazily per request so
         // post-unlock wiring is observed. Both are LOCAL reads only: a count of
@@ -2469,6 +2472,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
         countBridgeCommitments: () => this.countBridgeCommitments(),
         gatherRecognitionReputation: () => this.gatherRecognitionReputation(),
         listAgents: () => this.v11Bindings?.hubService.listAgents() ?? [],
+        listEnforcementRoster: () => this.v11Bindings?.hubService.listEnforcementRoster() ?? [],
         // Fleet Console Slice 1: present the federation-backed fleet roster over
         // the SAME live `V1FederationDeps` (and the SAME `isNodeRevoked`
         // projection) the `/v1` federation endpoints use, so the panel's trust
@@ -2513,7 +2517,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
           this._brokerProducerKeyLoad?.status === "present" ? this._brokerProducerKeyLoad.keyB64url : null,
         brokerProducerKeyObservation: loadTimedOut || loadState === "failed" ? "unknown" : this._brokerProducerKeyObservation,
         resolveProtectionClaimSubject: () =>
-          this.resolveProtectionClaimSubject(),
+          this.resolveProtectionClaimSubject(true),
         resolveEnforcementAvailability:
           this.injectedResolveEnforcementAvailability ??
           (() => this.resolveEnforcementAvailability()),
@@ -2969,7 +2973,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
   }
 
   private async resolveEnforcementAvailability() {
-    if (platform() !== "darwin") {
+    if ((this.config.enforcement_platform ?? platform)() !== "darwin") {
       return {
         status: "undetermined" as const,
         reason: "not_macos",
@@ -3198,15 +3202,17 @@ export class DashboardApprovalChannel implements ApprovalChannel {
     }
   }
 
-  private async resolveProtectionClaimSubject(): Promise<string | null> {
+  private async resolveProtectionClaimSubject(requireCurrentRead = false): Promise<string | null> {
     const storagePath = this._sanctuaryConfig?.storage_path;
     if (storagePath === undefined || storagePath.length === 0) return null;
     const fortressId =
       this.v11Bindings?.fortressId ?? fortressIdFromStoragePath(storagePath);
-    return (await resolveProtectionSubjectFromFortressPath(
-      storagePath,
-      fortressId,
-    )).subject;
+    const observation = await resolveProtectionSubjectFromFortressPath(storagePath, fortressId);
+    // The posture panel must distinguish a failed read from a successfully observed absent binding.
+    if (requireCurrentRead && ["unreadable", "malformed_json", "invalid_descriptor"].includes(observation.status)) {
+      throw new Error("Protection subject observation unavailable");
+    }
+    return observation.subject;
   }
 
   /**

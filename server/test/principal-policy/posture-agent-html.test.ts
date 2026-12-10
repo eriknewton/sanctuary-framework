@@ -1,3 +1,4 @@
+// fail-before-exempt: updates function extraction for the optional clock argument and uses the existing brace-balanced extractor; all color and parity assertions are unchanged.
 import { describe, expect, it } from "vitest";
 import { renderPostureAgentHTML } from "../../src/principal-policy/posture-agent-html.js";
 import { renderPostureHomeHTML } from "../../src/principal-policy/posture-home-html.js";
@@ -49,9 +50,7 @@ describe("posture agent drill-down - honesty + composition", () => {
 
   it("the agent Standing pill never maps a non-active enforcement state to green", () => {
     const html = renderPostureAgentHTML();
-    const start = html.indexOf("function agentPill(row)");
-    expect(start).toBeGreaterThan(-1);
-    const fnSource = html.slice(start, start + 400);
+    const fnSource = extractFnSource(html, "function agentPill(");
     // Green is keyed strictly on confirmed enforcement.
     expect(fnSource).toContain('enforcement_active === "active"');
     expect(fnSource).toContain('pill green">enforcement active');
@@ -222,8 +221,8 @@ describe("posture agent drill-down - reach enforcement honesty (#641)", () => {
  */
 describe("posture agentPill byte-identity across surfaces (#641)", () => {
   it("the agentPill body is byte-identical on Home and on the drill-down", () => {
-    const home = extractFnSource(renderPostureHomeHTML(), "function agentPill(row)");
-    const agent = extractFnSource(renderPostureAgentHTML(), "function agentPill(row)");
+    const home = extractFnSource(renderPostureHomeHTML(), "function agentPill(");
+    const agent = extractFnSource(renderPostureAgentHTML(), "function agentPill(");
     expect(agent).toBe(home);
     // And it still encodes the honesty contract (green only on confirmed active).
     expect(home).toContain('enforcement_active === "active"');

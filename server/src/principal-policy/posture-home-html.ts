@@ -1043,7 +1043,7 @@ ${LIVENESS_SCHEDULE_FN_SOURCE}
         of: detectedTotal,
         ev: { href: "#agents", text: "agents" },
       }) +
-      stat(rosterFresh ? home.enforcement_confirmed_count : "Unknown", "Enforcement confirmed", {
+      stat(rosterFresh ? (home.agents || []).filter(agentCurrent).length : "Unknown", "Enforcement confirmed", {
         of: rosterFresh ? home.protection_requested_count : "Unknown",
         ev: { href: "/posture/evidence", text: "evidence" },
       }) +
@@ -1139,7 +1139,7 @@ ${LIVENESS_SCHEDULE_FN_SOURCE}
     );
   }
 
-  function renderAgents(home) {
+  function renderAgents(home, pill) {
     var html = "";
     (home.agents || []).forEach(function (a) {
       // Each card title links to the per-agent drill-down page (Slice 4):
@@ -1147,8 +1147,8 @@ ${LIVENESS_SCHEDULE_FN_SOURCE}
       // as a secondary link for operators who want the payload directly.
       var drill = "/posture/agent/" + encodeURIComponent(a.agent_id);
       html +=
-        '<div class="card"><h3><a href="' + drill + '">' + esc(a.agent_id) + "</a> " + agentPill(a) + "</h3>" +
-        '<div class="meta">' + esc(a.harness) + " · status " + esc(a.status) + "</div>" +
+        '<div class="card"><h3><a href="' + drill + '">' + esc(a.agent_id) + "</a> " + (pill || agentPill)(a) + "</h3>" +
+        '<div class="meta">' + esc(a.harness) + " · status " + esc(a.status) + " · " + esc(agentCurrent(a) ? a.enforcement_reason : a.enforcement_active === "active" ? "observation_not_current" : a.enforcement_reason) + "</div>" +
         '<div class="reach"><a href="' + drill + '">View posture &rarr;</a>' +
         ' · <a href="/api/posture/reach/' + encodeURIComponent(a.agent_id) + '">raw reach</a></div></div>';
     });
@@ -1817,11 +1817,11 @@ ${LIVENESS_SCHEDULE_FN_SOURCE}
   // pending-approvals + anomaly findings come from the existing endpoints (not
   // carried on the home payload), so the caller passes the most recent values it
   // has; both default to empty arrays when never fetched.
-  function renderHome(home, approvals, findings) {
+  function renderHome(home, approvals, findings, pill) {
     approvals = approvals || { rows: [], can_decide: false, mode: "unknown", source: "none" };
     findings = findings || [];
     renderBanner(home, approvals, findings);
-    renderAgents(home);
+    renderAgents(home, pill);
     renderApprovals(approvals);
     renderStory(home.digest, home.panels && home.panels.digest);
     renderAnomalies(findings);
@@ -1957,18 +1957,28 @@ ${LIVENESS_SCHEDULE_FN_SOURCE}
         return { status: "unavailable", findings: [] };
       }),
     ]).then(function (rest) {
-      lastApprovals = buildApprovalState(rest[0], rest[1], rest[2], approvalsDenied);
-      lastFindings = normalizeAnomalyRead(rest[3]);
+      // Keep this poll's auxiliary data local until the same ordering guard accepts the whole frame.
+      return { approvals: buildApprovalState(rest[0], rest[1], rest[2], approvalsDenied),
+        findings: normalizeAnomalyRead(rest[3]) };
     });
   }
 
   // Apply a fresh home payload: refresh auxiliaries, render, stamp the frame
   // time, and mark the connection Live. This is the ONLY place lastFrameAt is
   // advanced, so the "Live" indicator is earned by a real, fully-rendered frame.
-  function applyHome(home) {
-    return refreshAuxiliary().then(function () {
+  var nextPoll = 0;
+  var lastAppliedPoll = 0;
+  function applyHome(home, sent, poll) {
+    return refreshAuxiliary().then(function (auxiliary) {
+      // A slow earlier response cannot undo a newer applied control or its clock.
+      if (poll < lastAppliedPoll) return;
+      lastAppliedPoll = poll;
+      lastApprovals = auxiliary.approvals;
+      lastFindings = auxiliary.findings;
       streamAvailable = home && home.stream_available === true;
-      renderHome(home, lastApprovals, lastFindings);
+      // Must match acceptAgentClock in posture-html-shared.ts: each draw closes over its response's clock.
+      var draw = function (pill) { renderHome(home, auxiliary.approvals, auxiliary.findings, pill); };
+      draw(acceptAgentClock(home, draw, sent));
       lastFrameAt = Date.now();
       setConn("live");
     });
@@ -1980,13 +1990,16 @@ ${LIVENESS_SCHEDULE_FN_SOURCE}
   // page therefore works exactly as before if SSE never connects. A failed poll
   // surfaces an honest error in the banner and leaves the indicator amber.
   function pollOnce() {
+    var sent = agentRequestClock();
+    var poll = ++nextPoll;
     return api("/api/posture/home")
       .then(function (home) {
-        return applyHome(home).then(function () {
+        return applyHome(home, sent, poll).then(function () {
           if (supportsSSE && streamAvailable && !es && reconnectTimer === null) connectStream();
         });
       })
       .catch(function (e) {
+        if (poll < lastAppliedPoll) return; // Older failures cannot replace the newer applied frame.
         setConn("reconnecting");
         document.getElementById("banner").innerHTML =
           '<span class="err">Could not load posture: ' + esc(e.message) + "</span>";
@@ -2061,13 +2074,13 @@ ${LIVENESS_SCHEDULE_FN_SOURCE}
   // so the async mint handshake can open the source first.
   function wireStream() {
     es.addEventListener("home", function (ev) {
-      var home;
-      try { home = JSON.parse(ev.data); } catch (e) { return; }
+      try { JSON.parse(ev.data); } catch (e) { return; }
       // A good frame: stop the poll fallback (the stream is healthy), reset the
       // backoff, render, and mark Live.
       reconnectDelayMs = 1000;
       stopPolling();
-      applyHome(home);
+      // A pushed frame has no per-frame request clock; request a snapshot so transit time cannot extend agent validity.
+      pollOnce();
     });
     // Server-emitted honest failure frame (buildHome read failed). Do NOT render
     // anything - keep the last data but flip the indicator to reconnecting so the

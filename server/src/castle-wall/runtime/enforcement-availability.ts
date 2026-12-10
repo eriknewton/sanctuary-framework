@@ -7,6 +7,8 @@
  * truth sources for availability.
  */
 
+import { parseIsoInstantWithOffset } from "../../core/time.js";
+import { ENFORCEMENT_FUTURE_SKEW_MS } from "./enforcement-time.js";
 import { randomBytes } from "node:crypto";
 import { createConnection } from "node:net";
 
@@ -32,7 +34,7 @@ import {
 export const ENFORCEMENT_AVAILABILITY_REPORT_OPERATION =
   "enforcement_availability_report" as const;
 
-export const DEFAULT_ENFORCEMENT_AVAILABILITY_FRESHNESS_MS = 30_000;
+export const DEFAULT_ENFORCEMENT_AVAILABILITY_FRESHNESS_MS = 30 * 1000; // Thirty seconds, in milliseconds.
 
 export type EnforcementAvailabilityStatus =
   | "live"
@@ -42,7 +44,10 @@ export type EnforcementAvailabilityStatus =
 export interface ResolvedEnforcementAvailability {
   status: EnforcementAvailabilityStatus;
   reason: string;
+  /** Delivery time, diagnostic only; never the signed freshness authority. */
   observed_at: string | null;
+  /** Verified producer capture time; absent on older daemons. Must match EnforcementAvailabilityResponse in ipc/messages.ts. */
+  signed_captured_at?: string | null;
   freshness_window_ms: number;
   active_connection_count: number;
 }
@@ -69,8 +74,7 @@ export interface ResolvedEnforcementAvailability {
  * report forever (stuck-at-undetermined). The residual cross-connection
  * window is bounded elsewhere: reaching the socket requires local access,
  * resolve() greens only if EVERY active connection holds a fresh live
- * report, and a replayed tuple is only fresh for the consumer-observed
- * freshness window after delivery.
+ * report, and a replayed tuple is only fresh for the signed capture window, additionally bounded by elapsed time since delivery.
  */
 export type EnforcementAvailabilityStream = "dedicated_report" | "flow_carried";
 
@@ -80,12 +84,15 @@ export type EnforcementAvailabilityVerification =
       enforcement: EnforcementAvailabilitySnapshot;
       seq: number;
       operation: string;
+      capturedAtMs: number;
     }
   | { ok: false; reason: string };
 
 export interface EnforcementAvailabilityStoreOptions {
   freshnessWindowMs?: number;
   now?: () => number;
+  /** Elapsed time prevents wall-clock resets from extending a report. */
+  monotonicNow?: () => number;
   onVerifiedReport?: (
     connectionId: string,
     snapshot: EnforcementAvailabilitySnapshot,
@@ -97,10 +104,20 @@ export interface EnforcementAvailabilitySocketQueryOptions {
   generateRequestId?: () => string;
 }
 
-interface ConnectionAvailabilityState {
+interface StreamAvailabilityState {
   report: EnforcementAvailabilitySnapshot | null;
   observedAtMs: number | null;
   invalidReason: string | null;
+  capturedAtMs: number | null;
+  expiresElapsedMs: number;
+  expired: boolean;
+}
+
+interface ConnectionAvailabilityState {
+  /** Select display metadata by last accepted arrival, never by comparing the streams' signed clocks. */
+  preferredStream: EnforcementAvailabilityStream;
+  /** Two slots per connection, discarded on unregister, keep independent clocks from ordering each other. */
+  streams: Record<EnforcementAvailabilityStream, StreamAvailabilityState>;
   /**
    * Per-stream monotonic replay floors (two numbers per connection; bounded
    * memory, cleared with the connection on unregister). See
@@ -112,6 +129,7 @@ interface ConnectionAvailabilityState {
 export class EnforcementAvailabilityStore {
   private readonly freshnessWindowMs: number;
   private readonly now: () => number;
+  private readonly monotonicNow: () => number;
   private readonly onVerifiedReport: (
     connectionId: string,
     snapshot: EnforcementAvailabilitySnapshot,
@@ -122,15 +140,19 @@ export class EnforcementAvailabilityStore {
     this.freshnessWindowMs =
       options.freshnessWindowMs ?? DEFAULT_ENFORCEMENT_AVAILABILITY_FRESHNESS_MS;
     this.now = options.now ?? Date.now;
+    this.monotonicNow = options.monotonicNow ?? (() => performance.now());
     this.onVerifiedReport = options.onVerifiedReport ?? (() => undefined);
   }
 
   registerConnection(connectionId: string): void {
     if (this.connections.has(connectionId)) return;
+    const empty = (): StreamAvailabilityState => ({
+      report: null, observedAtMs: null, invalidReason: null,
+      capturedAtMs: null, expiresElapsedMs: 0, expired: false,
+    });
     this.connections.set(connectionId, {
-      report: null,
-      observedAtMs: null,
-      invalidReason: null,
+      preferredStream: "dedicated_report",
+      streams: { dedicated_report: empty(), flow_carried: empty() },
       lastProducerSeqByStream: { dedicated_report: null, flow_carried: null },
     });
   }
@@ -143,23 +165,44 @@ export class EnforcementAvailabilityStore {
     connectionId: string,
     report: EnforcementAvailabilitySnapshot,
     observedAtMs: number,
-    seq?: number,
-    stream: EnforcementAvailabilityStream = "dedicated_report",
+    seq: number | undefined,
+    stream: EnforcementAvailabilityStream,
+    capturedAtMs: number,
   ): void {
+    // Every verified report feeds the lease watchdog, even when ordering or freshness refuses display.
+    try { this.onVerifiedReport(connectionId, report); }
+    catch { /* Telemetry must never corrupt availability state. */ }
     this.registerConnection(connectionId);
-    const state = this.connections.get(connectionId);
-    if (!state) return;
+    const connection = this.connections.get(connectionId);
+    if (!connection) return;
     if (seq !== undefined) {
-      state.lastProducerSeqByStream[stream] = seq;
+      // A stream's signed sequence alone orders its reports, including across clock corrections.
+      const floor = connection.lastProducerSeqByStream[stream];
+      if (floor !== null && seq <= floor) return;
+      connection.lastProducerSeqByStream[stream] = seq;
     }
+    const state = connection.streams[stream];
+    const now = this.now();
+    // Signed time is mandatory and bounded because delivery cannot renew an old assertion.
+    if (!Number.isSafeInteger(capturedAtMs) || capturedAtMs > now + ENFORCEMENT_FUTURE_SKEW_MS) {
+      this.recordInvalidReport(connectionId, "future_report", undefined, stream);
+      return;
+    }
+    if (now - capturedAtMs >= this.freshnessWindowMs) {
+      this.recordInvalidReport(connectionId, "stale_report", undefined, stream);
+      return;
+    }
+    const sameCapture = state.capturedAtMs === capturedAtMs;
+    const priorElapsedEnd = state.expiresElapsedMs;
+    connection.preferredStream = stream;
     state.report = report;
     state.observedAtMs = observedAtMs;
+    state.capturedAtMs = capturedAtMs;
+    state.expired = false;
+    // Even an accepted future capture gets at most one window of elapsed validity.
+    state.expiresElapsedMs = this.monotonicNow() + Math.min(this.freshnessWindowMs, capturedAtMs + this.freshnessWindowMs - now);
+    if (sameCapture) state.expiresElapsedMs = Math.min(state.expiresElapsedMs, priorElapsedEnd);
     state.invalidReason = null;
-    try {
-      this.onVerifiedReport(connectionId, report);
-    } catch {
-      // Watchdog/telemetry consumers must never corrupt availability state.
-    }
   }
 
   recordInvalidReport(
@@ -169,14 +212,16 @@ export class EnforcementAvailabilityStore {
     stream: EnforcementAvailabilityStream = "dedicated_report",
   ): void {
     this.registerConnection(connectionId);
-    const state = this.connections.get(connectionId);
-    if (!state) return;
+    const connection = this.connections.get(connectionId);
+    if (!connection) return;
     if (seq !== undefined) {
-      state.lastProducerSeqByStream[stream] = seq;
+      // Invalid input cannot lower the floor and admit a report this stream already superseded.
+      const floor = connection.lastProducerSeqByStream[stream];
+      connection.lastProducerSeqByStream[stream] = floor === null ? seq : Math.max(floor, seq);
     }
-    if (this.hasFreshVerifiedReport(state, this.now())) {
-      return;
-    }
+    const state = connection.streams[stream];
+    // Invalid input cannot erase this stream's still-current verified report.
+    if (this.hasFreshVerifiedReport(state)) return;
     state.report = null;
     state.observedAtMs = null;
     state.invalidReason = reason;
@@ -198,27 +243,26 @@ export class EnforcementAvailabilityStore {
     }
 
     let firstUndetermined: ResolvedEnforcementAvailability | null = null;
-    let allLive = true;
+    const live: ResolvedEnforcementAvailability[] = [];
     for (const state of this.connections.values()) {
       const perConnection = this.resolveConnection(state, nowMs, activeConnectionCount);
       if (perConnection.status === "non_green") {
         return perConnection;
       }
       if (perConnection.status === "undetermined") {
-        allLive = false;
         firstUndetermined ??= perConnection;
-      }
+      } else live.push(perConnection);
     }
 
-    if (allLive) {
-      const observedAt = Math.min(
-        ...[...this.connections.values()].map((state) => state.observedAtMs ?? nowMs),
-      );
+    if (live.length === activeConnectionCount) {
+      // Aggregation reads only the ISO instants minted by resolveStream, so strict parsing cannot return null.
+      const captured = Math.min(...live.map(value => parseIsoInstantWithOffset(value.signed_captured_at!)!));
+      const end = Math.min(...live.map(value => parseIsoInstantWithOffset(value.signed_captured_at!)! + value.freshness_window_ms));
       return {
-        status: "live",
-        reason: "ok",
-        observed_at: new Date(observedAt).toISOString(),
-        freshness_window_ms: this.freshnessWindowMs,
+        status: "live", reason: "ok",
+        observed_at: new Date(Math.min(...live.map(value => parseIsoInstantWithOffset(value.observed_at!)!))).toISOString(),
+        signed_captured_at: new Date(captured).toISOString(),
+        freshness_window_ms: Math.max(0, Math.floor(end - captured)),
         active_connection_count: activeConnectionCount,
       };
     }
@@ -233,47 +277,47 @@ export class EnforcementAvailabilityStore {
     nowMs: number,
     activeConnectionCount: number,
   ): ResolvedEnforcementAvailability {
-    if (state.invalidReason !== null) {
-      return this.undetermined(state.invalidReason, activeConnectionCount);
-    }
-    if (state.report === null || state.observedAtMs === null) {
-      return this.undetermined("no_report", activeConnectionCount);
-    }
-    if (nowMs - state.observedAtMs > this.freshnessWindowMs) {
-      return this.undetermined(
-        "stale_report",
-        activeConnectionCount,
-        state.observedAtMs,
-      );
+    // Current negative present / absent with positive / neither -> non_green / live / undetermined.
+    const other = state.preferredStream === "dedicated_report" ? "flow_carried" : "dedicated_report";
+    const reports = [state.streams[state.preferredStream], state.streams[other]]
+      .map(report => this.resolveStream(report, nowMs, activeConnectionCount));
+    // Any current negative vetoes green until its own stream recovers or its own elapsed window ends.
+    const negative = reports.find(report => report.status === "non_green");
+    if (negative) return negative;
+    // A current positive on either stream suffices only after all current negatives have cleared.
+    return reports.find(report => report.status === "live") ??
+      reports.find(report => report.reason !== "no_report") ?? reports[0];
+  }
+
+  private resolveStream(
+    state: StreamAvailabilityState, nowMs: number, activeConnectionCount: number,
+  ): ResolvedEnforcementAvailability {
+    if (state.invalidReason !== null) return this.undetermined(state.invalidReason, activeConnectionCount);
+    if (state.report === null || state.observedAtMs === null) return this.undetermined("no_report", activeConnectionCount);
+    if (!this.hasFreshVerifiedReport(state)) {
+      state.expired = true; // An expired observation cannot revive after a wall-clock correction.
+      return this.undetermined("stale_report", activeConnectionCount, state.observedAtMs);
     }
     const reason = nonGreenReason(state.report);
-    if (reason !== null) {
-      return {
-        status: "non_green",
-        reason,
-        observed_at: new Date(state.observedAtMs).toISOString(),
-        freshness_window_ms: this.freshnessWindowMs,
-        active_connection_count: activeConnectionCount,
-      };
-    }
     return {
-      status: "live",
-      reason: "ok",
+      status: reason === null ? "live" : "non_green",
+      reason: reason ?? "ok",
       observed_at: new Date(state.observedAtMs).toISOString(),
-      freshness_window_ms: this.freshnessWindowMs,
+      signed_captured_at: new Date(state.capturedAtMs!).toISOString(),
+      freshness_window_ms: Math.max(0, Math.floor(this.effectiveEnd(state, nowMs) - state.capturedAtMs!)),
       active_connection_count: activeConnectionCount,
     };
   }
 
-  private hasFreshVerifiedReport(
-    state: ConnectionAvailabilityState,
-    nowMs: number,
-  ): boolean {
-    return (
-      state.report !== null &&
-      state.observedAtMs !== null &&
-      nowMs - state.observedAtMs <= this.freshnessWindowMs
-    );
+  private hasFreshVerifiedReport(state: StreamAvailabilityState): boolean {
+    // Admission checks signed age once; the monotonic deadline prevents later clock changes extending validity.
+    return state.report !== null && !state.expired && this.monotonicNow() < state.expiresElapsedMs;
+  }
+
+  private effectiveEnd(state: StreamAvailabilityState, nowMs: number): number {
+    // Both signed age and elapsed age constrain the same observation across clock changes.
+    return Math.min(state.capturedAtMs! + this.freshnessWindowMs,
+      nowMs + Math.max(0, state.expiresElapsedMs - this.monotonicNow()));
   }
 
   private undetermined(
@@ -334,6 +378,7 @@ export function verifyEnforcementAvailabilityReport(input: {
     enforcement: input.notification.enforcement,
     seq: producer.seq,
     operation: String(body.operation),
+    capturedAtMs: producer.captured_at_unix_ms,
   };
 }
 
@@ -449,6 +494,7 @@ function parseResolvedAvailability(
     status,
     reason: value.reason,
     observed_at: value.observed_at,
+    ...(typeof value.signed_captured_at === "string" ? { signed_captured_at: value.signed_captured_at } : {}),
     freshness_window_ms: value.freshness_window_ms,
     active_connection_count: value.active_connection_count,
   };
@@ -500,6 +546,7 @@ export function verifyFlowDecisionEnforcementCarriage(input: {
     enforcement: input.notification.enforcement,
     seq: producer.seq,
     operation: String(body.operation),
+    capturedAtMs: producer.captured_at_unix_ms,
   };
 }
 
@@ -623,7 +670,7 @@ function normalizeProducer(
   if (value === null || value === undefined) return null;
   if (
     typeof value.event_canonical_json !== "string" ||
-    typeof value.captured_at_unix_ms !== "number" ||
+    !Number.isSafeInteger(value.captured_at_unix_ms) ||
     typeof value.seq !== "number" ||
     !Number.isInteger(value.seq) ||
     value.seq < 0 ||

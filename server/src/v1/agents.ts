@@ -71,26 +71,9 @@ export const V1_AGENTS_DEFAULT_LIMIT = 50;
 /**
  * Whether protection is observed live + actively enforcing for an agent.
  *
- * HONESTY CONTRACT: this is a tri-state, and it is `"unknown"` for EVERY agent
- * today. Asserting a live value requires a real liveness/enforcement signal that
- * does not yet exist:
- *
- *   - `last_activity_at` is a touch-timestamp stamped on operator mutations, NOT
- *     a heartbeat. A crashed agent's last stamp lingers, so it cannot prove an
- *     agent is alive right now.
- *   - Nothing in this read path observes Castle Wall actually enforcing the
- *     agent's policy at the OS layer; presence in the roster says only that
- *     protection was REQUESTED, never that it is being ENFORCED.
- *
- * So `enforcement_active` is reserved for a future heartbeat + enforcement probe
- * (see liveness.ts and the federation roadmap). Until that signal lands we emit
- * `"unknown"` rather than fabricate `true`/`false`. A federation peer must read
- * `"unknown"` as "this node cannot currently attest live enforcement," never as
- * a denial of protection.
- *
- *   - `"active"`:   observed live AND enforcing (NOT emitted yet; needs the probe).
- *   - `"inactive"`: observed NOT enforcing (NOT emitted yet; needs the probe).
- *   - `"unknown"`:  no live signal available (the only value emitted today).
+ * This federation read path only sees roster intent and always emits unknown.
+ * The local posture home joins signed availability and subject evidence; that
+ * snapshot is not available here and must not be inferred from roster activity.
  */
 export type EnforcementActive = "active" | "inactive" | "unknown";
 
@@ -109,8 +92,7 @@ export interface AgentSummary {
   policy_protected: boolean;
   /**
    * Whether protection is observed live + enforcing. `"unknown"` for every
-   * agent today; requires a real liveness/enforcement signal that does not
-   * exist yet (future work). See {@link EnforcementActive}.
+   * agent in this roster-only federation read. See {@link EnforcementActive}.
    */
   enforcement_active: EnforcementActive;
   /**
@@ -373,7 +355,8 @@ export function toAgentSummary(
     label: record.agent_id,
     harness: record.harness,
     policy_protected: policyProtected,
-    // No live liveness/enforcement signal exists yet; never fabricate one.
+    // This federation read has no evidence snapshot, so roster intent cannot confirm enforcement.
+    // Must match buildPostureAgentRows in principal-policy/posture.ts for policy intent only.
     enforcement_active: "unknown",
     protected: policyProtected, // DEPRECATED alias of policy_protected.
     policy_id: record.policy_id ?? null,

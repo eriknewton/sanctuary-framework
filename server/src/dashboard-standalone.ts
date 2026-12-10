@@ -1,3 +1,4 @@
+import { fortressOwnerLabel } from "./paths.js";
 /**
  * Sanctuary MCP Server - Standalone Dashboard
  *
@@ -423,6 +424,8 @@ export interface StandaloneDashboardOptions {
    * `locked`, `/api/audit-log` empty, loopback auto-auth off). Production
    * callers never set this; it has no effect when undefined.
    */
+  /** Test seam for the dashboard signed-availability platform gate. */
+  __testEnforcementPlatform?: () => NodeJS.Platform;
   __testFaultAfterLoads?: () => void | Promise<void>;
   /**
    * TEST-ONLY seam: the exact-fortress stored-passphrase read the shared
@@ -990,6 +993,7 @@ export async function startStandaloneDashboard(
   // deps so the SAME instance can be used by both the unlocked boot path and
   // the parked boot path (which attaches the unlocked deps later, in-process).
   const dashboard = new DashboardApprovalChannel({
+    enforcement_platform: options.__testEnforcementPlatform,
     port: dashboardPort,
     host: dashboardHost,
     timeout_seconds: policy.approval_channel.timeout_seconds,
@@ -1666,7 +1670,7 @@ async function wireUnlockedDeps(args: {
   // stays consistent across boots without any identity unlocked.
   const hubIdentityId =
     identityManager.getPrimaryIdentityId() ??
-    `fortress:${config.storage_path}`;
+    fortressOwnerLabel(config.storage_path);
   const compiledContextRuntime = createCompiledContextRuntime({
     storage,
     masterKey,
@@ -1765,7 +1769,7 @@ async function wireUnlockedDeps(args: {
   let signingIdentity = identityManager.getDefault();
   if (!signingIdentity) {
     const { storedIdentity } = createIdentity(
-      `fortress:${config.storage_path}`,
+      fortressOwnerLabel(config.storage_path),
       idEncKey,
       // ONE source of truth for the persisted `key_protection`: the custody
       // result that actually opened this fortress, exactly as the MCP stdio

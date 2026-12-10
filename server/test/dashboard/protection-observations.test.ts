@@ -1,4 +1,4 @@
-// fail-before-exempt: the cooperative factory now requires a namespace insert store, so this file passes a recording no-op; its assertions are unchanged.
+// fail-before-exempt: updates the renderHome extraction anchor for its optional clock-bound renderer argument; the existing protection assertions are unchanged.
 // fail-before-exempt: Dashboard construction assertions select a loaded identity and compare the two views by subject.
 // fail-before-exempt: this change hardens existing dashboard tests (inner-oracle assertions, finally-block shutdown, shared free-port helper) over a behavior-preserving refactor; the observations they check already shipped, so they pass against pre-change source by construction.
 /** Protection observations through the dashboard. */
@@ -123,7 +123,7 @@ function renderedRows(html: string, home: PostureHome) {
   const document = { getElementById: (id: string) => id === "protection-layers" ? element : null };
   const esc = html.slice(html.indexOf("  function esc(s)"), html.indexOf('  // "Never fake green"'));
   const layers = html.slice(html.indexOf("  function renderProtectionLayers(rows)"), html.indexOf("  function renderFeatures(panel)"));
-  const render = html.slice(html.indexOf("  function renderHome(home, approvals, findings)"), html.indexOf("  function renderPanelStatus(home)"));
+  const render = html.slice(html.indexOf("  function renderHome(home, approvals, findings"), html.indexOf("  function renderPanelStatus(home)"));
   const noop = () => {};
   // Run the shipped home path and its real layer renderer against the element fixture.
   const renderHome = new Function("document", "noop", `
