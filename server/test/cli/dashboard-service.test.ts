@@ -1,6 +1,6 @@
 import * as locks from "../../src/storage/cross-process-lock.js";
 import { withPathLock } from "../../src/storage/cross-process-lock.js";
-import { dashboardSecurityShim } from "../helpers/dashboard-security-shim.js";
+import { dashboardSecurityShim, spawn, spawnSync, securitySelectionProbe, type ChildProcess } from "../helpers/dashboard-security-shim.js";
 import { tmpdir } from "node:os";
 /** The service command boots the built production CLI with the plist's argument vector. */
 import * as fs from "node:fs";
@@ -8,7 +8,6 @@ import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { createServer } from "node:net";
 import { createServer as createHttpServer } from "node:http";
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { Writable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -88,7 +87,7 @@ await import(${JSON.stringify(resolve("src/cli.ts"))});
     const args = plistProgramArguments(plist);
     const environmentXml = /<key>EnvironmentVariables<\/key>\s*<dict>([\s\S]*?)<\/dict>/.exec(plist)![1]!;
     const env = Object.fromEntries([...environmentXml.matchAll(/<key>(.*?)<\/key>\s*<string>(.*?)<\/string>/g)].map(match => [decode(match[1]!), decode(match[2]!)]));
-    // Exact plist environment, including the pinned installing account home.
+    // Plist environment pins the installing account home before test-only isolation is applied.
     expect(env.HOME).toBe(home);
     const stdout = fs.openSync(join(fortress, "logs", "dashboard.log"), "a");
     const stderr = fs.openSync(join(fortress, "logs", "dashboard.err.log"), "a");
@@ -634,7 +633,7 @@ it("two real concurrent installers admit exactly one and retain its service, pli
   const harness = join(f.root, "installer.mts");
   fs.writeFileSync(harness, `
 import * as fs from "node:fs";
-import { spawn } from "node:child_process";
+import { spawn } from ${JSON.stringify(resolve("test/helpers/dashboard-security-shim.ts"))};
 import { Writable } from "node:stream";
 import { once } from "node:events";
 import { runDashboardServiceCommand } from ${JSON.stringify(resolve("src/cli/dashboard-service.ts"))};
@@ -943,18 +942,33 @@ it.each(['{ "dashboard": { typo', "", "  "])("service JSON refusals preserve inv
 
 it("a service never opens a browser when parked or unlocked and requires no-open", async () => {
   const f = await fixture();
+  f.setChildEnv({ VITEST: undefined, CI: undefined, NODE_ENV: undefined, SANCTUARY_DASHBOARD_AUTO_OPEN: undefined });
+  const cli = join(f.root, "live-browser-cli.mjs");
+  fs.writeFileSync(cli, `
+if (process.env.VITEST || process.env.CI || process.env.NODE_ENV === "test" || process.env.SANCTUARY_DASHBOARD_AUTO_OPEN !== undefined) throw new Error("Browser launch path must be live");
+if (process.env.SANCTUARY_DASHBOARD_TEST_OBSERVER !== "1") throw new Error("Fixture observation marker is required");
+// A source-reversal run must stop before importing a runtime without the fixture selector.
+const { readFileSync } = await import("node:fs");
+if (!readFileSync(${JSON.stringify(resolve("src/dashboard/trust-anchor-observer.ts"))}, "utf8").includes("process.env.SANCTUARY_DASHBOARD_TEST_OBSERVER")) throw new Error("Fixture observation selector is required");
+const { register } = await import(${JSON.stringify(resolve("node_modules/tsx/dist/esm/api/index.mjs"))});
+register();
+const { dashboardTrustAnchorObserver } = await import(${JSON.stringify(resolve("src/dashboard/trust-anchor-observer.ts"))});
+if (dashboardTrustAnchorObserver()() !== "unknown") throw new Error("Fixture observation is required");
+await import(${JSON.stringify(resolve("src/cli.ts"))});
+`);
+  f.ctx.stableRuntime = () => ({ ok: true, node: process.execPath, cli, nodeVersion: process.versions.node });
   fs.writeFileSync(join(f.fortress, "sanctuary.json"), JSON.stringify({ dashboard: { auto_open: true } }));
   expect(await f.invoke("install-service"), f.err.text).toBe(0);
   f.ctx.readOperatorToken = async () => f.token();
   f.ctx.readUnlockCredential = async () => PASSPHRASE;
   expect(await f.invoke("unlock"), f.err.text).toBe(0);
   await reap(f.child());
-  f.setChildEnv({ SANCTUARY_PASSPHRASE: PASSPHRASE });
+  f.setChildEnv({ VITEST: undefined, CI: undefined, NODE_ENV: undefined, SANCTUARY_DASHBOARD_AUTO_OPEN: undefined, SANCTUARY_PASSPHRASE: PASSPHRASE });
   await f.restart();
   expect(fs.readFileSync(join(f.root, "browser-calls"), "utf8")).toBe("");
   await reap(f.child());
   const argv = plistProgramArguments(fs.readFileSync(f.plistPath, "utf8")).slice(1).filter(arg => arg !== "--no-open");
-  const child = spawn(process.execPath, argv, { env: f.shim.env({ HOME: f.home, SANCTUARY_PASSPHRASE: PASSPHRASE }), stdio: "ignore" });
+  const child = spawn(process.execPath, argv, { env: { ...f.shim.env({ HOME: f.home, SANCTUARY_PASSPHRASE: PASSPHRASE }), VITEST: undefined, CI: undefined, NODE_ENV: undefined, SANCTUARY_DASHBOARD_AUTO_OPEN: undefined }, stdio: "ignore" });
   children.push(child);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -964,6 +978,15 @@ it("a service never opens a browser when parked or unlocked and requires no-open
     expect(exit[0]).toBe(1);
   } finally { if (timer) clearTimeout(timer); }
   expect(fs.readFileSync(join(f.root, "browser-calls"), "utf8")).toBe("");
+  // The same isolated runtime must exercise the recorder when an attended hand start requests auto-open.
+  fs.writeFileSync(join(f.fortress, "sanctuary.json"), JSON.stringify({ dashboard: { auto_open: true, auth_token: f.token() } }));
+  const hand = spawn(process.execPath, [cli, "dashboard", "--port", String(f.port)], {
+    env: { ...f.shim.env({ HOME: f.home, SANCTUARY_STORAGE_PATH: f.fortress, SANCTUARY_PASSPHRASE: PASSPHRASE }), VITEST: undefined, CI: undefined, NODE_ENV: undefined, SANCTUARY_DASHBOARD_AUTO_OPEN: undefined }, stdio: "ignore",
+  });
+  children.push(hand);
+  const recorderDeadline = performance.now() + 10_000; // Match the service admission witness's ten-second startup budget.
+  while (!fs.readFileSync(join(f.root, "browser-calls"), "utf8") && performance.now() < recorderDeadline && hand.exitCode === null) await f.ctx.sleep!(100);
+  expect(fs.readFileSync(join(f.root, "browser-calls"), "utf8")).toContain(join(f.root, "bin", process.platform === "darwin" ? "open" : "xdg-open"));
 }, TEST_TIMEOUT);
 
 it("the security audit rejects an executable selected outside the shim folder", async () => {
@@ -971,7 +994,7 @@ it("the security audit rejects an executable selected outside the shim folder", 
   const planted = join(f.root, "planted");
   fs.mkdirSync(planted);
   fs.writeFileSync(join(planted, "security"), "#!/bin/sh\nexit 99\n", { mode: 0o700 });
-  const child = spawnSync(process.execPath, ["-e", 'require("node:child_process").spawnSync("security", [])'], { env: { ...f.shim.env({ HOME: f.home }), PATH: planted }, encoding: "utf8" });
+  const child = spawnSync(process.execPath, ["-e", securitySelectionProbe], { env: { ...f.shim.env({ HOME: f.home }), PATH: planted }, encoding: "utf8" });
   expect(child.status, child.stderr).toBe(0);
   expect(() => f.shim.check()).toThrow("security executable must resolve to the fixture shim");
   fs.writeFileSync(join(f.root, "security-attempts"), ""); // The deliberately rejected probe has been asserted before ordinary teardown.
@@ -1407,7 +1430,7 @@ it("boots the public service command with the fixture observation", async () => 
   const f = await fixture();
   const cli = join(f.root, "fixture-observer-cli.mjs");
   fs.writeFileSync(cli, `
-if (process.env.VITEST !== "true") throw new Error("Fixture observation marker is required");
+if (process.env.SANCTUARY_DASHBOARD_TEST_OBSERVER !== "1") throw new Error("Fixture observation marker is required");
 const { register } = await import(${JSON.stringify(resolve("node_modules/tsx/dist/esm/api/index.mjs"))});
 register();
 const { dashboardTrustAnchorObserver } = await import(${JSON.stringify(resolve("src/dashboard/trust-anchor-observer.ts"))});
@@ -1457,4 +1480,50 @@ Server.prototype.emit = function(event, ...args) {
     expect(f.err.text).toContain("credential is not in force");
     expect(f.out.text).not.toContain("installed and answering");
   }
+}, TEST_TIMEOUT);
+
+
+it.each(["minted", "configured"])("requires selective credential acceptance on a %s first install", async kind => {
+  const f = await fixture();
+  if (kind === "configured") fs.writeFileSync(join(f.fortress, "sanctuary.json"), JSON.stringify({ dashboard: { auth_token: "fixture-configured-token" } }));
+  const preload = join(f.root, "fixture-pending-response.cjs");
+  fs.writeFileSync(preload, `const { Server } = require("node:http");
+const emit = Server.prototype.emit;
+Server.prototype.emit = function(event, ...args) {
+  if (event === "request" && args[0].url === "/api/pending") { args[1].writeHead(200); args[1].end("{}"); return true; }
+  return emit.call(this, event, ...args);
+};
+`);
+  f.setChildEnv({ NODE_OPTIONS: `--require=${preload}` });
+  expect(await installThroughCli(f)).toBe(1);
+  expect(f.err.text).toContain("credential is not in force");
+  expect(f.out.text).not.toContain("installed and answering");
+}, TEST_TIMEOUT);
+
+it.each(["install-service", "service-status", "rotate-token", "unlock", "uninstall-service"])
+("requires consistent explicit selections for %s", async verb => {
+  const f = await fixture();
+  expect(await installThroughCli(f), f.err.text).toBe(0);
+  const other = join(f.home, "other-fortress");
+  const before = snapshot(f.home);
+  const exec = vi.fn(f.ctx.execFileFn!); f.ctx.execFileFn = exec;
+  f.ctx.readOperatorToken = vi.fn(async () => f.token());
+  f.ctx.readUnlockCredential = vi.fn(async () => PASSPHRASE);
+  f.err.text = "";
+  expect(await installThroughCli(f, verb, { topLevel: other, local: f.fortress })).toBe(1);
+  expect(f.err.text).toContain("Dashboard fortress selections conflict:");
+  for (const fortress of [other, f.fortress]) expect(f.err.text).toContain(fortress);
+  expect(exec).not.toHaveBeenCalled();
+  expect(f.ctx.readOperatorToken).not.toHaveBeenCalled();
+  expect(f.ctx.readUnlockCredential).not.toHaveBeenCalled();
+  expect(snapshot(f.home)).toEqual(before);
+  expect(f.child().exitCode).toBeNull();
+}, TEST_TIMEOUT);
+
+it("names the environment source for a relative fortress selection", async () => {
+  const f = await fixture();
+  const before = snapshot(f.home);
+  expect(await installThroughCli(f, "service-status", { env: "relative-fortress" })).toBe(1);
+  expect(f.err.text).toContain("from SANCTUARY_STORAGE_PATH must be an absolute path");
+  expect(snapshot(f.home)).toEqual(before);
 }, TEST_TIMEOUT);

@@ -55,7 +55,8 @@ export function createTrustAnchorObserver(options: TrustAnchorQueryOptions & { n
 
 // The module singleton captures the dashboard startup environment and is shared by every channel in this process.
 // Incidental dashboard tests must not query a real Mac helper; wired tests inject a fixture observer instead.
-const processObserver: TrustAnchorResolver = process.env.VITEST ? () => "unknown" : createTrustAnchorObserver();
+// Must match fixtureChildEnv in test/helpers/dashboard-security-shim.ts: this selector can only withhold evidence, never establish trust.
+const processObserver: TrustAnchorResolver = process.env.VITEST || process.env.SANCTUARY_DASHBOARD_TEST_OBSERVER ? () => "unknown" : createTrustAnchorObserver();
 /** Composition roots inject this same resolver; leaf callers without one retain unknown. */
 export function dashboardTrustAnchorObserver(): TrustAnchorResolver {
   return processObserver;

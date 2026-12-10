@@ -5,7 +5,7 @@
  * loopback generation client, the operator log records the job, the
  * operator dashboard reports the tool armed, and cleanup leaves no process.
  */
-import { fork } from "node:child_process";
+import { fork } from "../helpers/dashboard-security-shim.js";
 import { readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

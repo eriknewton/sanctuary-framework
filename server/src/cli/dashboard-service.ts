@@ -170,9 +170,13 @@ function resolveTarget(input: DashboardServiceContext, flags: ReturnType<typeof 
   const expectedArgs = existingPlist === undefined ? undefined : plistProgramArguments(existingPlist);
   const installedFortress = consumeFlagValue(expectedArgs ?? [], "--fortress").value;
   // Must match cli.ts: a top-level --fortress selects SANCTUARY_STORAGE_PATH before dispatch.
-  const selectedFortress = flags.values["--fortress"] ?? (env.SANCTUARY_STORAGE_PATH || undefined);
+  const localFortress = flags.values["--fortress"];
+  const environmentFortress = env.SANCTUARY_STORAGE_PATH || undefined;
+  // Both explicit selections must name one identity before any service effect or prompt.
+  if (localFortress && environmentFortress && resolve(localFortress) !== resolve(environmentFortress)) throw new Error(`Dashboard fortress selections conflict: --fortress ${JSON.stringify(localFortress)}; SANCTUARY_STORAGE_PATH ${JSON.stringify(environmentFortress)}. Nothing was changed.`);
+  const selectedFortress = localFortress ?? environmentFortress;
   const requested = selectedFortress ?? installedFortress ?? resolveStoragePath(env, home);
-  if (!isAbsolute(requested)) throw new Error("Dashboard service fortress must be an absolute path.");
+  if (!isAbsolute(requested)) throw new Error(`Dashboard service fortress from ${localFortress ? "--fortress" : environmentFortress ? "SANCTUARY_STORAGE_PATH" : "installed plist or default"} must be an absolute path.`);
   const fortress = resolve(requested);
   // An explicit selection must agree with the installed identity before any service effect or prompt.
   if (installedFortress && fortress !== resolve(installedFortress)) throw new Error(`Dashboard fortress mismatch: selected ${JSON.stringify(fortress)}; installed ${JSON.stringify(resolve(installedFortress))}. Nothing was changed; select the installed fortress.`);
@@ -283,18 +287,13 @@ async function waitHealthy(ctx: Target, accept: (state: NonNullable<ReturnType<t
   throw new Error("Dashboard did not become running and answer from this fortress within three minutes.");
 }
 
-async function tokenAccepted(ctx: Target, token: string): Promise<boolean> {
-  // Acceptance and rejection together prove that the configured credential is the process's sole expected bearer.
-  return (await request(ctx.port, token)).status === 200 && (await request(ctx.port, mintDashboardToken())).status === 401;
-}
-
-async function credentialInForce(ctx: Target, state: NonNullable<ReturnType<typeof readDashboardServiceState>>): Promise<boolean> {
-  if (ctx.config.dashboard.auth_token) return tokenAccepted(ctx, ctx.config.dashboard.auth_token);
-  const credential = readDashboardCredential(ctx.fortress, ctx.uid, ctx.io);
-  // Must match savedCredentialFingerprint in cli/dashboard-service-state.ts: the live process must attest to this exact saved digest.
-  // A matching fingerprint needs a refused random bearer too, so readiness alone cannot substitute for authentication.
-  return !!credential && state.credentialSource === "saved" && state.savedCredentialFingerprint === credential.savedDigestFingerprint()
-    && (await request(ctx.port, mintDashboardToken())).status === 401;
+async function credentialInForce(ctx: Target, state: NonNullable<ReturnType<typeof readDashboardServiceState>>, plaintext = ctx.config.dashboard.auth_token): Promise<boolean> {
+  const credential = plaintext ? undefined : readDashboardCredential(ctx.fortress, ctx.uid, ctx.io);
+  // Must match savedCredentialFingerprint in cli/dashboard-service-state.ts: the live process attests to this exact saved digest.
+  const accepted = plaintext ? (await request(ctx.port, plaintext)).status === 200
+    : !!credential && state.credentialSource === "saved" && state.savedCredentialFingerprint === credential.savedDigestFingerprint();
+  // Every success requires positive credential evidence and a refused fresh bearer from the same listener.
+  return accepted && (await request(ctx.port, mintDashboardToken())).status === 401;
 }
 
 function requireExistingCredential(ctx: Target): void {
@@ -307,7 +306,7 @@ async function restartService(ctx: Target, token?: string) {
   command(ctx, loaded.state === "state_LOADED" ? ["kickstart", "-k", ctx.target] : ["bootstrap", ctx.domain, ctx.plistPath]);
   const state = await waitHealthy(ctx, state => state.pid !== (loaded.state === "state_LOADED" ? loaded.pid : undefined) && state.instance !== before?.instance, before, loaded.state === "state_LOADED" ? loaded.pid ?? undefined : undefined);
   // A restart must prove the new process's credential before reporting a completed change.
-  if (token ? !await tokenAccepted(ctx, token) : !await credentialInForce(ctx, state)) throw new Error("Dashboard credential restart verification failed; inspect service-status.");
+  if (!await credentialInForce(ctx, state, token)) throw new Error("Dashboard credential restart verification failed; inspect service-status.");
   return state;
 }
 
@@ -575,7 +574,7 @@ async function installService(ctx: Target): Promise<number> {
     const state = await waitHealthy(ctx, () => true, before);
     const token = ctx.config.dashboard.auth_token ?? newToken;
     // Every completed install proves the credential in force, including a saved digest with no plaintext bearer.
-    if (token ? !await tokenAccepted(ctx, token) : !await credentialInForce(ctx, state)) throw new Error("Dashboard credential is not in force; inspect service-status and retry install-service.");
+    if (!await credentialInForce(ctx, state, token)) throw new Error("Dashboard credential is not in force; inspect service-status and retry install-service.");
     ctx.out.write(`Dashboard service installed and answering at http://127.0.0.1:${ctx.port}; ${lockGuidance(state.locked)}.\n`);
     return 0;
   } catch (error) {
