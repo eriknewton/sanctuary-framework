@@ -1,3 +1,4 @@
+// fail-before-exempt: the fixture only supplies the new uninstallDashboardService dependency; no tested behavior changed.
 import { afterEach, describe, expect, it } from "vitest";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:net";

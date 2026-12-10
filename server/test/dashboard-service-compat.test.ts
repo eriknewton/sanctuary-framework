@@ -1,3 +1,4 @@
+// fail-before-exempt: compatibility test that must pass on the code before this change, proving hand starts and the MCP dashboard are unchanged.
 /** The same boot vectors are run unchanged on d04a2505 for the compatibility comparison. */
 import * as fs from "node:fs";
 import { join } from "node:path";

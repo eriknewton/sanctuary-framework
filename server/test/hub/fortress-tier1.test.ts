@@ -1,3 +1,4 @@
+// fail-before-exempt: fixture type widened so the HTTP helper can present a raw token; no tested behavior changed.
 // fail-before-exempt: IC-11 adds only the required refusing lift fixture method; this suite does not exercise per-agent restoration.
 /**
  * Sanctuary v1.1 — Fortress-scope Tier 1 endpoints regression suite.
