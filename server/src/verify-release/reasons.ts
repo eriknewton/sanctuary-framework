@@ -31,7 +31,7 @@
  * | `manifest-version-mismatch` | the signed manifest names another version |
  * | `manifest-digest-mismatch` | the signed artifact SHA-256 differs from the fetched tarball's |
  * | `archive-entry-type:<path>` | an archive entry that is not a regular file or a directory |
- * | `archive-invalid:<reason>` | gzip or tar error, truncation, a path outside `package/`, absolute, with `..`, empty or `.` segments, a duplicate, a file/directory conflict, or a case-fold collision |
+ * | `archive-invalid:<reason>` | gzip or tar error (including content after completion), truncation, a non-portable path (`non-portable-path`), a path outside `package/`, absolute, with `..`, empty or `.` segments, a duplicate, a file/directory conflict, or a case-fold collision |
  * | `archive-oversize:<cap>` | an archive cap is exceeded |
  * | `installed-object-type:<path>` | a symlink, special file or hardlinked file, an excluded name that is not the excluded type, or a directory that cannot be listed |
  * | `installed-name-invalid:<path>` | an installed name whose bytes are not UTF-8; the path holds the raw bytes, escaped |

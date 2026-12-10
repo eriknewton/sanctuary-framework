@@ -16,6 +16,8 @@ denyAllNetwork();
 afterEach(() => vi.restoreAllMocks());
 
 const TAR_BLOCK_BYTES = 512; // POSIX tar header and body alignment.
+const TAR_NAME_BYTES = 100; // POSIX ustar name field starts at the header's first byte.
+const BACKSLASH_BYTE = 0x5c; // ASCII backslash in the uncompressed name field.
 const TAR_END_BLOCKS = 2; // Conventional tar trailer length.
 const GZIP_CHUNK_BYTES = 16 * 1024; // Node zlib default output chunk size.
 const ZERO_CHUNK_BYTES = 64 * 1024; // Reused 64 KiB fixture body chunk.
@@ -86,7 +88,10 @@ describe("refused paths", () => {
     Object.defineProperty(process, "platform", { value: host });
     try {
       for (const path of ["package/C:/file", "package\\file", "\\outside", "package/a\\..\\b", "C:", "C:\\file"]) {
-        expect(await parse(tgz([file(path)])), path).toEqual({ ok: false, reason: "archive-invalid:non-portable-path" });
+        const bytes = tarBytes([file(path)]);
+        // The refusal witness must contain the original separator in its raw ustar header.
+        expect(bytes.subarray(0, TAR_NAME_BYTES).includes(BACKSLASH_BYTE), path).toBe(path.includes("\\"));
+        expect(await parse(gzipSync(bytes)), path).toEqual({ ok: false, reason: "archive-invalid:non-portable-path" });
       }
     } finally {
       Object.defineProperty(process, "platform", platform);
