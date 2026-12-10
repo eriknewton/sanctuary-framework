@@ -79,6 +79,7 @@ export default defineConfig({
     // Must match the injected global declared in server/src/cli/install.ts.
     __SANCTUARY_SOURCE_SHA__: JSON.stringify(sourceSha),
   },
+  // Non-manifest transitive packages use tsup's bundled default; must match the source fallback in test/structure/runtime-dependencies.test.ts.
   noExternal: ["@noble/curves", "@noble/hashes"],
   async onSuccess() {
     // The native worker has its own closed bundle because it is not an entrypoint of the frozen CLI runtime.

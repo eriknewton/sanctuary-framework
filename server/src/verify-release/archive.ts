@@ -33,6 +33,8 @@ const DIRECTORY_TYPE = "Directory";
  */
 export function archiveKey(rawPath: string, isDirectory: boolean): { ok: true; key: string } | { ok: false; reason: RefusalReason } {
   if (rawPath.length > MAX_ARCHIVE_PATH_LENGTH) return { ok: false, reason: "archive-oversize:path-length" };
+  // Portable names must retain one interpretation on every supported host.
+  if (rawPath.includes("\\") || /(?:^|\/)[a-z]:/i.test(rawPath)) return { ok: false, reason: "archive-invalid:non-portable-path" };
   // An absolute name cannot identify a file relative to the verified package root.
   if (rawPath.startsWith("/")) return { ok: false, reason: "archive-invalid:absolute-path" };
   // Every accepted path must belong to the package whose installed files are being compared.
@@ -125,14 +127,16 @@ export async function state_ARCHIVE(tarball: Buffer, deadline: Deadline): Promis
     const onAbort = (): void => fail("deadline-exceeded");
 
     const parser = new Parser({
-      // Preserve platform path normalization so the same names reach the package-boundary checks as in tar 7.
-      platform: process.platform === "win32" ? "win32" : "posix",
+      // Raw separators must reach archiveKey unchanged on every host before any path is accepted.
+      platform: "posix",
       // Any warning must refuse the archive because skipping an entry would change the verified file set.
       onwarn: (code: string) => fail(`archive-invalid:${/^[A-Z_]{1,64}$/.test(code) ? code : "TAR_WARNING"}`),
     });
-    let current: { key: string; hash: Hash; size: number } | undefined;
+    let current: { key: string; hash: Hash; size: number; declaredSize: number; isDirectory: boolean } | undefined;
     let archiveEnded = false;
     const readEntry = (entry: TarEntry): void => {
+      // Every new entry must follow completion of the previous entry.
+      if (current || archiveEnded) return fail("archive-invalid:tar");
       if (deadline.expired()) return fail("deadline-exceeded");
       entries += 1;
       // The entry cap bounds bookkeeping for untrusted archive contents.
@@ -145,30 +149,42 @@ export async function state_ARCHIVE(tarball: Buffer, deadline: Deadline): Promis
       if (isDirectory) {
         const problem = map.addDirectory(keyed.key, true);
         if (problem !== null) return fail(problem);
-        return;
       }
       // Refuse an oversized file before reading its body to bound per-file verification work.
       if (entry.size > MAX_ARCHIVE_FILE_BYTES) return fail("archive-oversize:file-size");
-      const problem = map.checkFile(keyed.key);
+      const problem = isDirectory ? null : map.checkFile(keyed.key);
       if (problem !== null) return fail(problem);
-      current = { key: keyed.key, hash: createHash("sha256"), size: 0 };
+      current = { key: keyed.key, hash: createHash("sha256"), size: 0, declaredSize: entry.size, isDirectory };
     };
-    const readEvents = (): void => {
+    const readEvents = (chunk?: Buffer): void => {
       try {
+        // All parser operations share one refusal boundary, including input and completion.
+        if (chunk) parser.push(chunk);
+        else parser.end();
         while (!settled) {
           const event = parser.next();
           if (settled || event === undefined) return;
           if (event.type === "entry") {
             readEntry(event.entry);
-          } else if (event.type === "body" && current) {
+          } else if (event.type === "body") {
+            // Body bytes require an open entry and cannot exceed either size bound.
+            if (!current || archiveEnded) return fail("archive-invalid:tar");
             current.size += event.data.length;
+            if (current.size > MAX_ARCHIVE_FILE_BYTES) return fail("archive-oversize:file-size");
+            if (current.size > current.declaredSize) return fail("archive-invalid:tar");
             current.hash.update(event.data);
-          } else if (event.type === "entryEnd" && current) {
-            // Parser warnings refuse truncated entries before their digest can be accepted.
-            map.addFile(current.key, { sha256: current.hash.digest("hex"), size: current.size });
+          } else if (event.type === "entryEnd") {
+            // A digest is evidence only after exactly the declared body has completed.
+            if (!current || current.size !== current.declaredSize) return fail("archive-invalid:tar");
+            if (!current.isDirectory) map.addFile(current.key, { sha256: current.hash.digest("hex"), size: current.size });
             current = undefined;
           } else if (event.type === "end") {
+            // Completion cannot discard an entry whose digest has not been committed.
+            if (current) return fail("archive-invalid:tar");
             archiveEnded = true;
+          } else {
+            // Unmodelled events cannot certify the complete installed file set.
+            return fail("archive-invalid:tar");
           }
         }
       } catch {
@@ -181,12 +197,15 @@ export async function state_ARCHIVE(tarball: Buffer, deadline: Deadline): Promis
       expanded += chunk.length;
       // Counted on the gunzipped stream itself, so a small archive that inflates hugely stops at the cap.
       if (expanded > MAX_ARCHIVE_EXPANDED_BYTES) return fail("archive-oversize:expanded-bytes");
-      parser.push(chunk);
-      readEvents();
+      const chunkStart = expanded - chunk.length;
+      if (!archiveEnded) readEvents(chunk);
+      // Only zero padding may follow the parser's end marker, including in later input chunks.
+      if (!settled && archiveEnded && chunk.subarray(Math.max(0, parser.offset - chunkStart)).some(byte => byte !== 0)) {
+        fail("archive-invalid:tar");
+      }
     });
     gunzip.on("end", () => {
       if (settled) return;
-      parser.end();
       readEvents();
       if (settled) return;
       // Tar end markers cannot certify the enclosing gzip stream before its integrity checks finish.

@@ -4,7 +4,8 @@
  * collisions, truncation, each cap, and the deadline during parsing.
  */
 import { createGzip, gzipSync } from "node:zlib";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Parser } from "tar";
 import { MAX_ARCHIVE_ENTRIES, MAX_ARCHIVE_EXPANDED_BYTES, MAX_ARCHIVE_FILE_BYTES, MAX_ARCHIVE_PATH_LENGTH, RUN_DEADLINE_MS } from "../../src/verify-release/constants.js";
 import { Deadline, type Clock } from "../../src/verify-release/deadline.js";
 import { archiveKey, state_ARCHIVE } from "../../src/verify-release/archive.js";
@@ -12,6 +13,12 @@ import { simpleFold } from "../../src/verify-release/names.js";
 import { ManualClock, denyAllNetwork, sha256Hex, tarBytes, tgz, type TarEntrySpec } from "./helpers.js";
 
 denyAllNetwork();
+afterEach(() => vi.restoreAllMocks());
+
+const TAR_BLOCK_BYTES = 512; // POSIX tar header and body alignment.
+const TAR_END_BLOCKS = 2; // Conventional tar trailer length.
+const GZIP_CHUNK_BYTES = 16 * 1024; // Node zlib default output chunk size.
+const ZERO_CHUNK_BYTES = 64 * 1024; // Reused 64 KiB fixture body chunk.
 
 const parse = (bytes: Buffer, clock: Clock = new ManualClock()) => {
   const deadline = new Deadline(clock, RUN_DEADLINE_MS);
@@ -74,15 +81,13 @@ describe("refused paths", () => {
     expect(await parse(tgz([file(path)]))).toEqual({ ok: false, reason });
   });
 
-  it("preserves Windows path decoding before package checks", async () => {
+  it.each(["linux", "win32"])("refuses non-portable names on %s", async host => {
     const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-    Object.defineProperty(process, "platform", { value: "win32" });
+    Object.defineProperty(process, "platform", { value: host });
     try {
-      const accepted = await parse(tgz([file("package\\file", "x")]));
-      expect(accepted.ok).toBe(true);
-      if (!accepted.ok) throw new Error(accepted.reason);
-      expect([...accepted.evidence.files.keys()]).toEqual(["file"]);
-      expect(await parse(tgz([file("\\outside")]))).toEqual({ ok: false, reason: "archive-invalid:absolute-path" });
+      for (const path of ["package/C:/file", "package\\file", "\\outside", "package/a\\..\\b", "C:", "C:\\file"]) {
+        expect(await parse(tgz([file(path)])), path).toEqual({ ok: false, reason: "archive-invalid:non-portable-path" });
+      }
     } finally {
       Object.defineProperty(process, "platform", platform);
     }
@@ -149,6 +154,81 @@ describe("damaged archives", () => {
   });
 });
 
+describe("parser boundary", () => {
+  it.each([0, GZIP_CHUNK_BYTES])("refuses content beyond completion with %s padding bytes", async padding => {
+    const bytes = Buffer.concat([
+      tarBytes([file("package/a")], { endBlocks: false }),
+      Buffer.alloc(TAR_BLOCK_BYTES + padding),
+      tarBytes([file("package/b")]),
+    ]);
+    expect(await parse(gzipSync(bytes))).toEqual({ ok: false, reason: "archive-invalid:tar" });
+  });
+
+  it("accepts zero padding across input chunks", async () => {
+    const bytes = Buffer.concat([tarBytes([file("package/a")]), Buffer.alloc(GZIP_CHUNK_BYTES)]);
+    const result = await parse(gzipSync(bytes));
+    expect(result.ok).toBe(true);
+    if (result.ok) expect([...result.evidence.files.keys()]).toEqual(["a"]);
+  });
+
+  it.each(["body", "entryEnd"] as const)("refuses %s without an open entry", async type => {
+    const next = Parser.prototype.next;
+    vi.spyOn(Parser.prototype, "next").mockImplementation(function (this: Parser) {
+      const event = next.call(this);
+      return event?.type === "entry" ? (type === "body" ? { type, data: Buffer.from("x") } : { type }) : event;
+    });
+    expect(await parse(tgz([file("package/a")]))).toEqual({ ok: false, reason: "archive-invalid:tar" });
+  });
+
+  it("refuses a body shorter than its declared size without a parser warning", async () => {
+    const next = Parser.prototype.next;
+    vi.spyOn(Parser.prototype, "next").mockImplementation(function (this: Parser) {
+      const event = next.call(this);
+      return event?.type === "body" ? { ...event, data: event.data.subarray(1) } : event;
+    });
+    expect(await parse(tgz([file("package/a")]))).toEqual({ ok: false, reason: "archive-invalid:tar" });
+  });
+
+  it("refuses body bytes beyond the declared size", async () => {
+    const next = Parser.prototype.next;
+    vi.spyOn(Parser.prototype, "next").mockImplementation(function (this: Parser) {
+      const event = next.call(this);
+      if (event?.type === "entry") event.entry.size -= 1;
+      return event;
+    });
+    expect(await parse(tgz([file("package/a")]))).toEqual({ ok: false, reason: "archive-invalid:tar" });
+  });
+
+  it("refuses completion with an entry still open", async () => {
+    const next = Parser.prototype.next;
+    vi.spyOn(Parser.prototype, "next").mockImplementation(function (this: Parser) {
+      const event = next.call(this);
+      return event?.type === "entryEnd" ? { type: "end" } : event;
+    });
+    expect(await parse(tgz([file("package/a")]))).toEqual({ ok: false, reason: "archive-invalid:tar" });
+  });
+
+  it("refuses a new entry before the current entry completes", async () => {
+    const next = Parser.prototype.next;
+    vi.spyOn(Parser.prototype, "next").mockImplementation(function (this: Parser) {
+      const event = next.call(this);
+      return event?.type === "entryEnd" ? next.call(this) : event;
+    });
+    expect(await parse(tgz([file("package/a"), file("package/b")]))).toEqual({ ok: false, reason: "archive-invalid:tar" });
+  });
+
+  it("refuses an unrecognised parser event", async () => {
+    vi.spyOn(Parser.prototype, "next").mockImplementationOnce(() =>
+      ({ type: "unexpected" }) as unknown as ReturnType<Parser["next"]>);
+    expect(await parse(tgz([file("package/a")]))).toEqual({ ok: false, reason: "archive-invalid:tar" });
+  });
+
+  it.each(["push", "end"] as const)("maps a parser %s exception to the tar refusal", async method => {
+    vi.spyOn(Parser.prototype, method).mockImplementation(() => { throw new Error("parser fixture fault"); });
+    expect(await parse(tgz([file("package/a")]))).toEqual({ ok: false, reason: "archive-invalid:tar" });
+  });
+});
+
 describe("caps", () => {
   it("more than MAX_ARCHIVE_ENTRIES entries refuses archive-oversize:entry-count", async () => {
     const entries = Array.from({ length: MAX_ARCHIVE_ENTRIES + 1 }, (_, i) => file(`package/f${i}`, ""));
@@ -163,8 +243,22 @@ describe("caps", () => {
     expect(await parse(gzipSync(header))).toEqual({ ok: false, reason: "archive-oversize:file-size" });
   });
   it("a complete file above the per-file limit refuses", async () => {
-    const body = Buffer.alloc(MAX_ARCHIVE_FILE_BYTES + 1);
-    expect(await parse(tgz([{ path: "package/large", body }]))).toEqual({ ok: false, reason: "archive-oversize:file-size" });
+    const size = MAX_ARCHIVE_FILE_BYTES + 1;
+    const gzip = createGzip();
+    const out: Buffer[] = [];
+    gzip.on("data", chunk => out.push(chunk));
+    const done = new Promise<void>((resolve, reject) => {
+      gzip.once("end", resolve);
+      gzip.once("error", reject);
+    });
+    gzip.write(tarBytes([{ path: "package/large", size, body: "" }], { endBlocks: false }));
+    const zeros = Buffer.alloc(ZERO_CHUNK_BYTES);
+    for (let left = size; left > 0; left -= zeros.length) {
+      if (!gzip.write(zeros.subarray(0, Math.min(left, zeros.length)))) await new Promise<void>(resolve => gzip.once("drain", resolve));
+    }
+    gzip.end(Buffer.alloc((TAR_BLOCK_BYTES - size % TAR_BLOCK_BYTES) % TAR_BLOCK_BYTES + TAR_END_BLOCKS * TAR_BLOCK_BYTES));
+    await done;
+    expect(await parse(Buffer.concat(out))).toEqual({ ok: false, reason: "archive-oversize:file-size" });
   });
   it("a path longer than MAX_ARCHIVE_PATH_LENGTH refuses archive-oversize:path-length", async () => {
     const long = `package/${"x".repeat(MAX_ARCHIVE_PATH_LENGTH)}`;
