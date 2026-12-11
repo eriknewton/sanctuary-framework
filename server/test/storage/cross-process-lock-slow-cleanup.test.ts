@@ -32,6 +32,8 @@ const PATIENT_TIMEOUT_MS = HELPER_DEADLINE_MS * 10;
 // Shorter than one helper deadline, so the first late helper also spends the caller's budget.
 const SPENT_TIMEOUT_MS = HELPER_DEADLINE_MS / 4;
 const RETRY_MS = 20;
+// Longer than any budget here, so a pause that is not cut to the remaining budget outlasts the case.
+const RETRY_LONGER_THAN_BUDGET_MS = HELPER_DEADLINE_MS * 100;
 const CASE_TIMEOUT_MS = PATIENT_TIMEOUT_MS + HELPER_DEADLINE_MS * 5;
 // Must match the "another process is there" exit of the helper script in reapStaleSocketWithSerializedAuthority.
 const HELPER_FOUND_LIVE_EXIT = 75;
@@ -148,6 +150,22 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("a
       expect(lstatSync(socketPath).ino).toBe(before);
     }, CASE_TIMEOUT_MS);
 
+    it.each(["a late helper", "a live owner"] as const)("never pauses past its budget after %s", async cause => {
+      if (cause === "a live owner") {
+        await rm(socketPath);
+        const server = createServer(connection => connection.destroy());
+        servers.push(server);
+        await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen({ path: socketPath }, resolve); });
+        await chmod(socketPath, 0o600);
+      }
+      helpers("late");
+      // One helper deadline plus a quarter: the first late helper leaves budget, so the call pauses once and then refuses.
+      const timeoutMs = HELPER_DEADLINE_MS + SPENT_TIMEOUT_MS;
+      await expect(withPathLock(target, ".test", async () => { throw new Error("entered"); }, {
+        kernelBacked: true, runtimeRoot, timeoutMs, retryMs: RETRY_LONGER_THAN_BUDGET_MS,
+      })).rejects.toMatchObject(cause === "a live owner" ? { kind: "contention" } : { diagnosticReason: "reaper-deadline" });
+    }, CASE_TIMEOUT_MS);
+
     it("refuses at once when a helper cannot be stopped, since it could still remove a later owner's socket", async () => {
       const started = helpers("unstoppable");
       const callback = vi.fn(async () => undefined);
@@ -215,13 +233,13 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("a
       expect(callback).not.toHaveBeenCalled();
     }, CASE_TIMEOUT_MS);
 
-    it("a writer's sweep of old sockets stops at the first late helper", async () => {
+    it.each(["late", "unstoppable"] as const)("a writer's sweep of old sockets stops at the first %s helper", async behaviour => {
       const first = await readerSocketPath();
       const marker = first.lastIndexOf("reader-") + "reader-".length;
       for (let index = 0; index < READERS_ABOVE_SWEEP_THRESHOLD; index += 1) {
         await abandon(`${first.slice(0, marker)}${index.toString(16).padStart(24, "0")}.sock`);
       }
-      const started = helpers("late", "late", "late");
+      const started = helpers(behaviour, behaviour, behaviour);
       const lease = await acquireMasterWriteBarrier(storage, "_meta", BARRIER, patient);
       await lease.release();
       expect(started).toHaveLength(1);

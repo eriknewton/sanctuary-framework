@@ -1939,9 +1939,9 @@ async function evictStaleBarrierReaders(
       { dev: String(stats.dev), ino: String(stats.ino) },
       coordinates.readerReaperScaffoldPath,
       coordinates.host,
-    ).catch(() => undefined);
-    // One slow helper ends the sweep: an admitted caller never waits out several deadlines for optional cleanup.
-    if (outcome === "state_SLOW") return;
+    ).catch(() => "failed" as const);
+    // One slow or failed helper ends the sweep: an admitted caller never waits out several deadlines for optional cleanup.
+    if (outcome === "state_SLOW" || outcome === "failed") return;
   }
 }
 
@@ -2470,7 +2470,8 @@ async function acquireKernelLock(
             "contention",
           );
         }
-        await sleepLockRetry(options.retryMs ?? CROSS_PROCESS_LOCK_RETRY_MS, abortSignal, socketPath);
+        await sleepLockRetry(retryWithinBudget(options.retryMs ?? CROSS_PROCESS_LOCK_RETRY_MS, deadline - monotonicNow()),
+          abortSignal, socketPath);
         continue;
       }
       if (probe === "unknown") {
@@ -2486,7 +2487,8 @@ async function acquireKernelLock(
             { diagnosticReason: "probe-unknown" },
           );
         }
-        await sleepLockRetry(options.retryMs ?? CROSS_PROCESS_LOCK_RETRY_MS, abortSignal, socketPath);
+        await sleepLockRetry(retryWithinBudget(options.retryMs ?? CROSS_PROCESS_LOCK_RETRY_MS, deadline - monotonicNow()),
+          abortSignal, socketPath);
         continue;
       }
       contentions += 1;
@@ -2497,7 +2499,8 @@ async function acquireKernelLock(
           "contention",
         );
       }
-      await sleepLockRetry(options.retryMs ?? CROSS_PROCESS_LOCK_RETRY_MS, abortSignal, socketPath);
+      await sleepLockRetry(retryWithinBudget(options.retryMs ?? CROSS_PROCESS_LOCK_RETRY_MS, deadline - monotonicNow()),
+        abortSignal, socketPath);
     }
   }
 }
