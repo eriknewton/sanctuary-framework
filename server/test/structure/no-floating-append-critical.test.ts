@@ -9,7 +9,8 @@ import ts from "typescript";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const TS_ROOTS = [dirname(ROOT)];
-const GENERATED_DIRECTORIES = new Set(["node_modules", "dist", ".git"]);
+// `.scratch` is git-ignored: other tests create and delete files there while this walk runs, and no source lives in it.
+const GENERATED_DIRECTORIES = new Set(["node_modules", "dist", ".git", ".scratch"]);
 const CRITICAL_METHODS = new Set(["appendCritical", "appendCriticalWithReceipt", "sealThrough"]);
 
 function sourceFiles(dir: string): string[] {
