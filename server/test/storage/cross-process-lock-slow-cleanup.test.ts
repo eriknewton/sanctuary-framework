@@ -159,11 +159,14 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("a
         await chmod(socketPath, 0o600);
       }
       helpers("late");
+      const timers = vi.spyOn(globalThis, "setTimeout");
       // One helper deadline plus a quarter: the first late helper leaves budget, so the call pauses once and then refuses.
       const timeoutMs = HELPER_DEADLINE_MS + SPENT_TIMEOUT_MS;
       await expect(withPathLock(target, ".test", async () => { throw new Error("entered"); }, {
         kernelBacked: true, runtimeRoot, timeoutMs, retryMs: RETRY_LONGER_THAN_BUDGET_MS,
       })).rejects.toMatchObject(cause === "a live owner" ? { kind: "contention" } : { diagnosticReason: "reaper-deadline" });
+      // A fractional pause is cut short by the timer and would wake before the deadline it was cut to.
+      expect(timers.mock.calls.filter(([, delay]) => !Number.isInteger(delay ?? 0))).toEqual([]);
     }, CASE_TIMEOUT_MS);
 
     it("refuses at once when a helper cannot be stopped, since it could still remove a later owner's socket", async () => {

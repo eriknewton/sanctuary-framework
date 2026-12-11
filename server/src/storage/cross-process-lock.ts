@@ -819,7 +819,9 @@ async function closeAndRemoveAbortedPathLock(
 
 /** A retry pause never outlasts the wait the caller allowed, however long its retry interval is. */
 function retryWithinBudget(retryMs: number, remainingMs: number): number {
-  return Math.max(0, Math.min(retryMs, remainingMs));
+  // Timers drop the fraction and can wake up to a millisecond early. The last pause must end past the deadline,
+  // or one more attempt starts in the gap and replaces the reason the caller is owed.
+  return Math.max(0, Math.min(retryMs, Math.ceil(remainingMs) + 1));
 }
 
 async function sleepLockRetry(
