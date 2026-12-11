@@ -1,3 +1,5 @@
+import { readOperatorFile as readFile } from "../../storage/operator-read.js";
+import { writeFileCustody } from "../../storage/custody-fs.js";
 import { fortressOwnerLabel } from "../../paths.js";
 /**
  * v1.1 Server Wiring (v1.1.1 hotfix; agent-registry persistence in v1.1.5)
@@ -34,7 +36,6 @@ import { fortressOwnerLabel } from "../../paths.js";
 import type { ConstructionWork } from "../construction-work.js";
 import { projectHubExportResult, type HubExportDeliveryReceiver } from "../../hub/types.js";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { defaultConfig, type SanctuaryConfig } from "../../config.js";
@@ -364,11 +365,10 @@ async function pruneExpiredDidWebKeysOnUnlock(
   };
 
   const persistDir = join(inputs.storagePath, "recognition");
-  await mkdir(persistDir, { recursive: true, mode: 0o700 });
-  await writeFile(join(persistDir, "did-web.json"), JSON.stringify(updated, null, 2), {
-    mode: 0o600,
+  await writeFileCustody(join(persistDir, "did-web.json"), JSON.stringify(updated, null, 2), {
+    mode: 0o600, fortressBase: inputs.storagePath,
   });
-  await writeFile(join(persistDir, "did.json"), artifact.artifact, { mode: 0o644 });
+  await writeFileCustody(join(persistDir, "did.json"), artifact.artifact, { mode: 0o644, fortressBase: inputs.storagePath });
 
   for (const dropped of pruned.dropped) {
     void inputs.auditLog.append("l1", DID_WEB_AUDIT_OPS.OLD_KEY_DROPPED, inputs.identityId, {

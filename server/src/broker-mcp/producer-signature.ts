@@ -1,3 +1,5 @@
+import { readOperatorFile as readFile } from "../storage/operator-read.js";
+import { writeFileCustody } from "../storage/custody-fs.js";
 /**
  * Broker daemon producer signatures for process-liveness evidence.
  *
@@ -6,7 +8,6 @@
  * publishes only the public half for read-side feature-health verification.
  */
 
-import { mkdir, readFile, writeFile, chmod } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { ed25519 } from "@noble/curves/ed25519";
@@ -155,7 +156,6 @@ export async function loadOrCreateBrokerProducerSigner(
   const privKeyPath = resolveBrokerProducerPrivKeyPath(storagePath);
   const pubKeyPath = resolveBrokerProducerPubKeyPath(storagePath);
   const seqPath = resolveBrokerProducerSeqPath(storagePath);
-  await mkdir(dirname(privKeyPath), { recursive: true, mode: 0o700 });
 
   let privateKey: Uint8Array;
   try {
@@ -351,11 +351,5 @@ async function writeRestrictedFile(
   bytes: Uint8Array,
   mode: number,
 ): Promise<void> {
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  await writeFile(path, bytes, { mode });
-  try {
-    await chmod(path, mode);
-  } catch {
-    // Non-POSIX filesystems may not support chmod.
-  }
+  await writeFileCustody(path, bytes, { mode, fortressBase: dirname(path) });
 }

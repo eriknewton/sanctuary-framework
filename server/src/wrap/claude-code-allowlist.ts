@@ -1,3 +1,4 @@
+import { operatorChange, filesystemOperator } from "../storage/operator-fs.js";
 /**
  * Sanctuary Wrap, Claude Code permissions.allow installer (WP-V1.2 reshape).
  *
@@ -56,12 +57,7 @@
  * No Concordia or Verascore imports (non-dependency principle).
  */
 
-import {
-  readFile,
-  rename,
-  unlink,
-  access,
-} from "node:fs/promises";
+import { readOperatorFile } from "../storage/operator-read.js";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import {
@@ -134,47 +130,25 @@ function defaultSettingsJsonPath(): string {
   return join(homedir(), ".claude", "settings.json");
 }
 
-async function pathExists(p: string): Promise<boolean> {
+async function readSettingsIfPresent(path: string): Promise<string | undefined> {
   try {
-    await access(p);
-    return true;
-  } catch {
-    return false;
+    return await readOperatorFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
   }
 }
 
-/**
- * Atomic settings.json write, hardened against symlink redirection
- * (follow-up to #492, same threat model: a symlinked parent directory or a
- * symlinked target redirecting a wrap-time write outside the operator's
- * `~/.claude`).
- *
- *   - Parent walk: `assertNoSymlinkParentUnderRoot` lstat-walks every
- *     component from the trusted root (HOME-anchored for `~/.claude`, derived
- *     the same way every other wrap sink derives it — never `/`) down to the
- *     leaf's parent and refuses loudly if any is a symlink. Re-checked here,
- *     immediately before the write, to minimise the walk->write parent-race
- *     window (see config-reader's threat-model note).
- *   - Tmp leaf: the sibling `.tmp.<pid>` file is opened `O_NOFOLLOW`, so a
- *     pre-planted symlink at the predictable tmp path is rejected (ELOOP)
- *     instead of followed.
- *   - Final rename: `rename` replaces the destination's final component
- *     itself and never follows a symlinked destination, so even a symlinked
- *     `settings.json` is neutralised (the link is replaced, its target left
- *     untouched) rather than written through.
- *
- * Fails closed: any refusal throws and no operator file outside the verified
- * prefix is touched (caller catches; wrap continues without the allowlist).
- */
+/** Publish settings through operator staging and the shared publication operation. */
 async function atomicWrite(targetPath: string, content: string): Promise<void> {
   await assertNoSymlinkParentUnderRoot(targetPath);
   const tmpPath = `${targetPath}.tmp.${process.pid}`;
   await writeFileNoFollow(tmpPath, content, 0o600);
   try {
-    await rename(tmpPath, targetPath);
+    await operatorChange({ op: "rename", path: tmpPath, base: dirname(targetPath), destination: targetPath, destinationBase: dirname(targetPath) }, filesystemOperator(targetPath));
   } catch (e) {
     try {
-      await unlink(tmpPath);
+      await operatorChange({ op: "unlink", path: tmpPath, base: dirname(targetPath), missingOk: true }, filesystemOperator(targetPath));
     } catch {
       /* tmp may already be gone */
     }
@@ -251,15 +225,10 @@ export async function installClaudeCodeAllowlist(
 ): Promise<InstallClaudeCodeAllowlistResult> {
   const settingsPath = opts.settingsJsonPath ?? defaultSettingsJsonPath();
 
-  // Ensure the directory exists; fresh-install case has no ~/.claude/.
-  // Created segment-by-segment under its trusted root (never mkdir(recursive)
-  // through a symlinked ancestor — #492 symlink-redirection threat model). A
-  // symlinked `~/.claude` is refused loudly rather than followed.
+  // Create the operator settings directory before installation.
   await mkdirSafeUnderRoot(dirname(settingsPath));
-
-  const fileExists = await pathExists(settingsPath);
-
-  if (!fileExists) {
+  const priorText = await readSettingsIfPresent(settingsPath);
+  if (priorText === undefined) {
     // Fresh install: write a minimal settings.json with just the
     // Sanctuary permissions block.
     const fresh: SettingsShape = {
@@ -275,7 +244,6 @@ export async function installClaudeCodeAllowlist(
     };
   }
 
-  const priorText = await readFile(settingsPath, "utf8");
   const settings = parseSettings(priorText, settingsPath);
   const existingAllow = readAllowList(settings, settingsPath);
   const existingSet = new Set(existingAllow);
@@ -346,11 +314,11 @@ export async function removeClaudeCodeAllowlist(
 ): Promise<RemoveClaudeCodeAllowlistResult> {
   const settingsPath = opts.settingsJsonPath ?? defaultSettingsJsonPath();
 
-  if (!(await pathExists(settingsPath))) {
+  const priorText = await readSettingsIfPresent(settingsPath);
+  if (priorText === undefined) {
     return { removedFrom: null, removed: [] };
   }
 
-  const priorText = await readFile(settingsPath, "utf8");
   const settings = parseSettings(priorText, settingsPath);
   const existingAllow = readAllowList(settings, settingsPath);
 

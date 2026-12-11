@@ -1,3 +1,4 @@
+import { operatorChange, isPrivilegedFilesystemParent, type OperatorIdentity } from "../../storage/operator-fs.js";
 /**
  * Single-flight publication of one liveness record under `<fortress>/liveness/`.
  *
@@ -145,6 +146,8 @@ export interface LivenessPublisherOptions {
   /** The daemon instance's start on the boot uptime clock; a later start on the same boot is a newer instance. */
   instanceStartedUptimeMs: number;
   operatorUid: number;
+  /** Required for root daemon publication, from its fortress owner contract. */
+  operator?: OperatorIdentity;
   fs?: PublisherFs;
   /** INTERNAL/TEST: the claim-read deadline clock. */
   claimReadDeadline?: PublisherDeadlineClock;
@@ -179,6 +182,8 @@ export class LivenessRecordPublisher {
   private failures = 0;
 
   constructor(private readonly options: LivenessPublisherOptions) {
+    // A root daemon declares the fortress owner before admitting a publication.
+    if (isPrivilegedFilesystemParent() && (!options.operator || options.operator.uid !== options.operatorUid || options.operator.uid <= 0 || options.operator.gid <= 0)) throw new LivenessPublicationError("liveness publication requires its non-root fortress owner");
     this.fs = options.fs ?? nodePublisherFs;
     this.directory = join(options.fortressPath, LIVENESS_DIRECTORY);
     this.target = join(this.directory, options.fileName);
@@ -263,9 +268,25 @@ export class LivenessRecordPublisher {
     if (lastError !== null) throw lastError;
   }
 
+  private async unlink(path: string): Promise<void> {
+    if (isPrivilegedFilesystemParent()) { await operatorChange({ op: "unlink", path, base: this.options.fortressPath, missingOk: true }, this.options.operator!); return; }
+    await this.fs.unlink(path);
+  }
+
+  private async rename(path: string, destination: string): Promise<void> {
+    if (isPrivilegedFilesystemParent()) { await operatorChange({ op: "rename", path, destination, base: this.options.fortressPath, destinationBase: this.options.fortressPath }, this.options.operator!); return; }
+    await this.fs.rename(path, destination);
+  }
+
+  private async link(path: string, destination: string): Promise<void> {
+    if (isPrivilegedFilesystemParent()) { await operatorChange({ op: "link", path, destination, base: this.options.fortressPath, destinationBase: this.options.fortressPath }, this.options.operator!); return; }
+    await this.fs.link(path, destination);
+  }
+
   private async ensureDirectory(): Promise<void> {
     try {
-      await this.fs.mkdir(this.directory, { mode: DIRECTORY_MODE });
+      if (isPrivilegedFilesystemParent()) await operatorChange({ op: "mkdir", path: this.directory, base: this.options.fortressPath, mode: DIRECTORY_MODE }, this.options.operator!);
+      else await this.fs.mkdir(this.directory, { mode: DIRECTORY_MODE });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
@@ -289,8 +310,12 @@ export class LivenessRecordPublisher {
   /** Create `path` exclusively with `text`, checking custody on the descriptor; nothing is left behind on failure. */
   private async writeExclusive(path: string, text: string): Promise<void> {
     this.assertActive();
-    await this.fs.unlink(path).catch(() => undefined);
+    await this.unlink(path).catch(() => undefined);
     this.assertActive();
+    if (isPrivilegedFilesystemParent()) {
+      await operatorChange({ op: "exclusive", path, base: this.options.fortressPath, data: text, mode: FILE_MODE }, this.options.operator!);
+      return;
+    }
     const handle = await this.fs.open(
       path,
       fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
@@ -310,7 +335,7 @@ export class LivenessRecordPublisher {
     } finally {
       if (!written) {
         await handle.close().catch(() => undefined);
-        await this.fs.unlink(path).catch(() => undefined);
+        await this.unlink(path).catch(() => undefined);
       }
     }
   }
@@ -397,25 +422,25 @@ export class LivenessRecordPublisher {
     if (superseded.status === "claim") {
       for (const path of [this.tempFor(superseded.claim.instance), this.claimTempFor(superseded.claim.instance)]) {
         this.assertActive();
-        await this.fs.unlink(path).catch(() => undefined);
+        await this.unlink(path).catch(() => undefined);
       }
     }
     await this.writeExclusive(this.claimTemp, serializePublicationClaim(this.mine));
     try {
       this.assertActive();
       if (superseded.status === "claim") {
-        await this.fs.rename(this.claimTemp, this.claimPath);
+        await this.rename(this.claimTemp, this.claimPath);
         return;
       }
       try {
-        await this.fs.link(this.claimTemp, this.claimPath);
+        await this.link(this.claimTemp, this.claimPath);
       } catch (error) {
         // Another instance created the claim first; the caller re-reads and orders against it.
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       }
     } finally {
       // Only this instance's own claim temp is removed; after a rename it is already gone.
-      await this.fs.unlink(this.claimTemp).catch(() => undefined);
+      await this.unlink(this.claimTemp).catch(() => undefined);
     }
   }
 
@@ -452,7 +477,7 @@ export class LivenessRecordPublisher {
         if (standing === "standing_OWNER") {
           // The final check: ownership was read into a local and retirement is settled here; the rename is issued with no await between.
           this.assertActive();
-          await this.fs.rename(this.temp, this.target);
+          await this.rename(this.temp, this.target);
           committed = true;
           return;
         }
@@ -463,7 +488,7 @@ export class LivenessRecordPublisher {
         await this.writeClaim(read);
       }
     } finally {
-      if (!committed) await this.fs.unlink(this.temp).catch(() => undefined);
+      if (!committed) await this.unlink(this.temp).catch(() => undefined);
     }
   }
 }

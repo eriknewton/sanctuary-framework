@@ -1340,7 +1340,7 @@ export async function startMacOSCastleWallDaemon(
 
   // The full daemon's liveness recorder. It is independent telemetry: a failure here never disables enforcement or releases an audit lock.
   const livenessRecorder = daemonMode === "full"
-    ? await createLivenessRecorder(input, () => manifestState.signed.manifest.agent_origin, nowMs, () => lastWriteLockRecoveryAtMs, listener => { writeLockRecoverySink = listener; })
+    ? await createLivenessRecorder(input, fortressCreateOwner, () => manifestState.signed.manifest.agent_origin, nowMs, () => lastWriteLockRecoveryAtMs, listener => { writeLockRecoverySink = listener; })
     : null;
   const consumer = new MacOSFlowEventConsumer({
     manifestProvider: {
@@ -3387,6 +3387,7 @@ function canaryOriginFrom(fortressId: string, origin: { mode?: unknown; agent_ui
 /** Build the full daemon's recorder; the boot identity is read once here. */
 async function createLivenessRecorder(
   input: MacOSCastleWallDaemonInput,
+  operator: { uid: number; gid: number } | undefined,
   agentOrigin: () => { mode?: unknown; agent_uid?: unknown; gate_uid?: unknown } | undefined | null,
   now: () => number,
   lastWriteLockRecoveryAtMs: () => number | null,
@@ -3396,13 +3397,14 @@ async function createLivenessRecorder(
   // A failed boot read publishes boot_id null, which every reader takes as untrusted time.
   const bootId = await (input.livenessHostClock?.bootId() ?? Promise.resolve(null)).catch(() => null);
   return new LivenessRecorder({
+    operator,
     fortressPath: input.fortressPath,
     subject: {
       fortress_id: input.fortressId,
       // Must match observerHostId in server/src/castle-wall/liveness/observer.ts so daemon and observer name the same host.
       host_id: observerHostId(osHostname()),
       platform: input.platform ?? process.platform,
-      operator_uid: process.getuid?.() ?? -1,
+      operator_uid: operator?.uid ?? process.getuid?.() ?? -1,
     },
     bootId,
     instanceStartedUptimeMs: uptimeMs(),

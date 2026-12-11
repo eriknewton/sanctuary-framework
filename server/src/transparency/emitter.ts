@@ -1,3 +1,8 @@
+/** A 512 MiB ceiling bounds the executable fingerprint read. */
+const EMITTER_BINARY_MAX_BYTES = 512 * 1024 * 1024;
+import { readOperatorFile } from "../storage/operator-read.js";
+import { readFileCustody } from "../storage/custody-fs.js";
+import { operatorChange, filesystemOperator, type OperatorIdentity } from "../storage/operator-fs.js";
 /**
  * Sanctuary Verifiable Transparency — checkpoint emitter.
  *
@@ -15,9 +20,9 @@
  */
 
 import { createHash } from "node:crypto";
-import { open, readdir, readFile, rm } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import { uptime as osUptime } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { canonicalJson, sha256Hex } from "../audit/chain.js";
 import {
@@ -225,10 +230,10 @@ export async function emitEnforcementCheckpoint(
       });
 
       // 2. Policy posture (hashes + counts only).
-      const policy = await readPolicyPosture(input.fortressPath);
+      const policy = await readPolicyPosture(input.fortressPath, asFilesystemCapabilities(input.storage)?.filesystemOwner);
 
       // 3. Emitting-binary identity (self-reported; documented as such).
-      const daemon = await readBinaryIdentity(input.binaryPath, input.version);
+      const daemon = await readBinaryIdentity(input.binaryPath, input.version, asFilesystemCapabilities(input.storage)?.filesystemOwner);
 
       // 4. Counter continuity against the persisted store + MAC'd floor.
       const previous = await readPersistedCheckpoints(input.storage);
@@ -393,7 +398,8 @@ function finalizeEnforcement(acc: EnforcementAccumulator): CheckpointEnforcement
  * refuse rather than emitting a checkpoint that implies enforcement.
  */
 async function readPolicyPosture(
-  fortressPath: string
+  fortressPath: string,
+  operator?: OperatorIdentity,
 ): Promise<CheckpointPolicy> {
   const rulesDir = join(fortressPath, "policy", "egress", "rules");
   let filenames: string[];
@@ -410,7 +416,7 @@ async function readPolicyPosture(
   for (const name of filenames) {
     let bytes: Uint8Array;
     try {
-      bytes = await readFile(join(rulesDir, name));
+      bytes = await readOperatorFile(join(rulesDir, name), undefined, operator);
     } catch (err) {
       throw new TransparencyEmitError(
         `policy rule file ${name} could not be read: ${errorMessage(err)}`
@@ -427,8 +433,8 @@ async function readPolicyPosture(
 
   let manifestSha256: string | null = null;
   try {
-    const manifestBytes = await readFile(
-      join(fortressPath, "policy", "egress", "manifest.json")
+    const manifestBytes = await readOperatorFile(
+      join(fortressPath, "policy", "egress", "manifest.json"), undefined, operator
     );
     manifestSha256 = createHash("sha256").update(manifestBytes).digest("hex");
   } catch (err) {
@@ -448,11 +454,14 @@ async function readPolicyPosture(
 
 async function readBinaryIdentity(
   binaryPath: string,
-  version: string
+  version: string,
+  operator?: OperatorIdentity,
 ): Promise<{ version: string; binary_sha256: string }> {
   let bytes: Uint8Array;
   try {
-    bytes = await readFile(binaryPath);
+    bytes = await readFileCustody(binaryPath, { maxBytes: EMITTER_BINARY_MAX_BYTES, onDescriptorVerified: ({ stats }) => {
+      if (stats.uid !== 0 && stats.uid !== (operator ?? filesystemOperator(binaryPath)).uid) throw new Error("Emitter binary owner is not its declared system or operator account");
+    } });
   } catch (err) {
     throw new TransparencyEmitError(
       `emitting binary could not be hashed (${binaryPath}): ${errorMessage(err)}`
@@ -655,25 +664,15 @@ async function withEmitLock<T>(
 ): Promise<T> {
   const capabilities = asFilesystemCapabilities(storage);
   if (!capabilities) return operation();
-  const { mkdir } = await import("node:fs/promises");
   const dir = capabilities.namespacePath(TRANSPARENCY_CHECKPOINT_NAMESPACE);
-  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const operator = capabilities.filesystemOwner ?? filesystemOperator(dir);
+  await operatorChange({ op: "mkdir", path: dir, base: dir, mode: 0o700 }, operator);
   const lockPath = join(dir, TRANSPARENCY_EMIT_LOCK_FILE);
   const started = Date.now();
   for (;;) {
     try {
-      const handle = await open(lockPath, "wx", 0o600);
-      try {
-        await handle.writeFile(
-          JSON.stringify({
-            pid: process.pid,
-            acquired_at: new Date().toISOString(),
-          })
-        );
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
+      await operatorChange({ op: "exclusive", path: lockPath, base: dir,
+        data: JSON.stringify({ pid: process.pid, acquired_at: new Date().toISOString() }), mode: 0o600 }, operator);
       break;
     } catch (err) {
       const code =
@@ -685,7 +684,7 @@ async function withEmitLock<T>(
           `transparency emit lock could not be acquired: ${errorMessage(err)}`
         );
       }
-      if (await breakProvablyStaleLock(lockPath)) continue;
+      if (await breakProvablyStaleLock(lockPath, operator)) continue;
       if (Date.now() - started >= TRANSPARENCY_EMIT_LOCK_TIMEOUT_MS) {
         throw new TransparencyEmitError(
           `another transparency emission is in progress (lock ${lockPath} held >${TRANSPARENCY_EMIT_LOCK_TIMEOUT_MS}ms); refusing to emit concurrently`
@@ -697,15 +696,15 @@ async function withEmitLock<T>(
   try {
     return await operation();
   } finally {
-    await rm(lockPath, { force: true });
+    await operatorChange({ op: "unlink", path: lockPath, base: dirname(lockPath), missingOk: true }, operator);
   }
 }
 
-async function breakProvablyStaleLock(lockPath: string): Promise<boolean> {
+async function breakProvablyStaleLock(lockPath: string, operator: OperatorIdentity): Promise<boolean> {
   let holderPid: number | undefined;
   let acquiredAtMs: number | undefined;
   try {
-    const parsed = JSON.parse(await readFile(lockPath, "utf8")) as {
+    const parsed = JSON.parse(await readOperatorFile(lockPath, "utf8", operator)) as {
       pid?: unknown;
       acquired_at?: unknown;
     };
@@ -734,7 +733,7 @@ async function breakProvablyStaleLock(lockPath: string): Promise<boolean> {
     acquiredAtMs < bootTimeMs;
   const holderDead = holderPid !== undefined && !isProcessAlive(holderPid);
   if (!predatesBoot && !holderDead) return false;
-  await rm(lockPath, { force: true });
+  await operatorChange({ op: "unlink", path: lockPath, base: dirname(lockPath), missingOk: true }, operator);
   return true;
 }
 

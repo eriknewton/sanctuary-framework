@@ -225,7 +225,8 @@ async function openReadHandle(path: string) {
 const READ_BOUND_SENTINEL_BYTES = 1;
 const READ_BOUND_CHUNK_BYTES = 64 * 1024; // 64 KiB keeps allocation bounded while streaming descriptor reads.
 
-async function readDescriptorBytesBounded(
+/** Read at most the declared ceiling plus its overflow sentinel from an already verified descriptor. */
+export async function readDescriptorBytesBounded(
   handle: Awaited<ReturnType<typeof open>>,
   path: string,
   maxBytes: number,

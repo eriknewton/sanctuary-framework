@@ -1,3 +1,5 @@
+import { operatorChange, filesystemOperator } from "../storage/operator-fs.js";
+import { writeFileCustody } from "../storage/custody-fs.js";
 /**
  * Sanctuary v1.1 exit-bundle export/import implementation.
  *
@@ -19,7 +21,7 @@ export { MAX_EXIT_IMPORT_JOURNAL_LOCATIONS } from "../storage/exit-import-journa
 
 import { SignerPruneError, initialSignerPruneOutcome } from "../storage/signer-prune-outcome.js";
 
-import { mkdir, writeFile } from "node:fs/promises";
+
 import { join, resolve } from "node:path";
 import type {
   FilesystemStorageCapabilities,
@@ -853,8 +855,8 @@ async function writeJsonArtifact(
 ): Promise<ExitBundleArtifactEntry> {
   const bytes = jsonBytes(value);
   const fullPath = join(bundleDir, path);
-  await mkdir(join(bundleDir, ARTIFACT_DIR), { recursive: true, mode: 0o700 });
-  await writeFile(fullPath, bytes, { mode: 0o600 });
+  await operatorChange({ op: "mkdir", path: join(bundleDir, ARTIFACT_DIR), base: bundleDir, mode: 0o700 }, filesystemOperator(bundleDir));
+  await writeFileCustody(fullPath, bytes, { mode: 0o600, fortressBase: bundleDir });
   return {
     kind,
     path,
@@ -1500,8 +1502,8 @@ export async function exportExitBundle(
   const stateNamespaces = await resolveExportStateNamespaces(opts);
   await preflightExitStateStorageNames(opts, stateNamespaces);
   const bundleDir = resolve(opts.bundleDir);
-  await mkdir(bundleDir, { recursive: true, mode: 0o700 });
-  await mkdir(join(bundleDir, ARTIFACT_DIR), { recursive: true, mode: 0o700 });
+  await operatorChange({ op: "mkdir", path: bundleDir, base: bundleDir, mode: 0o700 }, filesystemOperator(bundleDir));
+  await operatorChange({ op: "mkdir", path: join(bundleDir, ARTIFACT_DIR), base: bundleDir, mode: 0o700 }, filesystemOperator(bundleDir));
 
   const identity = opts.identityManager.getDefault();
   if (!identity) {
@@ -1674,7 +1676,7 @@ export async function exportExitBundle(
     signature: toBase64url(signature),
   };
   const manifestBytes = jsonBytes(manifest);
-  await writeFile(join(bundleDir, "manifest.json"), manifestBytes, { mode: 0o600 });
+  await writeFileCustody(join(bundleDir, "manifest.json"), manifestBytes, { mode: 0o600, fortressBase: bundleDir });
 
   // Recognition-Layer Path C primary build 2: audit-emit the
   // did:web inclusion. Fires only when the body embedded the

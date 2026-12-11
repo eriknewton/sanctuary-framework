@@ -1,3 +1,5 @@
+import { requireSystemDirectory } from "../storage/system-directory.js";
+import { dirname } from "node:path";
 /**
  * Root-supervisor filesystem LAYOUT PLAN for the exclusive-egress runtime
  * surfaces (Unified Protect Slice 5 S5-6 fix-round, review BLOCKER-1 +
@@ -198,8 +200,13 @@ export async function applyGateRuntimeFsPlan(
  * root-owned makes the shape impossible.
  */
 export function createRealGateRuntimeFsOps(): GateRuntimeFsOps {
+  const requireRuntimePath = (path: string): void => {
+    const root = "/var/db/sanctuary";
+    requireSystemDirectory(path === root || path.startsWith(`${root}/`) && !path.split("/").includes("..") ? root : dirname(path), root);
+  };
   return {
     async mkdir(path: string): Promise<void> {
+      requireRuntimePath(path);
       const { lstat, mkdir } = await import("node:fs/promises");
       try {
         await mkdir(path);
@@ -215,10 +222,12 @@ export function createRealGateRuntimeFsOps(): GateRuntimeFsOps {
       }
     },
     async chown(path: string, uid: number, gid: number): Promise<void> {
+      requireRuntimePath(path);
       const { chown } = await import("node:fs/promises");
       await chown(path, uid, gid);
     },
     async chmod(path: string, mode: number): Promise<void> {
+      requireRuntimePath(path);
       const { chmod } = await import("node:fs/promises");
       await chmod(path, mode);
     },

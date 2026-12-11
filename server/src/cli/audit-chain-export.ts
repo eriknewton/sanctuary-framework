@@ -1,3 +1,5 @@
+import { operatorChange, filesystemOperator } from "../storage/operator-fs.js";
+import { writeFileCustody } from "../storage/custody-fs.js";
 /**
  * sanctuary audit-chain export
  *
@@ -14,7 +16,7 @@
  *   sanctuary audit-chain export --output chain.jsonl
  */
 
-import { createWriteStream } from "node:fs";
+import { dirname } from "node:path";
 import { Writable } from "node:stream";
 import { basename, join } from "node:path";
 import type { StorageBackend } from "../storage/interface.js";
@@ -186,6 +188,15 @@ export async function exportAuditChain(
   storage: StorageBackend,
   out: Writable
 ): Promise<AuditChainExportSummary> {
+  // Await each record so helper latency cannot accumulate an unbounded export buffer.
+  const writeRecord = (record: unknown): Promise<void> => new Promise((resolve, reject) => {
+    const onError = (error: Error): void => reject(error);
+    out.once("error", onError);
+    out.write(JSON.stringify(record) + "\n", (error?: Error | null) => {
+      if (error) reject(error);
+      else { out.off("error", onError); resolve(); }
+    });
+  });
   // Export entries, sorted by key (keys are sequence-padded for natural sort)
   const entryMetas = await storage.list(AUDIT_EXPORT_NAMESPACE);
   entryMetas.sort((a, b) => a.key.localeCompare(b.key));
@@ -219,7 +230,7 @@ export async function exportAuditChain(
       timestamp: parsed.timestamp,
       encrypted_payload_bytes: parsed.encrypted_payload_bytes,
     };
-    out.write(JSON.stringify(record) + "\n");
+    await writeRecord(record);
     entriesExported++;
   }
 
@@ -258,7 +269,7 @@ export async function exportAuditChain(
         base_prev_hash: parsed.data.base_prev_hash,
         mac: parsed.mac,
       };
-      out.write(JSON.stringify(record) + "\n");
+      await writeRecord(record);
       checkpointsExported++;
       continue;
     }
@@ -295,7 +306,7 @@ export async function exportAuditChain(
         ...(parsed.public_key != null ? { public_key: parsed.public_key } : {}),
         unsigned: parsed.unsigned,
       };
-      out.write(JSON.stringify(record) + "\n");
+      await writeRecord(record);
       checkpointsExported++;
     } else if (parsed.checkpoint_kind === "legacy-anchor") {
       const record: LegacyAnchorExportRecord = {
@@ -310,7 +321,7 @@ export async function exportAuditChain(
         ...(parsed.public_key != null ? { public_key: parsed.public_key } : {}),
         unsigned: parsed.unsigned,
       };
-      out.write(JSON.stringify(record) + "\n");
+      await writeRecord(record);
       checkpointsExported++;
     }
   }
@@ -455,11 +466,16 @@ export async function runExport(args: ExportArgs): Promise<void> {
   }
 
   if (args.output) {
-    const stream = createWriteStream(args.output, { encoding: "utf8" });
+    const output = args.output;
+    const operator = filesystemOperator(output);
+    await writeFileCustody(output, "", { mode: 0o600, fortressBase: dirname(output), createParent: false });
+    const stream = new Writable({ write(chunk, _encoding, callback) {
+      void operatorChange({ op: "append", path: output, base: dirname(output), data: chunk, mode: 0o600 }, operator).then(() => callback(), callback);
+    } });
     const summary = await exportAuditChain(storage, stream);
     await new Promise<void>((resolve, reject) => {
+      stream.once("error", reject);
       stream.end(() => resolve());
-      stream.on("error", reject);
     });
     process.stderr.write(`Exported audit chain to ${args.output}\n`);
     writeSkipNoteIfIncomplete(summary);

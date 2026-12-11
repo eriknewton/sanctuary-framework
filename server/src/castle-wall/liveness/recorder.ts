@@ -209,6 +209,7 @@ export interface PendingEvidenceCounts {
 
 export interface LivenessRecorderOptions {
   fortressPath: string;
+  operator?: { uid: number; gid: number };
   subject: { fortress_id: string; host_id: string; platform: string; operator_uid: number };
   /** Read once at start; null publishes `boot_id: null`, which reads time_untrusted. */
   bootId: string | null;
@@ -277,6 +278,7 @@ export class LivenessRecorder {
       bootId: options.bootId,
       instanceStartedUptimeMs: options.instanceStartedUptimeMs,
       operatorUid: options.subject.operator_uid,
+      operator: options.operator,
       fs: options.publisherFs,
     });
   }

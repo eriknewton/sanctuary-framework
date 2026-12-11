@@ -58,37 +58,27 @@ export function filesystemChanges(root: string): Map<string, string[]> {
   return changes;
 }
 
-// PENDING entries must retain a filesystem change until their later-stage migration is complete.
-export const PENDING: Record<string, string> = {
-  "broker-mcp/producer-signature.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "castle-wall/liveness/record-store.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "castle-wall/runtime/business-durable-sink.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "cli/agents/runtime.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "cli/audit-chain-export.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "cli/castle-wall-observe.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "config.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "dashboard/v1_1/wiring.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "disclosure/broker/keychain-backend.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "distress/tools.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "egress-gate/drift-guard.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "egress-gate/gate-credential.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "egress-gate/gate-daemon.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "egress-gate/harness-daemon.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "egress-gate/liveness-oracle.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "egress-gate/peer-resolver-daemon.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "egress-gate/pf-anchor.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "egress-gate/release-barrier.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "egress-gate/runtime-fs-plan.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "egress-gate/surrogate-helper-daemon.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "exit/bundle.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "file-grant/fs-ops.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "transparency/emitter.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "wrap/claude-code-allowlist.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "wrap/hermes-posture.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "wrap/recovery-key-disclosure.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-};
+// Stage C classifies every reachable filesystem change.
+export const PENDING: Record<string, string> = {};
 
 export const ALLOWLIST: Record<string, string> = {
+  "wrap/hermes-posture.ts": "Hermes account configuration in its own home; runHermesPosture refuses real or effective root before any change.",
+  "egress-gate/harness-daemon.ts": "The fixed agent harness plist in /Library/LaunchDaemons; filesystem calls are supplied by the root system writer.",
+  "egress-gate/pf-anchor.ts": "Root staging directories are exclusively created beneath /var/run; non-root staging uses its own temporary directory.",
+  "wrap/recovery-key-disclosure.ts": "Non-root recovery-file staging and directory descriptor mode repair; root creation, publication, cleanup and mode changes use the operator helper.",
+  "castle-wall/liveness/record-store.ts": "Non-root liveness publisher executor; root mutations dispatch with the daemon fortress owner and reads use bounded checked descriptors.",
+  "egress-gate/release-barrier.ts": "Root hold files and wrapper in /var/db/sanctuary/agent-harness and harness plist in /Library/LaunchDaemons; root hold-directory overrides refuse.",
+  "egress-gate/gate-credential.ts": "Root system /var/db/sanctuary/gate-cred; individual files belong to the named gate or agent account and root directory overrides refuse.",
+  "egress-gate/liveness-oracle.ts": "Root system /var/db/sanctuary/gate-liveness; token belongs to the named gate account and root directory overrides refuse.",
+  "egress-gate/gate-daemon.ts": "Dedicated gate account runtime directory /var/db/sanctuary/gate-runtime/<agent uid>; runEgressGateDaemon refuses root before startup.",
+  "egress-gate/peer-resolver-daemon.ts": "Root system /var/db/sanctuary/gate-peer-resolver; socket custody is assigned to the declared gate account and root directory overrides refuse.",
+  "egress-gate/surrogate-helper-daemon.ts": "Root system /var/db/sanctuary/gate-surrogate; sockets use declared gate and operator identities and root directory overrides refuse.",
+  "egress-gate/drift-guard.ts": "Root staging directories are exclusively created beneath /var/run; non-root staging uses its own temporary directory.",
+  "egress-gate/runtime-fs-plan.ts": "Root system layout confined to /var/db/sanctuary, including the declared gate account runtime subdirectory.",
+  "disclosure/broker/keychain-backend.ts": "The login account broker keychain directory; KeychainBackend construction refuses real or effective root.",
+  "castle-wall/runtime/business-durable-sink.ts": "The non-root Business consumer private directory; createBusinessDurableSink refuses real or effective root before opening it.",
+  "file-grant/fs-ops.ts": "Read-only source and ACL descriptors, plus non-root macOS ACL link operations; root grant-tree and ACL changes dispatch to the operator helper.",
+
   "storage/custody-lock-scaffold.ts": "Non-root executor for fortress scaffolds; root runtime scaffolds use checked private root-owned directories in /tmp or /run/user/0.",
   "storage/permissions.ts": "Non-root executor for the operator fortress; root dispatches the whole permission walk to the operator helper.",
   "castle-wall/provision/fortress-custody.ts": "Root manifests use /Library/Application Support/Sanctuary/custody-repair only; fortress custody normalization uses checked no-follow descriptors, with no pathname chown or chmod implementation.",

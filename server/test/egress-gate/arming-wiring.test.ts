@@ -682,7 +682,7 @@ describe("verifyHarnessJobDisabled (persistent override-db read-back)", () => {
 describe("createProductionReleaseBarrierOps wrapper-refusal reader", () => {
   function mkReaderOps(harnessLogDir: string) {
     return createProductionReleaseBarrierOps({
-      agentUid: 502,
+      agentUid: process.getuid!(),
       agentAccount: "sanctuary-hermes",
       harnessLaunch: TEST_LAUNCH,
       fortressPath: "/fortress/a",

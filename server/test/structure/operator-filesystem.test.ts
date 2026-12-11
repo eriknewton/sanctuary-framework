@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { filesystemChanges, inventoryFailures } from "./operator-filesystem-inventory.js";
+import { filesystemChanges, inventoryFailures, PENDING } from "./operator-filesystem-inventory.js";
 
 describe("root entry point filesystem disposition", () => {
   it("requires every remaining filesystem change to have a current disposition", () => {
@@ -27,3 +27,5 @@ it("both production exclusive publishers defer reload until generation publicati
 it("refuses an unreviewed call inside a classified module", () => {
   expect(inventoryFailures(new Map([["storage/custody-fs.ts", ["writeFile(unreviewed, data)"]]]), {}, { "storage/custody-fs.ts": "Reviewed executor" })).toEqual(["Unreviewed filesystem change: storage/custody-fs.ts"]);
 });
+
+it("classifies every root entry without deferred modules", () => { expect(Object.keys(PENDING)).toEqual([]); });

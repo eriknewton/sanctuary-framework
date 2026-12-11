@@ -1,3 +1,5 @@
+import { readOperatorFile as readFile } from "../storage/operator-read.js";
+import { operatorChange, filesystemOperator, isPrivilegedFilesystemParent } from "../storage/operator-fs.js";
 /**
  * Governed File-Grant v1 -- real POSIX filesystem operations (build spec
  * section 4).
@@ -104,15 +106,12 @@ import { execFile as nodeExecFile } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import {
   link as fsLink,
-  mkdir,
   lstat,
   open as fsOpen,
   readdir,
-  readFile,
   realpath as fsRealpath,
   rm,
   stat,
-  symlink,
 } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import { validateAgentOrigin } from "../castle-wall/allowlist/agent-origin.js";
@@ -577,7 +576,7 @@ export class PosixFileGrantFsOps implements FsOps {
   }
 
   private async ensureTreeRoot(): Promise<void> {
-    await mkdir(this.treeRoot(), { recursive: true, mode: TREE_ROOT_MODE });
+    await operatorChange({ op: "mkdir", path: this.treeRoot(), base: this.fortressPath, mode: TREE_ROOT_MODE }, filesystemOperator(this.fortressPath));
   }
 
   /**
@@ -629,7 +628,7 @@ export class PosixFileGrantFsOps implements FsOps {
     const dest = this.resolveUnderRoot(relativeTreeEntry);
     await this.ensureTreeRoot();
     const agentSubdir = dirname(dest);
-    await mkdir(agentSubdir, { recursive: true, mode: AGENT_SUBDIR_MODE });
+    await operatorChange({ op: "mkdir", path: agentSubdir, base: this.fortressPath, mode: AGENT_SUBDIR_MODE }, filesystemOperator(this.fortressPath));
 
     // The per-agent subdirectory stays operator-owned so a non-root operator
     // can always unlink the grant-tree symlink during revoke. The read grant
@@ -641,11 +640,13 @@ export class PosixFileGrantFsOps implements FsOps {
     // allocates a fresh grant_id, so collisions are not expected in normal
     // operation, but a prior crashed mint could have left a partial link).
     try {
-      await rm(dest, { force: true });
-    } catch {
+      await operatorChange({ op: "remove", path: dest, base: this.fortressPath, recursive: false, force: true }, filesystemOperator(this.fortressPath));
+    } catch (error) {
+      // Helper refusal ends publication before another grant-tree change.
+      if (isPrivilegedFilesystemParent()) throw error;
       // Best-effort cleanup only; symlink() below surfaces any real problem.
     }
-    await symlink(canonicalSrc, dest);
+    await operatorChange({ op: "symlink", path: dest, base: this.fortressPath, source: canonicalSrc }, filesystemOperator(this.fortressPath));
   }
 
   async grantAgentRead(
@@ -738,7 +739,7 @@ export class PosixFileGrantFsOps implements FsOps {
     try {
       const st = await lstat(dest);
       if (st) {
-        await rm(dest, { force: true });
+        await operatorChange({ op: "remove", path: dest, base: this.fortressPath, recursive: false, force: true }, filesystemOperator(this.fortressPath));
         treeEntryRemoved = true;
       }
     } catch (err) {
@@ -884,7 +885,7 @@ export class PosixFileGrantFsOps implements FsOps {
   private async withFortressAceLock<T>(operation: () => Promise<T>): Promise<T> {
     const lockDir = this.treeRoot();
     try {
-      await mkdir(lockDir, { recursive: true, mode: TREE_ROOT_MODE });
+      await operatorChange({ op: "mkdir", path: lockDir, base: this.fortressPath, mode: TREE_ROOT_MODE }, filesystemOperator(this.fortressPath));
     } catch (mkdirErr) {
       // Only a PROVABLY-ABSENT fortress (stat -> ENOENT/ENOTDIR) takes the
       // unit-rig unlocked path. Any other stat error propagates -> fail closed.
@@ -1028,15 +1029,18 @@ export class PosixFileGrantFsOps implements FsOps {
   ): Promise<string> {
     const dest = this.resolveUnderRoot(relativeTreeEntry);
     await this.ensureTreeRoot();
-    await mkdir(dirname(dest), { recursive: true, mode: AGENT_SUBDIR_MODE });
+    await operatorChange({ op: "mkdir", path: dirname(dest), base: this.fortressPath, mode: AGENT_SUBDIR_MODE }, filesystemOperator(this.fortressPath));
     try {
-      await this.macAclLinkOps.rm(dest, { force: true });
-    } catch {
+      await this.removeMacAclEntry(dest);
+    } catch (error) {
+      // Helper refusal ends publication before another grant-tree change.
+      if (isPrivilegedFilesystemParent()) throw error;
       // link() below surfaces any real collision or permissions problem.
     }
 
     try {
-      await this.macAclLinkOps.link(pinnedSource.source_realpath, dest);
+      if (isPrivilegedFilesystemParent()) await operatorChange({ op: "link", path: pinnedSource.source_realpath, base: dirname(pinnedSource.source_realpath), destination: dest, destinationBase: this.fortressPath }, filesystemOperator(this.fortressPath));
+      else await this.macAclLinkOps.link(pinnedSource.source_realpath, dest);
       await this.assertMacAclTargetIdentity(dest, pinnedSource, "after macOS ACL hard link");
       return dest;
     } catch (err) {
@@ -1383,9 +1387,14 @@ export class PosixFileGrantFsOps implements FsOps {
     }
   }
 
+  private async removeMacAclEntry(path: string): Promise<void> {
+    if (isPrivilegedFilesystemParent()) { await operatorChange({ op: "remove", path, base: this.fortressPath, recursive: false, force: true }, filesystemOperator(this.fortressPath)); return; }
+    await this.macAclLinkOps.rm(path, { force: true });
+  }
+
   private async removeMacAclHardLinkBestEffort(path: string): Promise<void> {
     try {
-      await this.macAclLinkOps.rm(path, { force: true });
+      await this.removeMacAclEntry(path);
     } catch {
       // Best-effort cleanup of the trusted hard link after a failed ACL path.
     }
@@ -1411,6 +1420,10 @@ export class PosixFileGrantFsOps implements FsOps {
   }
 
   private async runCommand(command: FileGrantExecCommand): Promise<FileGrantExecResult> {
+    // Filesystem ACL commands share the operator identity with grant-tree publication.
+    if (isPrivilegedFilesystemParent() && (command.file === "chmod" || command.file === "setfacl")) {
+      return await operatorChange({ op: "acl", path: this.fortressPath, base: this.fortressPath, command: command.file, args: command.args, timeoutMs: this.commandTimeoutMs }, filesystemOperator(this.fortressPath)) as FileGrantExecResult;
+    }
     return this.execRunner.execFile(command, this.commandTimeoutMs);
   }
 }

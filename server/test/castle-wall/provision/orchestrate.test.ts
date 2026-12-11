@@ -2967,3 +2967,17 @@ describe("operator-twin post-arm rollback regression", () => {
     expect(ops.disarm).toHaveBeenCalledTimes(1);
   });
 });
+
+it("a stopped existing account still enters home custody and a refusal stops before arming", async () => {
+  const rehome = vi.fn(async () => { throw new Error("fixture existing-home custody refusal"); });
+  const ops = happyPathOps({
+    lookupDedicatedAccountUid: async () => AGENT_UID,
+    createAccount: async () => ({ plan: { action: "skip", accountName: "sanctuary-hermes", uid: AGENT_UID, reason: "account already exists" }, uid: AGENT_UID }),
+    rehome,
+  });
+  // A stopped harness supplies no running uid and the current config probe supplies no configured uid.
+  const outcome = await runProvisionFlow(baseCtx({ detectResult: { needsProvisioning: true, alreadyDedicated: false, reason: "no configured or running harness uid" } }), ops);
+  expect(rehome).toHaveBeenCalledWith(AGENT_UID, AGENT_UID);
+  expect(outcome).toMatchObject({ kind: "aborted", stage: "rehome" });
+  expect(ops.arm).not.toHaveBeenCalled(); expect(ops.installHarnessDaemon).not.toHaveBeenCalled();
+});

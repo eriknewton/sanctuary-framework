@@ -1,3 +1,4 @@
+import { requireSystemDirectory } from "../storage/system-directory.js";
 /**
  * Sanctuary egress gate: the surrogate secret helper, a root-owned per-agent
  * LaunchDaemon that holds bound credential values only after an operator unlock.
@@ -1043,6 +1044,7 @@ export async function runSurrogateHelperDaemon(
   ]);
 
   const dir = deps.surrogateDir ?? GATE_SURROGATE_DIR;
+  requireSystemDirectory(dir, GATE_SURROGATE_DIR);
   const fsOps = deps.fsOps ?? realFsOps();
   const clock = deps.clock ?? { now: () => Date.now() };
   const maxConcurrent = deps.maxConcurrentQueries ?? SURROGATE_HELPER_MAX_CONCURRENT_QUERIES;

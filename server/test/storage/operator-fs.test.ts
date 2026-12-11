@@ -55,6 +55,10 @@ describe("operator filesystem identity", () => {
       { op: "writeDirect", path: prior, base: root, data: "next", mode: privateMode },
       { op: "unlink", path: prior, base: root },
       { op: "exclusive", path: join(root, "lock"), base: root, data: "lock", mode: privateMode },
+      { op: "fresh", path: join(root, "fresh"), base: root, mode: 0o700 },
+      { op: "append", path: prior, base: root, data: "next", mode: privateMode },
+      { op: "symlink", path: join(root, "entry"), base: root, source: prior },
+      { op: "acl", path: root, base: root, command: "chmod", args: ["u+r", prior], timeoutMs: OPERATOR_REQUEST_TIMEOUT_MS },
     ];
     for (const change of changes) await operatorChange(change, operator);
     expect(state.fork).toHaveBeenCalledWith(expect.stringContaining("operator-fs-worker"), [String(operator.uid), String(operator.gid)], expect.objectContaining({ cwd: "/", uid: operator.uid, gid: operator.gid }));

@@ -2721,13 +2721,7 @@ async function pathExistsNoFollow(path: string): Promise<boolean> {
 }
 
 async function readHarnessConfiguredUid(): Promise<number | undefined> {
-  // v1: the Hermes gateway plist (a per-user LaunchAgent today) declares no
-  // UserName/uid pin, so there is no config-declared identity to read yet.
-  // This returns undefined until re-homing installs the root LaunchDaemon,
-  // at which point a FUTURE run's harness-config probe (reading the
-  // installed daemon's plist) would resolve it -- left as a documented
-  // follow-up rather than guessed at here (fail-closed: absence, not a
-  // fabricated value).
+  // No configured uid is fabricated; a stopped existing account still goes through account lookup and home custody.
   return undefined;
 }
 

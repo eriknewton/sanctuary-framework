@@ -24,6 +24,10 @@ export function filesystemOperator(path: string): OperatorIdentity {
 // Must match performOperatorChange in operator-fs-operations.ts and operator-fs-worker.ts.
 export type OperatorChange =
   | { op: "write"; path: string; data: string | Uint8Array; options: WriteFileCustodyOptions }
+  | { op: "fresh"; path: string; base: string; mode: number }
+  | { op: "append"; path: string; base: string; data: string | Uint8Array; mode: number }
+  | { op: "symlink"; path: string; base: string; source: string }
+  | { op: "acl"; path: string; base: string; command: "chmod" | "setfacl"; args: string[]; timeoutMs: number }
   | { op: "writeDirect"; path: string; base: string; data: string | Uint8Array; mode: number }
   | { op: "mkdir"; path: string; base: string; mode: number }
   | { op: "unlink"; path: string; base: string; missingOk?: boolean }

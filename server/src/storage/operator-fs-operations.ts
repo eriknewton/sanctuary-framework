@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { ensureInertLockScaffold } from "./custody-lock-scaffold.js";
 import { tightenStoragePermissions } from "./permissions.js";
-import { lstat, open, unlink, rm, rename, link } from "node:fs/promises";
+import { lstat, open, unlink, rm, rename, link, symlink, mkdir, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { dirname } from "node:path";
 import { assertOperatorEntryCustody, prepareFortressDirectoryCustody, rejectLinkedWriteLeaf, writeFileCustodyWithDurability } from "./custody-fs.js";
@@ -11,6 +13,34 @@ import type { OperatorChange } from "./operator-fs-parent.js";
 export async function performOperatorChange(change: OperatorChange): Promise<unknown> {
   // Only the operator executor may resolve mutating paths here.
   if (process.geteuid?.() === 0) throw new Error(`Filesystem executor refused root identity at ${change.path}`);
+  if (change.op === "fresh") {
+    await prepareFortressDirectoryCustody(change.base, change.path, false);
+    const created = await mkdir(change.path, { recursive: true, mode: change.mode });
+    if (created === undefined) return undefined;
+    const { dev, ino } = await stat(change.path);
+    return { dev, ino };
+  }
+  if (change.op === "acl") {
+    await prepareFortressDirectoryCustody(change.base, change.base, false);
+    return promisify(execFile)(change.command, change.args, { timeout: change.timeoutMs, killSignal: "SIGKILL", maxBuffer: 64 * 1024 }); // 64 KiB bounds command diagnostics.
+  }
+  if (change.op === "append") {
+    await prepareFortressDirectoryCustody(change.base, dirname(change.path), false);
+    const handle = await open(change.path, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const held = await handle.stat();
+      // Appends may change only a single-name regular file owned by this operator.
+      if (!held.isFile() || held.nlink !== 1 || held.uid !== process.getuid?.()) throw new Error(`Append custody refused at ${change.path}`);
+      await handle.chmod(change.mode);
+      await handle.writeFile(change.data);
+      await handle.sync();
+    } finally { await handle.close(); }
+    return undefined;
+  }
+  if (change.op === "symlink") {
+    await prepareFortressDirectoryCustody(change.base, dirname(change.path), false);
+    return symlink(change.source, change.path);
+  }
   if (change.op === "write") {
     return writeFileCustodyWithDurability(change.path, change.data, { ...change.options, strictDurability: change.options.strictDurability === true });
   }

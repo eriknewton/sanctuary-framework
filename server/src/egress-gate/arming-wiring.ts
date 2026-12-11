@@ -1,3 +1,5 @@
+// A diagnostic record has at most sixteen short fields; sixteen KiB leaves encoding headroom.
+export const HARNESS_REFUSAL_MAX_BYTES = 16 * 1024;
 import { operatorChange, filesystemOperator } from "../storage/operator-fs.js";
 /**
  * Root-supervisor PRODUCTION WIRING for the exclusive-egress stack (Unified
@@ -44,7 +46,7 @@ import {
   createPublicKey,
   type KeyObject,
 } from "node:crypto";
-import { writeFileCustody } from "../storage/custody-fs.js";
+import { readFileCustody, writeFileCustody } from "../storage/custody-fs.js";
 import { chmod, chown, lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, normalize as normalizePath } from "node:path";
 
@@ -123,6 +125,7 @@ import {
   egressGateRuntimeUidDirPath,
   gateDaemonLogDirForHome,
   parseEgressGateRuntimeState,
+  readEgressGateRuntimeStateText,
   resolveGateDaemonArgvPrefix,
   type EgressGateRuntimeState,
 } from "./gate-daemon.js";
@@ -1219,7 +1222,7 @@ export async function waitForGateRuntime(
   const budgetMs = deps?.budgetMs ?? GATE_RUNTIME_WAIT_BUDGET_MS;
   const intervalMs = deps?.intervalMs ?? GATE_RUNTIME_WAIT_INTERVAL_MS;
   const path = egressGateRuntimeStatePath(agentUid);
-  const readState = deps?.readState ?? (async (uid: number): Promise<string> => readFile(egressGateRuntimeStatePath(uid), "utf8"));
+  const readState = deps?.readState ?? (async (uid: number): Promise<string> => readEgressGateRuntimeStateText(uid));
   const deadline = Date.now() + budgetMs;
   let lastError: string | undefined;
   for (;;) {
@@ -2240,7 +2243,7 @@ export function createProductionReleaseBarrierOps(input: {
       let runtime: EgressGateRuntimeState;
       try {
         const path = egressGateRuntimeStatePath(input.agentUid);
-        runtime = parseEgressGateRuntimeState(await readFile(path, "utf8"), path);
+        runtime = parseEgressGateRuntimeState(await readEgressGateRuntimeStateText(input.agentUid, input.gateUid), path);
       } catch (err) {
         return { ok: false, reasons: [`gate runtime state unreadable: ${(err as Error).message}`] };
       }
@@ -2309,7 +2312,7 @@ export function createProductionReleaseBarrierOps(input: {
       try {
         return {
           status: "present" as const,
-          record: parseReleaseWrapperRefusalRecord(await readFile(recordPath, "utf8")),
+          record: parseReleaseWrapperRefusalRecord(await readFileCustody(recordPath, { encoding: "utf8", uid: input.agentUid, maxBytes: HARNESS_REFUSAL_MAX_BYTES })),
         };
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === "ENOENT") return { status: "absent" as const };
@@ -2794,7 +2797,7 @@ export async function reconcileStaleExclusiveRoutingProduction(
     }> => createProductionAnchorRegistry().listQuarantined());
   const readRuntimeState =
     deps?.readRuntimeState ??
-    (async (uid: number): Promise<string> => readFile(egressGateRuntimeStatePath(uid), "utf8"));
+    (async (uid: number): Promise<string> => readEgressGateRuntimeStateText(uid));
   const verifyPortOwner = deps?.verifyPortOwner ?? verifyLoopbackTcpPortOwner;
   const plistExists = deps?.plistExists ?? defaultGateDaemonPlistExists;
   const removeFile = deps?.removeFile ?? (async (path: string): Promise<void> => removeWallPath(path, input.fortressPath));
@@ -4899,7 +4902,7 @@ export function createExclusiveEgressPostureProducer(input: {
       const entry = entries.find((e) => e.agent_uid === uid) ?? null;
       const stagingRecord = await staging.load(uid).catch(() => null);
       const runtimeStatePath = egressGateRuntimeStatePath(uid);
-      const runtime: EgressGateRuntimeState | null = await readFile(runtimeStatePath, "utf8")
+      const runtime: EgressGateRuntimeState | null = await readEgressGateRuntimeStateText(uid)
         .then((text) => parseEgressGateRuntimeState(text, runtimeStatePath))
         .catch(() => null);
       // The oracle token IS the pf-liveness verdict (the gate's own check).
