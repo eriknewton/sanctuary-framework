@@ -1061,6 +1061,8 @@ export async function applyCustodyRollback(
               result.skipped.push(skip);
               continue;
             }
+            // Second half of the recorded root exception: undoing a repair puts back the owner and mode the repair recorded, which can be
+            // another account. Only metadata changes, on the checked descriptor, and only while the entry still has the recorded or operator owner.
             if (needsChown) await handle.chown(entry.uid, entry.gid);
             if (needsChmod) await handle.chmod(targetMode);
           } finally {
