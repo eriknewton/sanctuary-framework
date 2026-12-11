@@ -53,14 +53,21 @@
  *     fortress explicitly (`SANCTUARY_FORTRESS_PATH`, `--fortress`).
  */
 
-import { execFile } from "node:child_process";
+import { execFile } from "../../helpers/dashboard-security-shim.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { promisify } from "node:util";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const execFileAsync = promisify(execFile);
+function execFileAsync(command: string, argv: string[], options: { timeout: number; env: NodeJS.ProcessEnv }): Promise<{ stdout: string; stderr: string }> {
+  // The fenced callback preserves both streams and numeric failures without a built-in promisify escape path.
+  return new Promise((done, reject) => {
+    execFile(command, argv, options, (error, stdout, stderr) => {
+      if (error) reject(Object.assign(error, { stdout, stderr }));
+      else done({ stdout, stderr });
+    });
+  });
+}
 
 const HELPER_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -201,7 +208,7 @@ export async function runCliRaw(
   const backoffMs = opts.backoffMs ?? DEFAULT_BACKOFF;
 
   const env: NodeJS.ProcessEnv = { ...process.env, NODE_NO_WARNINGS: "1", ...opts.env };
-  delete env.SANCTUARY_PASSPHRASE;
+  env.SANCTUARY_PASSPHRASE = undefined; // Keep the explicit removal when the launcher merges its fenced defaults.
 
   // Hermetic child fortress. See `isolateChildFortress` for why this is
   // necessary and where the bound sits. A caller who names HOME or

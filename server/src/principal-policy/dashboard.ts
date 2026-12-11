@@ -109,7 +109,7 @@ import {
   isHubApprovalPendingItem,
   pendingApprovalsRedactedMarker,
 } from "../dashboard/pending-redaction.js";
-import { constantTimeEquals } from "../http/auth.js";
+import { OperatorCredential, type OperatorCredentialInput } from "../http/operator-credential.js";
 import { logCaughtError } from "../http/error-envelope.js";
 import {
   attachPostListenHttpServerErrorLogger,
@@ -444,7 +444,9 @@ export interface DashboardConfig {
   /** SEC-002: auto_deny is always true. Field retained for interface compat but ignored. */
   auto_deny?: boolean;
   /** Bearer token for API authentication. If omitted, auth is disabled. */
-  auth_token?: string;
+  auth_token?: OperatorCredentialInput;
+  /** Suppress credential hints for a supervised start. */
+  service_mode?: boolean;
   /** TLS configuration for HTTPS. If omitted, plain HTTP is used. */
   tls?: {
     cert_path: string;
@@ -1045,7 +1047,7 @@ type FleetEnrollTokenBodyParse =
   | { ok: false; status: number; payload: Record<string, string> };
 
 export class DashboardApprovalChannel implements ApprovalChannel {
-  private config: DashboardConfig;
+  private config: Omit<DashboardConfig, "auth_token">;
   /**
    * Shared active-stream registry for the posture SSE live-refresh endpoint
    * (`/api/posture/stream`). One per server instance so the concurrency cap is
@@ -1143,7 +1145,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
   private dashboardHTML: string;
   private fortressHTML: string | null = null;
   private loginHTML: string;
-  private authToken: string | undefined;
+  private credential: OperatorCredential | undefined;
   private useTLS: boolean;
   /** Session TTL: longer for localhost, shorter for remote */
   private sessionTTLMs: number;
@@ -1552,8 +1554,9 @@ export class DashboardApprovalChannel implements ApprovalChannel {
 
   constructor(config: DashboardConfig) {
     this.resolveTrustAnchor = dashboardTrustAnchorObserver();
-    this.config = config;
-    this.authToken = config.auth_token;
+    const { auth_token, ...publicConfig } = config;
+    this.config = publicConfig;
+    this.credential = OperatorCredential.from(auth_token);
     this.useTLS = !!(config.tls?.cert_path && config.tls?.key_path);
     // Localhost gets 24h sessions; remote/TLS gets 5min
     const isLocalhost = config.host === "127.0.0.1" || config.host === "localhost" || config.host === "::1";
@@ -2067,7 +2070,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
       {
         authConfig: {
           loopbackAutoAuth: this._autoAuthLocalhost,
-          ...(this.authToken !== undefined ? { authToken: this.authToken } : {}),
+          ...(this.credential !== undefined ? { authToken: this.credential } : {}),
         },
         aggregator: this.approvalAggregator,
         operatorId: this.identityManager?.getPrimaryIdentityId() ?? undefined,
@@ -2144,7 +2147,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
       {
         authConfig: {
           loopbackAutoAuth: this._autoAuthLocalhost,
-          ...(this.authToken !== undefined ? { authToken: this.authToken } : {}),
+          ...(this.credential !== undefined ? { authToken: this.credential } : {}),
         },
         dispatcher: this.sentinelDispatcher,
       },
@@ -2162,7 +2165,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
       {
         authConfig: {
           loopbackAutoAuth: this._autoAuthLocalhost,
-          ...(this.authToken !== undefined ? { authToken: this.authToken } : {}),
+          ...(this.credential !== undefined ? { authToken: this.credential } : {}),
         },
         store: this.autoTriggerStore,
         dispatcher: this.autoTriggerDispatcher,
@@ -2184,7 +2187,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
       {
         authConfig: {
           loopbackAutoAuth: this._autoAuthLocalhost,
-          ...(this.authToken !== undefined ? { authToken: this.authToken } : {}),
+          ...(this.credential !== undefined ? { authToken: this.credential } : {}),
         },
         bridge: this.unifiedInboxBridge,
         ...(this.unifiedInboxRetentionPolicy
@@ -2232,7 +2235,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
       {
         authConfig: {
           loopbackAutoAuth: this._autoAuthLocalhost,
-          ...(this.authToken !== undefined ? { authToken: this.authToken } : {}),
+          ...(this.credential !== undefined ? { authToken: this.credential } : {}),
         },
         handoffLog: this.handoffLog,
         auditLog: this.handoffAuditLog,
@@ -2273,7 +2276,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
       {
         authConfig: {
           loopbackAutoAuth: this._autoAuthLocalhost,
-          ...(this.authToken !== undefined ? { authToken: this.authToken } : {}),
+          ...(this.credential !== undefined ? { authToken: this.credential } : {}),
         },
         registry: this.honeypotRegistry,
         findingStore: this.honeypotFindingStore,
@@ -2359,7 +2362,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
     return dispatchV11Request(
       {
         bindings: this.v11Bindings,
-        ...(this.authToken !== undefined ? { authToken: this.authToken } : {}),
+        ...(this.credential !== undefined ? { authToken: this.credential } : {}),
         loopbackAutoAuth: this._autoAuthLocalhost,
       },
       req,
@@ -2666,7 +2669,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
     // the shell.
     if (
       this.isRemoteBinding() &&
-      this.authToken &&
+      this.credential &&
       !this.isAuthenticated(req, url)
     ) {
       this.serveLoginPage(res);
@@ -5857,8 +5860,8 @@ export class DashboardApprovalChannel implements ApprovalChannel {
    * Slice 2 (single-owner): set true when `start()` was asked to treat
    * EADDRINUSE as a benign "another owner holds the port" outcome and the
    * bind failed with EADDRINUSE. The supervised boot path checks this and
-   * exits 0 (so launchd KeepAlive treats it as a successful run, never a
-   * crash that churns the restart loop). Never set on the interactive path,
+   * exits 0 (only KeepAlive SuccessfulExit=false suppresses a restart;
+   * unconditional KeepAlive=true restarts even a successful exit). Never set on the interactive path,
    * which keeps the loud operator message and a real reject/throw.
    */
   private _addrInUse = false;
@@ -5874,7 +5877,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
    * @param opts.exitCleanOnAddrInUse Slice 2 single-owner guard. When true
    *   (the supervised LaunchAgent path), an EADDRINUSE bind failure RESOLVES
    *   cleanly and sets {@link addrInUse} instead of rejecting, so the caller
-   *   can exit 0 and KeepAlive treats it as a successful run (no churn). When
+   *   can exit 0; only KeepAlive SuccessfulExit=false suppresses restarts. When
    *   false/omitted (interactive `sanctuary dashboard`), EADDRINUSE still
    *   prints the loud operator banner and rejects.
    * @param opts.silentAddrInUse F5 (2026-09-24): when true, suppresses the
@@ -5928,8 +5931,8 @@ export class DashboardApprovalChannel implements ApprovalChannel {
 
     // C1: enforce auth token for non-loopback bindings. Without a token,
     // anyone who can reach the interface can approve/deny agent operations.
-    if (this.isRemoteBinding() && !this.authToken) {
-      this.authToken = randomBytes(32).toString("hex");
+    if (this.isRemoteBinding() && !this.credential) {
+      this.credential = OperatorCredential.from(randomBytes(32).toString("hex"));
       process.stderr.write(
         `\n  C1: Non-loopback binding requires authentication.\n` +
         `  Auto-generated auth token (use this to connect from remote machines).\n\n`
@@ -5962,8 +5965,8 @@ export class DashboardApprovalChannel implements ApprovalChannel {
             // Slice 2 single-owner: on the supervised path, another owner already
             // holds the port (the LaunchAgent process, or a prior in-app spawn).
             // This is NOT a crash; resolve cleanly so the boot path can exit 0
-            // and KeepAlive treats it as a successful run (no restart churn,
-            // never a tight loop). At most one listener survives; EADDRINUSE
+            // and KeepAlive SuccessfulExit=false suppresses restart (unconditional
+            // KeepAlive=true still restarts). At most one listener survives; EADDRINUSE
             // loses, quietly.
             if (opts?.exitCleanOnAddrInUse) {
               this._addrInUse = true;
@@ -5998,7 +6001,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
           "Sanctuary Principal Dashboard HTTP server",
         );
         // Generate a pre-authenticated one-click URL
-        const sessionUrl = this.authToken ? this.createSessionUrl() : baseUrl;
+        const sessionUrl = this.credential ? this.createSessionUrl() : baseUrl;
 
         // Print dashboard URL
         // Must match DASHBOARD_URL_LINE and DASHBOARD_TOKEN_HINT_CHARS in server/test/demo/seed-fortress.test.ts:
@@ -6006,8 +6009,8 @@ export class DashboardApprovalChannel implements ApprovalChannel {
         process.stderr.write(
           `\n  Sanctuary Principal Dashboard: ${baseUrl}\n`
         );
-        if (this.authToken) {
-          const hint = this.authToken.slice(0, 4) + "..." + this.authToken.slice(-4);
+        const hint = this.config.service_mode ? undefined : this.credential?.hint();
+        if (hint !== undefined) {
           process.stderr.write(
             `  Auth token: ${hint}\n`
           );
@@ -6258,10 +6261,10 @@ export class DashboardApprovalChannel implements ApprovalChannel {
     const authHeader = req.headers.authorization;
     const parts = authHeader?.split(" ");
     return (
-      !!this.authToken &&
+      !!this.credential &&
       parts?.length === 2 &&
       parts[0] === "Bearer" &&
-      constantTimeEquals(parts[1]!, this.authToken)
+      this.credential.matches(parts[1]!)
     );
   }
 
@@ -6298,7 +6301,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
       return hasValidBearer ? "operator_credential" : null;
     }
 
-    if (!this.authToken) return "auth_disabled"; // Auth disabled for non-strict routes.
+    if (!this.credential) return "auth_disabled"; // Auth disabled for non-strict routes.
 
     // Check operator-derived credentials before loopback position so a valid
     // bearer/session on localhost keeps the full operator document.
@@ -6383,7 +6386,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
    * Used to decide between login page vs dashboard for GET /.
    */
   private isAuthenticated(req: IncomingMessage, url: URL): boolean {
-    if (!this.authToken) return true;
+    if (!this.credential) return true;
 
     // v0.10.2: loopback auto-auth mirrors checkAuth so GET / serves the
     // dashboard HTML instead of the login page for localhost callers.
@@ -6397,7 +6400,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
       if (
         parts.length === 2 &&
         parts[0] === "Bearer" &&
-        constantTimeEquals(parts[1]!, this.authToken)
+        this.credential.matches(parts[1]!)
       ) {
         return true;
       }
@@ -6701,6 +6704,12 @@ export class DashboardApprovalChannel implements ApprovalChannel {
     _origin: string | undefined,
     _selfOrigin: string,
   ): void {
+    // A presented service credential must verify before ambient loopback reads; tokenless reads retain the interactive contract.
+    if (this.config.service_mode && req.headers.authorization !== undefined && url.pathname.startsWith("/api/") && url.pathname !== "/api/health" && !this.hasOperatorBearer(req)) {
+      this.denyAuth(res);
+      return;
+    }
+
     // One-surface root-flip: the posture board is the default page at `/` AND
     // its `/posture` alias. Intercepted here, BEFORE the v1.1 SPA dispatch and
     // the legacy route table, so `/posture` serves the one unauthenticated
@@ -7201,7 +7210,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
     // aliases. The legacy four-panel dashboard moved to /v1.0; the login page
     // mirrors that move so unauthenticated requests at /v1.0 still hit the
     // legacy login flow.
-    if (method === "GET" && url.pathname === "/v1.0" && this.authToken) {
+    if (method === "GET" && url.pathname === "/v1.0" && this.credential) {
       if (!this.isAuthenticated(req, url)) {
         // Login page is a view - no rate limit (auth brute force is gated on /auth/session).
         this.serveLoginPage(res);
@@ -7375,6 +7384,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
         // position alone is refused, because a co-resident agent uid holds it
         // too. See isApprovalQueueReadRoute for why this one needed a paired
         // client change before it could be gated.
+        // Must match request in cli/dashboard-service.ts: this operator-only bearer read creates no browser session.
         this.handlePendingList(res);
       } else if (method === "GET" && url.pathname === "/api/fleet/roster") {
         // Dashboard-fold PR-2: the wrap dashboard's standalone-parity roster
@@ -7559,7 +7569,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
    * normal checkAuth flow.
    */
   private handleSessionExchange(req: IncomingMessage, res: ServerResponse): void {
-    if (!this.authToken) {
+    if (!this.credential) {
       // Auth disabled - sessions not needed
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ session_id: "no-auth" }));
@@ -7582,7 +7592,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
     const hasValidBearer =
       parts?.length === 2 &&
       parts[0] === "Bearer" &&
-      constantTimeEquals(parts[1]!, this.authToken);
+      this.credential.matches(parts[1]!);
     if (!hasValidBearer) {
       res.writeHead(401, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: "authentication required" }));
@@ -7718,6 +7728,7 @@ export class DashboardApprovalChannel implements ApprovalChannel {
         "Content-Type": "application/json",
         "Cache-Control": "no-store",
       });
+      // Must match unlockService in cli/dashboard-service.ts: generic refusal reveals no custody detail.
       res.end(JSON.stringify({ error: "Unlock failed" }));
     });
   }
@@ -8501,7 +8512,6 @@ export class DashboardApprovalChannel implements ApprovalChannel {
   enableFortressView(upstreamServerCount: number): void {
     this.fortressHTML = generateFortressViewHTML({
       serverVersion: PKG_VERSION,
-      authToken: this.authToken,
       upstreamServerCount,
     });
   }

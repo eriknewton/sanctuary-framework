@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - A locked-down agent stays shown as locked down.
 - Agent posture can show confirmed macOS protection with its evidence time, or a specific reason confirmation is unavailable. Confirmation expires when the evidence does.
 - Approvals history now survives restarts and appears in the standalone dashboard, with distinct labels for human and automatic decisions. Unverified history is clearly marked.
+- `sanctuary dashboard install-service` keeps the dashboard at one address on a Mac with a token that survives restarts; `sanctuary dashboard unlock` opens a locked service. Real Mac login and restart acceptance remains pending.
 - Overview stays visible while refreshing, describes daily and monthly budgets clearly, and identifies feeds unavailable in standalone mode.
 - Unchanged dashboard reads no longer add harness-scan audit entries.
 - Audit checks on the operator page finish sooner on large logs.

@@ -2,23 +2,15 @@
  * Sanctuary Dashboard user-domain LaunchAgent (Slice 2, D2)
  *
  * Generates and validates the per-user macOS LaunchAgent that supervises the
- * standalone dashboard server: `RunAtLoad=true` + `KeepAlive=true` so the
- * dashboard auto-restarts after a crash, registered from the signed host app
- * via SMAppService at first run (one user consent, no separate installer).
+ * standalone dashboard server. The dashboard install-service command writes
+ * this unit into the operator's LaunchAgents directory. RunAtLoad starts it at
+ * login; managed units restart after failure and stop retrying after a clean
+ * port-conflict exit. The signed host-app bundle can also consume this format.
  *
- * This is the USER-DOMAIN analogue of the ROOT boot daemon in
- * `castle-wall-boot.ts`. It mirrors that file's plist shape and reuses its
- * `FORBIDDEN_PLIST_ENV` hard constraint: the plist is world-readable, so it
- * MUST NOT carry the passphrase or recovery key. The supervised process boots
- * with `--allow-park`, so a locked start (no credential) parks instead of
- * crash-looping; the operator unlocks once in-process.
- *
- * SMAppService consumes a plist BUNDLED in the app
- * (`Contents/Library/LaunchAgents/<label>.plist`), so this generator is mainly
- * a build-time / validation artifact rather than something written into
- * `~/Library` at runtime. The validator (`dashboardLaunchAgentWellFormed`) is
- * the user-domain analogue of `bootServiceInstalled`: it confirms a plist is
- * THE dashboard supervision unit, not merely that a file exists.
+ * This is the user-domain analogue of the root boot daemon in castle-wall-boot.ts.
+ * A locked fortress parks with --allow-park while the operator unlocks in-process.
+ * Plist environment values never contain an operator token or unlock secret.
+ * The validator identifies this dashboard unit, rather than mere file presence.
  *
  * No em-dashes appear in this file (hyphens only).
  */
@@ -39,6 +31,8 @@ export const DASHBOARD_LAUNCHAGENT_LABEL = "ai.sanctuaryprotocol.dashboard";
  * `Bundle.main`.
  */
 export const DASHBOARD_LAUNCHAGENT_BUNDLE_RELPATH = `Contents/Library/LaunchAgents/${DASHBOARD_LAUNCHAGENT_LABEL}.plist`;
+
+const DASHBOARD_FORBIDDEN_ENV = [...FORBIDDEN_PLIST_ENV, "SANCTUARY_DASHBOARD_AUTH_TOKEN"];
 
 const SAFE_NAME_RE = /^[a-zA-Z0-9._-]+$/;
 
@@ -96,7 +90,7 @@ export interface DashboardLaunchAgentOptions {
  * Render the user-domain dashboard LaunchAgent plist.
  *
  * Mirrors `castle-wall-boot.ts`'s daemon plist: `RunAtLoad=true`,
- * `KeepAlive=true`, `ThrottleInterval=5` (the crash-loop dampener),
+ * `KeepAlive` (failure-only for managed units), `ThrottleInterval=5` (the crash-loop dampener),
  * `StandardOutPath`/`StandardErrorPath`, `WorkingDirectory`. Fail-closed:
  * throws on a non-absolute program path, on a missing `--allow-park`, on a
  * forbidden env name, or on any control character.
@@ -168,7 +162,7 @@ export function generateDashboardLaunchAgentPlist(
     envEntries.push(extra);
   }
   for (const [name, value] of envEntries) {
-    if (FORBIDDEN_PLIST_ENV.includes(name)) {
+    if (DASHBOARD_FORBIDDEN_ENV.includes(name)) {
       throw new Error(
         `Refusing to embed ${name} in a world-readable LaunchAgent plist.`,
       );
@@ -190,6 +184,9 @@ export function generateDashboardLaunchAgentPlist(
     .join("\n");
 
   const resolvedLogDir = logDir ?? "/tmp";
+  // Must match serviceMode port-race stand-down in dashboard-standalone.ts: exit zero stops this job.
+  const keepAlive = opts.programArguments.includes("--service-managed")
+    ? "<dict><key>SuccessfulExit</key><false/></dict>" : "<true/>";
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -203,7 +200,7 @@ ${argsXml}
 \t<key>RunAtLoad</key>
 \t<true/>
 \t<key>KeepAlive</key>
-\t<true/>
+\t${keepAlive}
 \t<key>ThrottleInterval</key>
 \t<integer>5</integer>
 \t<key>EnvironmentVariables</key>
@@ -223,7 +220,7 @@ ${envXml}
 
 /**
  * Validate that a string is a well-formed dashboard LaunchAgent plist: the
- * expected Label, `RunAtLoad=true`, `KeepAlive=true`, a `--allow-park`
+ * expected Label, `RunAtLoad=true`, a supported `KeepAlive` policy, a `--allow-park`
  * ProgramArguments entry, and NEITHER forbidden env name present. The
  * user-domain analogue of `bootServiceInstalled` (well-formed, not merely
  * present). Returns false on any deviation (fail-closed). String-based so it
@@ -242,8 +239,8 @@ export function dashboardLaunchAgentWellFormed(contents: string): boolean {
   if (!/<key>\s*RunAtLoad\s*<\/key>\s*<true\s*\/>/.test(contents)) {
     return false;
   }
-  // KeepAlive=true.
-  if (!/<key>\s*KeepAlive\s*<\/key>\s*<true\s*\/>/.test(contents)) {
+  // Both bundled and CLI-managed restart policies are accepted.
+  if (!/<key>\s*KeepAlive\s*<\/key>\s*(?:<true\s*\/>|<dict><key>SuccessfulExit<\/key><false\/><\/dict>)/.test(contents)) {
     return false;
   }
   // --allow-park must be in the ProgramArguments.
@@ -252,7 +249,7 @@ export function dashboardLaunchAgentWellFormed(contents: string): boolean {
   }
   // Hard constraint: NEITHER forbidden env name may appear anywhere in the
   // plist (the world-readable-secret-leak guard).
-  for (const forbidden of FORBIDDEN_PLIST_ENV) {
+  for (const forbidden of DASHBOARD_FORBIDDEN_ENV) {
     if (contents.includes(forbidden)) {
       return false;
     }

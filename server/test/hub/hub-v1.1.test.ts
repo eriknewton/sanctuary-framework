@@ -1,3 +1,4 @@
+// fail-before-exempt: fixture type widened so the HTTP helper can present a raw token; no tested behavior changed.
 /**
  * Sanctuary v1.1 — Operator Hub API regression suite (Prompt 5).
  *
@@ -332,7 +333,7 @@ interface TestRig {
 }
 
 interface RigOptions {
-  authConfig?: AuthConfig;
+  authConfig?: AuthConfig & { authToken?: string }; // HTTP fixture presents a raw token.
   policySummaries?: HubPolicySummary[];
   budgetSummaries?: HubBudgetSummary[];
   pinnedProducerKeyB64url?: string | null;

@@ -1,3 +1,4 @@
+import type { OperatorCredentialInput } from "../../http/operator-credential.js";
 /**
  * v1.1 Shared Dispatch Helper (v1.1.2 hotfix)
  *
@@ -67,7 +68,7 @@ export interface DispatchV11RequestInputs {
    * Bearer token for non-loopback callers. When undefined, the dashboard
    * runs without bearer-token gating (matches v1.0 unauthenticated mode).
    */
-  authToken?: string;
+  authToken?: OperatorCredentialInput;
   /** When true, loopback (127.0.0.1 / ::1) requests bypass token check. */
   loopbackAutoAuth: boolean;
 }

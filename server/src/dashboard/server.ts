@@ -1,3 +1,4 @@
+import { OperatorCredential, type OperatorCredentialInput } from "../http/operator-credential.js";
 /**
  * Sanctuary Dashboard — HTTP Server
  *
@@ -37,7 +38,7 @@ import type { FleetRoster } from "../principal-policy/fleet-roster.js";
 export interface DashboardServerOptions {
   port?: number;
   host?: string;
-  authToken?: string;
+  authToken?: OperatorCredentialInput;
   mode: "co-located" | "standalone";
   sources: AggregatorSources;
   approvals?: ApprovalHandlers;
@@ -196,13 +197,14 @@ export async function startDashboardServer(
   const readFlightMap = createDashboardReadFlightMap();
   const panelStore = createPosturePanelStore();
 
+  const credential = OperatorCredential.from(options.authToken);
   const server: Server = createServer(async (req, res) => {
     try {
       const deps = {
         sources: options.sources,
         readFlightMap,
         panelStore,
-        authToken: options.authToken,
+        authToken: credential,
         sessions: sessionStore,
         approvals: options.approvals,
         onEvent,
