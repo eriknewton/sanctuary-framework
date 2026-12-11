@@ -4,6 +4,7 @@
  * moment lasts is decided by the other process's scheduler, not by a constant here.
  */
 import { chmod, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
+import * as net from "node:net";
 import { createServer, Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +15,8 @@ import {
   withExclusiveMasterRotationBarrier,
   withPathLock,
 } from "../../src/storage/cross-process-lock.js";
+
+vi.mock("node:net", async importOriginal => ({ ...await importOriginal<typeof import("node:net")>() }));
 
 // Past the short settle window (4 looks, 10 ms apart) in settleOwnedSocketPermissions.
 const UNSETTLED_HOLD_MS = 300;
@@ -42,6 +45,7 @@ beforeEach(async () => {
   vi.stubEnv("SANCTUARY_CUSTODY_LOCK_ROOT", runtimeRoot);
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const server of servers) await close(server);
   vi.unstubAllEnvs();
   await rm(root, { recursive: true, force: true });
@@ -212,6 +216,70 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("a
       await settleThenRelease(server, path, events);
       await writer;
       expect(events).toEqual(["released", "entered"]);
+    });
+
+    /** Answers the first `times` liveness probes the way a socket closing under them does, then lets them through. */
+    function unclearProbes(times: number): { probes: () => number } {
+      const real = net.createConnection as (...args: unknown[]) => net.Socket;
+      let probes = 0;
+      vi.spyOn(net, "createConnection").mockImplementation(((...args: unknown[]) => {
+        if (++probes > times) return real(...args);
+        const socket = new net.Socket();
+        queueMicrotask(() => socket.emit("error", Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" })));
+        return socket;
+      }) as typeof net.createConnection);
+      return { probes: () => probes };
+    }
+    async function settled(path: string): Promise<Server> {
+      const server = await bindUnsettled(path);
+      await chmod(path, 0o600);
+      return server;
+    }
+
+    it("a writer looks again when a rotation's socket gives no clear answer, and enters only after the release", async () => {
+      const path = await exclusiveSocketPath();
+      const server = await settled(path);
+      const seen = unclearProbes(2);
+      const events: string[] = [];
+      const writer = acquireMasterWriteBarrier(storage, "_meta", BARRIER, { timeoutMs: PATIENT_TIMEOUT_MS, retryMs: RETRY_MS })
+        .then(async lease => { events.push("entered"); await lease.release(); },
+          error => { events.push(`refused: ${(error as Error).message}`); });
+      await vi.waitFor(() => expect(seen.probes()).toBeGreaterThan(2));
+      events.push("released");
+      await close(server);
+      await writer;
+      expect(events).toEqual(["released", "entered"]);
+    });
+
+    it("a rotation looks again when a writer's socket gives no clear answer, and enters only after the release", async () => {
+      const path = await readerSocketPath();
+      const server = await settled(path);
+      const seen = unclearProbes(2);
+      const events: string[] = [];
+      const rotation = withExclusiveMasterRotationBarrier(storage, "_meta", BARRIER,
+        async () => { events.push("entered"); }, { timeoutMs: PATIENT_TIMEOUT_MS, retryMs: RETRY_MS })
+        .catch(error => { events.push(`refused: ${(error as Error).message}`); });
+      await vi.waitFor(() => expect(seen.probes()).toBeGreaterThan(2));
+      events.push("released");
+      await close(server);
+      await rotation;
+      expect(events).toEqual(["released", "entered"]);
+    });
+
+    it("neither a writer nor a rotation ever passes a socket that never gives a clear answer", async () => {
+      const bounds = { timeoutMs: SPENT_TIMEOUT_MS, retryMs: RETRY_MS };
+      const reader = await readerSocketPath();
+      const rotator = await settled(await exclusiveSocketPath());
+      const seen = unclearProbes(Infinity);
+      await expect(acquireMasterWriteBarrier(storage, "_meta", BARRIER, bounds))
+        .rejects.toMatchObject({ kind: "io", diagnosticReason: "probe-unknown" });
+      expect(seen.probes()).toBeGreaterThan(1);
+      await close(rotator);
+      await settled(reader);
+      const callback = vi.fn(async () => undefined);
+      await expect(withExclusiveMasterRotationBarrier(storage, "_meta", BARRIER, callback, bounds))
+        .rejects.toMatchObject({ kind: "io", diagnosticReason: "probe-unknown" });
+      expect(callback).not.toHaveBeenCalled();
     });
 
     it("a writer refuses a rotation socket that stays broad", async () => {
