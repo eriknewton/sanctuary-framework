@@ -372,7 +372,8 @@ describe("withCrossProcessLock", () => {
         let started!: () => void;
         const reaperStarted = new Promise<void>(resolve => { started = resolve; });
         outcome = withPathLock(target, LOCK, async () => { throw new Error("deadline admitted an operation"); }, {
-          kernelBacked: true, runtimeRoot,
+          // No waiting time left, so the helper's deadline is also the caller's refusal.
+          kernelBacked: true, runtimeRoot, timeoutMs: 0,
           __testAfterStaleReaperStarted: pid => {
             process.kill(pid, "SIGSTOP");
             vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
