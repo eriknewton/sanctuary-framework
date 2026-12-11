@@ -188,7 +188,7 @@ import {
   EXCLUSIVE_ROUTING_STALE_MARKER_RECONCILED_AUDIT_OP,
   type BootReleaseResult,
 } from "../castle-wall/provision/exclusive-arm.js";
-import type { EgressGateUnprotectOps } from "../castle-wall/provision/exclusive-unprotect.js";
+import { GateRuntimeLeftoverError, type EgressGateUnprotectOps } from "../castle-wall/provision/exclusive-unprotect.js";
 import {
   PROVISION_LOCK_PATH,
   withProvisionLock,
@@ -690,7 +690,7 @@ export async function emptyGateRuntimeDirectory(agentUid: number, gateUid: numbe
     try { directory = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_DIRECTORY); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
     await directory.close();
-    throw new Error(`Gate account identity is required to empty ${path}`);
+    throw new GateRuntimeLeftoverError(path);
   }
   await change({ op: "empty", path, base: path, missingOk: true }, { uid: gateUid, gid: gateUid });
 }
@@ -2457,6 +2457,7 @@ export async function restoreCoarseCompositionProduction(
   deps?: {
     runLaunchctl?: (args: readonly string[]) => Promise<{ code: number; stdout: string; stderr: string }>;
     removeFile?: (path: string) => Promise<void>;
+    registry?: Pick<PfAnchorRegistry, "list" | "remove">;
   },
 ): Promise<void> {
   const launchctl = deps?.runLaunchctl ?? runLaunchctl;
@@ -2504,12 +2505,11 @@ export async function restoreCoarseCompositionProduction(
   await removeFile(join(input.fortressPath, "policy", "egress", EXCLUSIVE_EGRESS_GATE_FILENAME));
   // 2. Registry entry off (un-confine the agent's loopback from the dead gate
   // port; flush only fires when the last uid leaves) + token/credential off.
-  const registry = createProductionAnchorRegistry();
+  const registry = deps?.registry ?? createProductionAnchorRegistry();
   const { entries } = await registry.list();
   if (entries.some((e) => e.agent_uid === input.agentUid)) {
     await registry.remove(input.agentUid);
   }
-  const keys = await ensureSupervisorOracleKeys();
   const gateAccountName = deriveGateAccountName(input.agentId);
   // Best-effort uid resolution for teardown surfaces that need the gate uid;
   // a missing account means nothing to tear down on those surfaces.
@@ -2521,6 +2521,7 @@ export async function restoreCoarseCompositionProduction(
     gateUid = undefined;
   }
   if (gateUid !== undefined) {
+    const keys = await ensureSupervisorOracleKeys();
     const oracle = createProductionOracle(keys.privateKey, gateUid);
     await oracle.invalidate(input.agentUid);
     await createFsGateCredentialAuthority({ gateUid }).revoke(input.agentUid);
@@ -2532,7 +2533,14 @@ export async function restoreCoarseCompositionProduction(
   await removeFile(peerResolverDaemonPlistPath(input.agentUid));
   await removeFile(egressGatePolicyConfigPath(input.agentUid));
   await removeFile(egressGateRulesConfigPath(input.agentUid));
-  await emptyGateRuntimeDirectory(input.agentUid, gateUid);
+  let runtimeLeftover: GateRuntimeLeftoverError | undefined;
+  try { await emptyGateRuntimeDirectory(input.agentUid, gateUid); }
+  catch (error) {
+    // Retain account-owned state while the remaining control surfaces finish teardown.
+    if (!(error instanceof GateRuntimeLeftoverError)) throw error;
+    runtimeLeftover = error;
+    input.print(error.message);
+  }
   // The surrogate helper plist and all three artifacts (helper already stopped
   // in step 0c). Leaving the agent-readable placeholder file behind would let
   // a degraded agent start with env names pointing at placeholders no helper
@@ -2577,6 +2585,7 @@ export async function restoreCoarseCompositionProduction(
       },
     },
   });
+  if (runtimeLeftover) throw runtimeLeftover;
 }
 
 /**
@@ -3722,7 +3731,13 @@ export function createUnprotectExclusiveEgressOps(
       await removeFile(egressGatePolicyConfigPath(input.agentUid));
       await removeFile(egressGateRulesConfigPath(input.agentUid));
       const gateUid = await input.accountOps.lookupAccountUid(deriveGateAccountName(input.agentId));
-      await emptyGateRuntimeDirectory(input.agentUid, gateUid ?? undefined, deps.accountChange);
+      let runtimeLeftover: GateRuntimeLeftoverError | undefined;
+      try { await emptyGateRuntimeDirectory(input.agentUid, gateUid ?? undefined, deps.accountChange); }
+      catch (error) {
+        // Retain account-owned state while routing and registry teardown finish.
+        if (!(error instanceof GateRuntimeLeftoverError)) throw error;
+        runtimeLeftover = error;
+      }
       // The surrogate helper plist and its two root/gate-owned artifacts (the
       // agent-readable placeholder file went with the credential above).
       await removeFile(surrogateHelperDaemonPlistPath(input.agentUid));
@@ -3732,6 +3747,7 @@ export function createUnprotectExclusiveEgressOps(
       // fortress-keyed; safe to remove because no sibling shares them).
       await removeFile(exclusiveRoutingMarkerPath(input.fortressPath));
       await removeFile(join(input.fortressPath, "policy", "egress", EXCLUSIVE_EGRESS_GATE_FILENAME));
+      if (runtimeLeftover) throw runtimeLeftover;
     },
     async scrubProvisionedRules(): Promise<{ removedRuleIds: string[]; reloadOk: boolean }> {
       if (deps.scrubRules !== undefined) return deps.scrubRules();

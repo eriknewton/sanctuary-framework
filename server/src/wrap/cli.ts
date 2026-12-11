@@ -111,6 +111,9 @@ import {
 } from "../castle-wall/provision/fortress-custody.js";
 import {
   runAutoProvisionForWrap,
+  refuseLinkedProvisionFortress,
+  refuseLinkedOperatorProvisionFortress,
+  type OperatorIdentity,
   type AutoProvisionSummary,
 } from "./auto-provision.js";
 import { runLocalIntelligenceSetup } from "./local-intelligence.js";
@@ -3214,6 +3217,8 @@ async function resolveProtectCredential(
 }
 
 export interface RunWrapDeps {
+  /** Read-only operator lookup for temporary default-fortress fixtures. */
+  resolveProvisionOperatorIdentity?: () => Promise<OperatorIdentity | undefined>;
   /** Explicit isolated inventory for tests; production uses the root-owned inventory. */
   selectorRoots?: SelectorRoots;
   /** Stdin source for `--passphrase-stdin` (tests inject a Readable). */
@@ -3351,6 +3356,16 @@ export async function runWrap(
   options: WrapOptions,
   deps: RunWrapDeps = {}
 ): Promise<void> {
+  // The privileged entry refuses a linked fortress before config bootstrap or credential work.
+  if (process.getuid?.() === 0 || process.geteuid?.() === 0) {
+    const fortressOverride = effectiveFortressOverride(options) || process.env.SANCTUARY_STORAGE_PATH;
+    await refuseLinkedProvisionFortress(fortressOverride || resolveStoragePath());
+    if (platform() === "darwin" && !fortressOverride && !options.hermesMemory) {
+      // Only a test runner may supply the operator lookup.
+      if (deps.resolveProvisionOperatorIdentity) requireCliTestRunner("resolveProvisionOperatorIdentity");
+      await refuseLinkedOperatorProvisionFortress(deps.resolveProvisionOperatorIdentity);
+    }
+  }
   if (deps.selectorRoots !== undefined) {
     defaultSelectorRoots({
       roots: deps.selectorRoots, assertTestRunner: requireCliTestRunner("selectorRoots"),

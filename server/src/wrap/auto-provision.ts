@@ -150,7 +150,7 @@ import {
   type ExclusiveEgressArmOps,
   type EgressGateRepairOutcome,
 } from "../castle-wall/provision/exclusive-arm.js";
-import { runEgressGateUnprotect } from "../castle-wall/provision/exclusive-unprotect.js";
+import { runEgressGateUnprotect, type EgressGateUnprotectOutcome } from "../castle-wall/provision/exclusive-unprotect.js";
 import {
   normalizeFortressCustody,
   resolveSudoIdentityDecision,
@@ -404,6 +404,7 @@ export async function ensureHarnessDaemonLogDir(
  * `arm --fortress`, and `disarm --fortress`, so all three target one fortress
  * end to end and a non-default fortress is never probed at the default socket.
  *
+ * The default home must match refuseLinkedOperatorProvisionFortress in wrap/auto-provision.ts.
  * Exported (fix chokepoint) so the unit suite can prove the sudo-aware
  * resolution (operator home, never `/var/root`) and the env override directly.
  */
@@ -1351,12 +1352,27 @@ export function resolvePolicyDaemonActionForAutoProvision(
   });
 }
 
-/**
- * Entry point called from `runWrap`. Gated by the caller to Hermes +
- * darwin; this function itself is defensive and no-ops (returns
- * `{ ran: false }`) on any other platform, matching D1's v1 = headless
- * agent runtime only scope.
- */
+/** Refuse a linked fortress at the start of each privileged account entry point. */
+export async function refuseLinkedProvisionFortress(path: string): Promise<void> {
+  let entry;
+  try { entry = await lstat(path); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw new Error(`Nothing has changed. Fortress check failed at ${path}: ${(error as Error).message}`, { cause: error }); }
+  // Privileged provision entry points cannot reach custody locking through a linked fortress.
+  if (entry.isSymbolicLink()) throw new Error(`Nothing has changed. Linked fortress refused at ${path}; use its real directory before running under sudo.`);
+}
+
+/** Check the default operator fortress before the outer wrap flow can bootstrap config. */
+export async function refuseLinkedOperatorProvisionFortress(resolveIdentity: () => Promise<OperatorIdentity | undefined> = resolveOperatorIdentity): Promise<void> {
+  let operator;
+  try { operator = await resolveIdentity(); }
+  catch (error) { throw new Error(`Nothing has changed. Operator fortress check failed: ${(error as Error).message}`, { cause: error }); }
+  // A privileged default must use the resolved operator home, never root's home as a substitute.
+  if (!operator) throw new Error("Nothing has changed. Could not determine the operator account under sudo. Run from an interactive operator shell, not a raw root shell.");
+  // The default home must match resolveWallFortressPath in wrap/auto-provision.ts.
+  await refuseLinkedProvisionFortress(resolveWallFortressPath(process.env, operator.home));
+}
+
+/** Run the privileged account flow after its read-only fortress check. */
 export async function runAutoProvisionForWrap(
   options: RunAutoProvisionForWrapOptions,
 ): Promise<AutoProvisionSummary> {
@@ -1441,6 +1457,7 @@ export async function runAutoProvisionForWrap(
   // sudo-aware (operator home, never root's /var/root) and threaded identically
   // into ensurePolicyDaemon, arm --fortress, and disarm --fortress.
   const wallFortressPath = resolveWallFortressPath(process.env, operatorHome);
+  await refuseLinkedProvisionFortress(wallFortressPath);
   const harnessConfiguredUid = await readHarnessConfiguredUid();
   const runningAgentUid = await readRunningHermesGatewayUid();
   // FIX F6 (HIGH, Codex second family, 2026-07-07 fix-round): the resolved
@@ -4098,6 +4115,7 @@ export async function runEgressGateRepairForCli(options: {
     return 2;
   }
   const wallFortressPath = resolveWallFortressPath(process.env, operatorIdentity.home);
+  await refuseLinkedProvisionFortress(wallFortressPath);
   const agentId = "hermes";
   const accountName = deriveAgentAccountName(agentId);
   const newAccountHome = `${NEW_ACCOUNT_HOME_BASE}/${accountName}`;
@@ -4322,6 +4340,7 @@ export async function runEgressGateUnprotectForCli(options: {
     return 2;
   }
   const wallFortressPath = resolveWallFortressPath(process.env, operatorIdentity.home);
+  await refuseLinkedProvisionFortress(wallFortressPath);
   const accountName = deriveAgentAccountName("hermes");
   const newAccountHome = `${NEW_ACCOUNT_HOME_BASE}/${accountName}`;
   const accountOps = realAccountProvisionOps();
@@ -4412,6 +4431,11 @@ export async function runEgressGateUnprotectForCli(options: {
     { agentUid },
     withExplicitStandDownAgent(createUnprotectExclusiveEgressOps(wiring), print, "--unprotect-egress-gate"),
   ));
+  return renderEgressGateUnprotectOutcome(outcome, agentUid, print);
+}
+
+/** Report completed teardown separately from any account-owned folder it could not empty. */
+export function renderEgressGateUnprotectOutcome(outcome: EgressGateUnprotectOutcome, agentUid: number, print: (line: string) => void): number {
   switch (outcome.kind) {
     case "unprotected":
       print(
@@ -4429,6 +4453,8 @@ export async function runEgressGateUnprotectForCli(options: {
         "The agent harness is left PARKED (down / unbootable), not running coarse -- re-provision or " +
           "release it explicitly to bring it back up.",
       );
+      // runtimeLeftoverPath must match runUnprotectSequenceLocked in castle-wall/provision/exclusive-unprotect.ts.
+      if (outcome.runtimeLeftoverPath) print(`Teardown completed; the missing gate account left a folder at ${outcome.runtimeLeftoverPath}.`);
       if (outcome.registryDirty) {
         print(
           "NOTE: the registry still carries a repair-owed marker (posture stays non-green). " +
@@ -4436,7 +4462,7 @@ export async function runEgressGateUnprotectForCli(options: {
         );
         return 2;
       }
-      return 0;
+      return outcome.runtimeLeftoverPath ? 2 : 0;
     case "unprotect-failed":
       print(
         `Exclusive-egress unprotect FAILED at ${outcome.stage}: ${outcome.reason}. ` +

@@ -97,6 +97,11 @@
 import { ProvisionLockHeldError } from "./lockfile.js";
 import { EGRESS_GATE_REPAIR_WITH_STAND_DOWN_ADVICE } from "../../egress-gate/operator-advice.js";
 
+/** A missing gate identity leaves account-owned files while teardown continues. */
+export class GateRuntimeLeftoverError extends Error {
+  constructor(readonly path: string) { super(`Gate account identity is required to empty ${path}; leftover folder at ${path}`); }
+}
+
 /** Distinct local audit operation strings (never a widened shared enum). */
 export const EGRESS_GATE_UNPROTECT_AUDIT_OP = "egress_gate_unprotected";
 export const EGRESS_GATE_UNPROTECT_FAILED_AUDIT_OP = "egress_gate_unprotect_failed";
@@ -211,15 +216,16 @@ export interface EgressGateUnprotectOps {
 /** Terminal outcome of one unprotect run. */
 export type EgressGateUnprotectOutcome =
   /**
-   * The full per-agent teardown completed: agent parked, gate surfaces gone,
+   * The per-agent teardown completed: agent parked, gate control surfaces removed,
    * registry entry removed with every remaining uid's confinement re-verified
    * live. `flushed` is true ONLY when this was the last confined uid (the
    * registry's one sanctioned flush). `registryDirty` true means the remove
    * committed but the registry still carries a repair-owed marker (e.g. a
    * preserved malformed generation-floor raw) -- posture stays non-green and
-   * the caller must say so loudly.
+   * the caller must say so loudly. runtimeLeftoverPath names an account-owned
+   * folder retained because its account is missing; the CLI reports a non-zero exit.
    */
-  | { kind: "unprotected"; remainingUids: number[]; flushed: boolean; registryDirty: boolean }
+  | { kind: "unprotected"; remainingUids: number[]; flushed: boolean; registryDirty: boolean; runtimeLeftoverPath?: string }
   /**
    * The teardown failed at `stage`. Remaining protection is INTACT (a
    * pre-registry failure leaves the leaving uid's block-drops live; a
@@ -405,10 +411,14 @@ async function runUnprotectSequenceLocked(
   // 6. Policy surfaces off. Step 0 asserted the leaving uid is the sole
   // exclusive agent, so every surface goes: per-uid gate surfaces AND the
   // fortress routing marker + gate policy file.
+  let runtimeLeftoverPath: string | undefined;
   try {
     await ops.removeGateSurfaces();
   } catch (err) {
-    return fail("policy", `could not remove the gate policy surfaces: ${(err as Error).message}`);
+    // A missing account cannot prevent removal of the remaining routing and registry state.
+    if (!(err instanceof GateRuntimeLeftoverError)) return fail("policy", `could not remove the gate policy surfaces: ${(err as Error).message}`);
+    runtimeLeftoverPath = err.path;
+    ops.print(err.message);
   }
 
   // 7. Registry remove, LAST. Union re-render preserves every remaining uid;
@@ -450,5 +460,7 @@ async function runUnprotectSequenceLocked(
     remainingUids: removal.remainingUids,
     flushed: removal.flushed,
     registryDirty: removal.dirty,
+    // runtimeLeftoverPath must match renderEgressGateUnprotectOutcome in wrap/auto-provision.ts.
+    ...(runtimeLeftoverPath ? { runtimeLeftoverPath } : {}),
   };
 }
