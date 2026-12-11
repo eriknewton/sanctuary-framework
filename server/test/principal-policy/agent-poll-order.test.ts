@@ -73,3 +73,21 @@ it("a retained pill renderer keeps its clock when a later response rewinds the s
   page.acceptAgentClock({ server_now: iso(NOW - REWIND), agents: [] }, () => {}, page.agentRequestClock());
   expect(first(row)).not.toContain("pill green");
 });
+
+it("counts every protected agent, not only the first, as confirmed", () => {
+  const html = renderPostureHomeHTML();
+  const banner = html.slice(html.indexOf("function renderBanner("), html.indexOf("  // F2 BLOCKER-1: three-state pill"));
+  const el = { innerHTML: "", textContent: "" };
+  const page = runInNewContext(`${POSTURE_AUDIT_TIMESTAMP_PARSER_SOURCE}\n${AGENT_PILL_FN_SOURCE}\n${banner}; ({ renderBanner, acceptAgentClock, agentRequestClock })`, {
+    Date, performance: { now: () => 0 }, clearTimeout() {}, setTimeout() { return 1; },
+    document: { addEventListener() {}, getElementById: () => el }, esc: String,
+    stat: (value: unknown, label: string) => `[${label}: ${String(value)}]`,
+    approvalsWaitingValue: () => 0, wallPill: String, auditChainPill: () => "",
+  });
+  const row = (active: string) => ({ enforcement_active: active, policy_protected: true, last_enforcement_evidence_at: iso(NOW), valid_until: iso(NOW + WINDOW) });
+  const home = { server_now: iso(NOW), origin_machine: "fixture", agents: [row("active"), row("active"), row("unknown"), row("active")],
+    protection_requested_count: 4, castle_wall: { arm_state: "armed" }, digest: {} };
+  page.acceptAgentClock(home, () => {}, page.agentRequestClock());
+  page.renderBanner(home, { rows: [] }, { status: "available", findings: [] });
+  expect(el.innerHTML).toContain("[Enforcement confirmed: 3]");
+});

@@ -163,6 +163,11 @@ const DASHBOARD_STEADY_REFETCH_INTERVAL_MS = SEAL_FRESHNESS_MAX_MS / STEADY_REFE
 const DASHBOARD_STEADY_REFETCH_RETRY_MS = DASHBOARD_MILLISECONDS_PER_SECOND;
 // Nine idle durations plus one read duration limit slow-source occupancy to one tenth.
 const DASHBOARD_STEADY_IDLE_MULTIPLIER = 9;
+// A read that carries a proof of protection is repeated this long before the proof ends, so a healthy agent never shows an
+// ended proof between reads: one read deadline to reach the front of the queue and one for the read itself.
+const AGENT_PROOF_REREAD_LEAD_MS = DASHBOARD_READ_DEADLINE_MS * 2;
+// A proof that arrives nearly spent still leaves the server this long between reads.
+const AGENT_PROOF_REREAD_MIN_IDLE_MS = DASHBOARD_READ_DEADLINE_MS * 2;
 const SEAL_REREAD_MIN_INTERVAL_DIVISOR = 20;
 // 20 = at most one automatic seal re-read per source per 30 s of the 10-minute
 // SEAL_FRESHNESS_MAX_MS window (10m / 20 = 30 s); the 5 s read deadline is added so a
@@ -707,8 +712,9 @@ function readResponse(url, init, deadlineMs, generation, refreshing) {
     if (source) {
       source.transportPending = false;
       // Sleep and clock jumps cannot inflate transport cost beyond its interaction budget.
-      source.nextSteadyReadAt = Date.now() + Math.max(DASHBOARD_STEADY_REFETCH_INTERVAL_MS,
-        Math.min(DASHBOARD_READ_DEADLINE_MS, Math.max(0, Date.now() - startedAt)) * DASHBOARD_STEADY_IDLE_MULTIPLIER);
+      const idleMs = Math.min(DASHBOARD_READ_DEADLINE_MS, Math.max(0, Date.now() - startedAt)) * DASHBOARD_STEADY_IDLE_MULTIPLIER;
+      source.nextSteadyReadAt = Date.now() + Math.max(DASHBOARD_STEADY_REFETCH_INTERVAL_MS, idleMs);
+      source.earliestProofReadAt = Date.now() + Math.max(AGENT_PROOF_REREAD_MIN_IDLE_MS, idleMs);
     }
     scheduleSteadyRefetch();
     scheduleCatchUpReads();
@@ -8262,6 +8268,15 @@ function clearSteadyRefetchTimer() {
 }
 // Fixed paths bound scheduler state; each source replaces its previous completion and transport flags.
 const STEADY_READ_PATHS = [HUB + "/inbox", HUB + "/agents", "/api/posture/home", "/api/sovereignty"];
+// A proof can only bring the posture read forward, and never past the idle time a slow read has earned the server.
+// The scheduler rechecks an occupied slot every second, so it sees each new body's proofs within a second of accepting it.
+function steadyReadDueAt(path, read) {
+  const due = read.nextSteadyReadAt || 0;
+  if (path !== "/api/posture/home" || !due || !state.posture.home) return due;
+  const left = (state.posture.home.agents || []).filter(function (row) { return agentProofCurrent(row); }).map(function (row) { return agentProofEndsAt(row) - agentServerNow(); });
+  if (!left.length) return due;
+  return Math.min(due, Math.max(read.earliestProofReadAt, Date.now() + Math.floor(Math.min.apply(null, left)) - AGENT_PROOF_REREAD_LEAD_MS));
+}
 function scheduleSteadyRefetch(delay) {
   clearSteadyRefetchTimer();
   if (connectedStream && connectedStream.readyState !== EventSource.OPEN) connectedStream = null;
@@ -8273,7 +8288,7 @@ function scheduleSteadyRefetch(delay) {
     if ((read && read.transportPending) || pendingPanels.has(job) || trailingPanels.has(job)) return DASHBOARD_STEADY_REFETCH_RETRY_MS;
     if (read && read.state === "state_NOT_SERVED") return DASHBOARD_STEADY_REFETCH_INTERVAL_MS;
     return Math.max(0, Math.max((read && read.nextReadAt) || 0,
-      (read && read.nextSteadyReadAt) || now + DASHBOARD_STEADY_REFETCH_INTERVAL_MS) - now);
+      (read && steadyReadDueAt(path, read)) || now + DASHBOARD_STEADY_REFETCH_INTERVAL_MS) - now);
   }));
   steadyRefetchTimer = setTimeout(function () {
     steadyRefetchTimer = null;
@@ -8284,7 +8299,7 @@ function scheduleSteadyRefetch(delay) {
       const job = jobsForPaths([path])[0];
       // Admission belongs to this path until its transport settles, including a late abort.
       if (!job || pendingPanels.has(job) || trailingPanels.has(job) || (read && read.transportPending)) return;
-      if (read && (read.state === "state_NOT_SERVED" || Date.now() < Math.max(read.nextReadAt, read.nextSteadyReadAt || 0))) return;
+      if (read && (read.state === "state_NOT_SERVED" || Date.now() < Math.max(read.nextReadAt, steadyReadDueAt(path, read)))) return;
       void loadPanel(job, true).catch(function () { /* Source feedback survives renderer failures. */ });
     });
     // Full reconnect/poll waves share ordering, while selected decision reads wait only on their own sources.

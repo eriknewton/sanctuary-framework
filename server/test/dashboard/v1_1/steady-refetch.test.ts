@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createContext, runInContext } from "node:vm";
 import { getClientScript } from "../../../src/dashboard/v1_1/client.js";
+import { confirmedProof } from "./fixtures/agent-proof.js";
 
 const SECOND_MS = 1000;
 const MINUTE_MS = 60 * SECOND_MS;
@@ -57,6 +58,7 @@ function harness(options: { deferDeadlines?: boolean } = {}) {
   const context = createContext({
     document, window: { addEventListener() {} }, location: { hash: "", search: "", origin: "http://fixture" },
     sessionStorage: { getItem: () => null }, URLSearchParams, URL, AbortController, TextDecoder, Date,
+    performance: { now: () => performance.now() }, // Faked with the timers; without a monotonic clock the page proves nothing.
     // Defer deadline delivery beyond two more steady ticks while transport remains pending.
     setTimeout: (callback: () => void, delay: number) => setTimeout(callback,
       options.deferDeadlines && deferCurrentReadDeadline && callback.name === "dashboardReadDeadline" ? INTERVAL_MS * 3 : delay),
@@ -401,6 +403,69 @@ describe("connected dashboard bounded hub refetch", () => {
 // is otherwise accepted. Witnessed first as an uncommitted box run during the gate on 2026-10-25.
 const LATE_INBOX = { data: { configured: false, surfaces: [], agents: [], items: [{ id: "LATE-ITEM", severity: "high", source: "fixture", status: "pending" }], traps: [], entries: [], policies: [], findings: [], rules: [], recommendations: [], messages: [] } };
 const LATE_AGENTS = { data: { configured: false, surfaces: [], agents: [{ agent_id: "LATE-AGENT", label: "late" }], items: [], traps: [], entries: [], policies: [], findings: [], rules: [], recommendations: [], messages: [] } };
+describe("a proof of protection is read again before it ends", () => {
+  const HOME = "/api/posture/home";
+  const PROOF_MS = 30 * SECOND_MS; // Must match DEFAULT_ENFORCEMENT_AVAILABILITY_FRESHNESS_MS in castle-wall/runtime/enforcement-availability.ts.
+  const REPORT_MS = 5 * SECOND_MS; // Must match availabilityReportIntervalSeconds in ExtensionDispatcher.swift.
+  const LEAD_MS = 2 * DEADLINE_MS; // Must match AGENT_PROOF_REREAD_LEAD_MS in client.ts.
+  const HOUR_MS = 60 * MINUTE_MS;
+  const row = (agent_id: string, capturedAt: number, lastsMs: number) => ({ agent_id, policy_protected: true, ...confirmedProof(capturedAt, lastsMs) });
+  const body = (agents: unknown[]) => ({ origin_machine: "fixture", server_now: new Date().toISOString(), agents,
+    castle_wall: { arm_state: "armed" }, digest: {}, protection_requested_count: agents.length, enforcement_confirmed_count: agents.length });
+  const greens = (h: Awaited<ReturnType<typeof connected>>) =>
+    h.read('(state.posture.home ? state.posture.home.agents : []).filter(agentProofCurrent).length') as number;
+  /** Boots with each posture read answered by `agents()`, as of the moment the read is served. */
+  async function proving(agents: () => unknown[], servedAfterMs = 0) {
+    const h = harness();
+    h.overrides[HOME] = () => servedAfterMs === 0 ? Promise.resolve(response(body(agents())))
+      : new Promise(done => setTimeout(() => done(response(body(agents()))), servedAfterMs));
+    await settle(); await vi.advanceTimersByTimeAsync(servedAfterMs); h.streams[0].open(); await settle();
+    return h;
+  }
+
+  it("keeps a healthy agent green on an open page for an hour, at every second", async () => {
+    // The wall signs a report every five seconds, so a read finds one that is up to five seconds old.
+    const h = await proving(() => [row("hermes", Math.floor((Date.now() - EDGE_MS) / REPORT_MS) * REPORT_MS, PROOF_MS)]);
+    const missed: number[] = [];
+    for (let second = 0; second < HOUR_MS / SECOND_MS; second++) {
+      if (greens(h) !== 1) missed.push(second);
+      await vi.advanceTimersByTimeAsync(SECOND_MS);
+    }
+    expect(missed).toEqual([]);
+    // Fifteen seconds is the shortest wait here: a thirty-second proof, five seconds old, less the ten-second lead.
+    expect(h.count(HOME)).toBeLessThanOrEqual(HOUR_MS / (PROOF_MS - REPORT_MS - LEAD_MS) + 1);
+    expect(h.count("/api/hub/agents")).toBeLessThanOrEqual(HOUR_MS / INTERVAL_MS + 1);
+  });
+  it("reads again for the proof that ends first, and only the posture source", async () => {
+    const h = await proving(() => [row("hermes", Date.now(), PROOF_MS), row("second", Date.now(), PROOF_MS - REPORT_MS)]);
+    const before = h.calls.length;
+    await vi.advanceTimersByTimeAsync(PROOF_MS - REPORT_MS - LEAD_MS - EDGE_MS);
+    expect(h.calls).toHaveLength(before);
+    await vi.advanceTimersByTimeAsync(EDGE_MS);
+    expect(h.calls.slice(before).map(call => call.path)).toEqual([HOME]);
+  });
+  it("waits ten seconds between reads when every proof arrives nearly spent", async () => {
+    // Two seconds more than the lead: each read is wanted again almost at once, for a proof that still outlasts the wait.
+    const h = await proving(() => [row("hermes", Date.now(), LEAD_MS + 2 * SECOND_MS)]);
+    const before = h.count(HOME);
+    await vi.advanceTimersByTimeAsync(MINUTE_MS);
+    expect(h.count(HOME) - before).toBe(MINUTE_MS / LEAD_MS);
+  });
+  it("leaves a slow posture source nine times its read time, even when the proof ends first", async () => {
+    const slow = 3 * SECOND_MS, idle = 9 * slow; // Must match DASHBOARD_STEADY_IDLE_MULTIPLIER in client.ts.
+    const h = await proving(() => [row("hermes", Date.now(), PROOF_MS)], slow);
+    const before = h.count(HOME);
+    await vi.advanceTimersByTimeAsync(idle - EDGE_MS);
+    expect(h.count(HOME)).toBe(before);
+  });
+  it("keeps the thirty-second cadence when nothing is proved", async () => {
+    const h = await proving(() => [{ agent_id: "hermes", status: "active", enforcement_active: "unknown", enforcement_reason: "no_recent_evidence" }]);
+    const before = h.calls.length;
+    await vi.advanceTimersByTimeAsync(INTERVAL_MS - EDGE_MS);
+    expect(h.calls).toHaveLength(before);
+  });
+});
+
 describe("regression guard: a steady GET that fulfils after the revision moved is refused", () => {
   it("control: with no ownership move, the late payload IS applied", async () => {
     const h = await connected(); const slowInbox = deferred(); const slowAgents = deferred();
