@@ -64,7 +64,7 @@ afterEach(async () => {
 });
 
 type Spawned = { child: ChildProcess; closed: boolean };
-type Behaviour = "late" | "finds-live" | "unstoppable" | "script-outlives-shell" | "finds-gone" | "normal";
+type Behaviour = "late" | "finds-live" | "unstoppable" | "script-outlives-shell" | "finds-gone" | "removes-then-stalls" | "normal";
 
 /** Runs each cleanup helper with the next listed behaviour, and normally after that. Other processes are untouched. */
 function helpers(...behaviours: Behaviour[]): Spawned[] {
@@ -89,6 +89,8 @@ function helpers(...behaviours: Behaviour[]): Spawned[] {
       // The owner removes its own socket after it was seen and before the helper looks.
       const socketPath = args[1]!.at(-3)!;
       child = real("/bin/sh", ["-c", `rm -f "$1"; exit ${HELPER_FOUND_GONE_EXIT}`, "sh", socketPath], args[2]);
+    } else if (behaviour === "removes-then-stalls") {
+      child = real("/bin/sh", ["-c", 'rm -f "$1"; exec sleep 600', "sh", args[1]!.at(-3)!], args[2]);
     } else if (behaviour === "late") {
       // Never reaches the socket, however the machine schedules it; pausing the real helper could leave its script running.
       child = real("/bin/sh", ["-c", "exec sleep 600"], args[2]);
@@ -208,6 +210,11 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("a
       return path;
     }
 
+    /** A second reader socket name for the same barrier: 24 hex digits, as 12 random bytes print. */
+    function anotherReader(path: string): string {
+      return `${path.slice(0, path.lastIndexOf("reader-") + "reader-".length)}${"0".repeat(24)}.sock`;
+    }
+
     it("a writer looks again when cleaning up an old rotation is slow", async () => {
       const path = await exclusiveSocketPath();
       await abandon(path);
@@ -253,6 +260,32 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("a
         .rejects.toMatchObject({ kind: "contention" });
       expect(callback).not.toHaveBeenCalled();
     }, CASE_TIMEOUT_MS);
+
+    it("a rotation stops at a helper that removed the socket and then stalled, and starts no other", async () => {
+      const first = await readerSocketPath();
+      await abandon(first);
+      await abandon(anotherReader(first));
+      const started = helpers("removes-then-stalls", "removes-then-stalls");
+      const callback = vi.fn(async () => undefined);
+      await expect(withExclusiveMasterRotationBarrier(storage, "_meta", BARRIER, callback, { timeoutMs: 0 }))
+        .rejects.toMatchObject({ kind: "io", diagnosticReason: "reaper-deadline" });
+      expect(callback).not.toHaveBeenCalled();
+      expect(started).toHaveLength(1);
+    }, CASE_TIMEOUT_MS);
+
+    // Both orders, because the directory decides which socket is looked at first.
+    it.each([["finds-live", "finds-gone"], ["finds-gone", "finds-live"]] as const)(
+      "a writer that left never hides one that is still there (%s, then %s)", async (...order) => {
+        const first = await readerSocketPath();
+        await abandon(first);
+        await abandon(anotherReader(first));
+        const started = helpers(...order);
+        const callback = vi.fn(async () => undefined);
+        await expect(withExclusiveMasterRotationBarrier(storage, "_meta", BARRIER, callback, { timeoutMs: 0 }))
+          .rejects.toMatchObject({ kind: "contention" });
+        expect(callback).not.toHaveBeenCalled();
+        expect(started).toHaveLength(2);
+      }, CASE_TIMEOUT_MS);
 
     it("a rotation is refused with the helper's deadline once its budget is spent", async () => {
       await abandon(await readerSocketPath());

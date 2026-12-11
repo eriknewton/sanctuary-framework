@@ -1831,16 +1831,19 @@ async function waitForMasterBarrierReaders(
         coordinates.host,
       );
       if (outcome === "reaped") continue;
+      if (outcome === "state_SLOW") {
+        // Each slow helper may cost its whole deadline, so one ends the pass, even when it removed the socket first.
+        unfinishedReap = outcome;
+        break;
+      }
       // A reader's socket name is random and never bound twice, so a missing path proves that reader closed it itself.
       // Without this look, a caller with no waiting time would be refused over a writer that already left.
       const gone = await lstat(path).then(() => false, (error) => {
         if (errorCode(error) === "ENOENT") return true;
         throw error;
       });
-      if (gone) continue;
-      unfinishedReap = outcome;
-      // Each slow helper may cost its whole deadline, so one ends the pass.
-      if (outcome === "state_SLOW") break;
+      // Only ever set here, never cleared: another reader in this pass may still be writing.
+      if (!gone) unfinishedReap = outcome;
     }
     // Only conclude "drained" when no live readers remain AND no stale sockets
     // were deferred past the per-pass cap (those must still be reaped). A reap
