@@ -4983,6 +4983,6 @@ async function removeWallPath(path: string, fortressPath: string, recursive = fa
     return;
   }
   // System teardown is confined to launchd definitions and Sanctuary's system runtime.
-  if (!path.startsWith("/Library/LaunchDaemons/") && !path.startsWith("/var/db/sanctuary/")) throw new Error(`System wall removal refused at ${path}: no declared system destination`);
+  if (!normalizePath(path).startsWith("/Library/LaunchDaemons/") && !normalizePath(path).startsWith("/var/db/sanctuary/")) throw new Error(`System wall removal refused at ${path}: no declared system destination`);
   await rm(path, { force: true, recursive });
 }

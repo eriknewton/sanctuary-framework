@@ -583,7 +583,7 @@ async function removeStaleCastleSocket(
       );
       return { ok: true, removed: false };
     }
-    await operatorChange({ op: "unlink", path: socketPath, base: dirname(socketPath) }, filesystemOperator(socketPath));
+    await operatorChange({ op: "unlink", path: socketPath, base: dirname(socketPath), listenerProbeConfirmedStale: true }, filesystemOperator(socketPath));
     return { ok: true, removed: true };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {

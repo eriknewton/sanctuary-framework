@@ -3046,7 +3046,7 @@ async function assertSocketNotOwnedByLiveProcess(socketPath: string, operator?: 
     );
   }
 
-  await operatorChange({ op: "unlink", path: socketPath, base: dirname(socketPath), missingOk: true }, operator ?? filesystemOperator(socketPath)).catch((err: unknown) => {
+  await operatorChange({ op: "unlink", path: socketPath, base: dirname(socketPath), listenerProbeConfirmedStale: true, missingOk: true }, operator ?? filesystemOperator(socketPath)).catch((err: unknown) => {
     const code = err instanceof Error && "code" in err
       ? (err as NodeJS.ErrnoException).code
       : undefined;

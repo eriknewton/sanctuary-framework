@@ -1,8 +1,9 @@
+import { fingerprintTree, inspectTreeOwner } from "./operator-fs-tree.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { ensureInertLockScaffold } from "./custody-lock-scaffold.js";
 import { tightenStoragePermissions } from "./permissions.js";
-import { lstat, open, unlink, rm, rename, link, symlink, mkdir, stat } from "node:fs/promises";
+import { lstat, open, unlink, rm, rename, link, symlink, mkdir, stat, mkdtemp, rmdir } from "node:fs/promises";
 import { constants } from "node:fs";
 import { dirname } from "node:path";
 import { assertOperatorEntryCustody, prepareFortressDirectoryCustody, rejectLinkedWriteLeaf, writeFileCustodyWithDurability } from "./custody-fs.js";
@@ -10,9 +11,50 @@ import type { OperatorChange } from "./operator-fs-parent.js";
 
 /** Internal executor shared by ordinary non-root calls and the operator child. */
 // Must match OperatorChange in operator-fs-parent.ts.
-export async function performOperatorChange(change: OperatorChange): Promise<unknown> {
+export async function performOperatorChange(change: OperatorChange, progress?: () => void): Promise<unknown> {
   // Only the operator executor may resolve mutating paths here.
   if (process.geteuid?.() === 0) throw new Error(`Filesystem executor refused root identity at ${change.path}`);
+  if (change.op === "fingerprint") return fingerprintTree(change.path, progress);
+  if (change.op === "inspectOwner") return inspectTreeOwner(change.path, change.uid, progress);
+  if (change.op === "stage") {
+    await prepareFortressDirectoryCustody(change.base, dirname(change.path));
+    return mkdtemp(change.path);
+  }
+  if (change.op === "publishTree") {
+    await prepareFortressDirectoryCustody(change.destinationBase, dirname(change.destination), false);
+    const staged = await lstat(change.path);
+    let reservation;
+    try {
+      // Exclusive reservation preserves an entry created while the transfer was in progress.
+      if (staged.isDirectory()) {
+        await mkdir(change.destination, { mode: 0o700 });
+        reservation = await open(change.destination, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);
+      } else reservation = await open(change.destination, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error(`Tree publication refused at ${change.destination}: destination exists`, { cause: error });
+      throw error;
+    }
+    const reserved = await reservation.stat();
+    let published = false;
+    try {
+      const current = await lstat(change.destination);
+      // Publication may replace only the empty entry reserved by this account helper.
+      if (current.dev !== reserved.dev || current.ino !== reserved.ino) throw new Error(`Tree publication refused at ${change.destination}: reservation changed`);
+      await rename(change.path, change.destination);
+      published = true;
+    } finally {
+      await reservation.close();
+      if (!published) {
+        const current = await lstat(change.destination).catch(() => undefined);
+        if (current?.dev === reserved.dev && current.ino === reserved.ino) {
+          if (reserved.isDirectory()) await rmdir(change.destination);
+          else await unlink(change.destination);
+        }
+      }
+    }
+    return;
+  }
+
   if (change.op === "fresh") {
     await prepareFortressDirectoryCustody(change.base, change.path, false);
     const created = await mkdir(change.path, { recursive: true, mode: change.mode });
@@ -89,6 +131,7 @@ export async function performOperatorChange(change: OperatorChange): Promise<unk
   }
   if (change.op === "mkdir") return undefined;
   if (change.op === "unlink") {
+    await refuseRootLeftover(change.path, false, change.listenerProbeConfirmedStale === true);
     try { await unlink(change.path); } catch (error) {
       if (!change.missingOk || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
@@ -114,9 +157,11 @@ export async function performOperatorChange(change: OperatorChange): Promise<unk
 }
 
 /** Refuse old root custody with a path and an actionable repair command. */
-export async function refuseRootLeftover(path: string, allowModeRepair = false): Promise<void> {
+export async function refuseRootLeftover(path: string, allowModeRepair = false, listenerProbeConfirmedStale = false): Promise<void> {
   try {
     const stats = await lstat(path);
+    // Only a socket with caller-supplied listener evidence may retain legacy root ownership.
+    if (listenerProbeConfirmedStale && stats.uid === 0 && stats.isSocket()) return;
     assertOperatorEntryCustody(path, stats, allowModeRepair);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;

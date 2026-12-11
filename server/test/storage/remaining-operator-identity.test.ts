@@ -81,25 +81,25 @@ it.each(shapes)("gate credential overrides refuse root before publication with %
   expect(await readFile(original, "utf8")).toBe("prior"); expect(await readFile(leaf, "utf8")).toBe("prior");
 });
 
-it.each(shapes)("an existing stopped agent home retains descriptor custody with %s", async shape => {
+it.each(shapes)("an existing agent home is inspected by its account with %s", async shape => {
   const root = await fixture(); const home = join(root, "existing-home"); await mkdir(home); const prior = join(root, "prior"); await writeFile(prior, "prior");
   const path = join(home, "record");
   if (shape === "linked leaf") await symlink(prior, path); else if (shape === "multiple names") await link(prior, path); else await writeFile(path, "prior");
   let transferHome = home;
   if (shape === "linked parent") { transferHome = join(root, "home-alias", "record"); await symlink(home, join(root, "home-alias")); }
-  const originalOpen = filesystem.open;
-  const changed: string[] = [];
-  vi.spyOn(filesystem, "open").mockImplementation(async (...args: Parameters<typeof originalOpen>) => {
-    const handle = await originalOpen(...args);
-    if (shape === "unexpected owner" && String(args[0]) === path) { const metadata = await handle.stat(); vi.spyOn(handle, "stat").mockResolvedValue(Object.assign(metadata, { uid: foreignUid })); }
-    vi.spyOn(handle, "chown").mockImplementation(async () => { changed.push(String(args[0])); });
-    return handle;
-  });
-  rootIdentity(); const pathChown = vi.spyOn(filesystem, "chown");
-  // The existing account's stopped home is walked in place, without creating or moving it.
-  const transfer = realRehomeOps({ backupRoot: root }).chown(transferHome, operator.uid, operator.gid);
-  if (shape === "linked leaf") expect((await transfer).excludedPaths).toEqual([path]); else await expect(transfer).rejects.toThrow();
-  expect(changed).not.toContain(path); expect(pathChown).not.toHaveBeenCalled(); expect(await readFile(prior, "utf8")).toBe("prior");
+  if (shape === "unexpected owner") {
+    const sample = filesystem.lstat;
+    vi.spyOn(filesystem, "lstat").mockImplementation(async (...args: Parameters<typeof sample>) => {
+      const held = await sample(...args); return String(args[0]) === path ? Object.assign(held, { uid: foreignUid }) : held;
+    });
+  }
+  const worker = rootIdentity();
+  const parentOpen = vi.spyOn(filesystem, "open"); const parentChown = vi.spyOn(filesystem, "chown");
+  await expect(realRehomeOps({ backupRoot: root }).chown(transferHome, operator.uid, operator.gid)).rejects.toThrow("fixture custody refusal");
+  expect(worker.send).toHaveBeenCalledWith(expect.objectContaining({ change: expect.objectContaining({ op: "inspectOwner", path: transferHome, uid: operator.uid }) }), expect.any(Function));
+  expect(calls.fork).toHaveBeenCalledWith(expect.any(String), [String(operator.uid), String(operator.gid)], expect.objectContaining(operator));
+  expect(parentOpen).not.toHaveBeenCalled(); expect(parentChown).not.toHaveBeenCalled();
+  expect(await readFile(prior, "utf8")).toBe("prior"); expect(await readFile(path, "utf8")).toBe("prior");
 });
 
 it("liveness publication uses the declared daemon owner without sudo variables", async () => {

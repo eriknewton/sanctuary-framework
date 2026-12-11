@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { REVIEWED_FILESYSTEM_CALLS } from "./operator-filesystem-reviewed-calls.js";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, normalize } from "node:path";
+import { basename, dirname, join, normalize } from "node:path";
 import { createRequire } from "node:module";
 const ts = createRequire(import.meta.url)("typescript") as typeof import("typescript");
 
@@ -12,6 +12,9 @@ export const ROOT_ENTRIES = [
   "file-grant/fs-ops.ts", "hub/hub-service.ts", "storage/directory-capability-worker.ts", "storage/operator-fs-worker.ts",
   "cli/castle-wall-boot-daemon.ts",
 ];
+const fileTool = /^(?:rm|rmdir|mv|cp|ln|chmod|chown|chgrp|mkdir|install|ditto|tar|bsdtar|gtar|setfacl|touch|truncate|dd|rsync|tee|unlink)$/;
+const processStarter = /^(?:exec|execSync|execFile|execFileSync|execFileAsync|spawn|spawnSync)$/;
+
 const mutatorName = /^(?:writeFile|appendFile|mkdir|mkdtemp|chmod|chown|lchmod|lchown|rename|unlink|rm|rmdir|copyFile|cp|link|symlink|truncate|open|createWriteStream)(?:Sync)?$/;
 
 /** Conservative call census: delegated filesystem methods remain visible until explicitly classified. */
@@ -27,12 +30,54 @@ export function filesystemChanges(root: string): Map<string, string[]> {
     const imports: string[] = [];
     const aliases = new Map<string, string>();
     const calls: string[] = [];
+    const starters = new Set<string>();
+    const processModules = new Set<string>();
+    const declarations = new Map<string, import("typescript").Expression>();
+    function collect(node: import("typescript").Node): void {
+      if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && /^(?:node:)?child_process$/.test(node.moduleSpecifier.text)) {
+        const bindings = node.importClause?.namedBindings;
+        if (node.importClause?.name) processModules.add(node.importClause.name.text);
+        if (bindings && ts.isNamespaceImport(bindings)) processModules.add(bindings.name.text);
+        if (bindings && ts.isNamedImports(bindings)) for (const entry of bindings.elements) {
+          if (processStarter.test((entry.propertyName ?? entry.name).text)) starters.add(entry.name.text);
+        }
+      }
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) declarations.set(node.name.text, node.initializer);
+      ts.forEachChild(node, collect);
+    }
+    collect(source);
+    const isStarter = (value: import("typescript").Expression): boolean => ts.isIdentifier(value) && starters.has(value.text)
+      || ts.isPropertyAccessExpression(value) && ts.isIdentifier(value.expression) && processModules.has(value.expression.text) && processStarter.test(value.name.text);
+    let priorSize: number;
+    do {
+      priorSize = starters.size;
+      for (const [name, value] of declarations) {
+        if (isStarter(value) || ts.isCallExpression(value) && value.arguments.some(isStarter) || ts.isBinaryExpression(value) && isStarter(value.right)) starters.add(name);
+      }
+    } while (starters.size !== priorSize);
+    function startedFileTool(node: import("typescript").CallExpression): boolean {
+      const expression = node.expression;
+      const name = ts.isIdentifier(expression) ? expression.text : ts.isPropertyAccessExpression(expression) ? expression.name.text : ts.isCallExpression(expression) && expression.arguments.some(arg => ts.isIdentifier(arg) && starters.has(arg.text)) ? "execFile" : "";
+      if (!isStarter(expression) && !starters.has(name) && !/^(?:execFile|spawn)(?:Async|Sync|Fn|Impl)?$/.test(name)) return false;
+      let command: import("typescript").Expression | undefined = node.arguments[0];
+      const visited = new Set<string>();
+      while (command && ts.isIdentifier(command) && declarations.has(command.text) && !visited.has(command.text)) {
+        visited.add(command.text);
+        command = declarations.get(command.text);
+      }
+      if (!command) return false;
+      if (ts.isStringLiteral(command) || ts.isNoSubstitutionTemplateLiteral(command)) return fileTool.test(basename(command.text.trim().split(/\s+/)[0]!));
+      // Dynamic executable selection also needs review because its possible file tools are not known here.
+      return command.getText(source) !== "process.execPath";
+    }
     function walk(node: import("typescript").Node): void {
       if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && !node.importClause?.isTypeOnly) {
         const spec = node.moduleSpecifier.text;
         if (spec.startsWith(".")) imports.push(spec);
         if (/^(?:node:)?fs(?:\/promises)?$/.test(spec)) {
           const bindings = node.importClause?.namedBindings;
+        if (node.importClause?.name) processModules.add(node.importClause.name.text);
+        if (bindings && ts.isNamespaceImport(bindings)) processModules.add(bindings.name.text);
           if (bindings && ts.isNamedImports(bindings)) for (const entry of bindings.elements) {
             const original = (entry.propertyName ?? entry.name).text;
             if (mutatorName.test(original)) aliases.set(entry.name.text, original);
@@ -46,7 +91,7 @@ export function filesystemChanges(root: string): Map<string, string[]> {
         const name = ts.isIdentifier(expression) ? aliases.get(expression.text) : ts.isPropertyAccessExpression(expression) && mutatorName.test(expression.name.text) ? expression.name.text : undefined;
         const flags = node.arguments[1];
         const readOnlyOpen = name?.startsWith("open") && flags && (ts.isStringLiteral(flags) && ["r", "rs"].includes(flags.text) || flags.getText(source).includes("O_RDONLY") && !/O_CREAT|O_TRUNC|O_WRONLY|O_RDWR/.test(flags.getText(source)));
-        if (name && !readOnlyOpen) calls.push(node.getText(source));
+        if (name && !readOnlyOpen || startedFileTool(node)) calls.push(node.getText(source));
       }
       ts.forEachChild(node, walk);
     }
@@ -62,6 +107,24 @@ export function filesystemChanges(root: string): Map<string, string[]> {
 export const PENDING: Record<string, string> = {};
 
 export const ALLOWLIST: Record<string, string> = {
+  "cli/castle-wall-trust-anchor.ts": "The dynamic executable is the installed signer-client identity query; it does not mutate account files.",
+  "wrap/cli.ts": "The dynamic starter opens the operator browser; test execution refuses real browser launch. No filesystem tool is selected.",
+  "wrap/hermes-yaml-parse-parity.ts": "The dynamic command runs the selected Python interpreter for a read-only YAML parity probe.",
+  "castle-wall/provision/harness-argv.ts": "The dynamic command probes the declared account interpreter through its existing uid wrapper; it performs no filesystem mutation.",
+  "wrap/keychain-exec.ts": "The dynamic command is the keychain CLI transport; tests inject the credential store and never start a real keychain command.",
+  "operational/process-start-token.ts": "The dynamic executable is a process identity probe with bounded output; no file tool is selected.",
+  "egress-gate/exec-runner.ts": "Shared process adapter for declared platform policy and service commands; file tool callers require their own reviewed entry.",
+  "castle-wall/runtime/helper-signer.ts": "The dynamic executable is the declared signer client, with key custody owned by the separate signer service.",
+  "cli/castle-wall-signer-helper.ts": "The dynamic executable is launchctl for the fixed signer helper service; no account-home file tool is selected.",
+  "castle-wall/runtime/linux-daemon.ts": "The dynamic executable is systemctl for service inspection; it is not a filesystem tool.",
+  "cli/stable-runtime-path.ts": "The dynamic executable is the chosen Node interpreter with --version, a read-only probe.",
+  "wrap/preflight.ts": "The dynamic executor runs read-only platform, identity, listener and developer-tool probes.",
+  "cli/doctor.ts": "The dynamic shell executor runs the doctor platform inspection commands; no account-home file mutation is selected.",
+  "castle-wall/runtime/linux-upgrade-routes.ts": "The dynamic starter runs the fixed service upgrade lifecycle and daemon preflight, with system destinations supplied by the upgrade plan.",
+  "cli/install.ts": "The dynamic executable selection probes installed runtime versions; no account-home file tool is selected.",
+
+  "storage/operator-fs-transfer.ts": "System tar reader starts as source owner, except checked root-only backups; extractor always starts as destination account. Both use explicit minimal environments.",
+  "storage/operator-fs-backup.ts": "Root writes only one private archive in its checked backup folder; account tar processes produce and verify the stream. Temporary test backup roots require non-root.",
   "wrap/hermes-posture.ts": "Hermes account configuration in its own home; runHermesPosture refuses real or effective root before any change.",
   "egress-gate/harness-daemon.ts": "The fixed agent harness plist in /Library/LaunchDaemons; filesystem calls are supplied by the root system writer.",
   "egress-gate/pf-anchor.ts": "Root staging directories are exclusively created beneath /var/run; non-root staging uses its own temporary directory.",
@@ -82,11 +145,11 @@ export const ALLOWLIST: Record<string, string> = {
   "storage/custody-lock-scaffold.ts": "Non-root executor for fortress scaffolds; root runtime scaffolds use checked private root-owned directories in /tmp or /run/user/0.",
   "storage/permissions.ts": "Non-root executor for the operator fortress; root dispatches the whole permission walk to the operator helper.",
   "castle-wall/provision/fortress-custody.ts": "Root manifests use /Library/Application Support/Sanctuary/custody-repair only; fortress custody normalization uses checked no-follow descriptors, with no pathname chown or chmod implementation.",
-  "castle-wall/provision/rehome.ts": "Calls the descriptor-only custody transfer supplied by wrap/auto-provision.ts for the dedicated /var/sanctuary-agents account and operator restore.",
+  "castle-wall/provision/rehome.ts": "Calls account-owned transfer and read-only ownership verification supplied by wrap/auto-provision.ts, including rollback.",
   "castle-wall/runtime/full-supervision-state.ts": "The operator LaunchAgent owns its supervision directory; construction refuses root before any write.",
   "castle-wall/runtime/macos-audit-producer-state.ts": "Root system path /var/root/Library/Application Support/Sanctuary/CastleWall/audit-producer-chain-state.json; other destinations use declared operator custody.",
   "castle-wall/runtime/macos-daemon.ts": "Root system paths /Library/Application Support/Sanctuary for global pins and active discovery; fortress paths use the existing fortress owner contract, other opens are read-only.",
-  "cli/castle-wall-boot-runtime.ts": "Root boot-runtime snapshots under /Library/Application Support/Sanctuary/boot-runtime; staging and removal remain within that system custody.",
+  "cli/castle-wall-boot-runtime.ts": "Root boot-runtime snapshots under /Library/Application Support/Sanctuary/boot-runtime; ditto copies into that root-only snapshot hierarchy, and staging and removal remain there.",
   "cli/castle-wall-boot.ts": "Root LaunchDaemon plist under /Library/LaunchDaemons; fortress socket removal uses the operator helper.",
   "cli/castle-wall-full-agent-state.ts": "Operator LaunchAgent supervision/full-agent.json; every mutating entry requires a non-root process.",
   "cli/castle-wall-full-agent.ts": "Operator LaunchAgent in the operator Library/LaunchAgents directory and fortress logs; command admission refuses root.",
@@ -97,7 +160,7 @@ export const ALLOWLIST: Record<string, string> = {
   "storage/custody-fs.ts": "Shared executor: root operator writes dispatch before mutation; declared root system paths /Library/Application Support/Sanctuary, /Library/LaunchDaemons and /var/db/sanctuary retain root writes, and custody transfer uses checked descriptors only.",
   "storage/filesystem.ts": "Non-root directory-capability executor for the operator fortress; root claims, deletion and held-directory work use operator workers; other opens are read-only.",
   "storage/fresh-fortress.ts": "Non-root directory-capability executor for fresh operator fortresses; mutating entry points refuse root.",
-  "wrap/auto-provision.ts": "Root system /var/root/.sanctuary-rehome-backups, /var/run/sanctuary-provision.lock, /Library/LaunchDaemons and dedicated /var/sanctuary-agents homes; operator source removal and restore publication use the helper, custody transfer and root copy use checked descriptors.",
+  "wrap/auto-provision.ts": "Root system backup records, provision lock, LaunchDaemon plist and the account home entry in its checked root-owned base; the log mkdir child starts as its declared owner. All account tree operations dispatch by owner; legacy copy and ownership code requires non-root.",
   "storage/directory-capability-worker.ts": "Non-root executor in a held operator directory; verifies declared real, effective and group identities before requests.",
 
   "castle-wall/liveness/read-status.ts": "Only read-only descriptor opens; callers supply O_RDONLY flags.",

@@ -29,3 +29,41 @@ it("refuses an unreviewed call inside a classified module", () => {
 });
 
 it("classifies every root entry without deferred modules", () => { expect(Object.keys(PENDING)).toEqual([]); });
+
+it.each(["rm", "/bin/mv", "cp", "ln", "chmod", "chown", "mkdir", "install", "ditto", "tar", "setfacl"])("classifies a started %s as a filesystem change", async command => {
+  const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = await mkdtemp(join(tmpdir(), "inv-"));
+  try {
+    await mkdir(join(root, "wrap"));
+    await writeFile(join(root, "wrap", "cli.ts"), `import { execFile as run } from "node:child_process"; run(${JSON.stringify(command)}, []);`);
+    const changes = filesystemChanges(root);
+    expect(changes.get("wrap/cli.ts")).toHaveLength(1);
+    expect(inventoryFailures(changes, {}, {})).toEqual(["Unclassified filesystem change: wrap/cli.ts"]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+
+it("classifies namespace starters and their aliases as filesystem changes", async () => {
+  const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = await mkdtemp(join(tmpdir(), "inv-"));
+  const forms = [
+    'child.exec("/bin/rm -- fixture")',
+    'child.execSync("/bin/chmod -- fixture")',
+    'child.spawn("/bin/mv", [])',
+    'child.execFile("/usr/bin/tar", [])',
+    'const first = child.spawn; const run = first; run("cp", [])',
+  ];
+  try {
+    await mkdir(join(root, "wrap"));
+    for (const form of forms) {
+      await writeFile(join(root, "wrap", "cli.ts"), `import * as child from "node:child_process"; ${form};`);
+      const changes = filesystemChanges(root);
+      expect(changes.get("wrap/cli.ts"), form).toHaveLength(1);
+      expect(inventoryFailures(changes, {}, {})).toEqual(["Unclassified filesystem change: wrap/cli.ts"]);
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

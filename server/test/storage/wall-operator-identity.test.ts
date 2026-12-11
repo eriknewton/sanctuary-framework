@@ -84,53 +84,43 @@ it("a refused snapshot restore never reloads", async () => {
   expect(result.restored).toBe(false); expect(result.reloadOk).toBe(false); expect(reloadPolicy).not.toHaveBeenCalled();
 });
 
-it.each(["chown", "copy"] as const)("%s uses the opened regular file and refuses multiple names", async operation => {
-  const root = await fixture(); const source = join(root, "source"); await writeFile(source, "prior", { mode: privateMode }); await link(source, join(root, "second"));
-  rootIdentity(); const pathChown = vi.spyOn(filesystem, "chown"); const ops = realRehomeOps({ backupRoot: root });
-  const action = operation === "chown" ? ops.chown(source, operator.uid, operator.gid) : ops.restoreSourceDuplicate(source, join(root, "restored"));
-  await expect(action).rejects.toThrow("link count"); expect(pathChown).not.toHaveBeenCalled(); expect(await readFile(source, "utf8")).toBe("prior"); expect(calls.fork).not.toHaveBeenCalled();
+it.each(["file", "two names", "link", "directory", "linked parent", "nested parent"])("root ownership verification delegates the %s without reading or changing its tree", async shape => {
+  const root = await fixture();
+  let source = join(root, "source");
+  const target = join(root, "prior"); await writeFile(target, "prior");
+  if (shape === "link") await symlink(target, source);
+  else if (shape === "directory") { await mkdir(source); await writeFile(join(source, "entry"), "prior"); }
+  else if (shape === "linked parent" || shape === "nested parent") {
+    const real = join(root, "real"); await mkdir(join(real, "nested"), { recursive: true });
+    await writeFile(join(real, "nested", "entry"), "prior"); await symlink(real, source);
+    source = shape === "linked parent" ? join(source, "nested") : join(source, "nested", "entry");
+  } else { await writeFile(source, "prior"); if (shape === "two names") await link(source, join(root, "second")); }
+  const worker = rootIdentity();
+  const pathChown = vi.spyOn(filesystem, "chown"); const reads = vi.spyOn(filesystem, "open"); const listing = vi.spyOn(filesystem, "readdir");
+  await realRehomeOps({ backupRoot: root }).chown(source, operator.uid, operator.gid);
+  expect(worker.send).toHaveBeenCalledWith(expect.objectContaining({ change: expect.objectContaining({ op: "inspectOwner", path: source, uid: operator.uid }) }), expect.any(Function));
+  expect(calls.fork).toHaveBeenCalledWith(expect.any(String), expect.any(Array), expect.objectContaining(operator));
+  expect(pathChown).not.toHaveBeenCalled(); expect(reads).not.toHaveBeenCalled(); expect(listing).not.toHaveBeenCalled();
+  expect(await readFile(target, "utf8")).toBe("prior");
 });
 
-it.each(["chown", "copy"] as const)("%s refuses a linked parent before changing a leaf", async operation => {
-  const root = await fixture(); const real = join(root, "real"); await mkdir(real); await writeFile(join(real, "source"), "prior"); await symlink(real, join(root, "parent"));
-  rootIdentity(); const ops = realRehomeOps({ backupRoot: root }); const source = join(root, "parent", "source");
-  await expect(operation === "chown" ? ops.chown(source, operator.uid, operator.gid) : ops.restoreSourceDuplicate(source, join(root, "restored"))).rejects.toThrow();
-  expect(await readFile(join(real, "source"), "utf8")).toBe("prior"); expect(calls.fork).not.toHaveBeenCalled();
-});
-
-it.each(["chown", "copy"] as const)("%s leaves a linked leaf unchanged", async operation => {
-  const root = await fixture(); const target = join(root, "prior"); await writeFile(target, "prior"); const source = join(root, "source"); await symlink(target, source);
-  rootIdentity(); const ops = realRehomeOps({ backupRoot: root });
-  if (operation === "chown") expect((await ops.chown(source, operator.uid, operator.gid)).excludedPaths).toEqual([source]);
-  else await expect(ops.restoreSourceDuplicate(source, join(root, "restored"))).rejects.toThrow();
-  expect(await readFile(target, "utf8")).toBe("prior"); expect(calls.fork).not.toHaveBeenCalled();
-});
-
-it.each(["chown", "copy"] as const)("%s requires every source ancestor to be a real directory", async operation => {
-  const root = await fixture(); const real = join(root, "real"); const nested = join(real, "nested");
-  await mkdir(nested, { recursive: true }); await writeFile(join(nested, "source"), "prior"); await symlink(real, join(root, "parent"));
-  rootIdentity(); const ops = realRehomeOps({ backupRoot: root }); const source = join(root, "parent", "nested", "source");
-  await expect(operation === "chown" ? ops.chown(source, operator.uid, operator.gid) : ops.restoreSourceDuplicate(source, join(root, "restored"))).rejects.toThrow();
-  expect(await readFile(join(nested, "source"), "utf8")).toBe("prior"); expect(calls.fork).not.toHaveBeenCalled();
-});
-
-it.each(["chown", "copy"] as const)("%s refuses an unexpected descriptor owner", async operation => {
-  const root = await fixture(); const source = join(root, "source"); await writeFile(source, "prior");
-  rootIdentity(); const original = filesystem.open;
-  vi.spyOn(filesystem, "open").mockImplementation(async (...args: Parameters<typeof original>) => {
-    const handle = await original(...args);
-    if (String(args[0]) === source) { const held = await handle.stat(); vi.spyOn(handle, "stat").mockResolvedValue(Object.assign(held, { uid: foreignUid })); }
-    return handle;
-  });
-  const ops = realRehomeOps({ backupRoot: root });
-  await expect(operation === "chown" ? ops.chown(source, operator.uid, operator.gid) : ops.restoreSourceDuplicate(source, join(root, "restored"))).rejects.toThrow("unexpected owner");
-  expect(await readFile(source, "utf8")).toBe("prior"); expect(calls.fork).not.toHaveBeenCalled();
-});
-
-it("the chown walk uses descriptors for every owned leaf", async () => {
-  const root = await fixture(); await writeFile(join(root, "file"), "prior"); rootIdentity(); const pathChown = vi.spyOn(filesystem, "chown");
-  expect((await realRehomeOps({ backupRoot: root }).chown(root, operator.uid, operator.gid)).excludedPaths).toEqual([]);
-  expect(pathChown).not.toHaveBeenCalled(); expect(await readFile(join(root, "file"), "utf8")).toBe("prior");
+it.each(["file", "two names", "link", "linked parent", "other owner"])("root restore refuses a %s outside its own backup folder without reading it", async shape => {
+  const root = await fixture(); let source = join(root, "source");
+  const target = join(root, "prior"); await writeFile(target, "prior");
+  if (shape === "link") await symlink(target, source);
+  else if (shape === "linked parent") { await mkdir(join(root, "real")); await symlink(join(root, "real"), source); source = join(source, "entry"); await writeFile(source, "prior"); }
+  else { await writeFile(source, "prior"); if (shape === "two names") await link(source, join(root, "second")); }
+  rootIdentity();
+  const reads = vi.spyOn(filesystem, "open"); const pathChown = vi.spyOn(filesystem, "chown");
+  if (shape === "other owner") {
+    const original = filesystem.lstat;
+    vi.spyOn(filesystem, "lstat").mockImplementation((async (...args: Parameters<typeof original>) => {
+      const held = await original(...args); return String(args[0]) === source ? Object.assign(held, { uid: foreignUid }) : held;
+    }) as typeof original);
+  }
+  await expect(realRehomeOps({ backupRoot: root }).restoreSourceDuplicate(source, join(root, "restored"))).rejects.toThrow("Root backup custody is not declared");
+  expect(reads).not.toHaveBeenCalled(); expect(pathChown).not.toHaveBeenCalled(); expect(calls.fork).not.toHaveBeenCalled();
+  expect(await readFile(target, "utf8")).toBe("prior");
 });
 
 it("daemon discovery uses its declared fortress owner without sudo variables", async () => {

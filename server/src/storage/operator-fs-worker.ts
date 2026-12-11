@@ -23,8 +23,17 @@ process.on("message", (request: { id: number; change: OperatorChange }) => {
       cursor = resolve(cursor, part);
       await refuseRootLeftover(cursor, change.op === "tighten");
     }
-    await refuseRootLeftover(change.path, change.op === "tighten");
-    return performOperatorChange(change);
+    await refuseRootLeftover(change.path, change.op === "tighten", change.op === "unlink" && change.listenerProbeConfirmedStale === true);
+    const PROGRESS_INTERVAL_MS = 1_000; // At most one progress reply per second of actual tree work.
+    let lastProgress = 0;
+    // Must match Reply.progress in operator-fs-parent.ts; only actual inspection work renews its idle deadline.
+    return performOperatorChange(change, () => {
+      const now = Date.now();
+      if (now - lastProgress >= PROGRESS_INTERVAL_MS) {
+        lastProgress = now;
+        process.send?.({ id: request.id, ok: true, progress: true });
+      }
+    });
   };
   void run().then(
     value => process.send?.({ id: request.id, ok: true, value }),

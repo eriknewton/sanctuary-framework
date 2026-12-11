@@ -759,7 +759,7 @@ export async function verifyDirectoryCustodyWithinBase(
 }
 
 /** Fortress writers accept only real, privately writable directories owned by root or the operator. */
-export async function prepareFortressDirectoryCustody(base: string, directory: string, create = true, mode = 0o700): Promise<void> {
+export async function prepareFortressDirectoryCustody(base: string, directory: string, create = true, mode = 0o700, owner?: { uid: number; gid: number }): Promise<void> {
   const root = resolvePath(base);
   const leaf = resolvePath(directory);
   const suffix = relative(root, leaf);
@@ -769,7 +769,10 @@ export async function prepareFortressDirectoryCustody(base: string, directory: s
   const paths = [root];
   for (const part of suffix.split(sep).filter(Boolean)) paths.push(join(paths[paths.length - 1]!, part));
   const rootWrite = process.geteuid?.() === 0; // Zero is the POSIX root effective uid.
-  const operatorUid = rootWrite ? filesystemOperator(directory).uid : undefined;
+  const operator = rootWrite ? owner ?? filesystemOperator(directory) : undefined;
+  // A daemon's declared owner carries the same non-root identity contract as sudo resolution.
+  if (operator && (!Number.isSafeInteger(operator.uid) || !Number.isSafeInteger(operator.gid) || operator.uid <= 0 || operator.gid <= 0)) throw new Error(`Directory custody refused at ${directory}: a non-root operator is required`);
+  const operatorUid = operator?.uid;
   const missing: string[] = [];
   for (const path of paths) {
     let stats: Stats;
@@ -786,7 +789,7 @@ export async function prepareFortressDirectoryCustody(base: string, directory: s
     if (rootWrite && modeRejected(fileMode(stats), { rejectGroupOrOtherWrite: true })) throw new CustodyFsError("directory_mode_rejected", `directory_mode_rejected: ${path} has mode ${fileMode(stats).toString(8)}; remove group and other write permissions before retrying`);
   }
   if (create && isPrivilegedFilesystemParent()) {
-    await dispatchOperatorChange({ op: "mkdir", path: directory, base, mode }, filesystemOperator(directory));
+    await dispatchOperatorChange({ op: "mkdir", path: directory, base, mode }, owner ?? filesystemOperator(directory));
     return;
   }
   if (create) {
@@ -847,9 +850,9 @@ export async function writeFileCustodyWithDurability(
   const dir = dirname(path);
   const fortressBase = options.fortressBase ?? (isPrivilegedFilesystemParent() && !options.stableDirectoryCapability ? options.ownerBase : undefined);
   if (fortressBase !== undefined) {
-    await prepareFortressDirectoryCustody(fortressBase, dir, false);
+    await prepareFortressDirectoryCustody(fortressBase, dir, false, undefined, options.owner);
     await rejectLinkedWriteLeaf(path);
-    if (options.createParent !== false && options.owner === undefined) await prepareFortressDirectoryCustody(fortressBase, dir);
+    if (options.createParent !== false && options.owner === undefined) await prepareFortressDirectoryCustody(fortressBase, dir, true, undefined, options.owner);
   }
   const writeMode = options.mode;
   let publishedDirectory: Stats | undefined;
@@ -906,7 +909,7 @@ export async function writeFileCustodyWithDurability(
           if (!directoryIdentity.isDirectory() || !sameFile(directoryIdentity, await directoryHandle.stat())) throw new Error("strict publication directory changed");
           publishedDirectory = directoryIdentity;
         }
-        if (fortressBase !== undefined) await prepareFortressDirectoryCustody(fortressBase, dir, false);
+        if (fortressBase !== undefined) await prepareFortressDirectoryCustody(fortressBase, dir, false, undefined, options.owner);
         handle = await open(
           tempPath,
           fsConstants.O_WRONLY |
@@ -933,7 +936,7 @@ export async function writeFileCustodyWithDurability(
         await completedHandle.close();
         await ownerGuard?.revalidate();
         if (fortressBase !== undefined) {
-          await prepareFortressDirectoryCustody(fortressBase, dir, false);
+          await prepareFortressDirectoryCustody(fortressBase, dir, false, undefined, options.owner);
           await rejectLinkedWriteLeaf(path);
         }
         await rename(tempPath, path);

@@ -55,7 +55,7 @@ export interface RehomeDestinationProvenance {
   recordedAt: string;
 }
 
-/** Result of a recursive ownership change; excluded paths are reported, never silent. */
+/** Result of custody verification or non-root normalization; excluded paths are always reported. */
 export interface RehomeChownReport {
   excludedPaths: string[];
 }
@@ -176,15 +176,7 @@ export interface RehomeOps {
     sourcePath: string,
     backupPath?: string,
   ): Promise<{ restored: boolean; conflictPath?: string }>;
-  /**
-   * Restore custody of a recovered secret path to the operator (fix F3):
-   * chmod 0600 (file) / 0700 (dir) and chown back to the operator's uid/gid.
-   * Called for `isSecret` entries after a successful restore (on the restored
-   * `sourcePath`) AND, per fix (round 5, item N6), on the CONFLICT branch (on
-   * the `conflictPath`, since the recovered data was reverse-moved from the
-   * agent-owned re-home destination and would otherwise be left unreadable by
-   * the operator it is being handed back to).
-   */
+  /** Root restores already belong to the operator and are verified read-only; ordinary non-root callers retain mode normalization. */
   restoreCustody(path: string, operatorUid: number, operatorGid: number): Promise<void>;
 }
 

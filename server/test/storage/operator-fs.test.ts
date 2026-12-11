@@ -296,3 +296,137 @@ it("root storage claims and deletion execute in the declared operator worker", a
   expect(await storage.delete("notes", "entry")).toBe(true);
   expect(await storage.read("notes", "entry")).toBeNull();
 }, OPERATOR_REQUEST_TIMEOUT_MS);
+
+it("a declared daemon owner permits directory custody without sudo environment", async () => {
+  const root = await fixture();
+  const worker = mockWorker();
+  vi.spyOn(process, "geteuid").mockReturnValue(0);
+  vi.stubEnv("SUDO_UID", "");
+  vi.stubEnv("SUDO_GID", "");
+  await prepareFortressDirectoryCustody(root, root, false, undefined, operator);
+  await prepareFortressDirectoryCustody(root, join(root, "daemon"), true, undefined, operator);
+  expect(worker.send).toHaveBeenCalledWith(expect.objectContaining({ change: expect.objectContaining({ op: "mkdir", path: join(root, "daemon") }) }), expect.any(Function));
+  expect(state.fork).toHaveBeenCalledWith(expect.any(String), expect.any(Array), expect.objectContaining(operator));
+});
+
+it.each([false, true])("a root-owned socket requires listener evidence %s", async confirmed => {
+  const root = await fixture();
+  const path = join(root, "socket");
+  await writeFile(path, "socket fixture");
+  const original = filesystem.lstat;
+  vi.spyOn(filesystem, "lstat").mockImplementation((async (...args: Parameters<typeof original>) => {
+    const result = await original(...args);
+    return String(args[0]) === path ? Object.assign(result, { uid: 0, isSocket: () => true }) : result;
+  }) as typeof original);
+  const action = operatorChange({ op: "unlink", path, base: root, listenerProbeConfirmedStale: confirmed }, operator);
+  if (confirmed) {
+    await action;
+    await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+  } else {
+    await expect(action).rejects.toThrow("root-owned socket");
+    expect(await readFile(path, "utf8")).toBe("socket fixture");
+  }
+});
+
+it("listener evidence does not authorize removal of a root-owned regular file", async () => {
+  const root = await fixture();
+  const path = join(root, "regular");
+  await writeFile(path, "original");
+  const original = filesystem.lstat;
+  vi.spyOn(filesystem, "lstat").mockImplementation((async (...args: Parameters<typeof original>) => {
+    const result = await original(...args);
+    return String(args[0]) === path ? Object.assign(result, { uid: 0 }) : result;
+  }) as typeof original);
+  await expect(operatorChange({ op: "unlink", path, base: root, listenerProbeConfirmedStale: true }, operator)).rejects.toThrow("repair-custody");
+  expect(await readFile(path, "utf8")).toBe("original");
+});
+
+it("the operator and account each have one helper in the same invocation", async () => {
+  const root = await fixture();
+  const workers = [mockWorker(), mockWorker()];
+  state.fork.mockReset().mockReturnValueOnce(workers[0]).mockReturnValueOnce(workers[1]);
+  vi.spyOn(process, "geteuid").mockReturnValue(0);
+  const account = { uid: operator.uid + 1, gid: operator.gid + 1 }; // The second fixture identity differs in both fields.
+  for (const identity of [operator, account, operator, account]) await operatorChange({ op: "mkdir", path: root, base: root, mode: 0o700 }, identity);
+  expect(state.fork).toHaveBeenCalledTimes(2);
+  for (const worker of workers) expect(worker.send).toHaveBeenCalledTimes(2);
+});
+
+it("daemon discovery writes complete as the declared operator without sudo variables", async () => {
+  const root = await fixture();
+  const { fork } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  const preload = join(root, "fixture-groups.mjs");
+  // The non-root runner models group observation; native group clearing remains a Mac drill.
+  await writeFile(preload, "process.getgroups = () => [process.getgid()];\n");
+  state.fork.mockImplementation((file, args, options) => {
+    expect(options).toMatchObject(operator);
+    return fork(file, args, { ...options, execArgv: [...options.execArgv, "--import", preload] });
+  });
+  vi.spyOn(process, "geteuid").mockReturnValue(0);
+  vi.stubEnv("SUDO_UID", ""); vi.stubEnv("SUDO_GID", "");
+  const { writeActiveConfig } = await import("../../src/castle-wall/runtime/macos-daemon.js");
+  const config = { socket_path: join(root, "castle.sock"), fortress_id: "fixture", pid: process.pid, started_at: "2026-12-11T00:00:00Z", pinned_pubkey_sha256: "fixture" };
+  const path = join(root, "discovery", "active.json");
+  await prepareFortressDirectoryCustody(root, join(root, "discovery"), true, undefined, operator);
+  expect(await writeActiveConfig(path, config, undefined, operator)).toBe(path);
+  expect(JSON.parse(await readFile(path, "utf8"))).toEqual(config);
+  expect((await stat(root)).uid).toBe(operator.uid);
+  expect((await stat(path)).uid).toBe(operator.uid);
+  expect((await stat(path)).mode & 0o777).toBe(0o644);
+}, OPERATOR_REQUEST_TIMEOUT_MS);
+
+it("a pre-existing account home with another owner refuses before any change", async () => {
+  const root = await fixture(); const path = join(root, "existing"); await writeFile(path, "original");
+  const original = filesystem.lstat;
+  vi.spyOn(filesystem, "lstat").mockImplementation((async (...args: Parameters<typeof original>) => {
+    const value = await original(...args); return String(args[0]) === path ? Object.assign(value, { uid: operator.uid + 1 }) : value;
+  }) as typeof original);
+  const chown = vi.spyOn(filesystem, "chown"); const chmod = vi.spyOn(filesystem, "chmod"); const remove = vi.spyOn(filesystem, "rm");
+  await expect(operatorChange({ op: "inspectOwner", path: root, base: root, uid: operator.uid }, operator)).rejects.toThrow(path);
+  expect(chown).not.toHaveBeenCalled(); expect(chmod).not.toHaveBeenCalled(); expect(remove).not.toHaveBeenCalled();
+  expect(await readFile(path, "utf8")).toBe("original");
+});
+
+it("account home inspection reports excluded macOS data-vault paths", async () => {
+  const root = await fixture(); const vault = join(root, "Library", "Caches", "com.apple.containermanagerd");
+  await mkdir(vault, { recursive: true }); await writeFile(join(vault, "entry"), "vault fixture");
+  const original = filesystem.lstat;
+  vi.spyOn(filesystem, "lstat").mockImplementation((async (...args: Parameters<typeof original>) => {
+    if (String(args[0]).startsWith(vault)) throw Object.assign(new Error("vault unavailable"), { code: "EPERM" });
+    return original(...args);
+  }) as typeof original);
+  expect(await operatorChange({ op: "inspectOwner", path: root, base: root, uid: operator.uid }, operator)).toEqual({ excludedPaths: [vault] });
+});
+
+it("a missing system tar refuses before staging or source changes", async () => {
+  const root = await fixture(); const source = join(root, "source"); await writeFile(source, "original");
+  const original = filesystem.open;
+  vi.spyOn(filesystem, "open").mockImplementation(async (...args: Parameters<typeof original>) => {
+    if (String(args[0]) === "/usr/bin/tar") throw Object.assign(new Error("system tar unavailable"), { code: "ENOENT" });
+    return original(...args);
+  });
+  const change = vi.fn(operatorChange);
+  const { transferTree } = await import("../../src/storage/operator-fs-transfer.js");
+  await expect(transferTree(source, join(root, "destination"), operator, operator, root, root, true, { change })).rejects.toThrow("system tar unavailable");
+  expect(change).not.toHaveBeenCalled();
+  expect(await filesystem.readdir(root)).toEqual(["source"]);
+  expect(await readFile(source, "utf8")).toBe("original");
+});
+
+it("actual tree work renews the helper idle deadline during long comparisons", async () => {
+  const root = await fixture();
+  const worker = mockWorker() as any;
+  worker.send.mockImplementation((_request: unknown, callback: (error: null) => void) => callback(null));
+  vi.spyOn(process, "geteuid").mockReturnValue(0);
+  vi.useFakeTimers();
+  const action = operatorChange({ op: "fingerprint", path: root, base: root }, operator);
+  const request = worker.send.mock.calls[0][0];
+  const progressInterval = OPERATOR_REQUEST_TIMEOUT_MS / 2;
+  for (let sample = 0; sample < 3; sample++) { // Three progress intervals exceed the original deadline.
+    await vi.advanceTimersByTimeAsync(progressInterval);
+    worker.emit("message", { id: request.id, ok: true, progress: true });
+  }
+  expect(worker.kill).not.toHaveBeenCalled();
+  worker.emit("message", { id: request.id, ok: true, value: { legacy: "done", comparison: "done" } });
+  await expect(action).resolves.toEqual({ legacy: "done", comparison: "done" });
+});
