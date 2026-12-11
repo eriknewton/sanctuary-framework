@@ -122,12 +122,14 @@ export async function wiredSplitFixture(options:{preSplitWindow?:boolean;liveTai
     observed.stopCalls=stopCalls;observed.operatorBeforeBoot=await splitFixtureExtent(storage,"_audit");
     const revision=process.env.SANCTUARY_SPLIT_WITNESS_REVISION??execFileSync("git",["rev-parse","HEAD"],{cwd:resolve(import.meta.dirname,"../../../"),encoding:"utf8"}).trim();
     vi.stubGlobal("__SANCTUARY_SOURCE_SHA__",revision);vi.resetModules();
-    const entry=await import("../../src/evidence-pack/snapshot-export-cli.js"),phase=entry.exportDependencies.phase;
+    const entry=await import("../../src/evidence-pack/snapshot-export-cli.js"),phase=entry.exportDependencies.phase,resolvePin=entry.exportDependencies.resolvePin;
+    // A Mac with the wall installed has a real host-wide pin; the fixture must resolve only its own.
+    entry.exportDependencies.resolvePin=(path,localSign)=>resolvePin(path,localSign,globalPin);
     entry.exportDependencies.phase=async(stateName,stage)=>{await phase(stateName,stage);if(stateName==="CENSUS"&&options.unavailable)splitNativeBoundary.unavailableDirectory=join(state,"_audit-daemon");if(stateName==="QUIESCE_EXPORT_INSTANCE")observed.operatorBeforeCleanup=await splitFixtureExtent(storage,"_audit");if(stateName==="CENSUS"&&!options.unavailable)observed.beforeCensus=await splitFixtureByteInventory(state);if(stateName==="BUILD"&&!options.unavailable)observed.afterRecheck=await splitFixtureByteInventory(state);};
     const argv=process.argv,stdout:string[]=[],exits:number[]=[],output=join(root,"pack"),receipt=join(root,"receipt.json"),publicKeyFile=join(root,"pack-key.txt");
     const stdoutSpy=vi.spyOn(process.stdout,"write").mockImplementation(((text:string,callback?:(error?:Error)=>void)=>{stdout.push(String(text));callback?.();return true;}) as never),exitSpy=vi.spyOn(process,"exit").mockImplementation(((code:number)=>{exits.push(code);}) as never);
     process.argv=[process.execPath,resolve(import.meta.dirname,"../../src/cli.ts"),"export-evidence","--fortress",fortress,"--output",output,"--receipt",receipt,"--public-key-file",publicKeyFile];
-    try{await(await import("../../src/cli.js")).cliEntryInvocation;}finally{process.argv=argv;stdoutSpy.mockRestore();exitSpy.mockRestore();entry.exportDependencies.phase=phase;vi.unstubAllGlobals();}
+    try{await(await import("../../src/cli.js")).cliEntryInvocation;}finally{process.argv=argv;stdoutSpy.mockRestore();exitSpy.mockRestore();entry.exportDependencies.phase=phase;entry.exportDependencies.resolvePin=resolvePin;vi.unstubAllGlobals();}
     const receiptBytes=await readFile(receipt),trust=await readFile(join(output,C.TRUST_FILENAME));
     observed.operatorAfterCapture=await splitFixtureExtent(storage,"_audit");
     return {root,fortress,state,storage,signer,revision,exits,stdout,observed,output,receipt,receiptBytes,trust,publicKeyFile,cleanup};
