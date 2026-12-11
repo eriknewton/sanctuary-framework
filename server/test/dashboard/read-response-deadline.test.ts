@@ -7,11 +7,10 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  createServer,
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import type { AddressInfo } from "node:net";
+import { getFreePort } from "../helpers/free-port.js";
 import { EventEmitter } from "node:events";
 
 import { DashboardApprovalChannel } from "../../src/principal-policy/dashboard.js";
@@ -247,14 +246,6 @@ async function startDashboardWithStalledReads(options: {
     readFlightMap: (dashboard as unknown as { readFlightMap: DashboardReadFlightMap })
       .readFlightMap,
   };
-}
-
-async function getFreePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = (server.address() as AddressInfo).port;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
 }
 
 async function readJson(path: string, baseUrl: string): Promise<{

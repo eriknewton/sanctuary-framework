@@ -33,6 +33,14 @@ import { AUDIT_EAGER_SENTINEL_INTERVAL_MS } from "../../src/operational/audit-lo
 import type { AuditLog } from "../../src/operational/audit-log.js";
 import type { FlowDecisionRecordedNotification, EnforcementAvailabilityReportNotification } from "../../src/castle-wall/ipc/messages.js";
 
+// A Mac with the wall installed has a real host-wide producer key, which readers prefer.
+// An unused path inside the fixture fortress leaves the fixture's own key as the one under test.
+vi.mock("../../src/castle-wall/runtime/producer-signature.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/castle-wall/runtime/producer-signature.js")>();
+  return { ...actual, loadFortressProducerKey: (storagePath: string, options: Parameters<typeof actual.loadFortressProducerKey>[1] = {}) =>
+    actual.loadFortressProducerKey(storagePath, { macosProducerPubKeyPath: join(storagePath, "no-host-wide-producer.pub"), ...options }) };
+});
+
 const TOKEN = "protected-agent-test";
 const UID = 601; // Fixture confined account, above the system band.
 const SECOND_UID = UID + 1;

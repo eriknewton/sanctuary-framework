@@ -1,20 +1,39 @@
 import { createServer } from "node:net";
 
+// The OS gives listen(0) and outgoing connections ports from 32768 up on Linux and 49152 up on macOS.
+// Staying below both means nothing but another getFreePort caller is handed a port from this range.
+const FIRST_PORT = 20_000;
+const PORT_LIMIT = 32_768; // Exclusive; the first Linux ephemeral port.
+// More than any worker count in use; a higher pool id shares a block and still probes before use.
+const WORKER_BLOCKS = 32;
+const PORTS_PER_WORKER = Math.floor((PORT_LIMIT - FIRST_PORT) / WORKER_BLOCKS);
+
+// Two suite runs on one machine share pool ids, so each process starts at its own place in the block.
+let offset = process.pid % PORTS_PER_WORKER;
+
+function canBind(port: number): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once("error", (error: NodeJS.ErrnoException) => {
+      if (error.code === "EADDRINUSE" || error.code === "EACCES") resolve(false);
+      else reject(error);
+    });
+    probe.listen(port, "127.0.0.1", () => probe.close((error) => (error ? reject(error) : resolve(true))));
+  });
+}
+
 /**
- * Ask the OS for a currently-free TCP port (bind to 0, read the assigned port,
- * release it). Replaces the legacy `NNNN + Math.random()*M` port pickers, which
- * collide under vitest parallel file execution and flake with EADDRINUSE. A tiny
- * TOCTOU window remains between release and the caller's own bind, but it is
- * vanishingly small vs the birthday-collision rate of random ports.
+ * A loopback port the caller can bind later. The probe releases the port before
+ * the caller binds it, so an OS-assigned port could be given to another test in
+ * between and fail with EADDRINUSE. This port comes from a block outside the
+ * OS-assigned range, held by this vitest worker and never repeated until the block is used up.
  */
 export async function getFreePort(): Promise<number> {
-  return new Promise<number>((resolve, reject) => {
-    const srv = createServer();
-    srv.once("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const addr = srv.address();
-      const port = typeof addr === "object" && addr ? addr.port : 0;
-      srv.close((err) => (err ? reject(err) : resolve(port)));
-    });
-  });
+  const worker = Number(process.env.VITEST_POOL_ID ?? 0) % WORKER_BLOCKS;
+  for (let tried = 0; tried < PORTS_PER_WORKER; tried += 1) {
+    const port = FIRST_PORT + worker * PORTS_PER_WORKER + offset;
+    offset = (offset + 1) % PORTS_PER_WORKER;
+    if (await canBind(port)) return port;
+  }
+  throw new Error("No free test port in this worker's block");
 }
