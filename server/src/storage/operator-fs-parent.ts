@@ -25,7 +25,8 @@ export function filesystemOperator(path: string): OperatorIdentity {
 export type OperatorChange =
   | { op: "ensureFile"; path: string; base: string; mode: number }
   | { op: "empty"; path: string; base: string; missingOk: boolean }
-  | { op: "prepareRuntime"; path: string; worker: string }
+  | { op: "probeRuntime"; path: string }
+  | { op: "prepareRuntime"; path: string; worker: string; copyNode: boolean; copyWorker: boolean }
   | { op: "removeRuntime"; path: string }
   | { op: "fingerprint"; path: string; base: string }
   | { op: "inspectOwner"; path: string; base: string; uid: number; excludeDataVault?: boolean }
@@ -77,7 +78,7 @@ const UNKNOWN_EXIT_STATUS = "unknown";
 export const OPERATOR_REQUEST_TIMEOUT_MS = 30 * 1_000;
 const MAX_INVOCATION_IDENTITIES = 3; // The operator, the dedicated agent account, and the gate account.
 const sessions = new Map<string, ReturnType<typeof createSession>>();
-function createSession() {
+function createSession(timeoutMs = OPERATOR_REQUEST_TIMEOUT_MS, probe = false) {
   let child: ChildProcess | undefined;
   let childIdentity: OperatorIdentity | undefined;
   let closing = false;
@@ -157,7 +158,7 @@ function createSession() {
 
   /** Internal privileged dispatch; ordinary callers use operatorChange in operator-fs.ts. */
   async function dispatch(change: OperatorChange, operator: OperatorIdentity): Promise<unknown> {
-    if (!isPrivilegedFilesystemParent()) throw new Error("Filesystem helper dispatch requires a privileged parent");
+    if (!isPrivilegedFilesystemParent() && !probe) throw new Error("Filesystem helper dispatch requires a privileged parent");
     if (!operator || !Number.isSafeInteger(operator.uid) || !Number.isSafeInteger(operator.gid) || operator.uid <= 0 || operator.gid <= 0) {
       throw new Error(`Filesystem change refused at ${change.path}: a non-root operator uid and gid are required`);
     }
@@ -174,9 +175,9 @@ function createSession() {
         worker.ref();
         worker.kill("SIGKILL");
       };
-      const pending = { resolve, reject, timer: setTimeout(timeout, OPERATOR_REQUEST_TIMEOUT_MS), renew: (): void => {
+      const pending = { resolve, reject, timer: setTimeout(timeout, timeoutMs), renew: (): void => {
         clearTimeout(pending.timer);
-        pending.timer = setTimeout(timeout, OPERATOR_REQUEST_TIMEOUT_MS);
+        pending.timer = setTimeout(timeout, timeoutMs);
       } };
       waiting.set(id, pending);
       worker.send({ id, change }, (error) => {
@@ -204,6 +205,13 @@ function createSession() {
   }
 
   return { dispatch, close };
+}
+
+/** Start the selected runtime once as the operator before any account work. */
+export async function probeOperatorFilesystemRuntime(operator: OperatorIdentity, timeoutMs = OPERATOR_REQUEST_TIMEOUT_MS): Promise<void> {
+  const session = createSession(timeoutMs, true);
+  try { await session.dispatch({ op: "probeRuntime", path: preparedRuntime?.worker ?? operatorFilesystemRuntimeSource().worker }, operator); }
+  finally { await session.close(); }
 }
 
 /** Dispatch independently to the operator or the declared account process. */

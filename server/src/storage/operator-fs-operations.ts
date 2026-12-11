@@ -14,6 +14,7 @@ import type { OperatorChange } from "./operator-fs-parent.js";
 export async function performOperatorChange(change: OperatorChange, progress?: () => void): Promise<unknown> {
   // Only the operator executor may resolve mutating paths here.
   if (process.geteuid?.() === 0) throw new Error(`Filesystem executor refused root identity at ${change.path}`);
+  if (change.op === "probeRuntime") return;
   if (change.op === "prepareRuntime") {
     const directory = await mkdtemp("/tmp/sanctuary-fs-");
     let completed = false;
@@ -40,14 +41,23 @@ export async function performOperatorChange(change: OperatorChange, progress?: (
           return target;
         } finally { await input.close(); }
       };
-      const node = await copy(change.path, "node", 0o555);
-      const worker = await copy(change.worker, "worker.mjs", 0o444);
+      // Each private parent keeps relative runtime lookups inside the operator copy.
+      if (change.copyNode) await mkdir(join(directory, "bin"), { mode: 0o755 });
+      if (change.copyWorker) await mkdir(join(directory, "worker"), { mode: 0o755 });
+      const node = change.copyNode ? await copy(change.path, "bin/node", 0o555) : change.path;
+      const worker = change.copyWorker ? await copy(change.worker, "worker/worker.mjs", 0o444) : change.worker;
       const folder = await open(directory, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);
       try { await folder.chmod(0o755); await folder.sync(); }
       finally { await folder.close(); }
       completed = true;
       return { directory, node, worker };
-    } finally { if (!completed) await removeTreeWithProgress(directory, true, progress); }
+    } finally {
+      if (!completed) {
+        try { await removeTreeWithProgress(directory, true, progress); }
+        // Cleanup evidence must not replace the original runtime preparation error.
+        catch (error) { console.warn(`Warning: runtime copy remains at ${directory}: ${(error as Error).message}`); }
+      }
+    }
   }
   if (change.op === "removeRuntime") {
     const path = resolve(change.path);

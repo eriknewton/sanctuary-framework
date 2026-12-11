@@ -341,6 +341,9 @@ export const REVIEWED_FILESYSTEM_CALLS: Record<string, readonly string[]> = {
     "f07c66391840bfeb2112c9cfb431985510ddecfc85635a05016baf95bc524014"
   ],
   "storage/operator-fs-operations.ts": [
+    // The operator alone creates the two private runtime parents.
+    "12a5a31603f22f77037baede32bce60a48c83fa32bdf314f6b96704c88804c03",
+    "11fc2988b6038d119197f585400642eff35604604004e2ccbd4c86f5f2ec1902",
     "052bed5c3eafb403abfc0114a2e750f734a035255e2c45afd0cf4cb93cd62f90",
     "0d7bf259ee1776cc77f448c8993e460a3aa9d73d443ce257d58eeca15b550aa0",
     "126a1ca97e9305938f15b6ddf5df5413fe34c74eb3c9861d74a9e99455b2b36c",

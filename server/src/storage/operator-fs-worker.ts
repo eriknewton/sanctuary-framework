@@ -14,6 +14,7 @@ process.on("message", (request: { id: number; change: OperatorChange }) => {
   const run = async (): Promise<unknown> => {
     const { performOperatorChange, refuseRootLeftover } = await import("./operator-fs-operations.js");
     const change = request.change;
+    if (change.op === "probeRuntime") return;
     if (change.op === "prepareRuntime" || change.op === "removeRuntime") return performOperatorChange(change);
     const base = change.op === "write" ? change.options.fortressBase ?? change.options.ownerBase ?? dirname(change.path) : change.base;
     if (/^\/(?:proc\/self\/fd|dev\/fd)\/\d+(?:\/|$)/.test(resolve(base))) throw new Error("Parent directory descriptors require their existing capability worker");
