@@ -49,7 +49,10 @@ export const AGENT_CLOCK_FN_SOURCE = `
   }
   function agentServerNow(clock) {
     clock = clock || agentClock;
-    return clock ? clock.server + Math.max(0, agentElapsedNow() - clock.elapsed, Date.now() - clock.wall) : NaN;
+    if (!clock) return NaN;
+    // Time already seen to pass for a response never un-passes, so moving the browser's clock back cannot revive an ended proof.
+    clock.passed = Math.max(clock.passed || 0, agentElapsedNow() - clock.elapsed, Date.now() - clock.wall);
+    return clock.server + clock.passed;
   }
   function agentCurrent(row, clock) {
     // Must match agentVerdict in posture.ts: browser wall-clock skew cannot extend signed validity.

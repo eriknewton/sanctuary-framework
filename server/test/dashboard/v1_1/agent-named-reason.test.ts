@@ -26,7 +26,7 @@ const SENTENCES: Record<Exclude<AgentEnforcementReason, "confirmed">, string> = 
   other_account: "This agent runs under a different account from the one the wall protects.",
   shared_account: "More than one agent shares this account, so the proof cannot be tied to this one.",
   owner_mismatch: "This agent is enrolled under a different owner.",
-  agent_state: "This agent is paused, locked down or in an error state.",
+  agent_state: "This agent is paused, locked down, being removed or in an error state.",
   egress_not_confirmed: "The agent's own network rules could not be confirmed.",
   observation_not_current: "The last check is out of date.",
   live_report_future: "The wall's report has a time in the future. Check this Mac's clock.",
@@ -264,6 +264,26 @@ describe("green ends on the server's clock", () => {
     page.sleep(-HOUR); await page.advance(LASTS);
     expect(page.main).not.toContain(">PROTECTED<");
   });
+  it("stays ended once it has ended, when the browser's clock is then set back", async () => {
+    const page = await open([provenRow("hermes")]); page.show("agents");
+    page.sleep(LASTS); page.wake("focus");
+    expect(page.main).not.toContain(">PROTECTED<");
+    page.sleep(-LASTS);
+    expect(page.show("agents")).not.toContain(">PROTECTED<");
+    expect(await greenPlaces(page)).toEqual(NONE);
+  });
+  it("rechecks on wake by the verdict's clock when the browser's own clock was set back", async () => {
+    const page = await open([provenRow("hermes")]); page.show("agents");
+    page.sleep(-HOUR); page.run(`performance.now = function () { return ${LASTS}; }`);
+    page.wake("focus");
+    expect(page.main).not.toContain(">PROTECTED<");
+  });
+  it("never outlasts ten minutes from the response, whatever times it carries", async () => {
+    const FAR = Date.parse("9999-01-01T00:00:00.000Z");
+    const page = await open([], { roster: [rosterAgent("hermes")], homeReply: (() => { let reads = 0; return () => ++reads === 1 ? jsonReply(homeBody([provenRow("hermes", FAR, LASTS)])) : new Promise(() => {}); })() });
+    page.show("agents"); page.sleep(DEFAULT_ENFORCEMENT_FRESHNESS_MS); page.wake("focus");
+    expect(page.main).not.toContain(">PROTECTED<");
+  });
 });
 
 describe("the newest request owns the evidence and the clock", () => {
@@ -307,6 +327,19 @@ describe("one clock for both dashboards", () => {
       expect(posturePill.includes("pill green"), `posture page after ${elapsed}`).toBe(green);
       expect(page.run<{ green: boolean }>('agentVerdictNow(state.agents[0])').green, `v1.1 page after ${elapsed}`).toBe(green);
     }
+  });
+});
+
+describe("the side panel's badge", () => {
+  it.each([["restarting", "not confirmed"], ["unwrapping", "not confirmed"], ["paused", "not confirmed"], ["locked_down", "locked"], ["error", "unverified"]])(
+    "uses the verdict's word for an unproved agent that is %s", async (status, word) => {
+      const page = await open([{ ...refusedRow("hermes", "agent_state"), status }], { roster: [rosterAgent("hermes", { status })] });
+      const badge = everySurface(page, "hermes").inspect.match(/<span class="att-agent [\s\S]*?<\/span><\/span>|<span class="att-agent [^>]*><span class="mark"><\/span>[^<]*<\/span>/)![0];
+      expect(visibleText(badge)).toBe(word);
+    });
+  it("says protected for a restarting agent whose proof stands", async () => {
+    const page = await open([{ ...provenRow("hermes"), status: "restarting" }], { roster: [rosterAgent("hermes", { status: "restarting" })] });
+    expect(everySurface(page, "hermes").inspect).toMatch(/att-agent verified[^>]*><span class="mark"><\/span>protected</);
   });
 });
 

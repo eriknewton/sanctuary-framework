@@ -2879,7 +2879,7 @@ describe("slice 3 Overview wired consumers", () => {
     expect(tableRow("research-agent")).toContain(`as of <time title="${evidence.last_enforcement_evidence_at}"`);
     const paused = tableRow("paused-agent");
     expect(paused).toContain("PAUSED");
-    expect(paused).toContain("This agent is paused, locked down or in an error state.");
+    expect(paused).toContain("This agent is paused, locked down, being removed or in an error state.");
     expect(paused).not.toContain("state-chip good");
     expect(html).toContain("no activity reported");
   });

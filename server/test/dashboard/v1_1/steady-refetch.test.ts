@@ -451,12 +451,21 @@ describe("a proof of protection is read again before it ends", () => {
     await vi.advanceTimersByTimeAsync(MINUTE_MS);
     expect(h.count(HOME) - before).toBe(MINUTE_MS / LEAD_MS);
   });
-  it("leaves a slow posture source nine times its read time, even when the proof ends first", async () => {
-    const slow = 3 * SECOND_MS, idle = 9 * slow; // Must match DASHBOARD_STEADY_IDLE_MULTIPLIER in client.ts.
-    const h = await proving(() => [row("hermes", Date.now(), PROOF_MS)], slow);
+  it.each([1, 3, 4])("keeps a healthy agent green while each read takes %i seconds, and rests the server ten between them", async seconds => {
+    const h = await proving(() => [row("hermes", Math.floor((Date.now() - EDGE_MS) / REPORT_MS) * REPORT_MS, PROOF_MS)], seconds * SECOND_MS);
+    const missed: number[] = [], start = Date.now(), before = h.count(HOME);
+    for (let second = 0; second < 10 * MINUTE_MS / SECOND_MS; second++) {
+      if (greens(h) !== 1) missed.push(second);
+      await vi.advanceTimersByTimeAsync(SECOND_MS);
+    }
+    expect(missed).toEqual([]);
+    expect(h.count(HOME) - before).toBeLessThanOrEqual((Date.now() - start) / (LEAD_MS + seconds * SECOND_MS));
+  });
+  it("keeps asking every ten seconds while the last proof has ended", async () => {
+    const h = await proving(() => [row("hermes", Date.now(), SECOND_MS)]);
     const before = h.count(HOME);
-    await vi.advanceTimersByTimeAsync(idle - EDGE_MS);
-    expect(h.count(HOME)).toBe(before);
+    await vi.advanceTimersByTimeAsync(MINUTE_MS);
+    expect(h.count(HOME) - before).toBe(MINUTE_MS / LEAD_MS);
   });
   it("keeps the thirty-second cadence when nothing is proved", async () => {
     const h = await proving(() => [{ agent_id: "hermes", status: "active", enforcement_active: "unknown", enforcement_reason: "no_recent_evidence" }]);

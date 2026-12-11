@@ -94,7 +94,7 @@ const AGENT_ENFORCEMENT_WORDS = {
   other_account: { word: "NOT CONFIRMED", sentence: "This agent runs under a different account from the one the wall protects." },
   shared_account: { word: "NOT CONFIRMED", sentence: "More than one agent shares this account, so the proof cannot be tied to this one." },
   owner_mismatch: { word: "NOT CONFIRMED", sentence: "This agent is enrolled under a different owner." },
-  agent_state: { word: "NOT CONFIRMED", sentence: "This agent is paused, locked down or in an error state." },
+  agent_state: { word: "NOT CONFIRMED", sentence: "This agent is paused, locked down, being removed or in an error state." },
   egress_not_confirmed: { word: "NOT CONFIRMED", sentence: "The agent's own network rules could not be confirmed." },
   observation_not_current: { word: "NOT CONFIRMED", sentence: "The last check is out of date." },
   live_report_future: { word: "NOT CONFIRMED", sentence: "The wall's report has a time in the future. Check this Mac's clock." },
@@ -147,6 +147,7 @@ const AUDIT_CHAIN_VERIFIED_MAX_AGE_MS = SEAL_FRESHNESS_MAX_MS;
 const sealFreshnessTimers = new Map();
 let homeFreshnessTimer = null;
 let homeFreshnessAt = null; // The wall-clock moment homeFreshnessTimer is due, so a wake from sleep can tell it was missed.
+let homeProofsDrawn = 0; // How many agents' proofs stood when that timer was set, counted on the server's clock.
 // One five-second interaction budget bounds a read, including its JSON body.
 // Preferences are optional and get the same budget; neither gates startup.
 // Must match DASHBOARD_CLIENT_READ_DEADLINE_MS in server/src/dashboard/read-response.ts.
@@ -166,7 +167,8 @@ const DASHBOARD_STEADY_IDLE_MULTIPLIER = 9;
 // A read that carries a proof of protection is repeated this long before the proof ends, so a healthy agent never shows an
 // ended proof between reads: one read deadline to reach the front of the queue and one for the read itself.
 const AGENT_PROOF_REREAD_LEAD_MS = DASHBOARD_READ_DEADLINE_MS * 2;
-// A proof that arrives nearly spent still leaves the server this long between reads.
+// However slow the read or short the proof, the server rests this long between these reads. A read ends within one deadline,
+// so they occupy at most a third of its time; the idle multiplier above would let a three-second read outlast a proof.
 const AGENT_PROOF_REREAD_MIN_IDLE_MS = DASHBOARD_READ_DEADLINE_MS * 2;
 const SEAL_REREAD_MIN_INTERVAL_DIVISOR = 20;
 // 20 = at most one automatic seal re-read per source per 30 s of the 10-minute
@@ -712,9 +714,9 @@ function readResponse(url, init, deadlineMs, generation, refreshing) {
     if (source) {
       source.transportPending = false;
       // Sleep and clock jumps cannot inflate transport cost beyond its interaction budget.
-      const idleMs = Math.min(DASHBOARD_READ_DEADLINE_MS, Math.max(0, Date.now() - startedAt)) * DASHBOARD_STEADY_IDLE_MULTIPLIER;
-      source.nextSteadyReadAt = Date.now() + Math.max(DASHBOARD_STEADY_REFETCH_INTERVAL_MS, idleMs);
-      source.earliestProofReadAt = Date.now() + Math.max(AGENT_PROOF_REREAD_MIN_IDLE_MS, idleMs);
+      source.nextSteadyReadAt = Date.now() + Math.max(DASHBOARD_STEADY_REFETCH_INTERVAL_MS,
+        Math.min(DASHBOARD_READ_DEADLINE_MS, Math.max(0, Date.now() - startedAt)) * DASHBOARD_STEADY_IDLE_MULTIPLIER);
+      source.earliestProofReadAt = Date.now() + AGENT_PROOF_REREAD_MIN_IDLE_MS;
     }
     scheduleSteadyRefetch();
     scheduleCatchUpReads();
@@ -2014,14 +2016,13 @@ const AGENT_STATE_PILL_TONE = { live: "tone-verified", locked: "tone-locked", of
 // status maps to the unverified visual (rust + hatched mark) since a
 // locked-down agent has no current attestation; the inspect-pane copy
 // explains the distinction. Pure visual surface; no state derivation.
-function renderAgentAttestationBadge(status, unconfirmedLabel) {
+function renderAgentAttestationBadge(status, verdictWord) {
   let cls;
   let label;
   if (status === "active") { cls = "verified"; label = "protected"; }
   else if (status === "locked_down") { cls = "unverified"; label = "locked"; }
   else if (status === "error") { cls = "unverified"; label = "unverified"; }
-  else if (status === "unknown") { cls = "neutral"; label = unconfirmedLabel || "not confirmed"; }
-  else { cls = "degraded"; label = "degraded"; }
+  else { cls = "neutral"; label = verdictWord || "not confirmed"; } // Any other state is explained by the pill beside it.
   return '<span class="att-agent ' + cls + '" title="Agent attestation"><span class="mark"></span>' + escHtml(label) + '</span>';
 }
 // Per-action attestation tick (Q1 layer 3). Tiny inline shape on every
@@ -2616,7 +2617,7 @@ function renderAgentInspectPanel(agent) {
         '<div class="row1">' +
           '<div class="agent-glyph">' + escHtml(agentInitials(agent.agent_id)) + '</div>' +
           '<h3>' + escHtml(agent.agent_id) + '</h3>' +
-          '<span style="margin-left:auto;">' + renderAgentAttestationBadge(agentEvidenceStatus(agent), stateMap.label.toLowerCase()) + '</span>' +
+          '<span style="margin-left:auto;">' + renderAgentAttestationBadge(agentEvidenceStatus(agent), agentVerdictNow(agent).word.toLowerCase()) + '</span>' +
         '</div>' +
         '<div class="meta">' +
           '<span class="pill ' + (AGENT_STATE_PILL_TONE[dotCls] || "tone-unknown") + '"><span class="state-dot ' + dotCls + '" style="margin-right:4px;"></span>' + escHtml(stateMap.label) + '</span>' +
@@ -4675,10 +4676,11 @@ function ownEntry(table, key) {
   // value that is not a string must not throw while the page draws.
   return typeof key === "string" && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : null;
 }
-// The instant this agent's proof ends on the server's clock. The server sets valid_until; the page also refuses proof
-// older than its own ten-minute maximum, so a malformed deadline cannot buy a longer green than any evidence earns.
+// The instant this agent's proof ends on the server's clock. The server sets valid_until; the page also holds every proof to
+// ten minutes from its own capture time and from this response, so no malformed time buys a longer green than evidence earns.
 function agentProofEndsAt(row) {
-  return Math.min(parseEvidenceTimestamp(row.valid_until), parseEvidenceTimestamp(row.last_enforcement_evidence_at) + SEAL_FRESHNESS_MAX_MS);
+  return Math.min(parseEvidenceTimestamp(row.valid_until), parseEvidenceTimestamp(row.last_enforcement_evidence_at) + SEAL_FRESHNESS_MAX_MS,
+    agentClock ? agentClock.server + SEAL_FRESHNESS_MAX_MS : NaN);
 }
 function agentProofCurrent(row) { return agentCurrent(row) && agentServerNow() < agentProofEndsAt(row); }
 // Paths, in order. Only the last one is green.
@@ -7067,17 +7069,20 @@ function postureHomeExpiryAt(home) {
   }));
   return expiries.length ? Math.min.apply(null, expiries) : null;
 }
+function currentAgentProofs() { return ((state.posture.home && state.posture.home.agents) || []).filter(function (row) { return agentProofCurrent(row); }).length; }
 function scheduleHomeFreshness() {
   clearTimeout(homeFreshnessTimer);
   const refreshAt = postureHomeExpiryAt(state.posture.home);
   homeFreshnessAt = refreshAt;
+  homeProofsDrawn = currentAgentProofs();
   // Invariant: expired evidence removes protection claims immediately; only the following LOADED read may restore them.
   if (refreshAt !== null) homeFreshnessTimer = setTimeout(function () { rerender(); scheduleHomeFreshness(); }, refreshAt - Date.now());
 }
 // Timers pause while the machine sleeps, so every wake signal rechecks whether a claim on screen ended in the meantime.
 // It redraws only when one did: a redraw on every window focus could replace a button between press and release.
 function recheckHomeFreshness() {
-  if (homeFreshnessAt === null || Date.now() < homeFreshnessAt) return;
+  // The proofs are counted on the verdict's own clock: the browser's alone may have been set back during the sleep.
+  if (homeFreshnessAt === null || (Date.now() < homeFreshnessAt && currentAgentProofs() === homeProofsDrawn)) return;
   rerender();
   scheduleHomeFreshness();
 }
@@ -8268,12 +8273,13 @@ function clearSteadyRefetchTimer() {
 }
 // Fixed paths bound scheduler state; each source replaces its previous completion and transport flags.
 const STEADY_READ_PATHS = [HUB + "/inbox", HUB + "/agents", "/api/posture/home", "/api/sovereignty"];
-// A proof can only bring the posture read forward, and never past the idle time a slow read has earned the server.
+// A proof can only bring the posture read forward, and never past the rest every one of these reads owes the server. A proof
+// that has already ended counts too: its agent is waiting for the next one.
 // The scheduler rechecks an occupied slot every second, so it sees each new body's proofs within a second of accepting it.
 function steadyReadDueAt(path, read) {
   const due = read.nextSteadyReadAt || 0;
   if (path !== "/api/posture/home" || !due || !state.posture.home) return due;
-  const left = (state.posture.home.agents || []).filter(function (row) { return agentProofCurrent(row); }).map(function (row) { return agentProofEndsAt(row) - agentServerNow(); });
+  const left = (state.posture.home.agents || []).filter(function (row) { return row.enforcement_active === "active"; }).map(function (row) { return agentProofEndsAt(row) - agentServerNow(); }).filter(Number.isFinite);
   if (!left.length) return due;
   return Math.min(due, Math.max(read.earliestProofReadAt, Date.now() + Math.floor(Math.min.apply(null, left)) - AGENT_PROOF_REREAD_LEAD_MS));
 }
