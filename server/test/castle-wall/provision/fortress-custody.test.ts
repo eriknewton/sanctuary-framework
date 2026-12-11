@@ -290,7 +290,7 @@ describe("fortress-custody: plan", () => {
     expect(plan.actions.some((a) => a.entry.path === "ok.enc")).toBe(false);
   });
 
-  it("is idempotent: a clean tree plans nothing", async () => {
+  it("completed descriptor repairs are idempotent and a socket remains unrepaired", async () => {
     const fake = mini2Fixture();
     const walk = await walkFortressCustody("/f", fake.ops);
     const plan = planFortressCustodyRepairs(walk.entries, OPERATOR);
@@ -298,7 +298,7 @@ describe("fortress-custody: plan", () => {
 
     const secondWalk = await walkFortressCustody("/f", fake.ops);
     const secondPlan = planFortressCustodyRepairs(secondWalk.entries, OPERATOR);
-    expect(secondPlan.actions).toEqual([]);
+    expect(secondPlan.actions.map(action => action.entry.path)).toEqual(["castle.sock"]);
     // The foreign-uid skip persists across runs (still reported, still untouched).
     expect(secondPlan.skips).toHaveLength(1);
   });
@@ -314,16 +314,15 @@ describe("fortress-custody: apply", () => {
     expect(applied.repaired.sort()).toEqual([
       ".",
       "castle-pinned-pubkey.bin",
-      "castle.sock",
       "state",
     ]);
     expect(applied.failed).toEqual([]);
     expect(fake.nodes.get("/f")!.uid).toBe(501);
-    expect(fake.nodes.get("/f/castle.sock")!.uid).toBe(501);
+    expect(fake.nodes.get("/f/castle.sock")!.uid).toBe(0);
     expect(fake.nodes.get("/f/state")!.uid).toBe(501);
     expect(fake.nodes.get("/f/state/foreign.enc")!.uid).toBe(502);
-    // Socket ownership went through the lchown (no-follow) path.
-    expect(fake.lchowns.some((c) => c.path === "/f/castle.sock")).toBe(true);
+    // Socket custody requires service replacement.
+    expect(fake.lchowns).toEqual([]);
     // Dirs/files went through the fd-pinned path.
     expect(fake.fchowns.some((c) => c.path === "/f/state")).toBe(true);
   });
@@ -440,7 +439,7 @@ describe("fortress-custody: apply", () => {
     expect(fake.nodes.get("/f/path-owned.enc")!.uid).toBe(501);
   });
 
-  it("leaves a socket entry with more than one name untouched", async () => {
+  it("socket custody stays unchanged: leaves a socket entry with more than one name untouched", async () => {
     const name = "sock";
     const path = `/f/${name}`;
     const fake = makeFakeFs(
@@ -455,11 +454,11 @@ describe("fortress-custody: apply", () => {
 
     const applied = await applyFortressCustodyRepairs("/f", plan, fake.ops);
 
-    expect(applied.skipped).toEqual([
-      { path: name, uid: 0, gid: 20, reason: "multiple_names" },
-    ]);
+    expect(applied.repaired).toEqual([]);
+    expect(applied.skipped).toEqual([{ path: name, uid: 0, gid: 20, reason: "unsupported_type" }]);
     expect(fake.nodes.get(path)!.uid).toBe(0);
-    expect(fake.lchowns.some((call) => call.path === path)).toBe(false);
+    expect(fake.lchowns).toEqual([]);
+    expect(fake.fchowns).toEqual([]);
   });
 
   it("refuses an unsupported entry type even when it has one name", async () => {
@@ -483,7 +482,7 @@ describe("fortress-custody: apply", () => {
     expect(fake.lchowns.some((call) => call.path === "/f/node")).toBe(false);
   });
 
-  it("uses the final socket link count immediately before ownership repair", async () => {
+  it("socket custody stays unchanged: uses the final socket link count immediately before custody inspection", async () => {
     const fake = makeFakeFs(
       {
         "/f": { type: "dir", uid: 501, gid: 20, mode: 0o700, ino: 1 },
@@ -508,14 +507,14 @@ describe("fortress-custody: apply", () => {
 
     const applied = await applyFortressCustodyRepairs("/f", plan, fake.ops);
 
-    expect(applied.skipped).toEqual([
-      { path: "sock", uid: 0, gid: 20, reason: "multiple_names" },
-    ]);
+    expect(applied.repaired).toEqual([]);
+    expect(applied.skipped).toEqual([{ path: "sock", uid: 0, gid: 20, reason: "unsupported_type" }]);
     expect(fake.nodes.get("/f/sock")!.uid).toBe(0);
-    expect(fake.lchowns.some((call) => call.path === "/f/sock")).toBe(false);
+    expect(fake.lchowns).toEqual([]);
+    expect(fake.fchowns).toEqual([]);
   });
 
-  it("reports a socket link-count change observed after ownership repair as failed", async () => {
+  it("socket custody stays unchanged: reports a socket link-count change observed after custody inspection without a pathname change", async () => {
     const fake = makeFakeFs(
       {
         "/f": { type: "dir", uid: 501, gid: 20, mode: 0o700, ino: 1 },
@@ -540,14 +539,14 @@ describe("fortress-custody: apply", () => {
 
     const applied = await applyFortressCustodyRepairs("/f", plan, fake.ops);
 
-    expect(applied.changedAfterOperation).toEqual(["sock"]);
-    expect(applied.identityChanged).toEqual([]);
-    expect(applied.vanished).toEqual([]);
-    expect(fake.nodes.get("/f/sock")!.uid).toBe(501);
-    expect(fake.lchowns.some((call) => call.path === "/f/sock")).toBe(true);
+    expect(applied.repaired).toEqual([]);
+    expect(applied.skipped).toEqual([{ path: "sock", uid: 0, gid: 20, reason: "unsupported_type" }]);
+    expect(fake.nodes.get("/f/sock")!.uid).toBe(0);
+    expect(fake.lchowns).toEqual([]);
+    expect(fake.fchowns).toEqual([]);
   });
 
-  it("reports a socket that vanishes after ownership repair as failed", async () => {
+  it("socket custody stays unchanged: reports a socket that vanishes after custody inspection without a pathname change", async () => {
     const fake = makeFakeFs(
       {
         "/f": { type: "dir", uid: 501, gid: 20, mode: 0o700, ino: 1 },
@@ -571,12 +570,14 @@ describe("fortress-custody: apply", () => {
 
     const applied = await applyFortressCustodyRepairs("/f", plan, fake.ops);
 
-    expect(applied.changedAfterOperation).toEqual(["sock"]);
-    expect(applied.vanished).toEqual([]);
-    expect(fake.lchowns.some((call) => call.path === "/f/sock")).toBe(true);
+    expect(applied.repaired).toEqual([]);
+    expect(applied.skipped).toEqual([{ path: "sock", uid: 0, gid: 20, reason: "unsupported_type" }]);
+    expect(fake.nodes.get("/f/sock")!.uid).toBe(0);
+    expect(fake.lchowns).toEqual([]);
+    expect(fake.fchowns).toEqual([]);
   });
 
-  it("reports a socket post-check error after ownership repair as root-inspection work", async () => {
+  it("socket custody stays unchanged: reports a socket post-check error after custody inspection as root-inspection work", async () => {
     const fake = makeFakeFs(
       {
         "/f": { type: "dir", uid: 501, gid: 20, mode: 0o700, ino: 1 },
@@ -604,12 +605,14 @@ describe("fortress-custody: apply", () => {
 
     const applied = await applyFortressCustodyRepairs("/f", plan, fake.ops);
 
-    expect(applied.changedAfterOperation).toEqual(["sock"]);
-    expect(applied.failed).toEqual([]);
-    expect(fake.lchowns.some((call) => call.path === "/f/sock")).toBe(true);
+    expect(applied.repaired).toEqual([]);
+    expect(applied.skipped).toEqual([{ path: "sock", uid: 0, gid: 20, reason: "unsupported_type" }]);
+    expect(fake.nodes.get("/f/sock")!.uid).toBe(0);
+    expect(fake.lchowns).toEqual([]);
+    expect(fake.fchowns).toEqual([]);
   });
 
-  it("re-checks socket identity immediately before ownership repair", async () => {
+  it("socket custody stays unchanged: re-checks socket identity immediately before custody inspection", async () => {
     const fake = makeFakeFs(
       {
         "/f": { type: "dir", uid: 501, gid: 20, mode: 0o700, ino: 1 },
@@ -634,9 +637,11 @@ describe("fortress-custody: apply", () => {
 
     const applied = await applyFortressCustodyRepairs("/f", plan, fake.ops);
 
-    expect(applied.identityChanged).toEqual(["sock"]);
-    expect(applied.changedAfterOperation).toEqual([]);
-    expect(fake.lchowns.some((call) => call.path === "/f/sock")).toBe(false);
+    expect(applied.repaired).toEqual([]);
+    expect(applied.skipped).toEqual([{ path: "sock", uid: 0, gid: 20, reason: "unsupported_type" }]);
+    expect(fake.nodes.get("/f/sock")!.uid).toBe(0);
+    expect(fake.lchowns).toEqual([]);
+    expect(fake.fchowns).toEqual([]);
   });
 
   it("still repairs a root-owned file with one name", async () => {
@@ -844,7 +849,6 @@ describe("fortress-custody: rollback", () => {
     expect(rollback.repaired.sort()).toEqual([
       ".",
       "castle-pinned-pubkey.bin",
-      "castle.sock",
       "state",
     ]);
   });
@@ -1071,7 +1075,7 @@ describe("fortress-custody: rollback containment (2026-07-31 gate BLOCKER-2)", (
     expect(fake.nodes.get("/f/path-restore.enc")!.uid).toBe(0);
   });
 
-  it("leaves a non-regular rollback entry with more than one name untouched", async () => {
+  it("socket custody stays unchanged: leaves a non-regular rollback entry with more than one name untouched", async () => {
     const fake = makeFakeFs(
       {
         "/f": { type: "dir", uid: 501, gid: 20, mode: 0o700, ino: 1 },
@@ -1089,14 +1093,14 @@ describe("fortress-custody: rollback containment (2026-07-31 gate BLOCKER-2)", (
       fake.ops,
     );
 
-    expect(result.skipped).toEqual([
-      { path: "sock", uid: 501, gid: 20, reason: "multiple_names" },
-    ]);
+    expect(result.repaired).toEqual([]);
+    expect(result.skipped).toEqual([{ path: "sock", uid: 501, gid: 20, reason: "unsupported_type" }]);
     expect(fake.nodes.get("/f/sock")!.uid).toBe(501);
-    expect(fake.lchowns.some((call) => call.path === "/f/sock")).toBe(false);
+    expect(fake.lchowns).toEqual([]);
+    expect(fake.fchowns).toEqual([]);
   });
 
-  it("uses the final rollback socket link count immediately before ownership repair", async () => {
+  it("socket custody stays unchanged: uses the final rollback socket link count immediately before custody inspection", async () => {
     const fake = makeFakeFs(
       {
         "/f": { type: "dir", uid: 501, gid: 20, mode: 0o700, ino: 1 },
@@ -1126,14 +1130,14 @@ describe("fortress-custody: rollback containment (2026-07-31 gate BLOCKER-2)", (
       fake.ops,
     );
 
-    expect(result.skipped).toEqual([
-      { path: "sock", uid: 501, gid: 20, reason: "multiple_names" },
-    ]);
+    expect(result.repaired).toEqual([]);
+    expect(result.skipped).toEqual([{ path: "sock", uid: 501, gid: 20, reason: "unsupported_type" }]);
     expect(fake.nodes.get("/f/sock")!.uid).toBe(501);
-    expect(fake.lchowns.some((call) => call.path === "/f/sock")).toBe(false);
+    expect(fake.lchowns).toEqual([]);
+    expect(fake.fchowns).toEqual([]);
   });
 
-  it("reports a rollback socket link-count change observed after ownership repair as failed", async () => {
+  it("socket custody stays unchanged: reports a rollback socket link-count change observed after custody inspection without a pathname change", async () => {
     const fake = makeFakeFs(
       {
         "/f": { type: "dir", uid: 501, gid: 20, mode: 0o700, ino: 1 },
@@ -1163,14 +1167,14 @@ describe("fortress-custody: rollback containment (2026-07-31 gate BLOCKER-2)", (
       fake.ops,
     );
 
-    expect(result.changedAfterOperation).toEqual(["sock"]);
-    expect(result.identityChanged).toEqual([]);
-    expect(result.vanished).toEqual([]);
-    expect(fake.nodes.get("/f/sock")!.uid).toBe(0);
-    expect(fake.lchowns.some((call) => call.path === "/f/sock")).toBe(true);
+    expect(result.repaired).toEqual([]);
+    expect(result.skipped).toEqual([{ path: "sock", uid: 501, gid: 20, reason: "unsupported_type" }]);
+    expect(fake.nodes.get("/f/sock")!.uid).toBe(501);
+    expect(fake.lchowns).toEqual([]);
+    expect(fake.fchowns).toEqual([]);
   });
 
-  it("reports a rollback socket that vanishes after ownership repair as failed", async () => {
+  it("socket custody stays unchanged: reports a rollback socket that vanishes after custody inspection without a pathname change", async () => {
     const fake = makeFakeFs(
       {
         "/f": { type: "dir", uid: 501, gid: 20, mode: 0o700, ino: 1 },
@@ -1199,12 +1203,14 @@ describe("fortress-custody: rollback containment (2026-07-31 gate BLOCKER-2)", (
       fake.ops,
     );
 
-    expect(result.changedAfterOperation).toEqual(["sock"]);
-    expect(result.vanished).toEqual([]);
-    expect(fake.lchowns.some((call) => call.path === "/f/sock")).toBe(true);
+    expect(result.repaired).toEqual([]);
+    expect(result.skipped).toEqual([{ path: "sock", uid: 501, gid: 20, reason: "unsupported_type" }]);
+    expect(fake.nodes.get("/f/sock")!.uid).toBe(501);
+    expect(fake.lchowns).toEqual([]);
+    expect(fake.fchowns).toEqual([]);
   });
 
-  it("reports a rollback socket post-check error after ownership repair as root-inspection work", async () => {
+  it("socket custody stays unchanged: reports a rollback socket post-check error after custody inspection as root-inspection work", async () => {
     const fake = makeFakeFs(
       {
         "/f": { type: "dir", uid: 501, gid: 20, mode: 0o700, ino: 1 },
@@ -1237,12 +1243,14 @@ describe("fortress-custody: rollback containment (2026-07-31 gate BLOCKER-2)", (
       fake.ops,
     );
 
-    expect(result.changedAfterOperation).toEqual(["sock"]);
-    expect(result.failed).toEqual([]);
-    expect(fake.lchowns.some((call) => call.path === "/f/sock")).toBe(true);
+    expect(result.repaired).toEqual([]);
+    expect(result.skipped).toEqual([{ path: "sock", uid: 501, gid: 20, reason: "unsupported_type" }]);
+    expect(fake.nodes.get("/f/sock")!.uid).toBe(501);
+    expect(fake.lchowns).toEqual([]);
+    expect(fake.fchowns).toEqual([]);
   });
 
-  it("re-checks rollback socket identity immediately before ownership repair", async () => {
+  it("socket custody stays unchanged: re-checks rollback socket identity immediately before custody inspection", async () => {
     const fake = makeFakeFs(
       {
         "/f": { type: "dir", uid: 501, gid: 20, mode: 0o700, ino: 1 },
@@ -1272,9 +1280,11 @@ describe("fortress-custody: rollback containment (2026-07-31 gate BLOCKER-2)", (
       fake.ops,
     );
 
-    expect(result.identityChanged).toEqual(["sock"]);
-    expect(result.changedAfterOperation).toEqual([]);
-    expect(fake.lchowns.some((call) => call.path === "/f/sock")).toBe(false);
+    expect(result.repaired).toEqual([]);
+    expect(result.skipped).toEqual([{ path: "sock", uid: 501, gid: 20, reason: "unsupported_type" }]);
+    expect(fake.nodes.get("/f/sock")!.uid).toBe(501);
+    expect(fake.lchowns).toEqual([]);
+    expect(fake.fchowns).toEqual([]);
   });
 
   it("refuses an unsupported rollback entry type even when it has one name", async () => {
@@ -1314,7 +1324,7 @@ describe("fortress-custody: rollback containment (2026-07-31 gate BLOCKER-2)", (
 });
 
 describe("fortress-custody: normalize chokepoint", () => {
-  it("hands root-owned entries back to the operator and reports loudly", async () => {
+  it("repairs openable entries and reports a remaining socket", async () => {
     const fake = mini2Fixture();
     const lines: string[] = [];
     const outcome = await normalizeFortressCustody({
@@ -1323,10 +1333,10 @@ describe("fortress-custody: normalize chokepoint", () => {
       log: (line) => lines.push(line),
       ops: fake.ops,
     });
-    expect(outcome.status).toBe("changed");
-    expect(outcome.repaired).toHaveLength(4);
+    expect(outcome.status).toBe("failed");
+    expect(outcome.repaired).toHaveLength(3);
     expect(fake.nodes.get("/f")!.uid).toBe(501);
-    expect(lines.join("\n")).toContain("Fortress custody normalized");
+    expect(lines.join("\n")).not.toContain("Fortress custody normalized");
     expect(lines.join("\n")).toContain("state/foreign.enc");
   });
 
@@ -1415,7 +1425,7 @@ describe("fortress-custody: normalize chokepoint", () => {
     expect(log).not.toContain("Fortress custody normalized");
   });
 
-  it("reports post-change custody work once with root-inspection wording", async () => {
+  it("reports an unopenable socket without changing its ownership", async () => {
     const fake = makeFakeFs(
       {
         "/f": { type: "dir", uid: 501, gid: 20, mode: 0o700, ino: 1 },
@@ -1448,10 +1458,11 @@ describe("fortress-custody: normalize chokepoint", () => {
 
     const log = lines.join("\n");
     expect(outcome.status).toBe("failed");
-    expect(outcome.failed).toEqual([
-      { path: "sock", reason: "ownership was already changed and the entry needs inspecting as root" },
-    ]);
-    expect(log).toContain("sock: ownership was already changed and the entry needs inspecting as root");
+    expect(outcome.failed).toEqual([]);
+    expect(outcome.skips).toEqual([{ path: "sock", uid: 0, gid: 20, reason: "unsupported_type" }]);
+    expect(fake.lchowns).toEqual([]);
+    expect(fake.nodes.get("/f/sock")!.uid).toBe(0);
+    expect(log).toContain("unsupported filesystem type");
     expect(log).not.toContain("finish the repair");
     expect(log).not.toContain("Fortress custody normalized");
   });
@@ -1563,4 +1574,17 @@ describe("fortress-custody: real ops smoke", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+});
+
+
+it("repair-custody restores private modes on operator subdirectories", async () => {
+  const fake = makeFakeFs({
+    "/f": { type: "dir", uid: 501, gid: 20, mode: 0o700, ino: 1 },
+    "/f/state": { type: "dir", uid: 501, gid: 20, mode: 0o777, ino: 2 },
+  }, { "/f": ["state"], "/f/state": [] });
+  const observed = await walkFortressCustody("/f", fake.ops);
+  const result = await applyFortressCustodyRepairs("/f", planFortressCustodyRepairs(observed.entries, OPERATOR), fake.ops);
+  expect(result.repaired).toEqual(["state"]);
+  expect(fake.nodes.get("/f/state")!.mode).toBe(0o700);
+  expect(fake.lchowns).toEqual([]);
 });

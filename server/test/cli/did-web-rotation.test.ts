@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { runDidWebCommand } from "../../src/cli/did-web.js";
-import { writeLockdownStatus } from "../../src/lockdown/status.js";
+import { writeLockdownStatus } from "../../src/lockdown/status-write.js";
 
 class StringWritable extends Writable {
   chunks: string[] = [];

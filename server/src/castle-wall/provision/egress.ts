@@ -39,7 +39,7 @@ import { operatorChange, filesystemOperator } from "../../storage/operator-fs.js
  * fail-closed refusal, never a silent pass (AGENTS.md invariant #5).
  */
 
-import { readdir, unlink, readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { prepareFortressDirectoryCustody, rejectLinkedWriteLeaf, writeFileCustody } from "../../storage/custody-fs.js";
 
@@ -884,6 +884,8 @@ export async function restoreProvisionedEgressRules(
     wanted.set(file.filename, file.content);
   }
 
+  if (problems.length > 0) return { restored: false, reloadOk: false, restoredRuleIds: [], removedRuleIds, problems };
+
   try {
     await prepareFortressDirectoryCustody(input.fortressPath, dir, false);
     for (const filename of wanted.keys()) await rejectLinkedWriteLeaf(join(dir, filename));
@@ -899,7 +901,7 @@ export async function restoreProvisionedEgressRules(
     for (const filename of present) {
       if (wanted.has(filename)) continue;
       await prepareFortressDirectoryCustody(input.fortressPath, dir, false);
-      await unlink(join(dir, filename));
+      await operatorChange({ op: "unlink", path: join(dir, filename), base: input.fortressPath }, filesystemOperator(join(dir, filename)));
       removedRuleIds.push(ruleIdOf(filename));
     }
     for (const [filename, content] of wanted) {
@@ -938,6 +940,8 @@ export async function restoreProvisionedEgressRules(
       problems.push(`${ruleIdOf(filename)} survived the restore but was not in the pre-run capture`);
     }
   }
+  // Only a fully verified restore may reload the wall.
+  if (problems.length > 0) return { restored: false, reloadOk: false, restoredRuleIds: [], removedRuleIds, problems };
   const restored = problems.length === 0;
 
   let reloadOk = true;

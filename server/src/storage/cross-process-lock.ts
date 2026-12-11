@@ -1,3 +1,5 @@
+import { CrossProcessLockError } from "./cross-process-lock-error.js";
+export { CrossProcessLockError, type CrossProcessLockErrorKind } from "./cross-process-lock-error.js";
 /**
  * Cross-process advisory lock over a filesystem-backed storage namespace.
  *
@@ -65,7 +67,8 @@ import type {
   FilesystemStorageCapabilities,
   NamespaceLockStorageCapabilities,
 } from "./interface.js";
-import { classifyCustodyLockScaffold } from "./custody-lock-scaffold.js";
+import { ensureInertLockScaffold } from "./custody-lock-scaffold.js";
+import { operatorChange, filesystemOperator, isPrivilegedFilesystemParent, type OperatorIdentity } from "./operator-fs.js";
 
 /** Default bounded wait before a contended acquire fails closed. */
 export const CROSS_PROCESS_LOCK_TIMEOUT_MS = 5_000;
@@ -93,13 +96,6 @@ const CUSTODY_LOCK_MAX_ENTRY_BYTES =
   BARRIER_SCAFFOLD_DIGEST_HEX_CHARS + ".reaper".length;
 const KERNEL_SOCKET_PROBE_TIMEOUT_MS = 500;
 const STALE_REAPER_TIMEOUT_MS = 2_000;
-// Three attempts = the initial attempt plus two recovery attempts SHARED across
-// all pathname and descriptor disappearance points, not one per window. A
-// scaffold this function re-creates is younger than the sweep's age floor, so a
-// routine sweep cannot remove it again; more disappearances than this budget
-// mean abnormal churn, and the call fails closed with "io". Must match SCAFFOLD_ATTEMPTS in
-// test/storage/custody-scaffold-enoent.test.ts.
-const INERT_LOCK_SCAFFOLD_MAX_ATTEMPTS = 3;
 // Round-2 (unbounded lock-dir growth): the shared runtime dir accumulates one
 // reader socket per live unlock plus a few fixed scaffolds. A real host has a
 // handful; anything past this ceiling means crashed-reader leakage or a same-uid
@@ -185,33 +181,6 @@ export function kernelBackedCrossProcessLockPlatformSupported(
   return host === "darwin" || host === "linux";
 }
 
-export type CrossProcessLockErrorKind =
-  | "capability"
-  // A malformed or substituted scaffold is evidence of tampering, never environmental loss.
-  | "scaffold-integrity"
-  | "contention"
-  | "holder-lost"
-  | "operation_aborted"
-  | "poisoned"
-  | "io";
-
-export class CrossProcessLockError extends Error {
-  readonly kind: CrossProcessLockErrorKind;
-  /** Local refusal classification; omitted from ordinary error serialization. */
-  declare readonly diagnosticReason?: "probe-unknown" | "reaper-deadline";
-  constructor(message: string, kind: CrossProcessLockErrorKind = "io", options?: ErrorOptions & {
-    diagnosticReason?: CrossProcessLockError["diagnosticReason"];
-  }) {
-    super(message, options);
-    this.name = "CrossProcessLockError";
-    this.kind = kind;
-    // Keep path-free diagnostic metadata out of existing enumerable error surfaces.
-    if (options?.diagnosticReason !== undefined) {
-      Object.defineProperty(this, "diagnosticReason", { value: options.diagnosticReason });
-    }
-  }
-}
-
 export type KernelLockCapability =
   | { readonly available: true; readonly command: string }
   | { readonly available: false; readonly reason: string };
@@ -274,6 +243,8 @@ export function resetKernelLockPoisonForTests(): void {
 }
 
 export interface CrossProcessLockOptions {
+  /** Declared directory creation principal; must match filesystemOwner in storage/interface.ts. */
+  operator?: OperatorIdentity;
   /** Explicit validated rendezvous; must match runtimeRoot in operational/audit-log.ts. */
   runtimeRoot?: string;
   /** Custody principal for the target directory; must match expectedDirOwnerUid in operational/audit-log.ts. */
@@ -584,7 +555,7 @@ export async function withCrossProcessLock<T>(
   const capabilities = asFilesystemCapabilities(storage);
   if (!capabilities) return operation(stableLease());
   const dir = capabilities.namespacePath(namespace);
-  return withPathLock(dir, lockFileName, operation, options);
+  return withPathLock(dir, lockFileName, operation, { ...options, operator: capabilities.filesystemOwner ?? options.operator });
 }
 
 /** Custody-grade variant: an omitted lock capability is always a hard failure. */
@@ -661,6 +632,28 @@ export async function withPathLock<T>(
 ): Promise<T> {
   if (options.kernelBacked === true) {
     return withKernelPathLock(lockDir, lockFileName, operation, options);
+  }
+  if (isPrivilegedFilesystemParent()) {
+    const operator = options.operator ?? filesystemOperator(lockDir);
+    await operatorChange({ op: "mkdir", path: lockDir, base: lockDir, mode: 0o700 }, operator);
+    const lockPath = join(lockDir, lockFileName);
+    const started = Date.now();
+    let contentions = 0;
+    for (;;) {
+      assertLockWaitNotAborted(options.abortSignal, lockPath);
+      try {
+        await operatorChange({ op: "exclusive", path: lockPath, base: lockDir, mode: 0o600,
+          data: JSON.stringify({ pid: process.pid, acquired_at: new Date().toISOString(), ...options.metadata }) }, operator);
+        break;
+      } catch (error) {
+        if (errorCode(error) !== "EEXIST") throw error;
+        options.onContended?.(++contentions);
+        if (Date.now() - started >= (options.timeoutMs ?? CROSS_PROCESS_LOCK_TIMEOUT_MS)) throw new CrossProcessLockError(`cross-process lock ${lockPath} is held; retry after the holder exits, or remove it only after confirming no holder remains`, "contention");
+        await sleepLockRetry(options.retryMs ?? CROSS_PROCESS_LOCK_RETRY_MS, options.abortSignal, lockPath);
+      }
+    }
+    try { assertLockWaitNotAborted(options.abortSignal, lockPath); return await operation(stableLease()); }
+    finally { await operatorChange({ op: "unlink", path: lockPath, base: lockDir, missingOk: true }, operator); }
   }
   const timeoutMs = options.timeoutMs ?? CROSS_PROCESS_LOCK_TIMEOUT_MS;
   const retryMs = options.retryMs ?? CROSS_PROCESS_LOCK_RETRY_MS;
@@ -1067,7 +1060,7 @@ async function resolveMasterBarrierCoordinates(
   }
   assertKernelListenerCapacity();
   const lockDir = capabilities.namespacePath(namespace);
-  await mkdir(lockDir, { recursive: true, mode: 0o700 });
+  await operatorChange({ op: "mkdir", path: lockDir, base: lockDir, mode: 0o700 }, capabilities.filesystemOwner ?? filesystemOperator(lockDir));
   await assertLocalLockFilesystem(lockDir, host);
   const handle = await open(lockDir, "r");
   let directoryIdentity: KernelDirectoryIdentity;
@@ -1129,8 +1122,8 @@ async function resolveMasterBarrierCoordinates(
   const exclusiveSocketPath = join(runtimeDir, `${scaffoldDigest}.sock`);
   const exclusiveReaperScaffoldName = `${scaffoldDigest}.reaper`;
   const readerReaperScaffoldName = `${scaffoldDigest}.reader-reaper`;
-  await ensureInertLockScaffold(runtimeDir, exclusiveReaperScaffoldName);
-  await ensureInertLockScaffold(runtimeDir, readerReaperScaffoldName);
+  await ensureInertLockScaffold(runtimeDir, exclusiveReaperScaffoldName, true);
+  await ensureInertLockScaffold(runtimeDir, readerReaperScaffoldName, true);
   await sweepUnusedBarrierScaffolds(runtimeDir, scaffoldDigest, host).catch(() => {
     // A failed sweep of other identities must not block admission: this identity's scaffolds were validated above and are excluded from the sweep.
   });
@@ -2056,14 +2049,15 @@ async function withKernelPathLock<T>(
   const timeoutMs = options.timeoutMs ?? CROSS_PROCESS_LOCK_TIMEOUT_MS;
   // An expired arrival cannot start custody acquisition, even before capability probing.
   assertLockWaitNotAborted(options.abortSignal, lockDir);
-  await mkdir(lockDir, { recursive: true, mode: 0o700 });
+  const operator = options.operator ?? filesystemOperator(lockDir);
+  await operatorChange({ op: "mkdir", path: lockDir, base: lockDir, mode: 0o700 }, operator);
   await assertCachedLocalLockFilesystem(lockDir, host);
   const lockDirHandle = await open(lockDir, "r");
   let expectedIdentity: KernelDirectoryIdentity;
   try {
     const stats = await lockDirHandle.stat({ bigint: true });
     // Target custody may be handed back by root; runtime socket ownership remains the invoking uid.
-    const uid = options.expectedDirOwnerUid ?? process.getuid?.();
+    const uid = options.expectedDirOwnerUid ?? operator.uid;
     if (
       uid === undefined ||
       Number(stats.uid) !== uid ||
@@ -2080,7 +2074,10 @@ async function withKernelPathLock<T>(
   } finally {
     await lockDirHandle.close();
   }
-  if (options.scaffold !== false) await ensureInertLockScaffold(lockDir, lockFileName);
+  if (options.scaffold !== false) {
+    if (isPrivilegedFilesystemParent()) await operatorChange({ op: "scaffold", path: join(lockDir, lockFileName), base: lockDir, name: lockFileName }, operator);
+    else await ensureInertLockScaffold(lockDir, lockFileName);
+  }
   const lockIdentity = `${expectedIdentity.dev}:${expectedIdentity.ino}:${lockFileName}`;
   const acquired = await acquireKernelLock(
     lockIdentity,
@@ -2130,137 +2127,6 @@ async function withKernelPathLock<T>(
   if (operationError !== undefined) throw operationError;
   if (releaseError !== undefined) throw releaseError;
   return result;
-}
-
-/**
- * Keep the historical zero-byte lock path as an inert, durable scaffold. It is
- * never the ownership primitive, is never truncated, and is rejected if another
- * object has been substituted at the expected path.
- */
-async function ensureInertLockScaffold(
-  lockDir: string,
-  lockFileName: string,
-): Promise<void> {
-  const lockPath = join(lockDir, lockFileName);
-  const uid = process.getuid?.();
-  if (uid === undefined) {
-    throw new CrossProcessLockError(
-      `custody lock scaffold owner cannot be established (${lockPath})`,
-      "capability",
-    );
-  }
-  for (let attempt = 0; attempt < INERT_LOCK_SCAFFOLD_MAX_ATTEMPTS; attempt += 1) {
-    let created = false;
-    try {
-      const handle = await open(lockPath, "wx", 0o600);
-      try {
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-      created = true;
-    } catch (error) {
-      if (errorCode(error) !== "EEXIST") throw error;
-    }
-
-    let handle;
-    try {
-      handle = await open(
-        lockPath,
-        constants.O_RDWR | (constants.O_NOFOLLOW ?? 0),
-      );
-    } catch (error) {
-      if (errorCode(error) === "ELOOP" || errorCode(error) === "EISDIR") {
-        // A malformed scaffold is evidence of tampering, so refuse rather than degrade.
-        throw new CrossProcessLockError(
-          `custody lock scaffold must be a regular file, not a symlink or directory (${lockPath}). Check the custody lock directory owner and contents.`,
-          "scaffold-integrity",
-        );
-      }
-      if (errorCode(error) !== "ENOENT") throw error;
-      // A concurrent sweep in another process may unlink an aged scaffold
-      // between create and validate. Recreation is safe because the socket owns
-      // the lock, a fresh scaffold is younger than the sweep's age floor, and
-      // validation reruns in full.
-      continue;
-    }
-    let repaired = false;
-    try {
-      const held = await handle.stat();
-      // Zero links means the held inode disappeared, not an unsafe named shape;
-      // retry full validation rather than treating unlink as degradable tampering.
-      if (held.nlink === 0) continue;
-      const shape = classifyCustodyLockScaffold(held, uid);
-      if (shape === "unsafe") {
-        // A malformed scaffold is evidence of tampering, so refuse rather than degrade.
-        throw new CrossProcessLockError(
-          `custody lock scaffold must be a uid-owned, single-link, zero-byte regular file with mode 0600; ` +
-            `only an exact legacy 0644 scaffold can be repaired automatically (${lockPath}). Check the custody lock directory owner and contents.`,
-          "scaffold-integrity",
-        );
-      }
-      if (shape === "legacy-0644") {
-        try {
-          await handle.chmod(0o600);
-        } catch (error) {
-          // An unrepaired malformed scaffold is evidence of tampering, so refuse rather than degrade.
-          throw new CrossProcessLockError(
-            `custody lock scaffold mode repair failed (${lockPath}): ${errorMessage(error)}. Check the custody lock directory owner and contents.`,
-            "scaffold-integrity",
-          );
-        }
-        await handle.sync();
-        repaired = true;
-      }
-      const secured = await handle.stat();
-      // Zero links means disappearance even during repair; finally closes the
-      // descriptor before the shared retry budget reruns full validation.
-      if (secured.nlink === 0) continue;
-      if (classifyCustodyLockScaffold(secured, uid) !== "secure") {
-        // A malformed scaffold is evidence of tampering, so refuse rather than degrade.
-        throw new CrossProcessLockError(
-          `custody lock scaffold mode repair did not produce a secure inode (${lockPath}). Check the custody lock directory owner and contents.`,
-          "scaffold-integrity",
-        );
-      }
-      let named;
-      try {
-        named = await lstat(lockPath);
-      } catch (error) {
-        if (errorCode(error) !== "ENOENT") throw error;
-        // The same sweep can remove the pathname after descriptor validation;
-        // finally closes this descriptor before full creation and validation retry.
-        continue;
-      }
-      if (named.dev !== secured.dev || named.ino !== secured.ino) {
-        // Zero links proves the validated inode disappeared before replacement;
-        // a still-linked inode is substitution and must retain its refusal.
-        if ((await handle.stat()).nlink === 0) continue;
-        // A substituted scaffold is evidence of tampering, so refuse rather than degrade.
-        throw new CrossProcessLockError(
-          `custody lock scaffold changed during validation (${lockPath}). Check the custody lock directory owner and contents.`,
-          "scaffold-integrity",
-        );
-      }
-    } finally {
-      await handle.close();
-    }
-    if (created || repaired) {
-      const directory = await open(lockDir, "r");
-      try {
-        await directory.sync();
-      } finally {
-        await directory.close();
-      }
-    }
-    return;
-  }
-  // Disappearance is an I/O failure, never environmental capability loss that
-  // a caller could elect to degrade into an inert or read-only lease.
-  throw new CrossProcessLockError(
-    `custody lock scaffold kept disappearing during validation (${lockPath})`,
-    "io",
-  );
 }
 
 // state_UNAVAILABLE never changes; eligible calls start state_AVAILABLE.
@@ -2315,7 +2181,7 @@ async function acquireKernelLock(
   // keyed by the canonical lock-directory dev+ino digest used by the socket.
   const reaperScaffoldName =
     `${digest.slice(0, BARRIER_SCAFFOLD_DIGEST_HEX_CHARS)}.reaper`;
-  await ensureInertLockScaffold(runtimeDir, reaperScaffoldName);
+  await ensureInertLockScaffold(runtimeDir, reaperScaffoldName, true);
   const reaperScaffoldPath = join(runtimeDir, reaperScaffoldName);
   if (Buffer.byteLength(socketPath) > KERNEL_SOCKET_PATH_MAX_BYTES) {
     throw new CrossProcessLockError(
@@ -3504,7 +3370,7 @@ async function finishKernelClose(acquired: AcquiredKernelLock): Promise<void> {
     if (!scaffoldPath) {
       // A transient probe uses the shared probe scaffold so fallback has serialized authority without per-probe growth.
       const name = ".probe.reaper";
-      await ensureInertLockScaffold(dirname(acquired.socketPath), name);
+      await ensureInertLockScaffold(dirname(acquired.socketPath), name, true);
       scaffoldPath = join(dirname(acquired.socketPath), name);
     }
     await reapStaleSocketWithSerializedAuthority(acquired.socketPath,

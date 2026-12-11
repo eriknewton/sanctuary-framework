@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { REVIEWED_FILESYSTEM_CALLS } from "./operator-filesystem-reviewed-calls.js";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { createRequire } from "node:module";
@@ -58,31 +60,16 @@ export function filesystemChanges(root: string): Map<string, string[]> {
 
 // PENDING entries must retain a filesystem change until their later-stage migration is complete.
 export const PENDING: Record<string, string> = {
-  "storage/permissions.ts": "Directory-capability permission normalization remains for Stage B.",
   "broker-mcp/producer-signature.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
   "castle-wall/liveness/record-store.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "castle-wall/provision/agent-stop.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "castle-wall/provision/egress.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "castle-wall/provision/fortress-custody.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "castle-wall/provision/rehome.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
   "castle-wall/runtime/business-durable-sink.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "castle-wall/runtime/full-supervision-state.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "castle-wall/runtime/macos-audit-producer-state.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "castle-wall/runtime/macos-daemon.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "castle-wall/runtime/macos-ipc-listener.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
   "cli/agents/runtime.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
   "cli/audit-chain-export.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "cli/castle-wall-boot-runtime.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "cli/castle-wall-boot.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "cli/castle-wall-full-agent-state.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "cli/castle-wall-full-agent.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
   "cli/castle-wall-observe.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "cli/castle-wall.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
   "config.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
   "dashboard/v1_1/wiring.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
   "disclosure/broker/keychain-backend.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
   "distress/tools.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "egress-gate/arming-wiring.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
   "egress-gate/drift-guard.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
   "egress-gate/gate-credential.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
   "egress-gate/gate-daemon.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
@@ -95,21 +82,34 @@ export const PENDING: Record<string, string> = {
   "egress-gate/surrogate-helper-daemon.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
   "exit/bundle.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
   "file-grant/fs-ops.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "lockdown/status.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "operational/audit-log.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "storage/cross-process-lock.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "storage/custody-fs.ts": "Serialized stable-capability owner sections and system custody operations remain for Stage B.",
-  "storage/filesystem.ts": "Stable capability writes and owner lifecycle operations remain for Stage B.",
-  "storage/fresh-fortress.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
   "transparency/emitter.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "wrap/auto-provision.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
   "wrap/claude-code-allowlist.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
   "wrap/hermes-posture.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
   "wrap/recovery-key-disclosure.ts": "Remaining filesystem operations require the Stage B or Stage C identity review.",
-  "storage/directory-capability-worker.ts": "Capability lifecycle operations remain for Stage B.",
 };
 
 export const ALLOWLIST: Record<string, string> = {
+  "storage/custody-lock-scaffold.ts": "Non-root executor for fortress scaffolds; root runtime scaffolds use checked private root-owned directories in /tmp or /run/user/0.",
+  "storage/permissions.ts": "Non-root executor for the operator fortress; root dispatches the whole permission walk to the operator helper.",
+  "castle-wall/provision/fortress-custody.ts": "Root manifests use /Library/Application Support/Sanctuary/custody-repair only; fortress custody normalization uses checked no-follow descriptors, with no pathname chown or chmod implementation.",
+  "castle-wall/provision/rehome.ts": "Calls the descriptor-only custody transfer supplied by wrap/auto-provision.ts for the dedicated /var/sanctuary-agents account and operator restore.",
+  "castle-wall/runtime/full-supervision-state.ts": "The operator LaunchAgent owns its supervision directory; construction refuses root before any write.",
+  "castle-wall/runtime/macos-audit-producer-state.ts": "Root system path /var/root/Library/Application Support/Sanctuary/CastleWall/audit-producer-chain-state.json; other destinations use declared operator custody.",
+  "castle-wall/runtime/macos-daemon.ts": "Root system paths /Library/Application Support/Sanctuary for global pins and active discovery; fortress paths use the existing fortress owner contract, other opens are read-only.",
+  "cli/castle-wall-boot-runtime.ts": "Root boot-runtime snapshots under /Library/Application Support/Sanctuary/boot-runtime; staging and removal remain within that system custody.",
+  "cli/castle-wall-boot.ts": "Root LaunchDaemon plist under /Library/LaunchDaemons; fortress socket removal uses the operator helper.",
+  "cli/castle-wall-full-agent-state.ts": "Operator LaunchAgent supervision/full-agent.json; every mutating entry requires a non-root process.",
+  "cli/castle-wall-full-agent.ts": "Operator LaunchAgent in the operator Library/LaunchAgents directory and fortress logs; command admission refuses root.",
+  "cli/castle-wall.ts": "Only read-only opens and a non-root legacy public-key descriptor mode repair; all root fortress changes dispatch to the operator helper.",
+  "egress-gate/arming-wiring.ts": "Root system paths /Library/LaunchDaemons, /var/run/sanctuary-provision.lock and /var/db/sanctuary; dedicated runtime account homes under /var/sanctuary-agents (the /private/var system alias on macOS); fortress removals use the operator helper.",
+  "operational/audit-log.ts": "Non-root executor for operator fortress audit namespaces; root mkdir, lock publication, recovery and removal dispatch with the declared createOwner.",
+  "storage/cross-process-lock.ts": "Root runtime rendezvous in root-owned /tmp or /run/user/0; target lock files and scaffolds dispatch to the operator helper; raw target operations require non-root.",
+  "storage/custody-fs.ts": "Shared executor: root operator writes dispatch before mutation; declared root system paths /Library/Application Support/Sanctuary, /Library/LaunchDaemons and /var/db/sanctuary retain root writes, and custody transfer uses checked descriptors only.",
+  "storage/filesystem.ts": "Non-root directory-capability executor for the operator fortress; root claims, deletion and held-directory work use operator workers; other opens are read-only.",
+  "storage/fresh-fortress.ts": "Non-root directory-capability executor for fresh operator fortresses; mutating entry points refuse root.",
+  "wrap/auto-provision.ts": "Root system /var/root/.sanctuary-rehome-backups, /var/run/sanctuary-provision.lock, /Library/LaunchDaemons and dedicated /var/sanctuary-agents homes; operator source removal and restore publication use the helper, custody transfer and root copy use checked descriptors.",
+  "storage/directory-capability-worker.ts": "Non-root executor in a held operator directory; verifies declared real, effective and group identities before requests.",
+
   "castle-wall/liveness/read-status.ts": "Only read-only descriptor opens; callers supply O_RDONLY flags.",
   "castle-wall/liveness/surface-reader.ts": "Only read-only descriptor opens; callers supply O_RDONLY flags.",
   "intelligence/immune-disk-verifier.ts": "Only read-only descriptor opens; callers supply O_RDONLY flags.",
@@ -123,6 +123,9 @@ export const ALLOWLIST: Record<string, string> = {
 export function inventoryFailures(changes: Map<string, string[]>, pending = PENDING, allowlist = ALLOWLIST): string[] {
   const failures: string[] = [];
   for (const file of changes.keys()) if (!pending[file] && !allowlist[file]) failures.push(`Unclassified filesystem change: ${file}`);
+  for (const [file, calls] of changes) if (allowlist[file]) {
+    for (const call of calls) if (!REVIEWED_FILESYSTEM_CALLS[file]?.includes(createHash("sha256").update(call.replace(/\s+/g, " ")).digest("hex"))) failures.push(`Unreviewed filesystem change: ${file}`);
+  }
   for (const file of Object.keys(pending)) if (!changes.has(file)) failures.push(`PENDING has no filesystem change: ${file}`);
   return failures;
 }

@@ -67,7 +67,7 @@ import {
   projectCharterApproval,
   type CharterApprovalBridge,
 } from "./charter-approval-bridge.js";
-import { writeLockdownStatus } from "../lockdown/status.js";
+import { writeLockdownStatus } from "../lockdown/status-write.js";
 import { aggregateActivity } from "./activity-feed.js";
 import type {
   HubAgentControlResult,

@@ -111,13 +111,14 @@ function rootOwnedFortress(): { ops: FortressCustodyFsOps; nodes: Map<string, Fa
   return makeFakeOps(
     {
       "/Users/mini2/.sanctuary": { type: "dir", uid: 0, gid: 20, mode: 0o700, ino: 1 },
-      "/Users/mini2/.sanctuary/castle.sock": { type: "socket", uid: 0, gid: 20, mode: 0o600, ino: 2 },
+      "/Users/mini2/.sanctuary/castle.sock": { type: "socket", uid: 501, gid: 20, mode: 0o600, ino: 2 },
       "/Users/mini2/.sanctuary/state": { type: "dir", uid: 0, gid: 20, mode: 0o700, ino: 3 },
+      "/Users/mini2/.sanctuary/state/owned.enc": { type: "file", uid: 0, gid: 20, mode: 0o600, ino: 5 },
       "/Users/mini2/.sanctuary/state/other.enc": { type: "file", uid: 502, gid: 20, mode: 0o600, ino: 4 },
     },
     {
       "/Users/mini2/.sanctuary": ["castle.sock", "state"],
-      "/Users/mini2/.sanctuary/state": ["other.enc"],
+      "/Users/mini2/.sanctuary/state": ["other.enc", "owned.enc"],
     },
   );
 }
@@ -232,9 +233,10 @@ describe("castle-wall repair-custody", () => {
       expect(manifest?.kind).toBe(CUSTODY_REPAIR_MANIFEST_KIND);
       expect(manifest?.entries.find((entry) => entry.path === ".")?.uid).toBe(0);
 
-      // Repaired: fortress + socket now operator-owned; foreign file untouched.
+      // Descriptor repairs hand back the directories and regular file; the operator socket and foreign file stay unchanged.
       expect(fake.nodes.get("/Users/mini2/.sanctuary")!.uid).toBe(501);
       expect(fake.nodes.get("/Users/mini2/.sanctuary/castle.sock")!.uid).toBe(501);
+      expect(fake.nodes.get("/Users/mini2/.sanctuary/state/owned.enc")!.uid).toBe(501);
       expect(fake.nodes.get("/Users/mini2/.sanctuary/state/other.enc")!.uid).toBe(502);
       expect(ctx.out.text()).toContain("state/other.enc is owned by uid 502");
       expect(ctx.out.text()).toContain("Rollback");
@@ -329,7 +331,8 @@ describe("castle-wall repair-custody", () => {
       const code = await runRepairCustody(["--rollback", manifestPath], ctx);
       expect(code).toBe(REPAIR_CUSTODY_EXIT_CHANGED);
       expect(fake.nodes.get("/Users/mini2/.sanctuary")!.uid).toBe(0);
-      expect(fake.nodes.get("/Users/mini2/.sanctuary/castle.sock")!.uid).toBe(0);
+      expect(fake.nodes.get("/Users/mini2/.sanctuary/castle.sock")!.uid).toBe(501);
+      expect(fake.nodes.get("/Users/mini2/.sanctuary/state/owned.enc")!.uid).toBe(0);
 
       // Rolling back again: nothing to restore.
       const ctx2 = baseCtx(fake, manifestDir);
@@ -412,7 +415,7 @@ describe("castle-wall repair-custody", () => {
     }
   });
 
-  it("rollback exits failed when ownership restore needs root inspection", async () => {
+  it("rollback leaves unsupported socket ownership unchanged", async () => {
     const dir = await mkdtemp(join(tmpdir(), "repair-manifests-"));
     try {
       const manifestPath = join(dir, "custody-x.json");
@@ -465,16 +468,18 @@ describe("castle-wall repair-custody", () => {
 
       expect(code).toBe(REPAIR_CUSTODY_EXIT_FAILED);
       expect(ctx.out.text()).toContain(
-        "FAILED: castle.sock: ownership was already changed and the entry needs inspecting as root.",
+        "fortress entry castle.sock has an unsupported filesystem type and was left untouched",
       );
       expect(ctx.err.text()).toContain("Rollback incomplete: 1 entry could not be restored");
-      expect(ctx.auditOps[0]?.details).toMatchObject({ changed_after_operation: 1 });
+      expect(afterRestore).toBe(false);
+      expect(fake.nodes.get("/Users/mini2/.sanctuary/castle.sock")!.uid).toBe(501);
+      expect(ctx.auditOps[0]?.details).toMatchObject({ changed_after_operation: 0 });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
   });
 
-  it("exits failed and audits when a forward ownership repair needs root inspection", async () => {
+  it("repair leaves unsupported socket ownership unchanged and audits refusal", async () => {
     const manifestDir = await mkdtemp(join(tmpdir(), "repair-manifests-"));
     try {
       const fake = makeFakeOps(
@@ -511,17 +516,19 @@ describe("castle-wall repair-custody", () => {
 
       expect(code).toBe(REPAIR_CUSTODY_EXIT_FAILED);
       expect(ctx.out.text()).toContain(
-        "FAILED: castle.sock: ownership was already changed and the entry needs inspecting as root.",
+        "fortress entry castle.sock has an unsupported filesystem type and was left untouched",
       );
-      expect(ctx.err.text()).toContain("1 entry requires root inspection");
+      expect(ctx.err.text()).toContain("1 entry was left untouched");
+      expect(afterRepair).toBe(false);
+      expect(fake.nodes.get("/Users/mini2/.sanctuary/castle.sock")!.uid).toBe(0);
       expect(ctx.out.text()).not.toContain("Repaired 1 entries");
-      expect(ctx.auditOps[0]?.details).toMatchObject({ changed_after_operation: 1 });
+      expect(ctx.auditOps[0]?.details).toMatchObject({ skipped_unsupported_type: 1 });
     } finally {
       await rm(manifestDir, { recursive: true, force: true });
     }
   });
 
-  it("exits failed when the post-audit sweep reports root-inspection work", async () => {
+  it("post-audit repair leaves unsupported socket ownership unchanged", async () => {
     const manifestDir = await mkdtemp(join(tmpdir(), "repair-manifests-"));
     try {
       const fake = makeFakeOps(
@@ -577,9 +584,11 @@ describe("castle-wall repair-custody", () => {
 
       expect(code).toBe(REPAIR_CUSTODY_EXIT_FAILED);
       expect(ctx.out.text()).toContain(
-        "FAILED: audit.sock: ownership was already changed and the entry needs inspecting as root.",
+        "fortress entry audit.sock has an unsupported filesystem type and was left untouched",
       );
       expect(ctx.err.text()).toContain("post-audit custody sweep");
+      expect(auditSocketAfterRepair).toBe(false);
+      expect(fake.nodes.get("/Users/mini2/.sanctuary/audit.sock")!.uid).toBe(0);
     } finally {
       await rm(manifestDir, { recursive: true, force: true });
     }

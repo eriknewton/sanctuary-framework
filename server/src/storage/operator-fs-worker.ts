@@ -4,7 +4,7 @@ import type { OperatorChange } from "./operator-fs-parent.js";
 // Must match start in operator-fs-parent.ts: real and effective identities and the supplementary group set are checked before any request.
 function assertOperatorIdentity(): void {
   const [uid, gid] = process.argv.slice(2).map(Number);
-  if (!uid || !gid || process.getuid?.() !== uid || process.geteuid?.() !== uid || process.getgid?.() !== gid || process.getegid?.() !== gid || process.getgroups?.().some(group => group !== gid)) {
+  if (!uid || !gid || process.getuid?.() !== uid || process.geteuid?.() !== uid || process.getgid?.() !== gid || process.getegid?.() !== gid || (process.getgroups === undefined || process.getgroups().some(group => group !== gid))) {
     throw new Error("Filesystem helper requires the declared operator identity and cleared supplementary groups");
   }
 }
@@ -16,14 +16,14 @@ process.on("message", (request: { id: number; change: OperatorChange }) => {
     const change = request.change;
     const base = change.op === "write" ? change.options.fortressBase ?? change.options.ownerBase ?? dirname(change.path) : change.base;
     if (/^\/(?:proc\/self\/fd|dev\/fd)\/\d+(?:\/|$)/.test(resolve(base))) throw new Error("Parent directory descriptors require their existing capability worker");
-    const target = change.op === "mkdir" ? change.path : dirname(change.path);
+    const target = change.op === "mkdir" || change.op === "tighten" ? change.path : dirname(change.path);
     let cursor = resolve(base);
-    await refuseRootLeftover(cursor);
+    await refuseRootLeftover(cursor, change.op === "tighten");
     for (const part of relative(cursor, resolve(target)).split(sep).filter(Boolean)) {
       cursor = resolve(cursor, part);
-      await refuseRootLeftover(cursor);
+      await refuseRootLeftover(cursor, change.op === "tighten");
     }
-    await refuseRootLeftover(change.path);
+    await refuseRootLeftover(change.path, change.op === "tighten");
     return performOperatorChange(change);
   };
   void run().then(

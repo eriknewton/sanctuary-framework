@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { runTaskCommand } from "../../src/cli/task.js";
 import type { Task } from "../../src/operational/task-coordination/index.js";
-import { writeLockdownStatus } from "../../src/lockdown/status.js";
+import { writeLockdownStatus } from "../../src/lockdown/status-write.js";
 import { writeTenantRuntime } from "../../src/cli/agents/runtime.js";
 
 class StringWritable extends Writable {

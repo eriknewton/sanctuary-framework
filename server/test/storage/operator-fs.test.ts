@@ -9,8 +9,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("node:fs/promises", async importOriginal => ({ ...await importOriginal<typeof import("node:fs/promises")>() }));
 const state = vi.hoisted(() => ({ fork: vi.fn() }));
 vi.mock("node:child_process", async importOriginal => ({ ...await importOriginal<typeof import("node:child_process")>(), fork: state.fork }));
+import { OPERATOR_REQUEST_TIMEOUT_MS } from "../../src/storage/operator-fs-parent.js";
 import { closeOperatorFilesystem, filesystemOperator, operatorChange, useEmbeddedOperatorFilesystemWorker, OPERATOR_FILESYSTEM_WORKER_FLAG, type OperatorChange } from "../../src/storage/operator-fs.js";
-import { writeFileCustody } from "../../src/storage/custody-fs.js";
+import { prepareFortressDirectoryCustody, writeFileCustody } from "../../src/storage/custody-fs.js";
 
 const operator = { uid: process.getuid!(), gid: process.getgid!() };
 const privateMode = 0o600;
@@ -21,6 +22,7 @@ async function fixture(): Promise<string> {
   return root;
 }
 afterEach(async () => {
+  vi.useRealTimers();
   await closeOperatorFilesystem();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -29,7 +31,7 @@ afterEach(async () => {
 });
 function mockWorker(): { send: ReturnType<typeof vi.fn> } {
   const worker = Object.assign(new EventEmitter(), {
-    ref: vi.fn(), unref: vi.fn(), channel: { ref: vi.fn(), unref: vi.fn() },
+    connected: true, kill: vi.fn(), ref: vi.fn(), unref: vi.fn(), channel: { ref: vi.fn(), unref: vi.fn() },
     disconnect: () => { worker.emit("exit", 0); },
     send: vi.fn((request: { id: number }, callback: (error: Error | null) => void) => {
       callback(null);
@@ -55,7 +57,7 @@ describe("operator filesystem identity", () => {
       { op: "exclusive", path: join(root, "lock"), base: root, data: "lock", mode: privateMode },
     ];
     for (const change of changes) await operatorChange(change, operator);
-    expect(state.fork).toHaveBeenCalledWith(expect.stringContaining("operator-fs-worker"), [String(operator.uid), String(operator.gid)], expect.objectContaining({ uid: operator.uid, gid: operator.gid }));
+    expect(state.fork).toHaveBeenCalledWith(expect.stringContaining("operator-fs-worker"), [String(operator.uid), String(operator.gid)], expect.objectContaining({ cwd: "/", uid: operator.uid, gid: operator.gid }));
     expect(state.fork).toHaveBeenCalledOnce();
     expect(worker.send.mock.calls.map(call => call[0])).toEqual(changes.map(change => expect.objectContaining({ change })));
     await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
@@ -111,27 +113,17 @@ it("a root-owned leftover names its path and repair-custody remedy", async () =>
   await expect(refuseRootLeftover(root)).rejects.toThrow("repair-custody");
 });
 
-it("overlapping capability owner sections retain their operator identity", async () => {
+it("a root stable-capability write requires its operator worker", async () => {
   const root = await fixture();
-  let effectiveUid = 0; // Simulated POSIX root; the runner retains its real non-root identity.
-  vi.spyOn(process, "geteuid").mockImplementation(() => effectiveUid);
-  vi.spyOn(process, "seteuid").mockImplementation(uid => { effectiveUid = Number(uid); });
-  vi.spyOn(process, "setegid").mockImplementation(() => {});
-  let finishFirst!: () => void;
-  let firstEntered!: () => void;
-  const firstReady = new Promise<void>(resolve => { firstEntered = resolve; });
-  const barrier = new Promise<void>(resolve => { finishFirst = resolve; });
-  const observed: number[] = [];
+  vi.spyOn(process, "geteuid").mockReturnValue(0);
+  const setuid = vi.spyOn(process, "seteuid");
+  const setgid = vi.spyOn(process, "setegid");
   const options = { mode: privateMode, createParent: false, owner: operator, stableDirectoryCapability: true };
-  const first = writeFileCustody(join(root, "first"), "first", { ...options, prepareTemp: async () => {
-    observed.push(effectiveUid); firstEntered(); await barrier; observed.push(effectiveUid);
-  } });
-  await firstReady;
-  const second = writeFileCustody(join(root, "second"), "second", { ...options, prepareTemp: async () => { observed.push(effectiveUid); } });
-  finishFirst();
-  await Promise.all([first, second]);
-  expect(observed).toEqual([operator.uid, operator.uid, operator.uid]);
-  expect(effectiveUid).toBe(0);
+  const writes = ["first", "second"].map(name => writeFileCustody(join(root, name), name, options));
+  for (const write of writes) await expect(write).rejects.toThrow("declare operator custody");
+  expect(setuid).not.toHaveBeenCalled();
+  expect(setgid).not.toHaveBeenCalled();
+  for (const name of ["first", "second"]) await expect(readFile(join(root, name))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 it("exclusive creation applies its declared mode under a restrictive umask", async () => {
@@ -162,7 +154,7 @@ it("a single-file runtime starts its embedded worker with the operator identity"
   await operatorChange({ op: "mkdir", path: root, base: root, mode: 0o700 }, operator);
   expect(state.fork).toHaveBeenCalledWith(expect.stringContaining("castle-wall-boot-daemon.ts"),
     [OPERATOR_FILESYSTEM_WORKER_FLAG, String(operator.uid), String(operator.gid)],
-    expect.objectContaining({ uid: operator.uid, gid: operator.gid }));
+    expect.objectContaining({ cwd: "/", uid: operator.uid, gid: operator.gid }));
 });
 
 it("ordinary operator writes can complete while another ordinary write is waiting", async () => {
@@ -188,3 +180,115 @@ it.runIf(process.platform === "linux" || process.platform === "darwin")("ordinar
     expect((await stat(join(root, "policy", "rules"))).isDirectory()).toBe(true);
   } finally { await handle.close(); }
 });
+
+
+it("a request deadline reaps the helper before refusing every waiter", async () => {
+  const root = await fixture();
+  const worker = mockWorker() as unknown as EventEmitter & { send: ReturnType<typeof vi.fn>; kill: ReturnType<typeof vi.fn> };
+  worker.send.mockImplementation((_request, callback) => callback(null));
+  vi.spyOn(process, "geteuid").mockReturnValue(0);
+  vi.useFakeTimers();
+  const change: OperatorChange = { op: "mkdir", path: root, base: root, mode: 0o700 };
+  const first = operatorChange(change, operator);
+  const second = operatorChange(change, operator);
+  const results = Promise.allSettled([first, second]);
+  let refused = false;
+  void results.then(() => { refused = true; });
+  await vi.advanceTimersByTimeAsync(OPERATOR_REQUEST_TIMEOUT_MS);
+  expect(worker.kill).toHaveBeenCalledExactlyOnceWith("SIGKILL");
+  expect(refused).toBe(false);
+  worker.emit("message", { id: worker.send.mock.calls[0]![0].id, ok: true });
+  expect(refused).toBe(false);
+  worker.emit("exit", null, "SIGKILL");
+  const outcomes = await results;
+  expect(outcomes).toEqual([expect.objectContaining({ status: "rejected", reason: expect.objectContaining({ message: expect.stringContaining("timed out") }) }), expect.objectContaining({ status: "rejected" })]);
+});
+
+it("a request during helper disconnect refuses until exit", async () => {
+  const root = await fixture();
+  const worker = mockWorker() as unknown as EventEmitter & { disconnect: () => void };
+  vi.spyOn(process, "geteuid").mockReturnValue(0);
+  const change: OperatorChange = { op: "mkdir", path: root, base: root, mode: 0o700 };
+  await operatorChange(change, operator);
+  worker.disconnect = () => {};
+  const closing = closeOperatorFilesystem();
+  await expect(operatorChange(change, operator)).rejects.toThrow("closing");
+  worker.emit("exit", 0);
+  await closing;
+});
+
+it("directory custody compares against the resolved sudo operator", async () => {
+  const root = await fixture();
+  vi.spyOn(process, "geteuid").mockReturnValue(0);
+  vi.stubEnv("SUDO_UID", "");
+  vi.stubEnv("SUDO_GID", "");
+  await expect(prepareFortressDirectoryCustody(root, root, false)).rejects.toThrow("unresolved");
+});
+
+
+it("a helper without group inspection refuses before accepting a request", async () => {
+  const root = await fixture();
+  const preload = join(root, "groups.mjs");
+  await writeFile(preload, "process.getgroups = undefined;\n");
+  const { fork } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  const { createRequire } = await import("node:module");
+  const { fileURLToPath } = await import("node:url");
+  const child = fork(fileURLToPath(new URL("../../src/storage/operator-fs-worker.ts", import.meta.url)), [String(operator.uid), String(operator.gid)], {
+    cwd: "/", execArgv: ["--import", createRequire(import.meta.url).resolve("tsx"), "--import", preload], stdio: ["ignore", "ignore", "pipe", "ipc"],
+  });
+  const groupInspectionDeadlineMs = 2_000;
+  const deadline = setTimeout(() => child.kill("SIGKILL"), groupInspectionDeadlineMs);
+  let diagnostic = "";
+  child.stderr!.on("data", chunk => { diagnostic += String(chunk); });
+  try {
+    const status = await new Promise<number | null>(resolve => child.once("exit", resolve));
+    expect(status).not.toBe(0);
+    expect(diagnostic).toContain("cleared supplementary groups");
+  } finally { clearTimeout(deadline); if (child.exitCode === null && child.signalCode === null) { child.kill("SIGKILL"); await new Promise(resolve => child.once("exit", resolve)); } }
+});
+
+it("a timed-out helper exits before refusal and cannot publish later", async () => {
+  const root = await fixture();
+  const fixturePath = join(root, "delayed.mjs");
+  const delayedWriteMs = 600;
+  const requestLimitMs = 300;
+  const observationMs = delayedWriteMs + requestLimitMs;
+  await writeFile(fixturePath, `import { writeFile } from "node:fs/promises"; process.on("message", request => { process.send({ received: true }); setTimeout(() => { void writeFile(request.change.path, "late"); }, ${delayedWriteMs}); });`);
+  const { fork } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  let exited = false;
+  let received = false;
+  state.fork.mockImplementation((_file, _args, options) => {
+    const child = fork(fixturePath, [], { ...options, execArgv: [] });
+    child.once("exit", () => { exited = true; });
+    child.on("message", message => { if ((message as { received?: boolean }).received) received = true; });
+    return child;
+  });
+  const realTimeout = globalThis.setTimeout;
+  vi.spyOn(globalThis, "setTimeout").mockImplementation(((callback: (...args: unknown[]) => void, timeout?: number, ...args: unknown[]) => realTimeout(callback, timeout === OPERATOR_REQUEST_TIMEOUT_MS ? requestLimitMs : timeout, ...args)) as typeof setTimeout);
+  vi.spyOn(process, "geteuid").mockReturnValue(0);
+  const path = join(root, "publication");
+  await expect(operatorChange({ op: "exclusive", path, base: root, data: "requested", mode: privateMode }, operator)).rejects.toThrow("timed out");
+  expect(received).toBe(true);
+  expect(exited).toBe(true);
+  await new Promise(resolve => realTimeout(resolve, observationMs));
+  await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+
+it("root storage claims and deletion execute in the declared operator worker", async () => {
+  const root = await fixture();
+  const { fork } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  const preload = join(root, "fixture-groups.mjs");
+  // This non-root fixture models cleared groups; the production workers retain their complete identity check.
+  await writeFile(preload, "process.getgroups = () => [process.getgid()];\n");
+  state.fork.mockImplementation((file, args, options) => fork(file, args, { ...options, execArgv: [...options.execArgv, "--import", preload] }));
+  vi.spyOn(process, "geteuid").mockReturnValue(0);
+  const { FilesystemStorage } = await import("../../src/storage/filesystem.js");
+  const storage = new FilesystemStorage(root, { owner: operator });
+  expect(await storage.writeIfAbsent("notes", "entry", Buffer.from("first"))).toBe(true);
+  expect(await storage.writeIfAbsent("notes", "entry", Buffer.from("second"))).toBe(false);
+  expect(Buffer.from((await storage.read("notes", "entry"))!).toString()).toBe("first");
+  for (const call of state.fork.mock.calls) expect(call[2]).toMatchObject({ uid: operator.uid, gid: operator.gid });
+  expect(await storage.delete("notes", "entry")).toBe(true);
+  expect(await storage.read("notes", "entry")).toBeNull();
+}, OPERATOR_REQUEST_TIMEOUT_MS);

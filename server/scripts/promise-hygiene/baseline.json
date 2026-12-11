@@ -3197,20 +3197,6 @@
       "preimage": "{\"context\":[[\"named\",\"ClassDeclaration\",[[\"Identifier\",\"CalibrationSuggester\"]]],[\"named\",\"VariableDeclaration\",[[\"Identifier\",\"t\"]]],[\"call\",[[\"Identifier\",\"setInterval\"]],[[[\"Identifier\",\"fn\"]],[[\"Identifier\",\"delayMs\"]]]]],\"statement\":[\"statement\",[[\"ConstKeyword\",\"const\"],[\"Identifier\",\"t\"],[\"FirstAssignment\",\"=\"],[\"Identifier\",\"setInterval\"],[\"OpenParenToken\",\"(\"],[\"Identifier\",\"fn\"],[\"CommaToken\",\",\"],[\"Identifier\",\"delayMs\"],[\"CloseParenToken\",\")\"],[\"SemicolonToken\",\";\"]]],\"tokenPosition\":5}"
     },
     {
-      "path": "server/src/castle-wall/runtime/macos-ipc-listener.ts",
-      "rule": "@typescript-eslint/no-misused-promises",
-      "kind": "voidReturnArgument",
-      "fingerprint": "072f1852ea8fb6de71dc602a92ac95764ff642b47f79db1170bd364fe80c8a7f",
-      "preimage": "{\"context\":[[\"named\",\"ClassDeclaration\",[[\"Identifier\",\"MacOSFlowIpcListener\"]]],[\"named\",\"MethodDeclaration\",[[\"Identifier\",\"start\"]]],[\"new\",[[\"Identifier\",\"Promise\"]],[[\"callback\"]]],[\"named\",\"VariableDeclaration\",[[\"Identifier\",\"onError\"]]],[\"call\",[[\"Identifier\",\"server\"],[\"DotToken\",\".\"],[\"Identifier\",\"off\"]],[[[\"StringLiteral\",\"\\\"listening\\\"\"]],[[\"Identifier\",\"onListening\"]]]]],\"statement\":[\"statement\",[[\"Identifier\",\"server\"],[\"DotToken\",\".\"],[\"Identifier\",\"off\"],[\"OpenParenToken\",\"(\"],[\"StringLiteral\",\"\\\"listening\\\"\"],[\"CommaToken\",\",\"],[\"Identifier\",\"onListening\"],[\"CloseParenToken\",\")\"],[\"SemicolonToken\",\";\"]]],\"tokenPosition\":6}"
-    },
-    {
-      "path": "server/src/castle-wall/runtime/macos-ipc-listener.ts",
-      "rule": "@typescript-eslint/no-misused-promises",
-      "kind": "voidReturnArgument",
-      "fingerprint": "23a4af5fc75832f1d2b92b01a2988913c3146d8c09e0b40995c397c719ea14bf",
-      "preimage": "{\"context\":[[\"named\",\"ClassDeclaration\",[[\"Identifier\",\"MacOSFlowIpcListener\"]]],[\"named\",\"MethodDeclaration\",[[\"Identifier\",\"start\"]]],[\"new\",[[\"Identifier\",\"Promise\"]],[[\"callback\"]]],[\"call\",[[\"Identifier\",\"server\"],[\"DotToken\",\".\"],[\"Identifier\",\"once\"]],[[[\"StringLiteral\",\"\\\"listening\\\"\"]],[[\"Identifier\",\"onListening\"]]]]],\"statement\":[\"statement\",[[\"Identifier\",\"server\"],[\"DotToken\",\".\"],[\"Identifier\",\"once\"],[\"OpenParenToken\",\"(\"],[\"StringLiteral\",\"\\\"listening\\\"\"],[\"CommaToken\",\",\"],[\"Identifier\",\"onListening\"],[\"CloseParenToken\",\")\"],[\"SemicolonToken\",\";\"]]],\"tokenPosition\":6}"
-    },
-    {
       "path": "server/src/composition/sidecar-manager.ts",
       "rule": "@typescript-eslint/no-misused-promises",
       "kind": "voidReturnArgument",

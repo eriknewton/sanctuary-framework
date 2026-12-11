@@ -22,3 +22,8 @@ it("both production exclusive publishers defer reload until generation publicati
   const publishers = [...source.matchAll(/publishProvisionedRules: async \(routing\) => \{([\s\S]*?)return published.ok/g)];
   expect(publishers.map(match => match[1]?.includes('reloadPolicy: routing.mode === "exclusive" ? async () => ({ ok: true }) : reloadPolicy'))).toEqual([true, true]);
 });
+
+
+it("refuses an unreviewed call inside a classified module", () => {
+  expect(inventoryFailures(new Map([["storage/custody-fs.ts", ["writeFile(unreviewed, data)"]]]), {}, { "storage/custody-fs.ts": "Reviewed executor" })).toEqual(["Unreviewed filesystem change: storage/custody-fs.ts"]);
+});

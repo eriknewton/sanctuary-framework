@@ -209,6 +209,8 @@ export function assertEnumerationBound(maxKeys: unknown): asserts maxKeys is num
 
 /** Optional filesystem capabilities used by code that must coordinate across processes. */
 export interface FilesystemStorageCapabilities {
+  /** Declared creation principal, never derived from a target file. */
+  readonly filesystemOwner?: { uid: number; gid: number };
   /**
    * Return the absolute on-disk directory for a storage namespace, creating
    * callers' own files there only when they are intentionally outside the

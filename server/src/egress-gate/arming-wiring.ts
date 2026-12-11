@@ -616,6 +616,7 @@ export interface ExclusiveEgressWiringInput {
 interface BringUpState {
   gateUid: number;
   gateAccountName: string;
+  publicationRefused?: boolean;
 }
 
 /** Injected filesystem surface for the gate account home/log layout. */
@@ -817,6 +818,8 @@ async function productionBringUp(
     },
     // Must match publishProvisionedRules in wrap/auto-provision.ts: its exclusive callback writes without reloading.
     publishManifest: async (gen) => {
+      // A publication refusal remains latched through arm and repair recovery until a new invocation.
+      state.publicationRefused = true;
       // (a) Re-scope the provisioned endpoint rules to the GATE principal
       // (the S5-4 routing model; scope moves off the agent).
       const published = await input.publishProvisionedRules({
@@ -862,6 +865,7 @@ async function productionBringUp(
         0o600,
         input.fortressPath,
       );
+      state.publicationRefused = false;
       // (e) Reload: the daemon re-composes (exclusive assertion runs), re-signs,
       // broadcasts. A reload failure fails the G4 transition (recovery
       // tombstones the staged pass; never a half-published generation).
@@ -2382,6 +2386,7 @@ export function createInstallExclusiveEgressOps(input: ExclusiveEgressWiringInpu
 
   return {
     async bringUpGeneration(): Promise<ExclusiveGenerationIdentity> {
+      if (state?.publicationRefused) throw new Error(`Publication was refused at ${input.fortressPath}; resolve the reported write refusal and retry in a new invocation`);
       const { state: s, oracle: o } = await ensureState();
       return productionBringUp(input, s, o);
     },
@@ -2438,6 +2443,7 @@ export function createInstallExclusiveEgressOps(input: ExclusiveEgressWiringInpu
       );
     },
     async restoreCoarseComposition(reason): Promise<void> {
+      if (state?.publicationRefused) throw new Error(`Publication was refused at ${input.fortressPath}; no policy reload is permitted in this invocation`);
       await restoreCoarseCompositionProduction(input, reason);
     },
     async startHarnessCoarse(): Promise<void> {
@@ -2520,7 +2526,7 @@ export async function restoreCoarseCompositionProduction(
   },
 ): Promise<void> {
   const launchctl = deps?.runLaunchctl ?? runLaunchctl;
-  const removeFile = deps?.removeFile ?? (async (path: string): Promise<void> => rm(path, { force: true, recursive: true }));
+  const removeFile = deps?.removeFile ?? (async (path: string): Promise<void> => removeWallPath(path, input.fortressPath, true));
   // 0. GATE DAEMON DOWN FIRST (fix-round M5). A "no such process"/not-found
   // bootout is success (nothing was running); any OTHER failure throws --
   // tearing down the credential/registry/config under a still-serving gate
@@ -2791,7 +2797,7 @@ export async function reconcileStaleExclusiveRoutingProduction(
     (async (uid: number): Promise<string> => readFile(egressGateRuntimeStatePath(uid), "utf8"));
   const verifyPortOwner = deps?.verifyPortOwner ?? verifyLoopbackTcpPortOwner;
   const plistExists = deps?.plistExists ?? defaultGateDaemonPlistExists;
-  const removeFile = deps?.removeFile ?? (async (path: string): Promise<void> => rm(path, { force: true }));
+  const removeFile = deps?.removeFile ?? (async (path: string): Promise<void> => removeWallPath(path, input.fortressPath));
 
   // A malformed marker THROWS here (loadExclusiveRoutingMarker's fail-closed
   // contract); we deliberately do NOT catch it -- arming over an unreadable
@@ -3020,7 +3026,7 @@ export async function clearExclusiveRoutingResidueWithoutAccount(
   },
 ): Promise<ExclusiveRoutingResidueTeardown> {
   const loadMarker = deps?.loadMarker ?? loadExclusiveRoutingMarker;
-  const removeFile = deps?.removeFile ?? (async (path: string): Promise<void> => rm(path, { force: true }));
+  const removeFile = deps?.removeFile ?? (async (path: string): Promise<void> => removeWallPath(path, input.fortressPath));
   const listRegistry =
     deps?.listRegistry ??
     (async (): Promise<{
@@ -3691,7 +3697,7 @@ export function createUnprotectExclusiveEgressOps(
 ): EgressGateUnprotectOps {
   const launchctl = deps.runLaunchctl ?? runLaunchctl;
   const removeFile =
-    deps.removeFile ?? (async (path: string): Promise<void> => rm(path, { force: true, recursive: true }));
+    deps.removeFile ?? (async (path: string): Promise<void> => removeWallPath(path, input.fortressPath, true));
   const registry = deps.registry ?? createProductionAnchorRegistry();
   const lockOps = deps.lockOps ?? fsLockOps();
   const parkDeps = deps.parkDeps ?? {};
@@ -4965,3 +4971,15 @@ export function createExclusiveEgressPostureProducer(input: {
 
 // Re-exported so wiring callers do not need a second import site.
 export { failedExclusiveEgressStatus };
+
+
+async function removeWallPath(path: string, fortressPath: string, recursive = false): Promise<void> {
+  const boundary = normalizePath(fortressPath);
+  if (normalizePath(path).startsWith(`${boundary}/`)) {
+    await operatorChange({ op: "remove", path, base: boundary, recursive, force: true }, filesystemOperator(path));
+    return;
+  }
+  // System teardown is confined to launchd definitions and Sanctuary's system runtime.
+  if (!path.startsWith("/Library/LaunchDaemons/") && !path.startsWith("/var/db/sanctuary/")) throw new Error(`System wall removal refused at ${path}: no declared system destination`);
+  await rm(path, { force: true, recursive });
+}

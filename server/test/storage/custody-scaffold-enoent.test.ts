@@ -60,7 +60,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
 const SHORT_PARENT = process.platform === "darwin" ? "/private/tmp" : tmpdir();
 // Three = initial attempt plus two retries SHARED across all disappearance points.
-// Must match INERT_LOCK_SCAFFOLD_MAX_ATTEMPTS in src/storage/cross-process-lock.ts.
+// Must match INERT_LOCK_SCAFFOLD_MAX_ATTEMPTS in src/storage/custody-lock-scaffold.ts.
 const SCAFFOLD_ATTEMPTS = 3;
 // Two seconds = the production stale-reaper deadline reused as the age floor.
 // Must match UNUSED_BARRIER_SCAFFOLD_MIN_AGE_MS in src/storage/cross-process-lock.ts.

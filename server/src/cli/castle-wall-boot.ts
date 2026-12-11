@@ -1,3 +1,5 @@
+import { dirname } from "node:path";
+import { operatorChange, filesystemOperator } from "../storage/operator-fs.js";
 /**
  * sanctuary castle-wall install-boot | uninstall-boot | provision-boot-token
  *
@@ -581,7 +583,7 @@ async function removeStaleCastleSocket(
       );
       return { ok: true, removed: false };
     }
-    await rm(socketPath);
+    await operatorChange({ op: "unlink", path: socketPath, base: dirname(socketPath) }, filesystemOperator(socketPath));
     return { ok: true, removed: true };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
