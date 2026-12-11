@@ -23,6 +23,8 @@ export function filesystemOperator(path: string): OperatorIdentity {
 
 // Must match performOperatorChange in operator-fs-operations.ts and operator-fs-worker.ts.
 export type OperatorChange =
+  | { op: "prepareRuntime"; path: string; worker: string }
+  | { op: "removeRuntime"; path: string }
   | { op: "fingerprint"; path: string; base: string }
   | { op: "inspectOwner"; path: string; base: string; uid: number; excludeDataVault?: boolean }
   | { op: "stage"; path: string; base: string }
@@ -55,6 +57,19 @@ export function useEmbeddedOperatorFilesystemWorker(entry: string): void {
   embeddedWorker = fileURLToPath(entry);
 }
 
+interface HelperRuntime { node: string; worker: string; args: string[] }
+let preparedRuntime: HelperRuntime | undefined;
+
+/** Select the installed closed worker bundle for account preflight. */
+export function operatorFilesystemRuntimeSource(): HelperRuntime {
+  // must match the closed operator-fs-worker.js build in tsup.config.ts.
+  const worker = embeddedWorker ?? fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "../../dist/operator-fs-worker.js" : "./operator-fs-worker.js", import.meta.url));
+  return { node: process.execPath, worker, args: embeddedWorker ? [OPERATOR_FILESYSTEM_WORKER_FLAG] : [] };
+}
+
+/** Account preflight owns this invocation-scoped runtime selection. */
+export function setOperatorFilesystemRuntime(runtime: HelperRuntime | undefined): void { preparedRuntime = runtime; }
+
 const UNKNOWN_EXIT_STATUS = "unknown";
 /** A filesystem request has thirty seconds to complete before its helper is reaped. */
 export const OPERATOR_REQUEST_TIMEOUT_MS = 30 * 1_000;
@@ -77,14 +92,17 @@ function createSession() {
     }
     const source = import.meta.url.endsWith(".ts");
     // Must match operator-fs-worker in tsup.config.ts; bundles place the worker beside the CLI.
-    const worker = embeddedWorker ?? fileURLToPath(new URL(source ? "./operator-fs-worker.ts" : "./operator-fs-worker.js", import.meta.url));
+    const worker = preparedRuntime?.worker ?? embeddedWorker ?? fileURLToPath(new URL(source ? "./operator-fs-worker.ts" : "./operator-fs-worker.js", import.meta.url));
     // Node's Unix spawn clears supplementary groups before setgid/setuid; the child verifies its complete identity before accepting work.
     // Must match assertOperatorIdentity in operator-fs-worker.ts.
-    const started = fork(worker, [...(embeddedWorker ? [OPERATOR_FILESYSTEM_WORKER_FLAG] : []), String(operator.uid), String(operator.gid)], {
+    const started = fork(worker, [...(preparedRuntime?.args ?? (embeddedWorker ? [OPERATOR_FILESYSTEM_WORKER_FLAG] : [])), String(operator.uid), String(operator.gid)], {
       cwd: "/",
+      // Terminal interrupts stay with the parent; closing IPC still ends this helper.
+      detached: true,
+      execPath: preparedRuntime?.node ?? process.execPath,
       uid: operator.uid,
       gid: operator.gid,
-      execArgv: source ? ["--import", createRequire(import.meta.url).resolve("tsx")] : [],
+      execArgv: source && !preparedRuntime ? ["--import", createRequire(import.meta.url).resolve("tsx")] : [],
       env: { PATH: process.env.PATH, LANG: process.env.LANG },
       stdio: ["ignore", "ignore", "pipe", "ipc"],
       serialization: "advanced",
@@ -205,6 +223,7 @@ export async function closeOperatorFilesystem(): Promise<void> {
   await Promise.all([...sessions.values()].map(session => session.close()));
   sessions.clear();
   embeddedWorker = undefined;
+  preparedRuntime = undefined;
 }
 
 /** Run a synchronous kernel bind or close under declared operator credentials. */

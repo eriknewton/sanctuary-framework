@@ -5,7 +5,7 @@ import { ensureInertLockScaffold } from "./custody-lock-scaffold.js";
 import { tightenStoragePermissions } from "./permissions.js";
 import { lstat, open, unlink, rm, rename, link, symlink, mkdir, stat, mkdtemp, rmdir } from "node:fs/promises";
 import { constants } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join, basename, resolve } from "node:path";
 import { assertOperatorEntryCustody, prepareFortressDirectoryCustody, rejectLinkedWriteLeaf, writeFileCustodyWithDurability } from "./custody-fs.js";
 import type { OperatorChange } from "./operator-fs-parent.js";
 
@@ -14,6 +14,52 @@ import type { OperatorChange } from "./operator-fs-parent.js";
 export async function performOperatorChange(change: OperatorChange, progress?: () => void): Promise<unknown> {
   // Only the operator executor may resolve mutating paths here.
   if (process.geteuid?.() === 0) throw new Error(`Filesystem executor refused root identity at ${change.path}`);
+  if (change.op === "prepareRuntime") {
+    const directory = await mkdtemp("/tmp/sanctuary-fs-");
+    let completed = false;
+    try {
+      const copy = async (source: string, name: string, mode: number): Promise<string> => {
+        const input = await open(source, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try {
+          if (!(await input.stat()).isFile()) throw new Error(`Runtime copy requires a regular file at ${source}`);
+          const target = join(directory, name);
+          const output = await open(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
+          try {
+            const buffer = Buffer.alloc(64 * 1024); // Sixty-four KiB bounds executable copy memory.
+            try {
+              for (;;) {
+                const { bytesRead } = await input.read(buffer);
+                if (!bytesRead) break;
+                await output.writeFile(buffer.subarray(0, bytesRead));
+                progress?.();
+              }
+            } finally { buffer.fill(0); }
+            await output.chmod(mode);
+            await output.sync();
+          } finally { await output.close(); }
+          return target;
+        } finally { await input.close(); }
+      };
+      const node = await copy(change.path, "node", 0o555);
+      const worker = await copy(change.worker, "worker.mjs", 0o444);
+      const folder = await open(directory, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);
+      try { await folder.chmod(0o755); await folder.sync(); }
+      finally { await folder.close(); }
+      completed = true;
+      return { directory, node, worker };
+    } finally { if (!completed) await removeTreeWithProgress(directory, true, progress); }
+  }
+  if (change.op === "removeRuntime") {
+    const path = resolve(change.path);
+    if (!["/tmp", "/private/tmp"].includes(dirname(path)) || !basename(path).startsWith("sanctuary-fs-")) throw new Error(`Runtime cleanup path refused at ${path}`);
+    const folder = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);
+    try {
+      // Runtime cleanup is limited to this operator's temporary directory.
+      if ((await folder.stat()).uid !== process.getuid?.()) throw new Error(`Runtime cleanup owner refused at ${path}`);
+      await removeTreeWithProgress(path, false, progress);
+    } finally { await folder.close(); }
+    return;
+  }
   if (change.op === "fingerprint") return fingerprintTree(change.path, progress);
   if (change.op === "inspectOwner") return inspectTreeOwner(change.path, change.uid, progress, change.excludeDataVault === true);
   if (change.op === "stage") {

@@ -61,7 +61,7 @@ describe("operator filesystem identity", () => {
       { op: "acl", path: root, base: root, command: "chmod", args: ["u+r", prior], timeoutMs: OPERATOR_REQUEST_TIMEOUT_MS },
     ];
     for (const change of changes) await operatorChange(change, operator);
-    expect(state.fork).toHaveBeenCalledWith(expect.stringContaining("operator-fs-worker"), [String(operator.uid), String(operator.gid)], expect.objectContaining({ cwd: "/", uid: operator.uid, gid: operator.gid }));
+    expect(state.fork).toHaveBeenCalledWith(expect.stringContaining("operator-fs-worker"), [String(operator.uid), String(operator.gid)], expect.objectContaining({ cwd: "/", detached: true, uid: operator.uid, gid: operator.gid }));
     expect(state.fork).toHaveBeenCalledOnce();
     expect(worker.send.mock.calls.map(call => call[0])).toEqual(changes.map(change => expect.objectContaining({ change })));
     await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
@@ -158,7 +158,7 @@ it("a single-file runtime starts its embedded worker with the operator identity"
   await operatorChange({ op: "mkdir", path: root, base: root, mode: 0o700 }, operator);
   expect(state.fork).toHaveBeenCalledWith(expect.stringContaining("castle-wall-boot-daemon.ts"),
     [OPERATOR_FILESYSTEM_WORKER_FLAG, String(operator.uid), String(operator.gid)],
-    expect.objectContaining({ cwd: "/", uid: operator.uid, gid: operator.gid }));
+    expect.objectContaining({ cwd: "/", detached: true, uid: operator.uid, gid: operator.gid }));
 });
 
 it("ordinary operator writes can complete while another ordinary write is waiting", async () => {

@@ -168,6 +168,7 @@ export const ALLOWLIST: Record<string, string> = {
   "intelligence/immune-disk-verifier.ts": "Only read-only descriptor opens; callers supply O_RDONLY flags.",
   "linux-business/profile-selection.ts": "Only read-only descriptor opens; callers supply O_RDONLY flags.",
 
+  "storage/operator-fs-runtime.ts": "Read-only descriptor checks of installed helper files; all executable copies and cleanup dispatch to the operator helper.",
   "storage/operator-fs-tree.ts": "Root may fingerprint its own checked backups; recursive removal refuses root and executes only in the account helper.",
   "storage/operator-fs-operations.ts": "The executor refuses root before every operation; root callers use the operator process.",
   "agent-native/denial-ledger.ts": "open is the in-memory circuit state transition, with no filesystem access.",

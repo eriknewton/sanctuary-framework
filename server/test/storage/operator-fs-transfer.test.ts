@@ -82,7 +82,7 @@ describe("account tree transfer", () => {
     });
     expect(calls).toHaveLength(2);
     for (const [index, identity] of [sourceOwner, accountOwner].entries()) {
-      expect(calls[index]!.options).toMatchObject({ ...identity, cwd: "/", env: { PATH: "/usr/bin:/bin", LANG: "C", LC_ALL: "C", COPYFILE_DISABLE: "1" } });
+      expect(calls[index]!.options).toMatchObject({ ...identity, cwd: "/", detached: true, env: { PATH: "/usr/bin:/bin", LANG: "C", LC_ALL: "C", COPYFILE_DISABLE: "1" } });
       expect(Object.keys(calls[index]!.options!.env!)).toHaveLength(4);
       expect(calls[index]!.args).toContain("-C");
       expect(calls[index]!.args).toContain("--");

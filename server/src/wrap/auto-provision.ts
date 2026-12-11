@@ -1,3 +1,4 @@
+import { withAccountFilesystemRuntime } from "../storage/operator-fs-runtime.js";
 import { fingerprintTree } from "../storage/operator-fs-tree.js";
 import { transferTree, transferFingerprint, transferTarPath, openRootBackupParent, ROOT_REHOME_BACKUP_DIRECTORY, type TreeTransferDependencies } from "../storage/operator-fs-transfer.js";
 import { createTreeBackup, restoreTreeBackup, backupFingerprint, requireBackupPath, prepareBackupDirectory, removeTreeBackup, REHOME_RECORD_SUFFIX, REHOME_ARCHIVE_SUFFIX } from "../storage/operator-fs-backup.js";
@@ -2283,6 +2284,7 @@ export async function runAutoProvisionForWrap(
     },
   };
 
+  return withAccountFilesystemRuntime(operatorIdentity, async () => {
   // Every source is inspected before the flow may stop an agent or create an account.
   await verifyRehomeSourceCustody(hermesRehomeAdapter.pathsToRehome(operatorHome).map(entry => entry.sourcePath));
   const outcome = await withProvisionLock(PROVISION_LOCK_PATH, realLockOps(), () =>
@@ -2313,6 +2315,7 @@ export async function runAutoProvisionForWrap(
     operator: { uid: operatorIdentity.uid, gid: operatorIdentity.gid },
     print,
     normalize: options.normalizeFortressCustody,
+  });
   });
 }
 
@@ -4141,14 +4144,14 @@ export async function runEgressGateRepairForCli(options: {
     print("Repair did not start because shutdown is already in flight; no exclusive-egress changes were made.");
     return 2;
   }
-  const locked = await runEgressGateRepairUnderProvisionLock(
+  const locked = await withAccountFilesystemRuntime(operatorIdentity, () => runEgressGateRepairUnderProvisionLock(
     () =>
       runEgressGateRepair(
         { agentUid, isTty: options.isTty, overrideTransientPfRules: options.overrideTransientPfRules },
         withExplicitStandDownAgent(createRepairExclusiveEgressOps(wiring), print, "--repair-egress-gate"),
       ),
     print,
-  );
+  ));
   if (!locked.locked) {
     // Fail-closed: another arm/repair/unprotect run holds the provision lock, so
     // the repair sequence NEVER ran and this run mutated NOTHING (the helper
@@ -4398,10 +4401,10 @@ export async function runEgressGateUnprotectForCli(options: {
     print("Unprotect did not start because shutdown is already in flight; no exclusive-egress changes were made.");
     return 2;
   }
-  const outcome = await runEgressGateUnprotect(
+  const outcome = await withAccountFilesystemRuntime(operatorIdentity, () => runEgressGateUnprotect(
     { agentUid },
     withExplicitStandDownAgent(createUnprotectExclusiveEgressOps(wiring), print, "--unprotect-egress-gate"),
-  );
+  ));
   switch (outcome.kind) {
     case "unprotected":
       print(

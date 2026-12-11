@@ -97,8 +97,8 @@ export async function pipeTreeArchive(input: TransferInput, stage: string, desti
     timer = setTimeout(() => stop(new Error(`Tree transfer stalled at ${label}`)), dependencies.stallMs ?? TRANSFER_STALL_MS);
   };
   const launch = (args: string[], owner: OperatorIdentity): ChildProcess => {
-    // Node starts each tar with its final uid/gid and clears supplementary groups before exec.
-    const child = start(tar, args, { cwd: "/", uid: owner.uid, gid: owner.gid, env: { ...TAR_ENV }, stdio: ["pipe", "pipe", "pipe"] });
+    // Each tar has final credentials and its own process group; its pipe lifetime remains owned by the parent.
+    const child = start(tar, args, { cwd: "/", detached: true, uid: owner.uid, gid: owner.gid, env: { ...TAR_ENV }, stdio: ["pipe", "pipe", "pipe"] });
     processes.push(child);
     let tail = Buffer.alloc(0);
     child.stderr?.on("data", (chunk: Buffer) => { tail = Buffer.concat([tail, chunk.subarray(-ERROR_TAIL_BYTES)]).subarray(-ERROR_TAIL_BYTES); });
