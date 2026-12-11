@@ -1566,7 +1566,8 @@ export async function runAutoProvisionForWrap(
         const published = await publishProvisionedEgressRules({
           fortressPath: wallFortressPath,
           endpointSet: HERMES_ENDPOINT_SET,
-          reloadPolicy,
+          // Must match publishManifest in egress-gate/arming-wiring.ts: exclusive reload follows all generation files.
+          reloadPolicy: routing.mode === "exclusive" ? async () => ({ ok: true }) : reloadPolicy,
           routing,
         });
         return published.ok
@@ -3808,7 +3809,8 @@ export function buildHermesExclusiveCliWiring(input: {
       const published = await publishProvisionedEgressRules({
         fortressPath: input.wallFortressPath,
         endpointSet: HERMES_ENDPOINT_SET,
-        reloadPolicy,
+        // Must match publishManifest in egress-gate/arming-wiring.ts: exclusive reload follows all generation files.
+        reloadPolicy: routing.mode === "exclusive" ? async () => ({ ok: true }) : reloadPolicy,
         routing,
       });
       return published.ok

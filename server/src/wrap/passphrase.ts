@@ -19,7 +19,8 @@
  * passphrases again unless they want to export / migrate.
  */
 
-import { lstat, mkdir, unlink } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
+import { operatorChange, filesystemOperator, isPrivilegedFilesystemParent } from "../storage/operator-fs.js";
 import { realpathSync, statSync } from "node:fs";
 import { homedir, platform, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -1694,6 +1695,11 @@ async function readFromFallbackFile(
   }
 }
 
+function fallbackChangePath(path: string): string {
+  // Ordinary calls retain the canonical directory identity shared by credential reads; root requests retain their declared path checks.
+  return isPrivilegedFilesystemParent() ? path : join(canonicalStoragePathOf(dirname(path)), basename(path));
+}
+
 async function writeToFallbackFile(
   path: string,
   aadIdentity: string,
@@ -1705,8 +1711,6 @@ async function writeToFallbackFile(
   // Derive the parent directory from the resolved path rather than assuming
   // `<home>/.sanctuary`, so multi-tenant callers with a custom storage path
   // create the correct directory.
-  const dir = dirname(path);
-  if (!capability) await mkdir(dir, { recursive: true, mode: 0o700 });
   // A fresh nonce every write, including the in-place migration re-wrap: the
   // new ciphertext is under a different key, but reusing a nonce is never the
   // safe default to leave available to a later edit.
@@ -1733,7 +1737,10 @@ async function writeToFallbackFile(
     "utf-8",
   );
   if (capability) await capability.write(payload);
-  else await writeFileCustody(path, payload, { mode: 0o600, parentMode: 0o700 });
+  else {
+    const target = fallbackChangePath(path);
+    await writeFileCustody(target, payload, { mode: 0o600, parentMode: 0o700, fortressBase: dirname(target) });
+  }
 }
 
 async function readFallbackRaw(
@@ -1763,14 +1770,18 @@ async function restoreFallbackRaw(
   if (raw === null) {
     if (capability) await capability.delete();
     else {
-      await unlink(path).catch((error: NodeJS.ErrnoException) => {
+      const target = fallbackChangePath(path);
+      await operatorChange({ op: "unlink", path: target, base: dirname(target) }, filesystemOperator(target)).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== "ENOENT") throw error;
       });
     }
     return;
   }
   if (capability) await capability.write(raw);
-  else await writeFileCustody(path, raw, { mode: 0o600, parentMode: 0o700 });
+  else {
+    const target = fallbackChangePath(path);
+    await writeFileCustody(target, raw, { mode: 0o600, parentMode: 0o700, fortressBase: dirname(target) });
+  }
 }
 
 function fallbackFileAad(canonicalIdentity: string): Uint8Array {

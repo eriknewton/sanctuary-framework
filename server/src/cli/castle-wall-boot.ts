@@ -1161,6 +1161,7 @@ async function runInstallBootInner(
     }
     try {
       await writeFileCustody(plistPath, existing, {
+        systemOwned: true, // LaunchDaemon plists retain system custody.
         mode: 0o644,
         createParent: false,
       });
@@ -1186,6 +1187,7 @@ async function runInstallBootInner(
 
   try {
     await writeFileCustody(plistPath, plist, {
+      systemOwned: true, // LaunchDaemon plists retain system custody.
       mode: 0o644,
       createParent: false,
     });

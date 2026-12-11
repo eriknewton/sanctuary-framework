@@ -1,3 +1,4 @@
+import { operatorChange, filesystemOperator } from "../storage/operator-fs.js";
 /**
  * Root-supervisor PRODUCTION WIRING for the exclusive-egress stack (Unified
  * Protect Slice 5 S5-6). This module maps the pure S5-1..S5-5 libraries onto
@@ -43,7 +44,7 @@ import {
   createPublicKey,
   type KeyObject,
 } from "node:crypto";
-import { writeFileCustody } from "../storage/custody-fs.js"; // Root fortress publication uses descriptor custody within its declared boundary.
+import { writeFileCustody } from "../storage/custody-fs.js";
 import { chmod, chown, lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, normalize as normalizePath } from "node:path";
 
@@ -546,8 +547,10 @@ export function realHoldDirWriteOps(): HoldDirWriteOps {
 }
 
 /** Install and repair publish complete files through descriptor custody. */
-export async function atomicRootWrite(path: string, content: string, mode: number, fortressBase?: string): Promise<void> { // Root fortress publication uses descriptor custody within its declared boundary.
-  await writeFileCustody(path, content, { mode, createParent: fortressBase !== undefined, fortressBase }); // Root fortress publication uses descriptor custody within its declared boundary.
+export async function atomicRootWrite(path: string, content: string, mode: number, fortressBase?: string): Promise<void> {
+  if (fortressBase !== undefined) {
+    await operatorChange({ op: "write", path, data: content, options: { mode, fortressBase } }, filesystemOperator(path));
+  } else await writeFileCustody(path, content, { mode, createParent: false, systemOwned: true });
 }
 
 /** Everything the install/repair wiring needs to know about one agent. */
@@ -591,7 +594,7 @@ export interface ExclusiveEgressWiringInput {
   gateHomeDirectory: string;
   /** Trigger the policy daemon's manifest reload (the shipped pinned-signer path). */
   reloadPolicy(): Promise<{ ok: boolean; error?: string }>;
-  /** Republish the provisioned endpoint rules with the given routing scope. */
+  /** Republish rules; exclusive publication defers reload until the generation files are complete. */
   publishProvisionedRules(routing: { mode: "coarse" } | { mode: "exclusive"; gate_uid: number }): Promise<
     { ok: true; ruleIds: string[] } | { ok: false; error: string }
   >;
@@ -812,6 +815,7 @@ async function productionBringUp(
       // generations; bring-up must allocate strictly above it.
       readGenerationFloor: async () => (await registry.list()).generationFloor,
     },
+    // Must match publishProvisionedRules in wrap/auto-provision.ts: its exclusive callback writes without reloading.
     publishManifest: async (gen) => {
       // (a) Re-scope the provisioned endpoint rules to the GATE principal
       // (the S5-4 routing model; scope moves off the agent).
@@ -835,7 +839,7 @@ async function productionBringUp(
         "egress",
         EXCLUSIVE_EGRESS_GATE_FILENAME,
       );
-      await atomicRootWrite(fortressPolicyPath, policyDoc, 0o600, input.fortressPath); // Root fortress publication uses descriptor custody within its declared boundary.
+      await atomicRootWrite(fortressPolicyPath, policyDoc, 0o600, input.fortressPath);
       // (c) ...and the gate-readable runtime copies (policy + rules) for the
       // non-root gate daemon, which cannot read the operator fortress. The
       // runtime dir layout (modes + per-uid gate-owned subdir) was asserted
@@ -856,7 +860,7 @@ async function productionBringUp(
           agent_template: input.agentTemplate,
         }),
         0o600,
-        input.fortressPath, // Root fortress publication uses descriptor custody within its declared boundary.
+        input.fortressPath,
       );
       // (e) Reload: the daemon re-composes (exclusive assertion runs), re-signs,
       // broadcasts. A reload failure fails the G4 transition (recovery

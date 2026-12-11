@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { operatorChange, filesystemOperator } from "../storage/operator-fs.js";
 import { fortressOwnerLabel } from "../paths.js";
 import {WRAP_PROFILE_REFUSAL_EXIT_STATUS, appliesLinuxProfileSelection, selectLinuxProfile, defaultSelectorRoots, rawCandidates, profileRefusalText, type SelectorRoots} from "../linux-business/index.js";
 /**
@@ -32,7 +33,7 @@ import {WRAP_PROFILE_REFUSAL_EXIT_STATUS, appliesLinuxProfileSelection, selectLi
  */
 
 import { runHermesPosture, refuseHermesMcpWithPosture, type HermesPostureHooks } from "./hermes-posture.js";
-import { writeFile, readFile, mkdir, access, lstat } from "node:fs/promises";
+import { readFile, access, lstat } from "node:fs/promises";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { Writable } from "node:stream";
 import { platform, homedir } from "node:os";
@@ -4231,7 +4232,7 @@ export async function runWrap(
 
   // Write sovereignty profile into the per-tenant storage path resolved
   // above (honours SANCTUARY_STORAGE_PATH for multi-agent hosts).
-  await mkdir(storagePath, { recursive: true, mode: 0o700 });
+  await operatorChange({ op: "mkdir", path: storagePath, base: storagePath, mode: 0o700 }, filesystemOperator(storagePath));
 
   // Establish the fortress's unified custody (core/master-custody.ts) BEFORE
   // anything trust-bearing is written: one master, wrapped under the
@@ -4529,9 +4530,8 @@ export async function runWrap(
   // discovery (cli/agents/discovery.ts) also recognizes the legacy
   // pre-vocabulary-sweep filename so existing installs keep working.
   const profilePath = join(storagePath, "wrap-profile.json");
-  await writeFile(profilePath, JSON.stringify(profile, null, 2), {
-    mode: 0o600,
-  });
+  await operatorChange({ op: "write", path: profilePath, data: JSON.stringify(profile, null, 2),
+    options: { mode: 0o600, fortressBase: storagePath } }, filesystemOperator(profilePath));
 
   // The args list is a constant - never inject `--passphrase`. The launched
   // MCP server re-resolves the credential at runtime: SANCTUARY_PASSPHRASE /
@@ -5096,7 +5096,7 @@ export async function runWrap(
   }
 
   try {
-    await upsertPersistedLocalAgent(storagePath, localAgentRecord); // Roster consumers observe completed custody writes.
+    await upsertPersistedLocalAgent(storagePath, localAgentRecord);
   } catch (err) {
     // SAFETY: stderr / stdout is the operator-facing CLI channel for this subcommand; no logger module is in scope yet.
     console.error(
@@ -6959,7 +6959,7 @@ async function bestEffortUpsertLocalAgentProtectionSubject(input: {
     if (dropped) console.error("Agent account binding dropped because its descriptor is missing, unreadable, invalid, or names another account; run sanctuary protect again to bind the account.");
     // The first write of the run already stored `written`; only a different decision needs a second write.
     if (next.protection_subject === written) return;
-    await upsertPersistedLocalAgent(input.storagePath, next); // Roster consumers observe completed custody writes.
+    await upsertPersistedLocalAgent(input.storagePath, next);
   } catch (err) {
     // SAFETY: stderr / stdout is the operator-facing CLI channel for this subcommand; no logger module is in scope yet.
     console.error(

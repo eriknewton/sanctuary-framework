@@ -443,7 +443,7 @@ export interface HubServiceDeps {
    * registry-local fields that should survive refresh and restart.
    */
   // Must match writePersistedLocalAgents in hub/agent-registry-persistence.ts so consumers await durable publication.
-  writePersistedLocalAgents?: (records: LocalAgentRecord[]) => void | Promise<void>; // Roster consumers observe completed custody writes.
+  writePersistedLocalAgents?: (records: LocalAgentRecord[]) => void | Promise<void>;
   /**
    * Optional fortress storage path. When supplied, fortress-scope lockdown
    * approval writes a plaintext posture marker so read-only CLI surfaces can

@@ -1,4 +1,4 @@
-import { prepareFortressDirectoryCustody } from "../../storage/custody-fs.js"; // A root writer lock requires a checked fortress directory.
+import { operatorChange, filesystemOperator } from "../../storage/operator-fs.js";
 /**
  * Auto-provision Step 2 (Build 1): lockfile around detect + create +
  * uid-selection (fix L1).
@@ -23,7 +23,7 @@ import { prepareFortressDirectoryCustody } from "../../storage/custody-fs.js"; /
  * because provision code must never import the CLI layer.
  */
 
-import { open, readFile, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 /**
@@ -138,26 +138,13 @@ export function egressPolicyWriterLock(
   const lockPath = join(fortressPath, EGRESS_POLICY_WRITER_LOCK_FILE);
   return {
     async acquire() {
-      await prepareFortressDirectoryCustody(fortressPath, fortressPath, false); // A root writer lock requires a checked fortress directory.
+      const operator = filesystemOperator(lockPath);
       try {
-        // 0644 (round-5 RC3a): the holder metadata is pid + timestamp, not
-        // secret, and the two writers run as DIFFERENT users (provisioning
-        // as root, promote as the operator). A 0600 root-owned lock left by
-        // a crashed root holder was unreadable by the operator's
-        // stale-holder description -- defeating the guidance in exactly its
-        // target case. World-readable, owner-writable.
-        const handle = await open(lockPath, "wx", 0o644);
-        try {
-          await handle.writeFile(
-            JSON.stringify({ pid: process.pid, acquired_at: new Date().toISOString() }),
-          );
-          await handle.sync();
-        } finally {
-          await handle.close();
-        }
+        await operatorChange({ op: "exclusive", path: lockPath, base: fortressPath, mode: 0o644,
+          data: JSON.stringify({ pid: process.pid, acquired_at: new Date().toISOString() }) }, operator);
         return async () => {
           try {
-            await rm(lockPath, { force: true });
+            await operatorChange({ op: "unlink", path: lockPath, base: fortressPath, missingOk: true }, operator);
           } catch (releaseError) {
             process.stderr.write(
               `Warning: could not remove the lock file ${lockPath} (${(releaseError as Error).message}). ` +

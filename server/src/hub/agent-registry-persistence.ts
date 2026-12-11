@@ -32,9 +32,9 @@
  * blocking the fortress).
  */
 
-import { existsSync, readFileSync } from "node:fs"; // Roster consumers observe completed custody writes.
-import { join } from "node:path"; // Roster consumers observe completed custody writes.
-import { writeFileCustody } from "../storage/custody-fs.js"; // Roster consumers observe completed custody writes.
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { writeFileCustody } from "../storage/custody-fs.js";
 
 import type { LocalAgentRecord } from "../contracts/v1.1/local-agent-records.js";
 
@@ -43,6 +43,29 @@ const PERSISTED_VERSION = "1.1" as const;
 interface PersistedHubAgents {
   version: typeof PERSISTED_VERSION;
   agents: LocalAgentRecord[];
+}
+
+const rosterMutations = new Map<string | object, Promise<void>>();
+
+/** Hold one fortress's read-modify-write section; the release is idempotent. */
+export async function acquireRosterMutation(storage: string | object): Promise<() => void> {
+  const key = typeof storage === "string" ? resolve(storage) : storage;
+  const prior = rosterMutations.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const held = new Promise<void>(done => { release = done; });
+  rosterMutations.set(key, held);
+  await prior;
+  return () => {
+    release();
+    // Only the last waiter removes the key, so retained state is bounded by active mutations.
+    if (rosterMutations.get(key) === held) rosterMutations.delete(key);
+  };
+}
+
+/** Serialize the complete read-modify-write, including publication. */
+export async function withRosterMutation<T>(storage: string | object, operation: () => Promise<T>): Promise<T> {
+  const release = await acquireRosterMutation(storage);
+  try { return await operation(); } finally { release(); }
 }
 
 /**
@@ -194,18 +217,18 @@ export function readPersistedLocalAgentsStrict(
  * mode 0700 if missing.
  */
 // Must match writePersistedLocalAgents in hub/types.ts so consumers await durable publication.
-export async function writePersistedLocalAgents( // Roster consumers observe completed custody writes.
+export async function writePersistedLocalAgents(
   storagePath: string,
   agents: LocalAgentRecord[],
-): Promise<void> { // Roster consumers observe completed custody writes.
+): Promise<void> {
   const filePath = localAgentsFilePath(storagePath);
   const payload: PersistedHubAgents = {
     version: PERSISTED_VERSION,
     agents,
   };
-  await writeFileCustody(filePath, `${JSON.stringify(payload, null, 2)}\n`, { // Roster consumers observe completed custody writes.
+  await writeFileCustody(filePath, `${JSON.stringify(payload, null, 2)}\n`, {
     mode: 0o600,
-    fortressBase: storagePath, // Roster consumers observe completed custody writes.
+    fortressBase: storagePath,
   });
 }
 
@@ -218,29 +241,31 @@ export async function writePersistedLocalAgents( // Roster consumers observe com
  * persisted state into an in-memory registry (e.g. wrap setting up the
  * v1.1 hub bindings on the wrap-auto dashboard) avoid a re-read race.
  */
-export async function upsertPersistedLocalAgent( // Roster consumers observe completed custody writes.
+export async function upsertPersistedLocalAgent(
   storagePath: string,
   record: LocalAgentRecord,
-): Promise<LocalAgentRecord[]> { // Roster consumers observe completed custody writes.
-  const existing = readPersistedLocalAgents(storagePath);
-  const idx = existing.findIndex((r) => r.agent_id === record.agent_id);
-  let next: LocalAgentRecord[];
-  if (idx >= 0) {
-    const prior = existing[idx];
-    if (prior === undefined) {
-      next = [...existing, record];
+): Promise<LocalAgentRecord[]> {
+  return withRosterMutation(storagePath, async () => {
+    const existing = readPersistedLocalAgents(storagePath);
+    const idx = existing.findIndex((r) => r.agent_id === record.agent_id);
+    let next: LocalAgentRecord[];
+    if (idx >= 0) {
+      const prior = existing[idx];
+      if (prior === undefined) {
+        next = [...existing, record];
+      } else {
+        const updated: LocalAgentRecord = {
+          ...record,
+          wrapped_at: prior.wrapped_at,
+          last_activity_at: new Date().toISOString(),
+        };
+        next = [...existing];
+        next[idx] = updated;
+      }
     } else {
-      const updated: LocalAgentRecord = {
-        ...record,
-        wrapped_at: prior.wrapped_at,
-        last_activity_at: new Date().toISOString(),
-      };
-      next = [...existing];
-      next[idx] = updated;
+      next = [...existing, record];
     }
-  } else {
-    next = [...existing, record];
-  }
-  await writePersistedLocalAgents(storagePath, next); // Roster consumers observe completed custody writes.
-  return next;
+    await writePersistedLocalAgents(storagePath, next);
+    return next;
+  });
 }

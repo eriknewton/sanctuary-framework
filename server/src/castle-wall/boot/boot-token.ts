@@ -115,6 +115,7 @@ export async function persistBootToken(
   }
   const path = opts.path ?? CASTLE_BOOT_TOKEN_PATH;
   await writeFileCustody(path, Buffer.from(token), {
+    systemOwned: true, // The boot token lives in the system custody directory.
     mode: 0o600,
     parentMode: 0o755,
     prepareTemp: opts.chownFn

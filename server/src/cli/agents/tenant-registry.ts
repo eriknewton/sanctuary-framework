@@ -7,10 +7,10 @@
  * paths here so later CLI invocations can find them without env vars.
  */
 
-import { chmod, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { operatorChange, filesystemOperator } from "../../storage/operator-fs.js";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { DEFAULT_STORAGE_DIR } from "../../paths.js";
 
 export const TENANTS_REGISTRY_FILE_NAME = "tenants.json";
@@ -59,25 +59,18 @@ async function withRegistryLock<T>(
 ): Promise<T> {
   const lock = lockPath(options);
   const started = Date.now();
-  await mkdir(dirname(lock), { recursive: true, mode: 0o700 });
+  const operator = filesystemOperator(lock);
 
   while (true) {
-    let handle: Awaited<ReturnType<typeof open>> | null = null;
     try {
-      handle = await open(lock, "wx", 0o600);
-      await handle.writeFile(
-        JSON.stringify({ pid: process.pid, created_at: new Date().toISOString() }) + "\n",
-        "utf-8",
-      );
-      await handle.close();
-      handle = null;
+      await operatorChange({ op: "exclusive", path: lock, base: registryRoot(options), mode: 0o600,
+        data: JSON.stringify({ pid: process.pid, created_at: new Date().toISOString() }) + "\n" }, operator);
       try {
         return await fn();
       } finally {
-        await rm(lock, { force: true });
+        await operatorChange({ op: "unlink", path: lock, base: registryRoot(options), missingOk: true }, operator);
       }
     } catch (err) {
-      if (handle) await handle.close().catch(() => {});
       const code = (err as NodeJS.ErrnoException).code;
       if (code !== "EEXIST") throw err;
       if (Date.now() - started > LOCK_TIMEOUT_MS) {
@@ -135,15 +128,8 @@ async function writeHostTenantRegistryAtomic(
   options: HostTenantRegistryOptions = {},
 ): Promise<void> {
   const path = registryPath(options);
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-  await writeFile(tmp, JSON.stringify(registry, null, 2) + "\n", {
-    encoding: "utf-8",
-    mode: 0o600,
-  });
-  await chmod(tmp, 0o600);
-  await rename(tmp, path);
-  await chmod(path, 0o600);
+  await operatorChange({ op: "write", path, data: JSON.stringify(registry, null, 2) + "\n",
+    options: { mode: 0o600, fortressBase: registryRoot(options) } }, filesystemOperator(path));
 }
 
 export async function registerHostTenant(

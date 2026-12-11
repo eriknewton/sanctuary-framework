@@ -60,6 +60,8 @@ export default defineConfig({
     "linux-policy-sign": "src/cli/linux-policy-sign.ts",
     "verify-transparency": "src/transparency/offline-cli.ts",
     "response-worker": "src/proxy/response-worker.ts",
+    // Must match start in src/storage/operator-fs-parent.ts and SEALED_CLI_RUNTIME_DIST_ENTRIES in scripts/sealed-cli-runtime-entries.mjs.
+    "operator-fs-worker": "src/storage/operator-fs-worker.ts",
     "directory-capability-worker": "src/storage/directory-capability-worker.ts",
     // Must match resolveWorkerModule in src/local-recompile/worker-client.ts (built beside index.js).
     "local-recompile-worker": "src/local-recompile/worker-entry.ts",

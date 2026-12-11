@@ -2740,6 +2740,7 @@ export async function writeSystemPinnedPublicKey(
       freshWrite: async (path, key) => {
         await mkdir(dirname(path), { recursive: true, mode: 0o755 });
         await writeFileCustody(path, key, {
+          systemOwned: true, // The global pin is in the system signer directory.
           mode: 0o644,
           createParent: false,
         });
@@ -2790,7 +2791,7 @@ async function publishFortressAuditProducerPublicKey(
   owner?: { uid: number; gid: number },
 ): Promise<void> {
   await writeFileCustody(resolveProducerPubKeyPath(fortressPath), publicKey, {
-    fortressBase: fortressPath, // Producer key publication requires the declared fortress custody boundary.
+    fortressBase: fortressPath,
     mode: 0o644,
     createParent: true,
     // The fortress is the containment base for this owner-write.
@@ -3182,6 +3183,7 @@ async function writeActiveConfigAt(
     await mkdir(dirname(configPath), { recursive: true, mode: 0o755 });
   }
   await writeFileCustody(configPath, `${JSON.stringify(config)}\n`, {
+    systemOwned: true, // The system discovery reader requires system custody.
     mode: 0o644,
     createParent: false,
   });

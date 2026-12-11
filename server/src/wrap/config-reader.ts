@@ -9,18 +9,16 @@
  */
 
 import {
-  mkdir,
   realpath,
-  open,
   lstat,
-  unlink,
   readdir,
 } from "node:fs/promises";
-import { constants as fsConstants, type Stats } from "node:fs";
+import { type Stats } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, extname, resolve, dirname, basename, sep } from "node:path";
 import { homedir } from "node:os";
 import { resolveStoragePath } from "../paths.js";
+import { operatorChange, filesystemOperator } from "../storage/operator-fs.js";
 import { readFileCustody, writeFileCustody } from "../storage/custody-fs.js";
 import { detectHarnessSchema } from "./harness-schema.js";
 import { hermesConfigYamlPath } from "./hermes-yaml.js";
@@ -229,7 +227,7 @@ function backupSurfaceTag(originalPath: string): string {
  */
 export async function backupConfig(configPath: string): Promise<string> {
   const dir = backupDir();
-  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await operatorChange({ op: "mkdir", path: dir, base: resolveStoragePath(), mode: 0o700 }, filesystemOperator(dir));
   const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
   const extension = extname(configPath) || ".json";
   const backupPath = join(
@@ -237,7 +235,7 @@ export async function backupConfig(configPath: string): Promise<string> {
     `config-backup-${timestamp}-${backupSurfaceTag(configPath)}${extension}`,
   );
   const data = await readFileCustody(configPath, { verifyPathIdentity: true });
-  await writeFileCustody(backupPath, data, { mode: 0o600, createParent: false });
+  await writeFileCustody(backupPath, data, { mode: 0o600, createParent: false, fortressBase: resolveStoragePath() });
   return backupPath;
 }
 
@@ -260,31 +258,7 @@ export async function writeFileNoFollow(
   data: string | Uint8Array,
   mode = 0o600
 ): Promise<void> {
-  let handle;
-  try {
-    handle = await open(
-      path,
-      fsConstants.O_WRONLY |
-        fsConstants.O_CREAT |
-        fsConstants.O_TRUNC |
-        fsConstants.O_NOFOLLOW,
-      mode
-    );
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ELOOP") {
-      throw new Error(
-        `${path} is a symlink; refusing to write through it. ` +
-          `Replace the symlink with a regular file and re-run.`,
-        { cause: err }
-      );
-    }
-    throw err;
-  }
-  try {
-    await handle.writeFile(data);
-  } finally {
-    await handle.close();
-  }
+  await operatorChange({ op: "writeDirect", path, data, mode, base: deriveTrustedRoot(path) }, filesystemOperator(path));
 }
 
 /**
@@ -449,25 +423,7 @@ async function mkdirNoFollowUnderRoot(
       `${dir} is not under the trusted root ${trustedRoot}; refusing to mkdir.`
     );
   }
-  const rel = resolved.slice(root.length).split(sep).filter(Boolean);
-  let cursor = root;
-  for (const segment of rel) {
-    cursor = join(cursor, segment);
-    let stats;
-    try {
-      stats = await lstat(cursor);
-    } catch {
-      // Missing — create just this segment under the verified parent.
-      await mkdir(cursor, { mode });
-      continue;
-    }
-    if (stats.isSymbolicLink()) {
-      throw new Error(
-        `${cursor} is a symlink in the path to ${dir}; refusing to mkdir ` +
-          `through a symlinked parent directory.`
-      );
-    }
-  }
+  await operatorChange({ op: "mkdir", path: resolved, base: root, mode }, filesystemOperator(resolved));
 }
 
 /**
@@ -516,7 +472,7 @@ export async function unlinkSafeUnderRoot(
   const resolved = assertNormalisedTarget(targetPath);
   const trustedRoot = options.trustedRoot ?? deriveTrustedRoot(resolved);
   await assertNoSymlinkInPath(resolved, trustedRoot);
-  await unlink(resolved);
+  await operatorChange({ op: "unlink", path: resolved, base: trustedRoot }, filesystemOperator(resolved));
 }
 
 /**
@@ -1329,7 +1285,7 @@ async function withWrapMetaLock<T>(
   fn: (assertLockHeld: () => Promise<void>) => Promise<T>,
 ): Promise<T> {
   const dir = backupDir();
-  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await operatorChange({ op: "mkdir", path: dir, base: resolveStoragePath(), mode: 0o700 }, filesystemOperator(dir));
   const lockPath = join(dir, WRAP_META_LOCK_FILENAME);
   const deadline =
     Date.now() + (__wrapMetaLockTestHooks.waitMs ?? WRAP_META_LOCK_WAIT_MS);
@@ -1353,30 +1309,12 @@ async function withWrapMetaLock<T>(
   let identityUnavailableAfterAcquire = false;
   for (;;) {
     try {
-      const handle = await open(lockPath, "wx", 0o600);
+      const written = await operatorChange({ op: "exclusive", path: lockPath, base: resolveStoragePath(),
+        data: `${process.pid}\n`, mode: 0o600 }, filesystemOperator(lockPath)) as { ino: number; mtimeMs: number };
       try {
-        try {
-          if (__wrapMetaLockTestHooks.onLockCreated) {
-            await __wrapMetaLockTestHooks.onLockCreated(lockPath);
-          }
-          await handle.writeFile(`${process.pid}\n`);
-          try {
-            if (__wrapMetaLockTestHooks.failStatAfterWrite) {
-              throw new Error("simulated fstat failure (test seam)");
-            }
-            const written = await handle.stat();
-            acquired = { ino: written.ino, mtimeMs: written.mtimeMs };
-          } catch {
-            // Identity unavailable; the release below fails CLOSED (skips
-            // the unlink, leaving the file for the operator's manual-break
-            // runbook) rather than blind-unlinking, which could otherwise
-            // evict a successor's live lock. See
-            // `identityUnavailableAfterAcquire` above.
-            identityUnavailableAfterAcquire = true;
-          }
-        } finally {
-          await handle.close();
-        }
+        await __wrapMetaLockTestHooks.onLockCreated?.(lockPath);
+        if (__wrapMetaLockTestHooks.failStatAfterWrite) identityUnavailableAfterAcquire = true;
+        else acquired = written;
       } catch (postCreateErr) {
         // Twelfth round (no lock leak on a failed acquisition), kept in
         // the thirteenth: the O_EXCL create SUCCEEDED but finishing the
@@ -1391,7 +1329,7 @@ async function withWrapMetaLock<T>(
         // legitimate holder.
         acquired = undefined;
         try {
-          await unlink(lockPath);
+          await operatorChange({ op: "unlink", path: lockPath, base: resolveStoragePath() }, filesystemOperator(lockPath));
         } catch {
           // Best-effort; a survivor is cleared by the operator per the
           // fail-closed refusal below.
@@ -1488,7 +1426,7 @@ async function withWrapMetaLock<T>(
       if (!identityUnavailableAfterAcquire && acquired !== undefined) {
         const current = await lstat(lockPath);
         if (current.ino === acquired.ino && current.mtimeMs === acquired.mtimeMs) {
-          await unlink(lockPath);
+          await operatorChange({ op: "unlink", path: lockPath, base: resolveStoragePath() }, filesystemOperator(lockPath));
         }
       } else if (identityUnavailableAfterAcquire) {
         // The mutation above may have SUCCEEDED even though identity could
@@ -1597,7 +1535,7 @@ async function saveWrapMetaLocked(
   assertLockHeld: () => Promise<void>,
 ): Promise<void> {
   const dir = backupDir();
-  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await operatorChange({ op: "mkdir", path: dir, base: resolveStoragePath(), mode: 0o700 }, filesystemOperator(dir));
   const metaPath = join(dir, WRAP_META_FILENAME);
   const toWrite = { ...meta };
   // Fourth round (write-side surface scoping): the canonical slot is about
@@ -1651,7 +1589,7 @@ async function saveWrapMetaLocked(
       await writeFileCustody(
         join(dir, wrapMetaSurfaceFilename(otherSurfacePath)),
         canonicalRaw,
-        { mode: 0o600, createParent: false },
+        { mode: 0o600, createParent: false, fortressBase: resolveStoragePath() },
       );
     }
   }
@@ -1713,6 +1651,7 @@ async function saveWrapMetaLocked(
   await writeFileCustody(metaPath, JSON.stringify(toWrite, null, 2), {
     mode: 0o600,
     createParent: false,
+    fortressBase: resolveStoragePath(),
   });
   // The canonical slot now names this surface, so a scoped slot left over
   // from an earlier relocation of THIS surface is a stale duplicate: when
@@ -1731,7 +1670,7 @@ async function saveWrapMetaLocked(
   // the completed save as failed.
   try {
     await assertLockHeld();
-    await unlink(join(dir, wrapMetaSurfaceFilename(meta.originalPath)));
+    await operatorChange({ op: "unlink", path: join(dir, wrapMetaSurfaceFilename(meta.originalPath)), base: resolveStoragePath() }, filesystemOperator(join(dir, wrapMetaSurfaceFilename(meta.originalPath))));
   } catch {
     // Absent (the common case), unremovable, or the lock was lost;
     // nothing to do either way.
@@ -1865,7 +1804,7 @@ async function removeWrapMetaLocked(
     // warning while the loop keeps retiring pointers unserialized.
     await assertLockHeld();
     try {
-      await unlink(metaPath);
+      await operatorChange({ op: "unlink", path: metaPath, base: resolveStoragePath() }, filesystemOperator(metaPath));
     } catch (err) {
       const code =
         err && typeof err === "object" && "code" in err
