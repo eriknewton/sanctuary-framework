@@ -24,7 +24,7 @@ export function filesystemOperator(path: string): OperatorIdentity {
 // Must match performOperatorChange in operator-fs-operations.ts and operator-fs-worker.ts.
 export type OperatorChange =
   | { op: "fingerprint"; path: string; base: string }
-  | { op: "inspectOwner"; path: string; base: string; uid: number }
+  | { op: "inspectOwner"; path: string; base: string; uid: number; excludeDataVault?: boolean }
   | { op: "stage"; path: string; base: string }
   | { op: "publishTree"; path: string; base: string; destination: string; destinationBase: string }
   | { op: "write"; path: string; data: string | Uint8Array; options: WriteFileCustodyOptions }

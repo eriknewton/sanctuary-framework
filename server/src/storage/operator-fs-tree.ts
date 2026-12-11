@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { open, readdir, readlink, lstat } from "node:fs/promises";
+import { open, readdir, readlink, lstat, unlink, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 
 const HASH_BUFFER_BYTES = 64 * 1024; // A bounded sixty-four KiB read buffer.
@@ -60,16 +60,47 @@ export function excludedDataVault(path: string): boolean {
 }
 
 /** Read only: an existing account tree must already belong to its declared account. */
-export async function inspectTreeOwner(path: string, uid: number, progress?: () => void): Promise<{ excludedPaths: string[] }> {
+export async function inspectTreeOwner(path: string, uid: number, progress?: () => void, excludeDataVault = false): Promise<{ excludedPaths: string[] }> {
   const excludedPaths: string[] = [];
+  let firstForeign: string | undefined;
+  let foreignCount = 0;
   const visit = async (current: string): Promise<void> => {
     progress?.();
-    if (excludedDataVault(current)) { excludedPaths.push(current); return; }
+    if (excludeDataVault && excludedDataVault(current)) { excludedPaths.push(current); return; }
     const stats = await lstat(current);
     // Existing contents are never handed to another account as part of rehome.
-    if (stats.uid !== uid) throw new Error(`Account home refused at ${current}: observed uid ${stats.uid}, expected uid ${uid}; restore the declared ownership before retrying`);
+    if (stats.uid !== uid) { firstForeign ??= current; foreignCount++; }
     if (stats.isDirectory()) for (const name of await readdir(current)) await visit(join(current, name));
   };
   await visit(path);
+  if (foreignCount) {
+    const quoted = "'" + path.replace(/'/g, "'\\''") + "'";
+    throw new Error(`Account home refused at ${firstForeign}: ${foreignCount} entries have another owner; expected uid ${uid}; repair with sudo chown -Rh ${uid} -- ${quoted}`);
+  }
   return { excludedPaths };
+}
+
+/** Report completed removal work so a progressing tree keeps its helper request alive. */
+export async function removeTreeWithProgress(path: string, force: boolean, progress?: () => void): Promise<void> {
+  // Account tree removal may execute only under that account.
+  if (process.geteuid?.() === 0) throw new Error(`Tree removal refused root identity at ${path}`);
+  let handle;
+  try { handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" && force) return;
+    if (code !== "ELOOP") throw error;
+    await unlink(path);
+    progress?.();
+    return;
+  }
+  try {
+    const held = await handle.stat();
+    if (held.isDirectory()) {
+      for (const name of await readdir(path)) await removeTreeWithProgress(join(path, name), force, progress);
+      await rmdir(path);
+    } else await unlink(path);
+    // Only completed entry work extends the parent's request deadline.
+    progress?.();
+  } finally { await handle.close(); }
 }

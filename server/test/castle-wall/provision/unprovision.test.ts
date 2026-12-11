@@ -29,6 +29,7 @@ function mockRehomeOps(overrides: Partial<RehomeOps> = {}): RehomeOps & {
     restores,
     sourceDuplicateRestores,
     restoreCustodyCalls,
+    verifySourceCustody: async () => {},
     verifyDestinationHomeCustody: async () => {},
     prepareDestinationParentCustody: async () => ({ revalidate: async () => {}, close: async () => {} }),
     pathExists: async () => true,

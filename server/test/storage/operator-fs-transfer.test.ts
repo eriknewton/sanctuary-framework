@@ -73,7 +73,7 @@ describe("account tree transfer", () => {
     const accountOwner = { uid: 502, gid: 21 };
     const calls: { args: string[]; options: Parameters<typeof spawn>[2] }[] = [];
     await transferTree(f.source, f.destination, sourceOwner, accountOwner, f.root, f.root, true, {
-      change: operatorChange,
+      change: (change, identity) => operatorChange(change.op === "inspectOwner" ? { ...change, uid: owner.uid } : change, identity),
       start: (file, args, options) => {
         expect(file).toBe("/usr/bin/tar");
         calls.push({ args, options });
@@ -234,7 +234,7 @@ it("source removal follows both comparisons and successful publication", async (
   await run(f, { change: async (change, identity) => {
     if (change.op === "fingerprint") events.push(change.path === f.source ? "source" : "copy");
     if (change.op === "publishTree") events.push("publish");
-    if (change.op === "remove" && change.path === f.source) {
+    if (change.op === "rename" && change.path === f.source) {
       expect(events.filter(event => event === "source")).toHaveLength(2);
       expect(events).toContain("copy");
       expect(events.at(-1)).toBe("publish");
@@ -244,12 +244,12 @@ it("source removal follows both comparisons and successful publication", async (
   } });
 });
 
-it("a refused source removal leaves its original and removes the copied destination", async () => {
+it("a refused source rename leaves its original and removes the copied destination", async () => {
   const f = await fixture(); await writeFile(f.source, "original");
   await expect(run(f, { change: async (change, identity) => {
-    if (change.op === "remove" && change.path === f.source) throw new Error("source removal refused");
+    if (change.op === "rename" && change.path === f.source) throw new Error("source rename refused");
     return operatorChange(change, identity);
-  } })).rejects.toThrow("source removal refused");
+  } })).rejects.toThrow("source rename refused");
   await remains(f);
 });
 

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { constants } from "node:fs";
 import { open, type FileHandle } from "node:fs/promises";
@@ -164,10 +165,11 @@ export async function publishArchive(input: TransferInput, name: string, expecte
 }
 
 /** Source deletion follows successful extraction, both exits, comparison and destination publication. */
-export async function transferTree(source: string, destination: string, sourceOwner: OperatorIdentity, destinationOwner: OperatorIdentity, sourceBase: string, destinationBase: string, removeSource: boolean, dependencies: TreeTransferDependencies = {}): Promise<void> {
+export async function transferTree(source: string, destination: string, sourceOwner: OperatorIdentity, destinationOwner: OperatorIdentity, sourceBase: string, destinationBase: string, removeSource: boolean, dependencies: TreeTransferDependencies = {}, recorded?: (leftover: string) => void): Promise<void> {
   await transferTarPath();
   if (removeSource && sourceOwner.uid === 0) throw new Error(`Root backup removal is not a tree transfer at ${source}`);
   const change = dependencies.change ?? operatorChange;
+  if (sourceOwner.uid !== 0) await change({ op: "inspectOwner", path: source, base: sourceBase, uid: sourceOwner.uid }, sourceOwner);
   const before = await transferFingerprint(source, sourceBase, sourceOwner, dependencies);
   await publishArchive({ path: source, owner: sourceOwner }, basename(source), before, destination, destinationBase, destinationOwner, dependencies, async () => {
     const after = await transferFingerprint(source, sourceBase, sourceOwner, dependencies);
@@ -175,14 +177,16 @@ export async function transferTree(source: string, destination: string, sourceOw
     if (before.comparison !== after.comparison) throw new Error(`Tree transfer comparison refused at ${source}`);
   });
   if (removeSource) {
-    // A root backup is retained; only an account's helper may remove a moved source tree.
+    const leftover = join(dirname(source), `.sanctuary-moved-${randomUUID()}`);
     try {
-      await change({ op: "remove", path: source, base: sourceBase, recursive: true, force: false }, sourceOwner);
+      await change({ op: "rename", path: source, base: sourceBase, destination: leftover, destinationBase: sourceBase }, sourceOwner);
     } catch (error) {
-      const remaining = await transferFingerprint(source, sourceBase, sourceOwner, dependencies).catch(() => undefined);
-      // Cleanup never discards the verified destination if source deletion changed the original.
-      if (remaining?.comparison === before.comparison) await change({ op: "remove", path: destination, base: destinationBase, recursive: true, force: true }, destinationOwner);
+      await change({ op: "remove", path: destination, base: destinationBase, recursive: true, force: true }, destinationOwner);
       throw error;
     }
+    // Rollback evidence is committed while the original name is free and before removal starts.
+    recorded?.(leftover);
+    try { await change({ op: "remove", path: leftover, base: sourceBase, recursive: true, force: false }, sourceOwner); }
+    catch (error) { throw new Error(`Move completed to ${destination}; cleanup failed; leftover at ${leftover}: ${(error as Error).message}`, { cause: error }); }
   }
 }

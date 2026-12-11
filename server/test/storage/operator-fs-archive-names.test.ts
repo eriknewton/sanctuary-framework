@@ -18,7 +18,7 @@ function archive(entries: { path: string; linkpath?: string; type?: "File" | "Sy
   for (const entry of entries) {
     const data = Buffer.from(entry.data ?? "");
     const header = new Header({ path: entry.path, mode: 0o600, type: entry.type ?? "File", linkpath: entry.linkpath, size: data.length });
-    header.encode(); parts.push(header.block!, data);
+    header.encode(); parts.push(Buffer.from(header.block!), data);
     if (data.length % TAR_BLOCK_BYTES) parts.push(Buffer.alloc(TAR_BLOCK_BYTES - data.length % TAR_BLOCK_BYTES));
   }
   parts.push(Buffer.alloc(TAR_BLOCK_BYTES * TAR_END_BLOCKS));

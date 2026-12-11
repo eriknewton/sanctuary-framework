@@ -1,4 +1,4 @@
-import { fingerprintTree, inspectTreeOwner } from "./operator-fs-tree.js";
+import { fingerprintTree, inspectTreeOwner, removeTreeWithProgress } from "./operator-fs-tree.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { ensureInertLockScaffold } from "./custody-lock-scaffold.js";
@@ -15,7 +15,7 @@ export async function performOperatorChange(change: OperatorChange, progress?: (
   // Only the operator executor may resolve mutating paths here.
   if (process.geteuid?.() === 0) throw new Error(`Filesystem executor refused root identity at ${change.path}`);
   if (change.op === "fingerprint") return fingerprintTree(change.path, progress);
-  if (change.op === "inspectOwner") return inspectTreeOwner(change.path, change.uid, progress);
+  if (change.op === "inspectOwner") return inspectTreeOwner(change.path, change.uid, progress, change.excludeDataVault === true);
   if (change.op === "stage") {
     await prepareFortressDirectoryCustody(change.base, dirname(change.path));
     return mkdtemp(change.path);
@@ -101,7 +101,7 @@ export async function performOperatorChange(change: OperatorChange, progress?: (
   }
   if (change.op === "remove") {
     await prepareFortressDirectoryCustody(change.base, dirname(change.path), false);
-    return rm(change.path, { recursive: change.recursive, force: change.force });
+    return change.recursive ? removeTreeWithProgress(change.path, change.force, progress) : rm(change.path, { force: change.force });
   }
   if (change.op === "mode") {
     await prepareFortressDirectoryCustody(change.base, dirname(change.path), false);

@@ -57,6 +57,7 @@ function mockOps(
     restores,
     restoreCustodyCalls,
     contents,
+    verifySourceCustody: async () => {},
     verifyDestinationHomeCustody: async () => {},
     prepareDestinationParentCustody: async () => ({ revalidate: async () => {}, close: async () => {} }),
     pathExists: async (path) => existingPaths.has(path),
@@ -269,7 +270,8 @@ describe("castle-wall/provision/rehome", () => {
         },
       };
       const ops = mockOps(new Set([`${OPERATOR_HOME}/.hermes/config.yaml`]), {
-        verifyDestinationHomeCustody: async () => {
+        verifySourceCustody: async () => {},
+    verifyDestinationHomeCustody: async () => {
           events.push("home:verify");
         },
         prepareDestinationParentCustody: async () => {

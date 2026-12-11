@@ -97,7 +97,7 @@ it.each(["file", "two names", "link", "directory", "linked parent", "nested pare
   } else { await writeFile(source, "prior"); if (shape === "two names") await link(source, join(root, "second")); }
   const worker = rootIdentity();
   const pathChown = vi.spyOn(filesystem, "chown"); const reads = vi.spyOn(filesystem, "open"); const listing = vi.spyOn(filesystem, "readdir");
-  await realRehomeOps({ backupRoot: root }).chown(source, operator.uid, operator.gid);
+  await realRehomeOps({ home: root, ...operator }, { backupRoot: root }).chown(source, operator.uid, operator.gid);
   expect(worker.send).toHaveBeenCalledWith(expect.objectContaining({ change: expect.objectContaining({ op: "inspectOwner", path: source, uid: operator.uid }) }), expect.any(Function));
   expect(calls.fork).toHaveBeenCalledWith(expect.any(String), expect.any(Array), expect.objectContaining(operator));
   expect(pathChown).not.toHaveBeenCalled(); expect(reads).not.toHaveBeenCalled(); expect(listing).not.toHaveBeenCalled();
@@ -118,7 +118,7 @@ it.each(["file", "two names", "link", "linked parent", "other owner"])("root res
       const held = await original(...args); return String(args[0]) === source ? Object.assign(held, { uid: foreignUid }) : held;
     }) as typeof original);
   }
-  await expect(realRehomeOps({ backupRoot: root }).restoreSourceDuplicate(source, join(root, "restored"))).rejects.toThrow("Root backup custody is not declared");
+  await expect(realRehomeOps({ home: root, ...operator }, { backupRoot: root }).restoreSourceDuplicate(source, join(root, "restored"))).rejects.toThrow("Root backup custody is not declared");
   expect(reads).not.toHaveBeenCalled(); expect(pathChown).not.toHaveBeenCalled(); expect(calls.fork).not.toHaveBeenCalled();
   expect(await readFile(target, "utf8")).toBe("prior");
 });
@@ -135,7 +135,7 @@ it("daemon discovery uses its declared fortress owner without sudo variables", a
 
 it("root backups require their declared system directory", async () => {
   const root = await fixture(); const source = join(root, "source"); await writeFile(source, "prior"); rootIdentity();
-  await expect(realRehomeOps({ backupRoot: root }).backup(source)).rejects.toThrow("Root backup custody is not declared");
+  await expect(realRehomeOps({ home: root, ...operator }, { backupRoot: root }).backup(source)).rejects.toThrow("Root backup custody is not declared");
   expect(await readFile(source, "utf8")).toBe("prior"); expect(calls.fork).not.toHaveBeenCalled();
 });
 

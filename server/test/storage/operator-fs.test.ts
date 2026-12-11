@@ -395,7 +395,7 @@ it("account home inspection reports excluded macOS data-vault paths", async () =
     if (String(args[0]).startsWith(vault)) throw Object.assign(new Error("vault unavailable"), { code: "EPERM" });
     return original(...args);
   }) as typeof original);
-  expect(await operatorChange({ op: "inspectOwner", path: root, base: root, uid: operator.uid }, operator)).toEqual({ excludedPaths: [vault] });
+  expect(await operatorChange({ op: "inspectOwner", path: root, base: root, uid: operator.uid, excludeDataVault: true }, operator)).toEqual({ excludedPaths: [vault] });
 });
 
 it("a missing system tar refuses before staging or source changes", async () => {
@@ -430,3 +430,46 @@ it("actual tree work renews the helper idle deadline during long comparisons", a
   worker.emit("message", { id: request.id, ok: true, value: { legacy: "done", comparison: "done" } });
   await expect(action).resolves.toEqual({ legacy: "done", comparison: "done" });
 });
+
+it("actual removal work renews the helper idle deadline beyond its request limit", async () => {
+  const root = await fixture();
+  const worker = mockWorker() as any;
+  worker.send.mockImplementation((_request: unknown, callback: (error: null) => void) => callback(null));
+  vi.spyOn(process, "geteuid").mockReturnValue(0);
+  vi.useFakeTimers();
+  const action = operatorChange({ op: "remove", path: root, base: root, recursive: true, force: false }, operator);
+  const request = worker.send.mock.calls[0][0];
+  const progressInterval = OPERATOR_REQUEST_TIMEOUT_MS / 2;
+  for (let sample = 0; sample < 3; sample++) { // Three progress intervals exceed the original deadline.
+    await vi.advanceTimersByTimeAsync(progressInterval);
+    worker.emit("message", { id: request.id, ok: true, progress: true });
+  }
+  expect(worker.kill).not.toHaveBeenCalled();
+  worker.emit("message", { id: request.id, ok: true, value: { legacy: "done", comparison: "done" } });
+  await expect(action).resolves.toEqual({ legacy: "done", comparison: "done" });
+});
+
+it("a real progressing deletion completes after the helper request limit", async () => {
+  const root = await fixture(); const tree = join(root, "tree"); await mkdir(tree);
+  const entryDelayMs = 1_100; // Each completed unlink reports actual progress once per second.
+  const entries = Math.ceil(OPERATOR_REQUEST_TIMEOUT_MS / entryDelayMs) + 1;
+  for (let index = 0; index < entries; index++) await writeFile(join(tree, String(index)), "fixture");
+  const { fork } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  const preload = join(root, "slow-removal.mjs");
+  await writeFile(preload, `import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module';
+process.getgroups=()=>[process.getgid()]; const unlink=fs.promises.unlink;
+fs.promises.unlink=async (...args)=>{await new Promise(resolve=>setTimeout(resolve,${entryDelayMs}));return unlink(...args)};
+syncBuiltinESMExports();`);
+  let progress = 0;
+  state.fork.mockImplementation((file, args, options) => {
+    const child = fork(file, args, { ...options, execArgv: [...options.execArgv, "--import", preload] });
+    child.on("message", (reply: any) => { if (reply.progress) progress++; });
+    return child;
+  });
+  vi.spyOn(process, "geteuid").mockReturnValue(0);
+  const started = Date.now();
+  await operatorChange({ op: "remove", path: tree, base: root, recursive: true, force: false }, operator);
+  expect(Date.now() - started).toBeGreaterThan(OPERATOR_REQUEST_TIMEOUT_MS);
+  expect(progress).toBeGreaterThan(1);
+  await expect(stat(tree)).rejects.toMatchObject({ code: "ENOENT" });
+}, OPERATOR_REQUEST_TIMEOUT_MS * 2);

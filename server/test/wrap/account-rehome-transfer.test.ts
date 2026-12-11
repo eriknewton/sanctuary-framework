@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const state = vi.hoisted(() => ({ root: "", changes: [] as { change: any; identity: any }[], processes: [] as any[] }));
+const state = vi.hoisted(() => ({ root: "", changes: [] as { change: any; identity: any }[], processes: [] as any[], beforeChange: undefined as undefined | ((change: any) => Promise<void>) }));
 const BACKUPS = "/var/root/.sanctuary-rehome-backups";
 const ACCOUNT = "/var/sanctuary-agents/fixture";
 const owner = { uid: process.getuid!(), gid: process.getgid!() };
@@ -44,6 +44,7 @@ vi.mock("../../src/storage/operator-fs.js", async original => {
   const real = await original<typeof import("../../src/storage/operator-fs.js")>();
   return { ...real, isPrivilegedFilesystemParent: () => true, filesystemOperator: () => ({ uid: process.getuid!(), gid: process.getgid!() }), operatorChange: async (change: any, identity: any) => {
     state.changes.push({ change, identity });
+    await state.beforeChange?.(change);
     const translated = { ...change, path: mapped(change.path), ...(change.base ? { base: mapped(change.base) } : {}), ...(change.destination ? { destination: mapped(change.destination), destinationBase: mapped(change.destinationBase) } : {}) };
     if (change.op === "inspectOwner") translated.uid = process.getuid!();
     const { performOperatorChange } = await import("../../src/storage/operator-fs-operations.js");
@@ -52,17 +53,18 @@ vi.mock("../../src/storage/operator-fs.js", async original => {
 });
 import { realRehomeOps } from "../../src/wrap/auto-provision.js";
 import { executeRehomePlan, restoreRehomeSteps, type RehomePlan } from "../../src/castle-wall/provision/rehome.js";
+import { backupRecordPath, backupFingerprint, restoreTreeBackup } from "../../src/storage/operator-fs-backup.js";
 import { fingerprintTree } from "../../src/storage/operator-fs-tree.js";
 
 beforeEach(async () => {
   state.root = await fs.mkdtemp(join(tmpdir(), "rp-"));
-  state.changes = []; state.processes = [];
+  state.changes = []; state.processes = []; state.beforeChange = undefined;
   await fs.mkdir(join(state.root, "account"), { mode: 0o700 });
   await fs.mkdir(join(state.root, "backups"), { mode: 0o700 });
 });
 afterEach(async () => { await fs.rm(state.root, { recursive: true, force: true }); });
 function operations() {
-  return realRehomeOps({ transferDependencies: { start: (file, args, options) => {
+  return realRehomeOps({ home: ACCOUNT, ...account }, { transferDependencies: { start: (file, args, options) => {
     state.processes.push({ file, args, options });
     return spawn(file, args.map(mapped), { ...options, ...owner });
   } } });
@@ -160,7 +162,7 @@ it("the production plan carries completed moves into rollback after a later step
   try { await executeRehomePlan(plan, ops, account); } catch (error) { failure = error; }
   expect(failure.message).toContain("later move refused");
   expect(failure.partialResults.some((result: any) => result.status === "moved")).toBe(true);
-  const restored = await restoreRehomeSteps(failure.partialResults, ops, owner);
+  const restored = await restoreRehomeSteps(failure.partialResults, operations(), owner);
   expect(restored.fullyRestored).toBe(true);
   expect(await fs.readFile(source, "utf8")).toBe("original");
   expect(await fs.readFile(nextSource, "utf8")).toBe("next original");
@@ -199,4 +201,138 @@ it.each(["backup", "displacement", "restore"])("production %s requires system ta
     expect(await fs.readFile(source, "utf8")).toBe("original");
     expect(await fs.readFile(destination, "utf8")).toBe("account original");
   } finally { probe.mockRestore(); }
+});
+
+function singlePlan(source: string, destination: string): RehomePlan {
+  return { harnessId: "fixture", newAccountHome: ACCOUNT, requiresInteractiveReconsent: false, steps: [
+    { entry: { sourcePath: source, destRelativePath: "destination", isSecret: true }, destPath: destination },
+  ] };
+}
+
+it("a refused rename records no move and a second run uses the whole source", async () => {
+  const { source, destination, ops } = await setup();
+  state.beforeChange = async change => { if (change.op === "rename" && change.path === source) throw new Error("rename refused"); };
+  let failure: any;
+  try { await executeRehomePlan(singlePlan(source, destination), ops, account); } catch (error) { failure = error; }
+  expect(failure.message).toContain("rename refused");
+  expect(failure.partialResults).toEqual([]);
+  expect(await fs.readFile(source, "utf8")).toBe("original");
+  await expect(fs.stat(destination)).rejects.toMatchObject({ code: "ENOENT" });
+  state.beforeChange = undefined;
+  await executeRehomePlan(singlePlan(source, destination), operations(), account);
+  expect(await fs.readFile(destination, "utf8")).toBe("original");
+});
+
+it("partial cleanup is recorded and rollback restores the complete original name", async () => {
+  const { source, destination, ops } = await setup();
+  await fs.rm(source); await fs.mkdir(source);
+  await fs.writeFile(join(source, "first"), "first"); await fs.writeFile(join(source, "second"), "second");
+  const before = await fingerprintTree(source);
+  let leftover = "";
+  state.beforeChange = async change => {
+    if (change.op === "remove" && change.path.includes(".sanctuary-moved-")) {
+      leftover = change.path;
+      await fs.rm(join(leftover, "first"));
+      throw new Error("cleanup interrupted");
+    }
+  };
+  let failure: any;
+  try { await executeRehomePlan(singlePlan(source, destination), ops, account); } catch (error) { failure = error; }
+  expect(failure.message).toContain(`leftover at ${leftover}`);
+  expect(failure.partialResults).toHaveLength(1);
+  expect(failure.partialResults[0].status).toBe("moved");
+  await expect(fs.stat(source)).rejects.toMatchObject({ code: "ENOENT" });
+  state.beforeChange = undefined;
+  const absentRun = await executeRehomePlan(singlePlan(source, destination), operations(), account);
+  expect(absentRun[0].status).toBe("skipped-absent");
+  expect((await restoreRehomeSteps(failure.partialResults, operations(), owner)).fullyRestored).toBe(true);
+  expect(await fingerprintTree(source)).toEqual(before);
+  expect(await fs.readFile(join(leftover, "second"), "utf8")).toBe("second");
+  await executeRehomePlan(singlePlan(source, destination), operations(), account);
+  expect(await fingerprintTree(mapped(destination))).toEqual(before);
+});
+
+it("rollback with fresh operations restores both the moved and displaced entries", async () => {
+  const { source, destination, ops } = await setup();
+  await fs.writeFile(destination, "prior destination");
+  const results = await executeRehomePlan(singlePlan(source, destination), ops, account, { overwriteDestination: true });
+  expect((await restoreRehomeSteps(results, operations(), owner)).fullyRestored).toBe(true);
+  expect(await fs.readFile(source, "utf8")).toBe("original");
+  expect(await fs.readFile(destination, "utf8")).toBe("prior destination");
+});
+
+it.each(["archive", "cleanup"])("displacement %s failure keeps the destination recoverable", async phase => {
+  const { source, destination, ops } = await setup();
+  await fs.writeFile(destination, "prior destination");
+  let leftover = "";
+  state.beforeChange = async change => {
+    if (phase === "archive" && change.op === "fingerprint" && change.path.includes(".sanctuary-moved-")) throw new Error("archive refused");
+    if (phase === "cleanup" && change.op === "remove" && change.path.includes(".sanctuary-moved-")) {
+      leftover = change.path;
+      throw new Error("cleanup refused");
+    }
+  };
+  let failure: any;
+  try { await executeRehomePlan(singlePlan(source, destination), ops, account, { overwriteDestination: true }); } catch (error) { failure = error; }
+  expect(failure.message).toContain(`${phase} refused`);
+  state.beforeChange = undefined;
+  if (phase === "archive") expect(failure.partialResults).toEqual([]);
+  else {
+    expect(failure.partialResults[0].status).toBe("destination-displaced");
+    expect(failure.message).toContain(`leftover at ${leftover}`);
+    expect((await restoreRehomeSteps(failure.partialResults, operations(), owner)).fullyRestored).toBe(true);
+  }
+  expect(await fs.readFile(source, "utf8")).toBe("original");
+  expect(await fs.readFile(destination, "utf8")).toBe("prior destination");
+});
+
+it.each(["tar only", "record only", "short tar", "changed byte", "unreadable pair"])("%s is neither reused nor restored and permits a new backup", async kind => {
+  const { source, ops } = await setup();
+  const { backupPath } = await ops.backup(source);
+  const record = backupRecordPath(backupPath);
+  if (kind === "tar only") await fs.rm(record);
+  if (kind === "record only") await fs.rm(backupPath);
+  if (kind === "short tar") { const handle = await fs.open(backupPath, "r+"); try { await handle.truncate(1); } finally { await handle.close(); } }
+  if (kind === "changed byte") { const handle = await fs.open(backupPath, "r+"); try { await handle.write(Buffer.from([1]), 0, 1, 0); } finally { await handle.close(); } }
+  if (kind === "unreadable pair") { await fs.chmod(backupPath, 0); await fs.chmod(record, 0); }
+  await expect(backupFingerprint(backupPath, BACKUPS)).rejects.toThrow();
+  await expect(restoreTreeBackup(backupPath, join(state.root, "restore"), BACKUPS, owner, state.root)).rejects.toThrow();
+  const next = await ops.backup(source);
+  expect(next.backupPath).not.toBe(backupPath);
+  expect(await backupFingerprint(next.backupPath, BACKUPS)).toEqual(await fingerprintTree(source));
+});
+
+it.each(["normal", "Library/Caches/com.apple.containermanagerd"])("a source under %s with another owner refuses before any plan change and names the count and repair", async folder => {
+  const { source, destination, ops } = await setup();
+  await fs.rm(source); await fs.mkdir(source);
+  await fs.mkdir(join(source, folder), { recursive: true });
+  const first = join(source, folder, "first"); const second = join(source, folder, "second");
+  await fs.writeFile(first, "first"); await fs.writeFile(second, "second");
+  const original = fs.lstat;
+  const probe = vi.spyOn(fs, "lstat").mockImplementation(async (...args: Parameters<typeof original>) => {
+    const held = await original(...args);
+    return [first, second].includes(String(args[0])) ? Object.assign(held, { uid: account.uid }) : held;
+  });
+  state.changes = []; state.processes = [];
+  try {
+    await expect(executeRehomePlan(singlePlan(source, destination), ops, account)).rejects.toThrow(`Account home refused at ${first}: 2 entries have another owner; expected uid ${owner.uid}; repair with sudo chown -Rh`);
+    expect(state.changes.every(entry => entry.change.op === "inspectOwner")).toBe(true);
+    expect(state.processes).toEqual([]);
+    expect(await fs.readdir(join(state.root, "backups"))).toEqual([]);
+  } finally { probe.mockRestore(); }
+  await executeRehomePlan(singlePlan(source, destination), operations(), account);
+  expect(await fs.readFile(join(destination, folder, "first"), "utf8")).toBe("first");
+});
+
+it("account ownership verification uses the full home boundary", async () => {
+  const ops = operations();
+  const paths = [ACCOUNT, `${ACCOUNT}/entry`, `${ACCOUNT}-neighbor/entry`];
+  const original = (await import("../../src/storage/operator-fs.js")).operatorChange;
+  const module = await import("../../src/storage/operator-fs.js");
+  const probe = vi.spyOn(module, "operatorChange").mockResolvedValue({ excludedPaths: [] });
+  try {
+    for (const path of paths) await ops.chown(path, account.uid, account.gid);
+    expect(probe.mock.calls.map(([change]) => "base" in change ? change.base : undefined)).toEqual([ACCOUNT, ACCOUNT, `${ACCOUNT}-neighbor`]);
+  } finally { probe.mockRestore(); }
+  expect(module.operatorChange).toBe(original);
 });

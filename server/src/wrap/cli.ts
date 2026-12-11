@@ -2984,7 +2984,7 @@ function renderCustodyNormalizeLines(summary: AutoProvisionSummary): string[] {
 function abortedProvisionLines(outcome: Extract<ProvisionFlowOutcome, { kind: "aborted" }>): string[] {
   const backupNote =
     outcome.backupPaths !== undefined && outcome.backupPaths.length > 0
-      ? ` Backup copies remain at: ${outcome.backupPaths.join(", ")}.`
+      ? ` Backup copies remain at: ${outcome.backupPaths.map(path => `${path}; list with ${path.endsWith(".rehome.tar") ? "sudo /usr/bin/tar -tf" : "sudo ls -ld"} '${path.replace(/'/g, "'\\''")}'`).join("; ")}.`
       : "";
   // FIX (round 5 / R5-2): an R6 restore CONFLICT means the operator recreated
   // a re-homed file during provisioning; their recreated file was left intact
@@ -3060,9 +3060,11 @@ function abortedProvisionLines(outcome: Extract<ProvisionFlowOutcome, { kind: "a
     // `rehomeAttempted` (which only tracks whether a MOVE happened). At the
     // rehome stage create-account has already succeeded, so an orphaned hidden
     // account exists even though nothing moved.
-    const accountClause = outcome.accountCreated
-      ? `The dedicated account was created but no files were moved (it will be reused on the next run).`
-      : `No files were moved before this stop.`;
+    const accountClause = outcome.stage === "rehome"
+      ? `No completed move was recorded; inspect the paths reported above before retrying.${outcome.accountCreated ? " The dedicated account was created and will be reused on the next run." : ""}`
+      : outcome.accountCreated
+        ? `The dedicated account was created but no files were moved (it will be reused on the next run).`
+        : `No files were moved before this stop.`;
     return [
       `  Note: automatic account provisioning stopped at "${outcome.stage}" (${outcome.reason}). ` +
         `${accountClause} The cooperative wrap above still applies. ` +
