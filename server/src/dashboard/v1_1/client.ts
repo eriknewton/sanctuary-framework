@@ -101,7 +101,7 @@ const AGENT_ENFORCEMENT_WORDS = {
   live_report_stale: { word: "NOT CONFIRMED", sentence: "The wall's last report is too old." },
   live_report_missing: { word: "NOT CONFIRMED", sentence: "The wall has not sent a signed report." },
   audit_not_verified: { word: "NOT CONFIRMED", sentence: "The record of what happened could not be verified." },
-  evidence_not_signed: { word: "NOT CONFIRMED", sentence: "The proof for this agent is not signed." },
+  evidence_not_signed: { word: "NOT CONFIRMED", sentence: "This agent's proof has no signature that could be checked." },
   // The window is the server's own evidence window, so the sentence cannot name a different one.
   no_recent_evidence: { word: "NOT CONFIRMED", sentence: `No signed proof for this agent in the last ${DEFAULT_ENFORCEMENT_FRESHNESS_MS / MS_PER_MINUTE} minutes.` },
   vault_not_confirmed: { word: "NOT CONFIRMED", sentence: "This vault is not confirmed on the Castle Wall." },
@@ -714,9 +714,9 @@ function readResponse(url, init, deadlineMs, generation, refreshing) {
     if (source) {
       source.transportPending = false;
       // Sleep and clock jumps cannot inflate transport cost beyond its interaction budget.
-      source.nextSteadyReadAt = Date.now() + Math.max(DASHBOARD_STEADY_REFETCH_INTERVAL_MS,
+      source.nextSteadyReadAt = steadyNow() + Math.max(DASHBOARD_STEADY_REFETCH_INTERVAL_MS,
         Math.min(DASHBOARD_READ_DEADLINE_MS, Math.max(0, Date.now() - startedAt)) * DASHBOARD_STEADY_IDLE_MULTIPLIER);
-      source.earliestProofReadAt = Date.now() + AGENT_PROOF_REREAD_MIN_IDLE_MS;
+      source.earliestProofReadAt = steadyNow() + AGENT_PROOF_REREAD_MIN_IDLE_MS;
     }
     scheduleSteadyRefetch();
     scheduleCatchUpReads();
@@ -4705,8 +4705,9 @@ function agentVerdictNow(agent) {
   if (!words) return refused(AGENT_NO_KNOWN_REASON);
   if (row.enforcement_reason !== "confirmed") return refused(words);
   if (row.panel_state && row.panel_state !== "fresh") return refused(AGENT_ENFORCEMENT_WORDS.observation_not_current);
-  // The roster and posture reads land separately, so a suspension that either one already shows refuses green everywhere.
-  const listed = rosterLoaded ? state.agents.find(function (a) { return a.agent_id === row.agent_id; }) : null;
+  // The roster and posture reads land separately, so a suspension that either one already shows refuses green everywhere. The
+  // last roster keeps refusing while it is read again or when that read fails; only a newer answer lifts what it said.
+  const listed = state.agents.find(function (a) { return a.agent_id === row.agent_id; });
   if ([agent, row].concat(listed || []).some(function (record) { return !AGENT_PROTECTABLE_STATES.includes(record.status); })) return refused(AGENT_ENFORCEMENT_WORDS.agent_state);
   if (row.enforcement_active !== "active" || !Number.isFinite(agentProofEndsAt(row)) || !Number.isFinite(agentServerNow())) return refused(AGENT_NO_KNOWN_REASON);
   if (!agentProofCurrent(row)) return refused(words);
@@ -8271,30 +8272,31 @@ function clearSteadyRefetchTimer() {
   if (steadyRefetchTimer !== null) clearTimeout(steadyRefetchTimer);
   steadyRefetchTimer = null;
 }
+// Steady reads are paced by elapsed time, so changing the computer's clock can neither stall them nor bunch them together.
+function steadyNow() { const elapsed = agentElapsedNow(); return Number.isFinite(elapsed) ? elapsed : Date.now(); }
 // Fixed paths bound scheduler state; each source replaces its previous completion and transport flags.
 const STEADY_READ_PATHS = [HUB + "/inbox", HUB + "/agents", "/api/posture/home", "/api/sovereignty"];
 // A proof can only bring the posture read forward, and never past the rest every one of these reads owes the server. A proof
 // that has already ended counts too: its agent is waiting for the next one.
 // The scheduler rechecks an occupied slot every second, so it sees each new body's proofs within a second of accepting it.
-function steadyReadDueAt(path, read) {
+function steadyReadDueAt(path, read) { // On steadyNow's clock.
   const due = read.nextSteadyReadAt || 0;
   if (path !== "/api/posture/home" || !due || !state.posture.home) return due;
   const left = (state.posture.home.agents || []).filter(function (row) { return row.enforcement_active === "active"; }).map(function (row) { return agentProofEndsAt(row) - agentServerNow(); }).filter(Number.isFinite);
   if (!left.length) return due;
-  return Math.min(due, Math.max(read.earliestProofReadAt, Date.now() + Math.floor(Math.min.apply(null, left)) - AGENT_PROOF_REREAD_LEAD_MS));
+  return Math.min(due, Math.max(read.earliestProofReadAt, steadyNow() + Math.floor(Math.min.apply(null, left)) - AGENT_PROOF_REREAD_LEAD_MS));
 }
 function scheduleSteadyRefetch(delay) {
   clearSteadyRefetchTimer();
   if (connectedStream && connectedStream.readyState !== EventSource.OPEN) connectedStream = null;
   if (!connectedStream || pollingStarted || liveUpdatesStopped || document.visibilityState === "hidden") return;
-  const now = Date.now();
   const wait = Math.min.apply(null, STEADY_READ_PATHS.map(function (path) {
     const read = sourceRead(path);
     const job = jobsForPaths([path])[0];
     if ((read && read.transportPending) || pendingPanels.has(job) || trailingPanels.has(job)) return DASHBOARD_STEADY_REFETCH_RETRY_MS;
     if (read && read.state === "state_NOT_SERVED") return DASHBOARD_STEADY_REFETCH_INTERVAL_MS;
-    return Math.max(0, Math.max((read && read.nextReadAt) || 0,
-      (read && steadyReadDueAt(path, read)) || now + DASHBOARD_STEADY_REFETCH_INTERVAL_MS) - now);
+    const due = read && steadyReadDueAt(path, read);
+    return Math.max(0, ((read && read.nextReadAt) || 0) - Date.now(), due ? due - steadyNow() : DASHBOARD_STEADY_REFETCH_INTERVAL_MS);
   }));
   steadyRefetchTimer = setTimeout(function () {
     steadyRefetchTimer = null;
@@ -8305,7 +8307,7 @@ function scheduleSteadyRefetch(delay) {
       const job = jobsForPaths([path])[0];
       // Admission belongs to this path until its transport settles, including a late abort.
       if (!job || pendingPanels.has(job) || trailingPanels.has(job) || (read && read.transportPending)) return;
-      if (read && (read.state === "state_NOT_SERVED" || Date.now() < Math.max(read.nextReadAt, steadyReadDueAt(path, read)))) return;
+      if (read && (read.state === "state_NOT_SERVED" || Date.now() < read.nextReadAt || steadyNow() < steadyReadDueAt(path, read))) return;
       void loadPanel(job, true).catch(function () { /* Source feedback survives renderer failures. */ });
     });
     // Full reconnect/poll waves share ordering, while selected decision reads wait only on their own sources.

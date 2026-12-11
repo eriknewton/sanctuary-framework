@@ -169,7 +169,7 @@ describe("connected dashboard bounded hub refetch", () => {
     for (let wave = 0; wave < REPEATED_WAVES; wave++) {
       const steady = deferred(); const mutation = deferred();
       h.overrides[TARGETS[0]] = () => steady.promise;
-      await vi.advanceTimersByTimeAsync(h.read('sourceRead("/api/hub/inbox").nextSteadyReadAt') - Date.now());
+      await vi.advanceTimersByTimeAsync(h.read('sourceRead("/api/hub/inbox").nextSteadyReadAt') - performance.now());
       const before = h.count(TARGETS[0]);
       const queued = h.read('fetchAll(true, jobsForPaths(["/api/hub/inbox"]))');
       const coalesced = h.read('fetchAll(true, jobsForPaths(["/api/hub/inbox"]))');
@@ -412,11 +412,14 @@ describe("a proof of protection is read again before it ends", () => {
   const row = (agent_id: string, capturedAt: number, lastsMs: number) => ({ agent_id, policy_protected: true, ...confirmedProof(capturedAt, lastsMs) });
   const body = (agents: unknown[]) => ({ origin_machine: "fixture", server_now: new Date().toISOString(), agents,
     castle_wall: { arm_state: "armed" }, digest: {}, protection_requested_count: agents.length, enforcement_confirmed_count: agents.length });
+  const HERMES_ROSTER = { data: { agents: [{ agent_id: "hermes", harness: "hermes", status: "active" }] } };
+  /** How many enrolled agents the page's own chip calls protected. */
   const greens = (h: Awaited<ReturnType<typeof connected>>) =>
-    h.read('(state.posture.home ? state.posture.home.agents : []).filter(agentProofCurrent).length') as number;
+    h.read('state.agents.filter(function (agent) { return agentEnforcementChip(agent).includes(">PROTECTED<"); }).length') as number;
   /** Boots with each posture read answered by `agents()`, as of the moment the read is served. */
   async function proving(agents: () => unknown[], servedAfterMs = 0) {
     const h = harness();
+    h.overrides["/api/hub/agents"] = () => Promise.resolve(response(HERMES_ROSTER));
     h.overrides[HOME] = () => servedAfterMs === 0 ? Promise.resolve(response(body(agents())))
       : new Promise(done => setTimeout(() => done(response(body(agents()))), servedAfterMs));
     await settle(); await vi.advanceTimersByTimeAsync(servedAfterMs); h.streams[0].open(); await settle();
@@ -460,6 +463,27 @@ describe("a proof of protection is read again before it ends", () => {
     }
     expect(missed).toEqual([]);
     expect(h.count(HOME) - before).toBeLessThanOrEqual((Date.now() - start) / (LEAD_MS + seconds * SECOND_MS));
+  });
+  it.each([["back", -HOUR_MS], ["forward", HOUR_MS]])("keeps its pace when the computer's clock is set %s an hour", async (_direction, shift) => {
+    const started = Date.now(), serverNow = () => started + performance.now() - bootElapsed, bootElapsed = performance.now();
+    const h = harness();
+    h.overrides["/api/hub/agents"] = () => Promise.resolve(response(HERMES_ROSTER));
+    h.overrides[HOME] = () => Promise.resolve(response({ ...body([row("hermes", Math.floor((serverNow() - EDGE_MS) / REPORT_MS) * REPORT_MS, PROOF_MS)]), server_now: new Date(serverNow()).toISOString() }));
+    await settle(); h.streams[0].open(); await settle();
+    await vi.advanceTimersByTimeAsync(REPORT_MS);
+    expect(greens(h)).toBe(1);
+    vi.setSystemTime(Date.now() + shift);
+    h.read("scheduleSteadyRefetch()"); // Any read that settles reschedules the others.
+    const reads: number[] = [], missed: number[] = [];
+    for (let second = 0, seen = h.count(HOME); second < 2 * MINUTE_MS / SECOND_MS; second++) {
+      await vi.advanceTimersByTimeAsync(SECOND_MS);
+      if (h.count(HOME) > seen) { seen = h.count(HOME); reads.push(second); }
+      // A clock set forward reads as time passed, so the proof in hand ends at once and the next read restores it.
+      if (greens(h) !== 1 && (shift < 0 || reads.length > 0)) missed.push(second);
+    }
+    expect(missed).toEqual([]);
+    expect(reads[0]).toBeLessThanOrEqual((PROOF_MS - LEAD_MS) / SECOND_MS);
+    for (let at = 1; at < reads.length; at++) expect(reads[at]! - reads[at - 1]!).toBeGreaterThanOrEqual(LEAD_MS / SECOND_MS);
   });
   it("keeps asking every ten seconds while the last proof has ended", async () => {
     const h = await proving(() => [row("hermes", Date.now(), SECOND_MS)]);

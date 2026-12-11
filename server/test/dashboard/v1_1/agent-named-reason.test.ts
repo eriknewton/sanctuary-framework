@@ -33,7 +33,7 @@ const SENTENCES: Record<Exclude<AgentEnforcementReason, "confirmed">, string> = 
   live_report_stale: "The wall's last report is too old.",
   live_report_missing: "The wall has not sent a signed report.",
   audit_not_verified: "The record of what happened could not be verified.",
-  evidence_not_signed: "The proof for this agent is not signed.",
+  evidence_not_signed: "This agent's proof has no signature that could be checked.",
   no_recent_evidence: "No signed proof for this agent in the last 10 minutes.",
   vault_not_confirmed: "This vault is not confirmed on the Castle Wall.",
 };
@@ -327,6 +327,16 @@ describe("one clock for both dashboards", () => {
       expect(posturePill.includes("pill green"), `posture page after ${elapsed}`).toBe(green);
       expect(page.run<{ green: boolean }>('agentVerdictNow(state.agents[0])').green, `v1.1 page after ${elapsed}`).toBe(green);
     }
+  });
+});
+
+describe("a suspension only the newer roster shows", () => {
+  it.each(["state_LOADING", "state_FAILED", "state_UNREAD"])("still refuses green while the roster read is %s", async readState => {
+    const page = await open([provenRow("hermes")], { roster: [rosterAgent("hermes", { status: "paused" })] });
+    for (const [name, html] of Object.entries(everySurface(page, "hermes"))) expect(html, name).not.toMatch(GREEN);
+    page.run(`sourceRead("/api/hub/agents").state = ${JSON.stringify(readState)}`);
+    expect(page.run("agentVerdictNow(state.posture.home.agents[0]).green")).toBe(false);
+    for (const route of ["agents", "enforcement", "posture"]) expect(page.show(route), route).not.toContain(">PROTECTED<");
   });
 });
 
