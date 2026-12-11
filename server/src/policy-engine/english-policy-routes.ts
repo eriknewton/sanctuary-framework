@@ -1,3 +1,4 @@
+import { OperatorCredential } from "../http/operator-credential.js";
 /**
  * Sanctuary WP-V1.3-6 Xi-1 English-Authored Policy HTTP routes.
  *
@@ -27,9 +28,6 @@ import {
   type AuthConfig,
 } from "../console/auth-middleware.js";
 import { sendCaughtError } from "../http/error-envelope.js";
-import {
-  constantTimeEquals,
-} from "../dashboard/api.js";
 import {
   EnglishPolicyCompiler,
   type CompiledPolicy,
@@ -234,7 +232,7 @@ function requireOperatorCredential(
   if (
     authConfig.authToken === undefined ||
     token === null ||
-    !constantTimeEquals(token, authConfig.authToken)
+    !OperatorCredential.from(authConfig.authToken)?.matches(token)
   ) {
     writeJSON(res, 403, { ok: false, error: "operator_auth_required" });
     return false;

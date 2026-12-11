@@ -1,3 +1,4 @@
+import { removeDashboardForUninstall, type DashboardRemoval } from "./dashboard-service.js";
 import { execFile as nodeExecFile } from "node:child_process";
 import { lstat } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
@@ -36,6 +37,8 @@ export interface UninstallCommandContext {
 }
 
 export interface UninstallOps {
+  /** Remove the per-user approval dashboard while preserving fortress data and logs. */
+  uninstallDashboardService(fortressPath: string): Promise<DashboardRemoval>;
   disarm(fortressPath: string): Promise<DisableNePreferenceOutcome>;
   uninstallHarnessDaemon(): Promise<void>;
   scrubProvisionedEgressRules(fortressPath: string, harnessId: string): Promise<ScrubProvisionedEgressResult>;
@@ -234,6 +237,10 @@ function realUninstallOps(ctx: UninstallCommandContext): UninstallOps {
   const getuid = ctx.getuid ?? process.getuid?.bind(process);
   const env = ctx.env ?? process.env;
   return {
+    uninstallDashboardService: async (fortressPath) => {
+      if (platform !== "darwin") return { state: "absent" };
+      return removeDashboardForUninstall(fortressPath, { env, platform, euid: getuid?.(), out: nullWritable(), err: nullWritable() });
+    },
     disarm: async (fortressPath) => {
       if (platform !== "darwin") return "corroborated_off";
       const { runDisable } = await import("./castle-wall.js");
@@ -379,6 +386,21 @@ export async function runUninstallCommand(ctx: UninstallCommandContext = {}): Pr
       status: "failed",
       detail: (error as Error).message,
     });
+  }
+
+  // The approval page remains available until enforcement is confirmed disabled, like every supporting service.
+  if (platform === "darwin" && safeToRemoveSupportingServices) {
+    try {
+      const result = await ops.uninstallDashboardService(fortressPath);
+      switch (result.state) {
+        case "absent": rows.push({ label: "dashboard-service", status: "skipped", detail: "not installed" }); break;
+        case "removed": rows.push({ label: "dashboard-service", status: "removed", detail: "per-user dashboard and credential removed; logs preserved" }); break;
+        case "other-fortress": rows.push({ label: "dashboard-service", status: "skipped", detail: `serves another fortress: ${result.fortress}; left alone` }); break;
+        case "cannot-remove": rows.push({ label: "dashboard-service", status: "cannot-remove", detail: result.nextStep }); break;
+      }
+    } catch {
+      rows.push({ label: "dashboard-service", status: "cannot-remove", detail: "run sanctuary dashboard uninstall-service in its installing user session; removal was not confirmed" });
+    }
   }
 
   let daemonRemoved = false;

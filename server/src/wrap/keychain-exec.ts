@@ -230,13 +230,12 @@ function testRunMarkerPresent(): boolean {
  * spawn the real binary. Reaching that state requires spawning a child with a
  * scrubbed environment AND deferring the module load past the end of the run.
  *
- * No test in this repo does that: every `env:` option at a child-spawn call site
- * inherits the parent environment. Keeping it that way is enforced, not hoped
- * for, by "no test may spawn a child with a scrubbed environment" in
- * `test/wrap/keychain-exec-guard.test.ts`, which parses each test file and fails
- * on any child_process call whose `env` drops VITEST. That rule is the reason
- * this residual stays unreachable; it is not a claim that the residual does not
- * exist.
+ * Direct launches retain runner markers under test/wrap/keychain-exec-guard.test.ts.
+ * Dashboard browser witnesses deliberately clear those markers to exercise the
+ * opener. Their launches use test/helpers/dashboard-security-shim.ts, whose
+ * preload redirects credential executables to fixture binaries and whose observer
+ * marker selects only unknown. test/structure/dashboard-service-child-isolation.test.ts
+ * pins those wrappers and the listed-file import inventory independently of this latch.
  */
 function underTest(): boolean {
   return (

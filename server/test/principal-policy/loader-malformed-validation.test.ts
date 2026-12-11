@@ -21,6 +21,7 @@ import {
   loadPrincipalPolicy,
   MalformedPrincipalPolicyError,
   DEFAULT_POLICY,
+  enforceForcedTiers,
 } from "../../src/principal-policy/loader.js";
 
 describe("loadPrincipalPolicy error handling (XXX)", () => {
@@ -34,14 +35,17 @@ describe("loadPrincipalPolicy error handling (XXX)", () => {
 
     const policy = await loadPrincipalPolicy(dir);
 
-    // Returns frozen default
+    // Loaded defaults must include the same mandatory tiers as a persisted policy.
     expect(Object.isFrozen(policy)).toBe(true);
     expect(policy.tier1_always_approve).toEqual(
-      DEFAULT_POLICY.tier1_always_approve
+      enforceForcedTiers(DEFAULT_POLICY).tier1_always_approve
     );
     expect(policy.tier3_always_allow).toEqual(
       DEFAULT_POLICY.tier3_always_allow
     );
+
+    expect(policy.tier1_always_approve).toContain("file_grant");
+    expect(Object.isFrozen(policy.tier1_always_approve)).toBe(true);
 
     // File was written
     expect(existsSync(policyPath)).toBe(true);
@@ -128,11 +132,14 @@ describe("loadPrincipalPolicy error handling (XXX)", () => {
     try {
       const policy = await loadPrincipalPolicy(dir);
 
-      // Still returns the default
+      // A failed write must preserve mandatory approvals in the in-memory default.
       expect(Object.isFrozen(policy)).toBe(true);
       expect(policy.tier1_always_approve).toEqual(
-        DEFAULT_POLICY.tier1_always_approve
+        enforceForcedTiers(DEFAULT_POLICY).tier1_always_approve
       );
+
+      expect(policy.tier1_always_approve).toContain("file_grant");
+      expect(Object.isFrozen(policy.tier1_always_approve)).toBe(true);
 
       // Warning was logged
       expect(warnSpy).toHaveBeenCalledTimes(1);
