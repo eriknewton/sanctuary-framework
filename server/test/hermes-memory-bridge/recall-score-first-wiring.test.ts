@@ -20,6 +20,7 @@ import { SdwMemoryBackendAdapter } from "../../src/sdw/adapters/sdw-memory-backe
 import { memoryProvenancePublicKeyFingerprint } from "../../src/sdw/memory-provenance-bad-signers.js";
 import { FilesystemStorage } from "../../src/storage/filesystem.js";
 import { persistUserProvidedPassphrase } from "../../src/wrap/passphrase.js";
+import { readNodeFrame } from "../helpers/relay-frame-reader.js";
 
 const PASS = "correct horse battery staple recall";
 const SAVED = 12; // Twelve saves: a verify-everything recall would verify twelve companions, score-first one.
@@ -185,19 +186,4 @@ async function socketPair(): Promise<{ relay: net.Socket; shell: net.Socket; clo
   cleanups.push(async () => { relay.destroy(); shell.destroy(); });
   server.close();
   return { relay, shell, close() { relay.destroy(); shell.destroy(); } };
-}
-
-function readNodeFrame(socket: Pick<Duplex, "on" | "off">): Promise<Record<string, unknown>> {
-  const decoder = new PrivateFrameDecoder();
-  return new Promise((resolve, reject) => {
-    const onData = (chunk: Buffer) => {
-      decoder.push(chunk);
-      const next = decoder.next();
-      if (next.kind === "need_more") return;
-      socket.off("data", onData);
-      if (next.kind === "fatal") reject(next.error);
-      else resolve(JSON.parse(Buffer.from(next.body).toString("utf8")) as Record<string, unknown>);
-    };
-    socket.on("data", onData);
-  });
 }
