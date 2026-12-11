@@ -2,11 +2,11 @@ import { AUDIT_CHAIN_VERIFIED_MAX_AGE_MS } from "../../../src/principal-policy/p
 // fail-before-exempt: the restart comparison waited too little for the history check on slow runners; the product code is unchanged.
 /** Durable decisions exercised through the MCP factory, standalone boot, HTTP and the served client script. */
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { mkdir, readFile, writeFile, readdir } from "node:fs/promises";
+import { mkdir, readFile, writeFile, readdir, realpath } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createContext, runInContext } from "node:vm";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -40,6 +40,9 @@ let standalone: DashboardApprovalChannel | undefined;
 beforeEach(async () => {
   home = await createTempHome("decided-durable");
   await mkdir(home.defaultFortressPath, { recursive: true });
+  // macOS spells its temp folder two ways; one spelling keeps a record's fortress identity comparable across a restart.
+  home = { ...home, defaultFortressPath: await realpath(home.defaultFortressPath) };
+  vi.stubEnv("HOME", dirname(home.defaultFortressPath));
   vi.stubEnv("SANCTUARY_PASSPHRASE", TEST_PASSPHRASE);
   vi.stubEnv("SANCTUARY_DASHBOARD_ENABLED", "true");
   vi.stubEnv("SANCTUARY_DASHBOARD_PORT", String(await getFreePort()));
@@ -176,7 +179,9 @@ it.each(["approve", "deny", "timeout"] as const)("dashboard template %s is durab
     expect(await render(channel!, { ...(await inbox()), items: [item] }, "", 'decisionRecordLine(data.items[0], given.decision)', { decision })).toBe(" Recorded in your audit log.");
   }
   expect((await mutation).status).toBe(decision === "approve" ? 200 : 403);
-  expect((await inbox()).items.filter(i => i.resolved)).toHaveLength(1);
+  // A refusal may be returned before its record is written (PROTECTIVE_RECORD_WAIT_MS), so wait for the record.
+  await vi.waitFor(async () => expect((await inbox()).items.filter(i => i.resolved)).toHaveLength(1),
+    { timeout: BOOT_BUDGET_MS / 2, interval: POLL_MS });
   const dashboard = await restart();
   const data = await inbox(dashboard);
   expect(data.items).toHaveLength(1);
