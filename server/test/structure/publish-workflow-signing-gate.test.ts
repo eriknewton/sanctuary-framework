@@ -1,3 +1,4 @@
+// fail-before-exempt: this file checks the release workflow's Node pin, which changes with it; it reads no server source.
 /** Structural security gate for the manual npm release workflow. */
 import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
