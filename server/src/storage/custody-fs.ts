@@ -1,7 +1,7 @@
 import type { CustodyModeCheck, DirectoryCustodyOptions, WriteFileCustodyOptions } from "./custody-fs-types.js";
 export type { CustodyModeCheck, DirectoryCustodyOptions, WriteFileCustodyOptions } from "./custody-fs-types.js";
 import { constants as fsConstants, type Stats } from "node:fs";
-import { mkdir, open, rename, unlink, lstat } from "node:fs/promises";
+import { mkdir, open, rename, unlink, lstat, realpath } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join, relative, sep, resolve as resolvePath } from "node:path";
 import { dispatchOperatorChange, filesystemOperator, isPrivilegedFilesystemParent } from "./operator-fs-parent.js";
@@ -760,9 +760,15 @@ export async function verifyDirectoryCustodyWithinBase(
 
 /** Fortress writers accept only real, privately writable directories owned by root or the operator. */
 export async function prepareFortressDirectoryCustody(base: string, directory: string, create = true, mode = 0o700, owner?: { uid: number; gid: number }): Promise<void> {
-  const root = resolvePath(base);
-  const leaf = resolvePath(directory);
-  const suffix = relative(root, leaf);
+  const requestedRoot = resolvePath(base);
+  let root = requestedRoot;
+  // Ordinary account runs resolve their fortress alias once; privileged runs retain the no-link boundary.
+  if (!isPrivilegedFilesystemParent()) {
+    try { root = await realpath(root); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  }
+  const suffix = relative(requestedRoot, resolvePath(directory));
+  const leaf = resolvePath(root, suffix);
   if (suffix === ".." || suffix.startsWith(`..${sep}`) || resolvePath(root, suffix) !== leaf) {
     throw new CustodyFsError("directory_not_directory", "directory_not_directory: fortress boundary required");
   }

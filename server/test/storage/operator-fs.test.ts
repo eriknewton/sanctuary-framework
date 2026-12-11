@@ -95,14 +95,14 @@ describe("operator filesystem identity", () => {
     await operatorChange({ op: "write", path, data: "next", options: { mode: privateMode, fortressBase: root } }, operator);
     expect((await stat(path)).mode & 0o7777).toBe(privateMode);
   });
-  it.each(["leaf", "parent", "middle", "fortress"])("a linked %s refuses publication", async location => {
+  it.each(["leaf", "parent", "middle"])("a linked %s refuses publication", async location => {
     const root = await fixture();
     const fortress = join(root, "fortress");
     const outside = join(root, "outside");
     await mkdir(join(fortress, "middle", "parent"), { recursive: true });
     await mkdir(outside);
     const path = join(fortress, "middle", "parent", "file");
-    const target = location === "leaf" ? path : location === "parent" ? join(fortress, "middle", "parent") : location === "middle" ? join(fortress, "middle") : fortress;
+    const target = location === "leaf" ? path : location === "parent" ? join(fortress, "middle", "parent") : join(fortress, "middle");
     await rm(target, { recursive: true, force: true });
     await symlink(outside, target);
     await expect(operatorChange({ op: "write", path, data: "next", options: { mode: privateMode, fortressBase: fortress } }, operator)).rejects.toThrow(/symbolic link/);
@@ -473,3 +473,16 @@ syncBuiltinESMExports();`);
   expect(progress).toBeGreaterThan(1);
   await expect(stat(tree)).rejects.toMatchObject({ code: "ENOENT" });
 }, OPERATOR_REQUEST_TIMEOUT_MS * 2);
+
+it("the operator, agent and gate identities work and a fourth identity refuses", async () => {
+  const root = await fixture();
+  const workers = [mockWorker(), mockWorker(), mockWorker()];
+  state.fork.mockReset();
+  for (const worker of workers) state.fork.mockReturnValueOnce(worker);
+  vi.spyOn(process, "geteuid").mockReturnValue(0);
+  const identities = [operator, { uid: operator.uid + 1, gid: operator.gid + 1 }, { uid: operator.uid + 2, gid: operator.gid + 2 }];
+  for (const identity of identities) await operatorChange({ op: "mkdir", path: root, base: root, mode: 0o700 }, identity);
+  expect(state.fork).toHaveBeenCalledTimes(identities.length);
+  await expect(operatorChange({ op: "mkdir", path: root, base: root, mode: 0o700 }, { uid: operator.uid + identities.length, gid: operator.gid + identities.length })).rejects.toThrow("operator, dedicated agent account, and gate account only");
+  for (const [index, identity] of identities.entries()) expect(state.fork.mock.calls[index]?.[2]).toMatchObject({ ...identity, detached: true });
+});

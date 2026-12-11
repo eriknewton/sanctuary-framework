@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { ensureInertLockScaffold } from "./custody-lock-scaffold.js";
 import { tightenStoragePermissions } from "./permissions.js";
-import { lstat, open, unlink, rm, rename, link, symlink, mkdir, stat, mkdtemp, rmdir } from "node:fs/promises";
+import { lstat, open, unlink, rm, rename, link, symlink, mkdir, stat, mkdtemp, rmdir, readdir } from "node:fs/promises";
 import { constants } from "node:fs";
 import { dirname, join, basename, resolve } from "node:path";
 import { assertOperatorEntryCustody, prepareFortressDirectoryCustody, rejectLinkedWriteLeaf, writeFileCustodyWithDurability } from "./custody-fs.js";
@@ -58,6 +58,25 @@ export async function performOperatorChange(change: OperatorChange, progress?: (
       if ((await folder.stat()).uid !== process.getuid?.()) throw new Error(`Runtime cleanup owner refused at ${path}`);
       await removeTreeWithProgress(path, false, progress);
     } finally { await folder.close(); }
+    return;
+  }
+  if (change.op === "empty") {
+    try {
+      await prepareFortressDirectoryCustody(change.base, change.path, false);
+      for (const name of await readdir(change.path)) await removeTreeWithProgress(join(change.path, name), true, progress);
+    } catch (error) { if (!change.missingOk || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    return;
+  }
+  if (change.op === "ensureFile") {
+    await prepareFortressDirectoryCustody(change.base, dirname(change.path), false);
+    const handle = await open(change.path, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, change.mode);
+    try {
+      const held = await handle.stat();
+      // Log preparation may change only a single-name regular file already owned by this account.
+      if (!held.isFile() || held.uid !== process.getuid?.() || held.nlink !== 1) throw new Error(`Log file custody refused at ${change.path}`);
+      await handle.chmod(change.mode);
+      await handle.sync();
+    } finally { await handle.close(); }
     return;
   }
   if (change.op === "fingerprint") return fingerprintTree(change.path, progress);
@@ -150,7 +169,7 @@ export async function performOperatorChange(change: OperatorChange, progress?: (
     return change.recursive ? removeTreeWithProgress(change.path, change.force, progress) : rm(change.path, { force: change.force });
   }
   if (change.op === "mode") {
-    await prepareFortressDirectoryCustody(change.base, dirname(change.path), false);
+    await prepareFortressDirectoryCustody(change.base, resolve(change.path) === resolve(change.base) ? change.path : dirname(change.path), false);
     const handle = await open(change.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const metadata = await handle.stat();

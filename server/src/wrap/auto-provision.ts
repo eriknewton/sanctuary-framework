@@ -1,3 +1,4 @@
+import { ensureAccountHomeEntry } from "../storage/operator-fs-home.js";
 import { withAccountFilesystemRuntime } from "../storage/operator-fs-runtime.js";
 import { fingerprintTree } from "../storage/operator-fs-tree.js";
 import { transferTree, transferFingerprint, transferTarPath, openRootBackupParent, ROOT_REHOME_BACKUP_DIRECTORY, type TreeTransferDependencies } from "../storage/operator-fs-transfer.js";
@@ -2668,21 +2669,7 @@ export async function moveAsideStaleHermesRuntimeDestination(
 }
 
 async function ensureDedicatedHome(home: string, owner: { uid: number; gid: number }): Promise<void> {
-  const base = await open(NEW_ACCOUNT_HOME_BASE, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_DIRECTORY);
-  try {
-    const held = await base.stat();
-    // Root creates only the home entry in its own non-writable base, never a child within it.
-    if (!held.isDirectory() || held.uid !== 0 || (held.mode & 0o022) !== 0 || dirname(home) !== NEW_ACCOUNT_HOME_BASE) throw new Error(`Account home base custody refused at ${home}`);
-    let created = false;
-    try { await mkdir(home, { mode: 0o700 }); created = true; }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-    const directory = await open(home, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_DIRECTORY);
-    try {
-      const current = await directory.stat();
-      if (!current.isDirectory() || current.uid !== (created ? 0 : owner.uid)) throw new Error(`Account home custody refused at ${home}`);
-      if (created) await directory.chown(owner.uid, owner.gid);
-    } finally { await directory.close(); }
-  } finally { await base.close(); }
+  await ensureAccountHomeEntry(home, owner, NEW_ACCOUNT_HOME_BASE);
 }
 
 export async function verifyRehomeDestinationHomeCustody(

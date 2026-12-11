@@ -715,6 +715,7 @@ async function applyOneAction(
         // Custody repair changes ownership only of a regular file with exactly one name; directories use their normal nlink shape.
         const skip = multiplyNamedRegularFileSkip(action.entry, operationFresh);
         if (skip !== null) return { kind: "skipped", skip };
+        // Custody repair is the recorded root exception: checked descriptors return an otherwise unchangeable entry to the operator.
         if (action.chownTo !== undefined) {
           await handle.chown(action.chownTo.uid, action.chownTo.gid);
         }

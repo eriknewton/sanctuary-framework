@@ -17,7 +17,7 @@ process.on("message", (request: { id: number; change: OperatorChange }) => {
     if (change.op === "prepareRuntime" || change.op === "removeRuntime") return performOperatorChange(change);
     const base = change.op === "write" ? change.options.fortressBase ?? change.options.ownerBase ?? dirname(change.path) : change.base;
     if (/^\/(?:proc\/self\/fd|dev\/fd)\/\d+(?:\/|$)/.test(resolve(base))) throw new Error("Parent directory descriptors require their existing capability worker");
-    const target = change.op === "mkdir" || change.op === "tighten" || change.op === "fresh" || change.op === "acl" ? change.path : dirname(change.path);
+    const target = change.op === "mode" || change.op === "empty" || change.op === "mkdir" || change.op === "tighten" || change.op === "fresh" || change.op === "acl" ? change.path : dirname(change.path);
     let cursor = resolve(base);
     await refuseRootLeftover(cursor, change.op === "tighten");
     for (const part of relative(cursor, resolve(target)).split(sep).filter(Boolean)) {

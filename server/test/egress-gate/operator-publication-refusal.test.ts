@@ -13,7 +13,7 @@ const fixture = vi.hoisted(() => ({
 vi.mock("node:child_process", async original => ({ ...await original<typeof import("node:child_process")>(), execFile: fixture.exec }));
 vi.mock("node:fs/promises", async original => ({
   ...await original<typeof import("node:fs/promises")>(),
-  mkdir: vi.fn(async () => undefined),
+  mkdir: vi.fn(async (path: string) => { fixture.metadata.set(path, { uid: 0, mode: 0o700 }); }),
   chown: vi.fn(async (path, uid) => { fixture.metadata.set(path, { uid, mode: fixture.metadata.get(path)?.mode ?? 0o700 }); }),
   chmod: vi.fn(async (path, mode) => { fixture.metadata.set(path, { uid: fixture.metadata.get(path)?.uid ?? fixture.gateUid, mode }); }),
   lstat: vi.fn(async path => ({
@@ -21,7 +21,12 @@ vi.mock("node:fs/promises", async original => ({
     isFile: () => String(path).endsWith(".log"), isSymbolicLink: () => false,
   })),
   readFile: vi.fn(async () => { throw Object.assign(new Error("fixture key absent"), { code: "ENOENT" }); }),
-  open: vi.fn(async () => ({ close: async () => undefined })),
+  open: vi.fn(async (path: string) => ({
+    close: async () => undefined,
+    stat: async () => ({ uid: fixture.metadata.get(path)?.uid ?? 0, mode: fixture.metadata.get(path)?.mode ?? 0o700, isDirectory: () => true }),
+    chmod: async (mode: number) => { fixture.metadata.set(path, { uid: fixture.metadata.get(path)?.uid ?? 0, mode }); },
+    chown: async (uid: number) => { fixture.metadata.set(path, { uid, mode: fixture.metadata.get(path)?.mode ?? 0o700 }); },
+  })),
 }));
 vi.mock("../../src/storage/custody-fs.js", async original => ({ ...await original<typeof import("../../src/storage/custody-fs.js")>(), writeFileCustody: fixture.write }));
 vi.mock("../../src/storage/operator-fs.js", async original => ({

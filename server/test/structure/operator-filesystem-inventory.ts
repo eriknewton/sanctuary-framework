@@ -10,7 +10,7 @@ export const ROOT_ENTRIES = [
   "wrap/cli.ts", "wrap/auto-provision.ts", "cli/castle-wall.ts", "cli/castle-wall-custody.ts",
   "cli/castle-wall-observe.ts", "castle-wall/runtime/macos-daemon.ts", "egress-gate/arming-wiring.ts",
   "file-grant/fs-ops.ts", "hub/hub-service.ts", "storage/directory-capability-worker.ts", "storage/operator-fs-worker.ts",
-  "cli/castle-wall-boot-daemon.ts",
+  "cli/castle-wall-boot-daemon.ts", "cli/uninstall.ts",
 ];
 const fileTool = /^(?:rm|rmdir|mv|cp|ln|chmod|chown|chgrp|mkdir|install|ditto|tar|bsdtar|gtar|setfacl|touch|truncate|dd|rsync|tee|unlink)$/;
 const processStarter = /^(?:exec|execSync|execFile|execFileSync|execFileAsync|spawn|spawnSync)$/;
@@ -107,6 +107,10 @@ export function filesystemChanges(root: string): Map<string, string[]> {
 export const PENDING: Record<string, string> = {};
 
 export const ALLOWLIST: Record<string, string> = {
+  "cli/dashboard-service.ts": "Dashboard service mutations require non-root command admission; uninstall under root performs inspection only.",
+  "cli/dashboard-service-state.ts": "Dashboard state mutation is reached only from non-root service operations; root uninstall inspection cannot remove operator state.",
+  "cli/castle-wall-watch.ts": "Watch installation, removal and run entry points all refuse root before changing operator files.",
+  "cli/castle-wall-watch-collectors.ts": "The dynamic starter selects closed read-only process and service inspection commands; file opens read collector input only.",
   "cli/castle-wall-trust-anchor.ts": "The dynamic executable is the installed signer-client identity query; it does not mutate account files.",
   "wrap/cli.ts": "The dynamic starter opens the operator browser; test execution refuses real browser launch. No filesystem tool is selected.",
   "wrap/hermes-yaml-parse-parity.ts": "The dynamic command runs the selected Python interpreter for a read-only YAML parity probe.",
@@ -154,7 +158,7 @@ export const ALLOWLIST: Record<string, string> = {
   "cli/castle-wall-full-agent-state.ts": "Operator LaunchAgent supervision/full-agent.json; every mutating entry requires a non-root process.",
   "cli/castle-wall-full-agent.ts": "Operator LaunchAgent in the operator Library/LaunchAgents directory and fortress logs; command admission refuses root.",
   "cli/castle-wall.ts": "Only read-only opens and a non-root legacy public-key descriptor mode repair; all root fortress changes dispatch to the operator helper.",
-  "egress-gate/arming-wiring.ts": "Root system paths /Library/LaunchDaemons, /var/run/sanctuary-provision.lock and /var/db/sanctuary; dedicated runtime account homes under /var/sanctuary-agents (the /private/var system alias on macOS); fortress removals use the operator helper.",
+  "egress-gate/arming-wiring.ts": "Root system paths /Library/LaunchDaemons, /var/run/sanctuary-provision.lock and /var/db/sanctuary; only the gate home entry is created in its checked root-owned parent; every change inside the home and runtime state directory dispatches as the gate, and fortress removals dispatch as the operator.",
   "operational/audit-log.ts": "Non-root executor for operator fortress audit namespaces; root mkdir, lock publication, recovery and removal dispatch with the declared createOwner.",
   "storage/cross-process-lock.ts": "Root runtime rendezvous in root-owned /tmp or /run/user/0; target lock files and scaffolds dispatch to the operator helper; raw target operations require non-root.",
   "storage/custody-fs.ts": "Shared executor: root operator writes dispatch before mutation; declared root system paths /Library/Application Support/Sanctuary, /Library/LaunchDaemons and /var/db/sanctuary retain root writes, and custody transfer uses checked descriptors only.",
@@ -168,6 +172,7 @@ export const ALLOWLIST: Record<string, string> = {
   "intelligence/immune-disk-verifier.ts": "Only read-only descriptor opens; callers supply O_RDONLY flags.",
   "linux-business/profile-selection.ts": "Only read-only descriptor opens; callers supply O_RDONLY flags.",
 
+  "storage/operator-fs-home.ts": "Root creates only the home entry inside a checked root-owned parent and assigns that new opened directory to the account; existing homes are read-only checks.",
   "storage/operator-fs-runtime.ts": "Read-only descriptor checks of installed helper files; all executable copies and cleanup dispatch to the operator helper.",
   "storage/operator-fs-tree.ts": "Root may fingerprint its own checked backups; recursive removal refuses root and executes only in the account helper.",
   "storage/operator-fs-operations.ts": "The executor refuses root before every operation; root callers use the operator process.",

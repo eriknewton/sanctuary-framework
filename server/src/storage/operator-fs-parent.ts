@@ -23,6 +23,8 @@ export function filesystemOperator(path: string): OperatorIdentity {
 
 // Must match performOperatorChange in operator-fs-operations.ts and operator-fs-worker.ts.
 export type OperatorChange =
+  | { op: "ensureFile"; path: string; base: string; mode: number }
+  | { op: "empty"; path: string; base: string; missingOk: boolean }
   | { op: "prepareRuntime"; path: string; worker: string }
   | { op: "removeRuntime"; path: string }
   | { op: "fingerprint"; path: string; base: string }
@@ -73,7 +75,7 @@ export function setOperatorFilesystemRuntime(runtime: HelperRuntime | undefined)
 const UNKNOWN_EXIT_STATUS = "unknown";
 /** A filesystem request has thirty seconds to complete before its helper is reaped. */
 export const OPERATOR_REQUEST_TIMEOUT_MS = 30 * 1_000;
-const MAX_INVOCATION_IDENTITIES = 2; // The operator and one declared dedicated account.
+const MAX_INVOCATION_IDENTITIES = 3; // The operator, the dedicated agent account, and the gate account.
 const sessions = new Map<string, ReturnType<typeof createSession>>();
 function createSession() {
   let child: ChildProcess | undefined;
@@ -210,15 +212,15 @@ export async function dispatchOperatorChange(change: OperatorChange, operator: O
   const key = `${operator.uid}:${operator.gid}`;
   let session = sessions.get(key);
   if (!session) {
-    // An invocation has only the operator and its declared destination account.
-    if (sessions.size >= MAX_INVOCATION_IDENTITIES) throw new Error("Filesystem helper identity limit reached");
+    // Only the operator, dedicated agent account, and gate account may participate in one invocation.
+    if (sessions.size >= MAX_INVOCATION_IDENTITIES) throw new Error("Filesystem helper identity limit reached: operator, dedicated agent account, and gate account only");
     session = createSession();
     sessions.set(key, session);
   }
   return session.dispatch(change, operator);
 }
 
-/** Reap both identity processes before releasing invocation state. */
+/** Reap all declared identity processes before releasing invocation state. */
 export async function closeOperatorFilesystem(): Promise<void> {
   await Promise.all([...sessions.values()].map(session => session.close()));
   sessions.clear();

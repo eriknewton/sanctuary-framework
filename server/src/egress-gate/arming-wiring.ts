@@ -1,3 +1,4 @@
+import { ensureAccountHomeEntry } from "../storage/operator-fs-home.js";
 // A diagnostic record has at most sixteen short fields; sixteen KiB leaves encoding headroom.
 export const HARNESS_REFUSAL_MAX_BYTES = 16 * 1024;
 import { operatorChange, filesystemOperator } from "../storage/operator-fs.js";
@@ -39,6 +40,7 @@ import { operatorChange, filesystemOperator } from "../storage/operator-fs.js";
  */
 
 import { execFile } from "node:child_process";
+import { constants as fsConstants } from "node:fs";
 import { promisify } from "node:util";
 import {
   generateKeyPairSync,
@@ -624,36 +626,24 @@ interface BringUpState {
 
 /** Injected filesystem surface for the gate account home/log layout. */
 export interface GateAccountHomeLayoutOps {
-  mkdir(path: string): Promise<void>;
-  ensureFile(path: string, mode: number): Promise<void>;
-  chown(path: string, uid: number, gid: number): Promise<void>;
-  chmod(path: string, mode: number): Promise<void>;
-  lstat(path: string): Promise<{
-    isDirectory(): boolean;
-    isFile(): boolean;
-    isSymbolicLink(): boolean;
-    uid: number;
-    gid: number;
-    mode: number;
-  }>;
+  ensureHome(path: string, owner: { uid: number; gid: number }): Promise<void>;
+  change: typeof operatorChange;
 }
 
 function realGateAccountHomeLayoutOps(): GateAccountHomeLayoutOps {
   return {
-    async mkdir(path: string): Promise<void> {
+    async ensureHome(path, owner) {
+      const parent = dirname(path);
+      await mkdir(parent, { recursive: true, mode: 0o711 });
+      const handle = await open(parent, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_DIRECTORY);
       try {
-        await mkdir(path, { recursive: true });
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      }
+        // Root may prepare only the root-owned parent and the home entry it contains.
+        if ((await handle.stat()).uid !== 0) throw new Error(`Gate account base custody refused at ${parent}`);
+        await handle.chmod(0o711);
+      } finally { await handle.close(); }
+      await ensureAccountHomeEntry(path, owner, parent);
     },
-    async ensureFile(path: string, mode: number): Promise<void> {
-      const handle = await open(path, "wx", mode);
-      await handle.close();
-    },
-    chown,
-    chmod,
-    lstat,
+    change: operatorChange,
   };
 }
 
@@ -673,95 +663,36 @@ function assertGateHomeUnderFixedBase(gateHomeDirectory: string): void {
   }
 }
 
-async function lstatIfExists(
-  ops: GateAccountHomeLayoutOps,
-  path: string,
-): Promise<Awaited<ReturnType<GateAccountHomeLayoutOps["lstat"]>> | undefined> {
-  try {
-    return await ops.lstat(path);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw err;
-  }
-}
-
-/**
- * Ensure the gate account's own home, log directory, and launchd stdout/stderr
- * log files exist and are writable by the gate uid before the LaunchDaemon
- * plist is rendered.
- *
- * The parent base is fixed and root-owned/traversable; the home and `logs`
- * child are gate-owned 0700, and the log files are gate-owned 0600. Each step
- * is lstat'd after chown/chmod so success is an observation of the final
- * state, not a claim from calls returning.
- */
+/** Prepare the gate's log entries through the gate account, after root creates only its home entry. */
 export async function ensureGateAccountHomeLayout(
   input: { agentUid: number; gateAccount: string; gateUid: number; gateHomeDirectory: string },
   ops: GateAccountHomeLayoutOps = realGateAccountHomeLayoutOps(),
 ): Promise<{ logDir: string }> {
   assertGateHomeUnderFixedBase(input.gateHomeDirectory);
-  const logDir = gateDaemonLogDirForHome({
-    gateAccount: input.gateAccount,
-    gateHomeDirectory: input.gateHomeDirectory,
-  });
-  const dirTargets = [
-    { path: dirname(input.gateHomeDirectory), uid: 0, gid: 0, mode: 0o711, label: "gate home parent" },
-    { path: input.gateHomeDirectory, uid: input.gateUid, gid: input.gateUid, mode: 0o700, label: "gate home" },
-    { path: logDir, uid: input.gateUid, gid: input.gateUid, mode: 0o700, label: "gate log dir" },
-  ];
-  for (const target of dirTargets) {
-    await ops.mkdir(target.path);
-    const before = await ops.lstat(target.path);
-    if (!before.isDirectory()) {
-      throw new Error(
-        `refusing to use ${target.path} as ${target.label}: it is a ` +
-          `${before.isSymbolicLink() ? "symlink" : "non-directory"}, not a real directory`,
-      );
-    }
-    await ops.chown(target.path, target.uid, target.gid);
-    await ops.chmod(target.path, target.mode);
-    const after = await ops.lstat(target.path);
-    const mode = after.mode & 0o777;
-    if (!after.isDirectory() || after.uid !== target.uid || mode !== target.mode) {
-      throw new Error(
-        `gate account home layout did not verify for ${target.path}: observed ` +
-          `${after.isDirectory() ? "directory" : after.isSymbolicLink() ? "symlink" : "non-directory"} ` +
-          `uid=${after.uid} mode=${mode.toString(8)}, expected uid=${target.uid} mode=${target.mode.toString(8)}`,
-      );
-    }
-  }
-  const logPaths = egressGateDaemonLogPaths({
-    agentUid: input.agentUid,
-    gateAccount: input.gateAccount,
-    gateHomeDirectory: input.gateHomeDirectory,
-  });
-  const fileTargets = [
-    { path: logPaths.stdoutPath, uid: input.gateUid, gid: input.gateUid, mode: 0o600, label: "gate stdout log file" },
-    { path: logPaths.stderrPath, uid: input.gateUid, gid: input.gateUid, mode: 0o600, label: "gate stderr log file" },
-  ];
-  for (const target of fileTargets) {
-    const before = await lstatIfExists(ops, target.path);
-    if (before === undefined) {
-      await ops.ensureFile(target.path, target.mode);
-    } else if (!before.isFile()) {
-      throw new Error(
-        `refusing to use ${target.path} as ${target.label}: it is a ` +
-          `${before.isSymbolicLink() ? "symlink" : "non-file"}, not a real file`,
-      );
-    }
-    await ops.chown(target.path, target.uid, target.gid);
-    await ops.chmod(target.path, target.mode);
-    const after = await ops.lstat(target.path);
-    const mode = after.mode & 0o777;
-    if (!after.isFile() || after.uid !== target.uid || mode !== target.mode) {
-      throw new Error(
-        `gate account home layout did not verify for ${target.path}: observed ` +
-          `${after.isFile() ? "file" : after.isSymbolicLink() ? "symlink" : "non-file"} ` +
-          `uid=${after.uid} mode=${mode.toString(8)}, expected uid=${target.uid} mode=${target.mode.toString(8)}`,
-      );
-    }
+  const logDir = gateDaemonLogDirForHome({ gateAccount: input.gateAccount, gateHomeDirectory: input.gateHomeDirectory });
+  const owner = { uid: input.gateUid, gid: input.gateUid };
+  await ops.ensureHome(input.gateHomeDirectory, owner);
+  await ops.change({ op: "mode", path: input.gateHomeDirectory, base: input.gateHomeDirectory, mode: 0o700 }, owner);
+  await ops.change({ op: "mkdir", path: logDir, base: input.gateHomeDirectory, mode: 0o700 }, owner);
+  await ops.change({ op: "mode", path: logDir, base: input.gateHomeDirectory, mode: 0o700 }, owner);
+  const logs = egressGateDaemonLogPaths(input);
+  for (const path of [logs.stdoutPath, logs.stderrPath]) {
+    await ops.change({ op: "ensureFile", path, base: input.gateHomeDirectory, mode: 0o600 }, owner);
   }
   return { logDir };
+}
+
+/** Empty gate-owned state as the declared gate account; retain its root-parent directory entry. */
+export async function emptyGateRuntimeDirectory(agentUid: number, gateUid: number | undefined, change = operatorChange): Promise<void> {
+  const path = egressGateRuntimeUidDirPath(agentUid);
+  if (gateUid === undefined) {
+    let directory;
+    try { directory = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_DIRECTORY); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
+    await directory.close();
+    throw new Error(`Gate account identity is required to empty ${path}`);
+  }
+  await change({ op: "empty", path, base: path, missingOk: true }, { uid: gateUid, gid: gateUid });
 }
 
 /**
@@ -2601,7 +2532,7 @@ export async function restoreCoarseCompositionProduction(
   await removeFile(peerResolverDaemonPlistPath(input.agentUid));
   await removeFile(egressGatePolicyConfigPath(input.agentUid));
   await removeFile(egressGateRulesConfigPath(input.agentUid));
-  await removeFile(egressGateRuntimeUidDirPath(input.agentUid));
+  await emptyGateRuntimeDirectory(input.agentUid, gateUid);
   // The surrogate helper plist and all three artifacts (helper already stopped
   // in step 0c). Leaving the agent-readable placeholder file behind would let
   // a degraded agent start with env names pointing at placeholders no helper
@@ -3643,6 +3574,7 @@ async function parkHarnessForUnprotect(
 export interface UnprotectWiringDeps {
   runLaunchctl?: (args: readonly string[]) => Promise<{ code: number; stdout: string; stderr: string }>;
   removeFile?: (path: string) => Promise<void>;
+  accountChange?: typeof operatorChange;
   registry?: PfAnchorRegistry;
   recoverGeneration?: (agentUid: number) => Promise<void>;
   parkDeps?: PersistentParkDeps;
@@ -3789,7 +3721,8 @@ export function createUnprotectExclusiveEgressOps(
       await removeFile(peerResolverDaemonPlistPath(input.agentUid));
       await removeFile(egressGatePolicyConfigPath(input.agentUid));
       await removeFile(egressGateRulesConfigPath(input.agentUid));
-      await removeFile(egressGateRuntimeUidDirPath(input.agentUid));
+      const gateUid = await input.accountOps.lookupAccountUid(deriveGateAccountName(input.agentId));
+      await emptyGateRuntimeDirectory(input.agentUid, gateUid ?? undefined, deps.accountChange);
       // The surrogate helper plist and its two root/gate-owned artifacts (the
       // agent-readable placeholder file went with the credential above).
       await removeFile(surrogateHelperDaemonPlistPath(input.agentUid));

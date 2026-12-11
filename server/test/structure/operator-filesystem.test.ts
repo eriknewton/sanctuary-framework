@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { filesystemChanges, inventoryFailures, PENDING } from "./operator-filesystem-inventory.js";
+import { filesystemChanges, inventoryFailures, PENDING, ROOT_ENTRIES } from "./operator-filesystem-inventory.js";
 
 describe("root entry point filesystem disposition", () => {
   it("requires every remaining filesystem change to have a current disposition", () => {
@@ -66,4 +66,11 @@ it("classifies namespace starters and their aliases as filesystem changes", asyn
       expect(inventoryFailures(changes, {}, {})).toEqual(["Unclassified filesystem change: wrap/cli.ts"]);
     }
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("uninstall traversal classifies its dashboard and watch filesystem consumers", () => {
+  expect(ROOT_ENTRIES).toContain("cli/uninstall.ts");
+  const changes = filesystemChanges(fileURLToPath(new URL("../../src/", import.meta.url)));
+  for (const name of ["cli/dashboard-service.ts", "cli/dashboard-service-state.ts", "cli/castle-wall-watch.ts", "cli/castle-wall-watch-collectors.ts"]) expect(changes.has(name)).toBe(true);
+  expect(inventoryFailures(changes)).toEqual([]);
 });
