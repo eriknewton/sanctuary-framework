@@ -62,6 +62,7 @@ import { MemoryStorage } from "../../src/storage/memory.js";
 import { __testListMasterBarrierReaderSockets } from "../../src/storage/cross-process-lock.js";
 import type { StorageBackend, StorageEntryMeta } from "../../src/storage/interface.js";
 import { persistUserProvidedPassphrase } from "../../src/wrap/passphrase.js";
+import { readNodeFrame } from "../helpers/relay-frame-reader.js";
 
 const PASS = "correct horse battery staple hermes";
 const encoder = new TextEncoder();
@@ -3210,21 +3211,6 @@ async function expectExitWithinMs(promise: Promise<number>, code: number, timeou
 
 async function documentCount(storage: StorageBackend, ownerRef: string): Promise<number> {
   return (await storage.list(SDW_DOCUMENT_CORPUS_NAMESPACE, `doc.mem.${ownerRef}.`)).length;
-}
-
-function readNodeFrame(socket: Pick<Duplex, "on" | "off">): Promise<Record<string, unknown>> {
-  const decoder = new PrivateFrameDecoder();
-  return new Promise((resolve, reject) => {
-    const onData = (chunk: Buffer) => {
-      decoder.push(chunk);
-      const next = decoder.next();
-      if (next.kind === "need_more") return;
-      socket.off("data", onData);
-      if (next.kind === "fatal") reject(next.error);
-      else resolve(JSON.parse(Buffer.from(next.body).toString("utf8")) as Record<string, unknown>);
-    };
-    socket.on("data", onData);
-  });
 }
 
 async function expectStartupRefusal(

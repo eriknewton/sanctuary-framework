@@ -1175,9 +1175,18 @@ function assertMasterBarrierCoordinatesHeld(
   }
 }
 
+/** Permanent form of state_UNKNOWN: thrown only once the caller's own wait budget is spent. */
+function unknownRotatorRefusal(path: string): CrossProcessLockError {
+  return new CrossProcessLockError(
+    `master-rotation barrier liveness is indeterminate (${path})`,
+    "io",
+    { diagnosticReason: "probe-unknown" },
+  );
+}
+
 async function observeExclusiveMasterBarrier(
   coordinates: MasterBarrierCoordinates,
-): Promise<"state_ABSENT" | "state_HELD" | "state_UNSETTLED"> {
+): Promise<"state_ABSENT" | "state_HELD" | "state_UNSETTLED" | "state_UNKNOWN"> {
   const initial = await lstat(coordinates.exclusiveSocketPath, { bigint: true })
     .catch((error) => {
       if (errorCode(error) === "ENOENT") return null;
@@ -1193,13 +1202,8 @@ async function observeExclusiveMasterBarrier(
   if (observed === "state_UNSETTLED") return "state_UNSETTLED";
   const probe = await probeSocketOwner(coordinates.exclusiveSocketPath);
   if (probe === "live") return "state_HELD";
-  if (probe === "unknown") {
-    throw new CrossProcessLockError(
-      `master-rotation barrier liveness is indeterminate (${coordinates.exclusiveSocketPath})`,
-      "io",
-      { diagnosticReason: "probe-unknown" },
-    );
-  }
+  // A rotator closing its socket during the probe can look like this. It is never authority to pass; the caller looks again.
+  if (probe === "unknown") return "state_UNKNOWN";
   const outcome = await reapStaleSocketWithSerializedAuthority(
     coordinates.exclusiveSocketPath,
     { dev: String(observed.dev), ino: String(observed.ino) },
@@ -1354,6 +1358,7 @@ export async function acquireMasterWriteBarrier(
       if (afterContention !== undefined) await afterContention();
       if (Date.now() - started >= timeoutMs) {
         if (beforeBind === "state_UNSETTLED") throw unsettledSocketRefusal(coordinates.exclusiveSocketPath);
+        if (beforeBind === "state_UNKNOWN") throw unknownRotatorRefusal(coordinates.exclusiveSocketPath);
         throw new CrossProcessLockError(
           `master rotation barrier remained exclusive for ${timeoutMs}ms`,
           "contention",
@@ -1385,6 +1390,7 @@ export async function acquireMasterWriteBarrier(
         if (afterContention !== undefined) await afterContention();
         if (Date.now() - started >= timeoutMs) {
           if (afterBind === "state_UNSETTLED") throw unsettledSocketRefusal(coordinates.exclusiveSocketPath);
+          if (afterBind === "state_UNKNOWN") throw unknownRotatorRefusal(coordinates.exclusiveSocketPath);
           throw new CrossProcessLockError(
             `master rotation barrier remained exclusive for ${timeoutMs}ms`,
             "contention",
@@ -1761,6 +1767,7 @@ async function waitForMasterBarrierReaders(
     let reapsThisPass = 0;
     let deferredStale = false;
     let unsettledReaderPath: string | null = null;
+    let unknownReaderPath: string | null = null;
     const names = await readdir(coordinates.runtimeDir);
     const readerNames = names.filter(
       (name) =>
@@ -1798,11 +1805,10 @@ async function waitForMasterBarrierReaders(
         continue;
       }
       if (probe === "unknown") {
-        throw new CrossProcessLockError(
-          `master write barrier reader liveness is indeterminate (${path})`,
-          "io",
-          { diagnosticReason: "probe-unknown" },
-        );
+        // A reader closing its socket during the probe can look like this. It may still be writing, so this pass cannot
+        // conclude "drained"; end it and look again, since each such probe may cost its whole timeout.
+        unknownReaderPath = path;
+        break;
       }
       // Stale: reap it, but bound the number of serialized reaper spawns per
       // pass. Any remainder is left for the next pass (same overall timeout),
@@ -1821,9 +1827,16 @@ async function waitForMasterBarrierReaders(
     }
     // Only conclude "drained" when no live readers remain AND no stale sockets
     // were deferred past the per-pass cap (those must still be reaped).
-    if (liveReaders === 0 && !deferredStale && unsettledReaderPath === null) return;
+    if (liveReaders === 0 && !deferredStale && unsettledReaderPath === null && unknownReaderPath === null) return;
     if (Date.now() - started >= timeoutMs) {
       if (unsettledReaderPath !== null) throw unsettledSocketRefusal(unsettledReaderPath);
+      if (unknownReaderPath !== null) {
+        throw new CrossProcessLockError(
+          `master write barrier reader liveness is indeterminate (${unknownReaderPath})`,
+          "io",
+          { diagnosticReason: "probe-unknown" },
+        );
+      }
       throw new CrossProcessLockError(
         `master rotation waited ${timeoutMs}ms for ${liveReaders} active writer session(s) to close` +
           (deferredStale ? " (plus a stale-reader backlog still draining under the per-pass cap)" : ""),

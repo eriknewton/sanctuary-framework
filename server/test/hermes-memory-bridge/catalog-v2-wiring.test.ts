@@ -23,6 +23,7 @@ import { memoryProvenancePublicKeyFingerprint } from "../../src/sdw/memory-prove
 import { SdwDocumentCorpusStore } from "../../src/sdw/document-corpus-store.js";
 import { FilesystemStorage } from "../../src/storage/filesystem.js";
 import { persistUserProvidedPassphrase } from "../../src/wrap/passphrase.js";
+import { readNodeFrame } from "../helpers/relay-frame-reader.js";
 
 const PASS = "correct horse battery staple hermes";
 const encoder = new TextEncoder();
@@ -330,20 +331,4 @@ async function socketPair(allowHalfOpen = false): Promise<{ relay: net.Socket; s
       try { server.close(); } catch { /* already closed */ }
     },
   };
-}
-
-
-function readNodeFrame(socket: Pick<Duplex, "on" | "off">): Promise<Record<string, unknown>> {
-  const decoder = new PrivateFrameDecoder();
-  return new Promise((resolve, reject) => {
-    const onData = (chunk: Buffer) => {
-      decoder.push(chunk);
-      const next = decoder.next();
-      if (next.kind === "need_more") return;
-      socket.off("data", onData);
-      if (next.kind === "fatal") reject(next.error);
-      else resolve(JSON.parse(Buffer.from(next.body).toString("utf8")) as Record<string, unknown>);
-    };
-    socket.on("data", onData);
-  });
 }
