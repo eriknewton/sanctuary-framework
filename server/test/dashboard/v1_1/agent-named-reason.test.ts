@@ -65,22 +65,22 @@ type Page = Awaited<ReturnType<typeof open>>;
 const countTile = (page: Page) => visibleText(page.show("agents").match(/Protected of detected<\/a><span class="ot-value">([\s\S]*?)<\/span>/)![1]!);
 /** Every place on the page that speaks about one agent's protection, drawn at one instant. */
 function everySurface(page: Page, agentId: string) {
-  const id = JSON.stringify(agentId);
-  page.run(`state.selectedAgentId = ${id}; state.agentScope.switcherOpen = true; state.chat.inspect.panelByAgentId[${id}] = { recent_activity: [], pending_approvals: [], policy_summary: null, opened_at: "2026-12-11T05:00:00.000Z" };
-    state.agentReach = { state: "state_LOADED", agentId: ${id}, readAt: Date.now(), data: { enforcement_confirmed: true, has_wall_policy: true, destinations: [] } };`);
-  const find = `state.agents.find(function (a) { return a.agent_id === ${id}; })`;
+  const given = { agentId };
+  page.run(`state.selectedAgentId = given.agentId; state.agentScope.switcherOpen = true; state.chat.inspect.panelByAgentId[given.agentId] = { recent_activity: [], pending_approvals: [], policy_summary: null, opened_at: "2026-12-11T05:00:00.000Z" };
+    state.agentReach = { state: "state_LOADED", agentId: given.agentId, readAt: Date.now(), data: { enforcement_confirmed: true, has_wall_policy: true, destinations: [] } };`, given);
+  const find = "state.agents.find(function (a) { return a.agent_id === given.agentId; })";
   const detail = page.show("agent-detail");
   return {
     list: agentTableRow(page.show("agents"), agentId),
     overview: agentTableRow(page.show("posture"), agentId),
     header: detail.match(/<header class="agent-entity-header">([\s\S]*?)<\/header>/)![1]!,
     standing: detail.match(/<section class="card" aria-label="Standing">([\s\S]*?)<\/section>/)![1]!,
-    reach: page.run<string>(`renderAgentReach(${find})`),
-    inspect: page.run<string>(`renderAgentInspectPanel(${find})`),
-    enforcement: page.run<string>(`renderPostureAgentRows({ agents: state.posture.home.agents.filter(function (a) { return a.agent_id === ${id}; }) })`),
+    reach: page.run<string>(`renderAgentReach(${find})`, given),
+    inspect: page.run<string>(`renderAgentInspectPanel(${find})`, given),
+    enforcement: page.run<string>("renderPostureAgentRows({ agents: state.posture.home.agents.filter(function (a) { return a.agent_id === given.agentId; }) })", given),
     sidebar: page.run<string>("renderFortressAgentsCard()").split('<div class="row agent-row"').find(part => part.includes(`data-agent-row="${agentId}"`))!,
     switcher: page.elements["agent-switcher-options"]!.innerHTML.split("<button").find(part => part.includes(`data-agent-id="${agentId}"`))!,
-    search: page.run<string>(`searchGroups(${JSON.stringify(agentId.toLowerCase())})[0].hits.join("")`),
+    search: page.run<string>('searchGroups(given.agentId.toLowerCase())[0].hits.join("")', given),
   };
 }
 const SENTENCE_SURFACES = ["list", "overview", "header", "standing", "enforcement"] as const;
@@ -290,12 +290,12 @@ describe("the newest request owns the evidence and the clock", () => {
   it("an answer to an older request never replaces a newer one", async () => {
     const page = await open([refusedRow("hermes", "live_report_stale")]);
     await page.advance(SECOND);
-    const older = JSON.stringify(homeBody([provenRow("hermes", NOW, 5 * MINUTE)]));
-    const newer = JSON.stringify(homeBody([refusedRow("hermes", "wall_not_enforcing")], { server_now: iso(NOW + SECOND) }));
+    const older = homeBody([provenRow("hermes", NOW, 5 * MINUTE)]);
+    const newer = homeBody([refusedRow("hermes", "wall_not_enforcing")], { server_now: iso(NOW + SECOND) });
     page.run("globalThis.olderSent = agentRequestClock()"); await page.advance(SECOND);
-    expect(page.run(`acceptPostureHome(${newer}, agentRequestClock())`)).toBe(true);
+    expect(page.run("acceptPostureHome(given.newer, agentRequestClock())", { newer })).toBe(true);
     const clock = page.run("JSON.stringify(agentClock)");
-    expect(page.run(`acceptPostureHome(${older}, olderSent)`)).toBe(false);
+    expect(page.run("acceptPostureHome(given.older, olderSent)", { older })).toBe(false);
     expect(page.run("JSON.stringify(agentClock)")).toBe(clock);
     const row = agentTableRow(page.show("agents"), "hermes");
     expect(row).not.toMatch(GREEN);
@@ -322,8 +322,8 @@ describe("one clock for both dashboards", () => {
       const page = await open([provenRow("hermes", NOW, lasts)], {}); page.sleep(elapsed);
       const posturePill = page.run<string>(`(function () { var document, window, clearTimeout = function () {}, setTimeout = clearTimeout;
         ${AGENT_PILL_FN_SOURCE}
-        acceptAgentClock({ server_now: ${JSON.stringify(iso(NOW))}, agents: [] }, function () {}, { elapsed: performance.now(), wall: Date.now() - ${elapsed} });
-        return agentPill(${JSON.stringify(provenRow("hermes", NOW, lasts))}); })()`);
+        acceptAgentClock({ server_now: given.now, agents: [] }, function () {}, { elapsed: performance.now(), wall: Date.now() - given.elapsed });
+        return agentPill(given.agent); })()`, { now: iso(NOW), elapsed, agent: provenRow("hermes", NOW, lasts) });
       expect(posturePill.includes("pill green"), `posture page after ${elapsed}`).toBe(green);
       expect(page.run<{ green: boolean }>('agentVerdictNow(state.agents[0])').green, `v1.1 page after ${elapsed}`).toBe(green);
     }
@@ -334,7 +334,7 @@ describe("a suspension only the newer roster shows", () => {
   it.each(["state_LOADING", "state_FAILED", "state_UNREAD"])("still refuses green while the roster read is %s", async readState => {
     const page = await open([provenRow("hermes")], { roster: [rosterAgent("hermes", { status: "paused" })] });
     for (const [name, html] of Object.entries(everySurface(page, "hermes"))) expect(html, name).not.toMatch(GREEN);
-    page.run(`sourceRead("/api/hub/agents").state = ${JSON.stringify(readState)}`);
+    page.run('sourceRead("/api/hub/agents").state = given.readState', { readState });
     expect(page.run("agentVerdictNow(state.posture.home.agents[0]).green")).toBe(false);
     for (const route of ["agents", "enforcement", "posture"]) expect(page.show(route), route).not.toContain(">PROTECTED<");
   });
@@ -355,7 +355,7 @@ describe("the side panel's badge", () => {
 
 describe("filters and detail rows", () => {
   const listed = (page: Page, filter: string) => {
-    page.run(`state.agentInventory.status = ${JSON.stringify(filter)}`);
+    page.run("state.agentInventory.status = given.filter", { filter });
     return ["hermes", "second", "third", "held"].filter(id => page.show("agents").split("<tbody>")[1]!.includes(`data-agent-id="${id}"`));
   };
   it("splits the roster on the same verdict as the chips, before and after the proof ends", async () => {

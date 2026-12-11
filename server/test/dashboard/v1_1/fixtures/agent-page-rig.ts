@@ -73,7 +73,8 @@ export function bootAgentPage(options: AgentPageOptions) {
   });
   runInContext(options.script, context);
   const settle = async () => { for (let i = 0; i < MICROTASK_DRAIN; i++) await Promise.resolve(); };
-  const run = <T = unknown>(source: string) => runInContext(source, context) as T;
+  // Values reach the page as data, in `given`, and are never written into the code it runs.
+  const run = <T = unknown>(source: string, given: Record<string, unknown> = {}) => { context.given = given; return runInContext(source, context) as T; };
   return {
     run, settle, requests, elements, document, get wall() { return wall; },
     /** Awake time: both clocks move together and due timers fire in order. */
@@ -94,7 +95,7 @@ export function bootAgentPage(options: AgentPageOptions) {
     wake(event: "focus" | "pageshow" | "visibilitychange") {
       for (const fn of (event === "visibilitychange" ? docListeners : winListeners)[event] ?? []) fn({});
     },
-    show(route: string) { run(`state.route = ${JSON.stringify(route)}; rerender()`); return elements.main!.innerHTML; },
+    show(route: string) { run("state.route = given.route; rerender()", { route }); return elements.main!.innerHTML; },
     get main() { return elements.main!.innerHTML; },
   };
 }
@@ -108,5 +109,8 @@ export function agentTableRow(html: string, agentId: string) {
 }
 /** What the operator reads: tags out, entities back, runs of space collapsed. */
 export function visibleText(html: string) {
-  return html.replace(/<br>/g, " ").replace(/<[^>]*>/g, "").replace(/&#039;/g, "'").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
+  // Each piece after the first starts inside a tag, so only what follows that tag's end is text.
+  const [first, ...rest] = html.replace(/<br>/g, " ").split("<");
+  const text = [first, ...rest.map(piece => piece.slice(piece.indexOf(">") + 1))].join("");
+  return text.replace(/&#039;/g, "'").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
 }
