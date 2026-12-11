@@ -252,7 +252,7 @@ describe("connected dashboard bounded hub refetch", () => {
     TARGETS.forEach(path => {
       expect(h.read('sourceRead(' + JSON.stringify(path) + ').state')).toBe("state_FAILED");
       expect(h.read('sourceRead(' + JSON.stringify(path) + ').failures')).toBe(1);
-      expect(h.read('sourceRead(' + JSON.stringify(path) + ').nextReadAt')).toBe(Date.now() + DEADLINE_MS);
+      expect(h.read('sourceRead(' + JSON.stringify(path) + ').nextReadAt')).toBe(performance.now() + DEADLINE_MS);
     });
     h.read('state.route = "agents"; rerender()');
     expect(h.main.innerHTML).toContain("Agent roster Unknown");
@@ -338,7 +338,7 @@ describe("connected dashboard bounded hub refetch", () => {
     h.overrides[TARGETS[0]] = () => Promise.reject(new Error("Trailing fixture failure"));
     slow.resolve(response()); await settle();
     expect(h.read('sourceRead("/api/hub/inbox").failures')).toBe(1);
-    expect(h.read('sourceRead("/api/hub/inbox").nextReadAt')).toBe(Date.now() + DEADLINE_MS);
+    expect(h.read('sourceRead("/api/hub/inbox").nextReadAt')).toBe(performance.now() + DEADLINE_MS);
   });
   it("waits for an in-flight steady wave before the fallback poller loads", async () => {
     const h = await connected({ deferDeadlines: true }); const slow = deferred();
@@ -367,7 +367,7 @@ describe("connected dashboard bounded hub refetch", () => {
     const h = await connected();
     await vi.advanceTimersByTimeAsync(INTERVAL_MS);
     TARGETS.forEach(path => expect(h.count(path)).toBe(2));
-    h.read('markSourceNotServed("/api/hub/inbox"); sourceRead("/api/hub/agents").nextReadAt = Date.now() + ' + INTERVAL_MS * 2);
+    h.read('markSourceNotServed("/api/hub/inbox"); sourceRead("/api/hub/agents").nextReadAt = steadyNow() + ' + INTERVAL_MS * 2);
     const before = h.calls.length;
     await h.read("fetchAll(false, [])");
     await vi.advanceTimersByTimeAsync(INTERVAL_MS);
@@ -383,11 +383,11 @@ describe("connected dashboard bounded hub refetch", () => {
       await vi.advanceTimersByTimeAsync(Math.max(INTERVAL_MS, wave === 1 ? 0 : Math.min(INTERVAL_MS, DEADLINE_MS * 2 ** (wave - 2))));
       TARGETS.forEach(path => {
         expect(h.read('sourceRead(' + JSON.stringify(path) + ').failures')).toBe(wave);
-        expect(h.read('sourceRead(' + JSON.stringify(path) + ').nextReadAt') - Date.now()).toBe(Math.min(INTERVAL_MS, DEADLINE_MS * 2 ** (wave - 1)));
+        expect(h.read('sourceRead(' + JSON.stringify(path) + ').nextReadAt') - performance.now()).toBe(Math.min(INTERVAL_MS, DEADLINE_MS * 2 ** (wave - 1)));
       });
     }
     // A later source retry deadline must survive the automatic admission check.
-    h.read('sourceRead("/api/hub/inbox").nextReadAt = Date.now() + ' + (INTERVAL_MS * 2));
+    h.read('sourceRead("/api/hub/inbox").nextReadAt = steadyNow() + ' + (INTERVAL_MS * 2));
     const agentsBefore = h.count(TARGETS[1]);
     const before = h.count(TARGETS[0]); await vi.advanceTimersByTimeAsync(INTERVAL_MS);
     expect(h.count(TARGETS[0])).toBe(before);
@@ -463,6 +463,16 @@ describe("a proof of protection is read again before it ends", () => {
     }
     expect(missed).toEqual([]);
     expect(h.count(HOME) - before).toBeLessThanOrEqual((Date.now() - start) / (LEAD_MS + seconds * SECOND_MS));
+  });
+  it("retries a failed read on time after the computer's clock is set back an hour", async () => {
+    const h = await proving(() => [row("hermes", Date.now(), PROOF_MS)]);
+    h.overrides[HOME] = () => Promise.reject(new Error("Fixture read unavailable"));
+    await vi.advanceTimersByTimeAsync(PROOF_MS - LEAD_MS);
+    expect(h.read('sourceRead("/api/posture/home").failures')).toBe(1);
+    vi.setSystemTime(Date.now() - HOUR_MS);
+    const before = h.count(HOME);
+    await vi.advanceTimersByTimeAsync(INTERVAL_MS);
+    expect(h.count(HOME)).toBeGreaterThan(before);
   });
   it.each([["back", -HOUR_MS], ["forward", HOUR_MS]])("keeps its pace when the computer's clock is set %s an hour", async (_direction, shift) => {
     const started = Date.now(), serverNow = () => started + performance.now() - bootElapsed, bootElapsed = performance.now();

@@ -229,7 +229,7 @@ function failSource(path, error) {
   read.failures = Math.min(read.failures + 1, 5); // Five doublings already reach the one-minute ceiling.
   // Failed steady sources still owe a thirty-second retry; slow transport occupancy is bounded separately.
   const backoffCap = STEADY_READ_PATHS.some(function (candidate) { return readKey(candidate) === readKey(path); }) ? DASHBOARD_STEADY_REFETCH_INTERVAL_MS : READ_BACKOFF_MAX_MS;
-  read.nextReadAt = Date.now() + Math.min(backoffCap, DASHBOARD_READ_DEADLINE_MS * Math.pow(2, read.failures - 1));
+  read.nextReadAt = steadyNow() + Math.min(backoffCap, DASHBOARD_READ_DEADLINE_MS * Math.pow(2, read.failures - 1));
   clearSealFreshnessTimer(path);
 }
 function markSourceNotServed(path) {
@@ -649,7 +649,7 @@ function readResponse(url, init, deadlineMs, generation, refreshing) {
     return Promise.reject(error);
   }
   const revision = source && source.revision;
-  if (source && source.state === "state_FAILED" && Date.now() < source.nextReadAt) {
+  if (source && source.state === "state_FAILED" && steadyNow() < source.nextReadAt) {
     const error = new Error(source.error); error.status = source.status; return Promise.reject(error);
   }
   if (source) {
@@ -7459,7 +7459,7 @@ async function fetchAutoTriggerState(deadlineAt) {
   const list = rules.data.rules;
   state.autoTrigger.rules = list;
   const details = sourceRead(AUTO_TRIGGER + "/details");
-  const detailsBackedOff = details.state === "state_FAILED" && Date.now() < details.nextReadAt;
+  const detailsBackedOff = details.state === "state_FAILED" && steadyNow() < details.nextReadAt;
   if (!detailsBackedOff) details.state = "state_LOADING";
   let detailFailed = false;
   const hydrated = [];
@@ -8272,7 +8272,7 @@ function clearSteadyRefetchTimer() {
   if (steadyRefetchTimer !== null) clearTimeout(steadyRefetchTimer);
   steadyRefetchTimer = null;
 }
-// Steady reads are paced by elapsed time, so changing the computer's clock can neither stall them nor bunch them together.
+// Steady reads and retries are paced by elapsed time, so changing the computer's clock can neither stall nor bunch them.
 function steadyNow() { const elapsed = agentElapsedNow(); return Number.isFinite(elapsed) ? elapsed : Date.now(); }
 // Fixed paths bound scheduler state; each source replaces its previous completion and transport flags.
 const STEADY_READ_PATHS = [HUB + "/inbox", HUB + "/agents", "/api/posture/home", "/api/sovereignty"];
@@ -8296,7 +8296,7 @@ function scheduleSteadyRefetch(delay) {
     if ((read && read.transportPending) || pendingPanels.has(job) || trailingPanels.has(job)) return DASHBOARD_STEADY_REFETCH_RETRY_MS;
     if (read && read.state === "state_NOT_SERVED") return DASHBOARD_STEADY_REFETCH_INTERVAL_MS;
     const due = read && steadyReadDueAt(path, read);
-    return Math.max(0, ((read && read.nextReadAt) || 0) - Date.now(), due ? due - steadyNow() : DASHBOARD_STEADY_REFETCH_INTERVAL_MS);
+    return Math.max(0, ((read && read.nextReadAt) || 0) - steadyNow(), due ? due - steadyNow() : DASHBOARD_STEADY_REFETCH_INTERVAL_MS);
   }));
   steadyRefetchTimer = setTimeout(function () {
     steadyRefetchTimer = null;
@@ -8307,7 +8307,7 @@ function scheduleSteadyRefetch(delay) {
       const job = jobsForPaths([path])[0];
       // Admission belongs to this path until its transport settles, including a late abort.
       if (!job || pendingPanels.has(job) || trailingPanels.has(job) || (read && read.transportPending)) return;
-      if (read && (read.state === "state_NOT_SERVED" || Date.now() < read.nextReadAt || steadyNow() < steadyReadDueAt(path, read))) return;
+      if (read && (read.state === "state_NOT_SERVED" || steadyNow() < Math.max(read.nextReadAt, steadyReadDueAt(path, read)))) return;
       void loadPanel(job, true).catch(function () { /* Source feedback survives renderer failures. */ });
     });
     // Full reconnect/poll waves share ordering, while selected decision reads wait only on their own sources.
