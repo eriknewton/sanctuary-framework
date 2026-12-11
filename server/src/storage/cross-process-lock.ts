@@ -819,7 +819,9 @@ async function closeAndRemoveAbortedPathLock(
 
 /** A retry pause never outlasts the wait the caller allowed, however long its retry interval is. */
 function retryWithinBudget(retryMs: number, remainingMs: number): number {
-  return Math.max(0, Math.min(retryMs, remainingMs));
+  // Timers drop the fraction and can wake up to a millisecond early. The last pause must end past the deadline,
+  // or one more attempt starts in the gap and replaces the reason the caller is owed.
+  return Math.max(0, Math.min(retryMs, Math.ceil(remainingMs) + 1));
 }
 
 async function sleepLockRetry(
@@ -1175,9 +1177,18 @@ function assertMasterBarrierCoordinatesHeld(
   }
 }
 
+/** Permanent form of state_UNKNOWN: thrown only once the caller's own wait budget is spent. */
+function unknownRotatorRefusal(path: string): CrossProcessLockError {
+  return new CrossProcessLockError(
+    `master-rotation barrier liveness is indeterminate (${path})`,
+    "io",
+    { diagnosticReason: "probe-unknown" },
+  );
+}
+
 async function observeExclusiveMasterBarrier(
   coordinates: MasterBarrierCoordinates,
-): Promise<"state_ABSENT" | "state_HELD" | "state_UNSETTLED"> {
+): Promise<"state_ABSENT" | "state_HELD" | "state_UNSETTLED" | "state_UNKNOWN" | "state_SLOW"> {
   const initial = await lstat(coordinates.exclusiveSocketPath, { bigint: true })
     .catch((error) => {
       if (errorCode(error) === "ENOENT") return null;
@@ -1193,19 +1204,15 @@ async function observeExclusiveMasterBarrier(
   if (observed === "state_UNSETTLED") return "state_UNSETTLED";
   const probe = await probeSocketOwner(coordinates.exclusiveSocketPath);
   if (probe === "live") return "state_HELD";
-  if (probe === "unknown") {
-    throw new CrossProcessLockError(
-      `master-rotation barrier liveness is indeterminate (${coordinates.exclusiveSocketPath})`,
-      "io",
-      { diagnosticReason: "probe-unknown" },
-    );
-  }
+  // A rotator closing its socket during the probe can look like this. It is never authority to pass; the caller looks again.
+  if (probe === "unknown") return "state_UNKNOWN";
   const outcome = await reapStaleSocketWithSerializedAuthority(
     coordinates.exclusiveSocketPath,
     { dev: String(observed.dev), ino: String(observed.ino) },
     coordinates.exclusiveReaperScaffoldPath,
     coordinates.host,
   );
+  if (outcome === "state_SLOW") return "state_SLOW";
   return outcome === "reaped" ? "state_ABSENT" : "state_HELD";
 }
 
@@ -1354,6 +1361,8 @@ export async function acquireMasterWriteBarrier(
       if (afterContention !== undefined) await afterContention();
       if (Date.now() - started >= timeoutMs) {
         if (beforeBind === "state_UNSETTLED") throw unsettledSocketRefusal(coordinates.exclusiveSocketPath);
+        if (beforeBind === "state_UNKNOWN") throw unknownRotatorRefusal(coordinates.exclusiveSocketPath);
+        if (beforeBind === "state_SLOW") throw slowReaperRefusal();
         throw new CrossProcessLockError(
           `master rotation barrier remained exclusive for ${timeoutMs}ms`,
           "contention",
@@ -1385,6 +1394,8 @@ export async function acquireMasterWriteBarrier(
         if (afterContention !== undefined) await afterContention();
         if (Date.now() - started >= timeoutMs) {
           if (afterBind === "state_UNSETTLED") throw unsettledSocketRefusal(coordinates.exclusiveSocketPath);
+          if (afterBind === "state_UNKNOWN") throw unknownRotatorRefusal(coordinates.exclusiveSocketPath);
+          if (afterBind === "state_SLOW") throw slowReaperRefusal();
           throw new CrossProcessLockError(
             `master rotation barrier remained exclusive for ${timeoutMs}ms`,
             "contention",
@@ -1761,6 +1772,8 @@ async function waitForMasterBarrierReaders(
     let reapsThisPass = 0;
     let deferredStale = false;
     let unsettledReaderPath: string | null = null;
+    let unknownReaderPath: string | null = null;
+    let unfinishedReap: Exclude<ReapOutcome, "reaped"> | null = null;
     const names = await readdir(coordinates.runtimeDir);
     const readerNames = names.filter(
       (name) =>
@@ -1798,11 +1811,10 @@ async function waitForMasterBarrierReaders(
         continue;
       }
       if (probe === "unknown") {
-        throw new CrossProcessLockError(
-          `master write barrier reader liveness is indeterminate (${path})`,
-          "io",
-          { diagnosticReason: "probe-unknown" },
-        );
+        // A reader closing its socket during the probe can look like this. It may still be writing, so this pass cannot
+        // conclude "drained"; end it and look again, since each such probe may cost its whole timeout.
+        unknownReaderPath = path;
+        break;
       }
       // Stale: reap it, but bound the number of serialized reaper spawns per
       // pass. Any remainder is left for the next pass (same overall timeout),
@@ -1812,21 +1824,47 @@ async function waitForMasterBarrierReaders(
         continue;
       }
       reapsThisPass += 1;
-      await reapStaleSocketWithSerializedAuthority(
+      const outcome = await reapStaleSocketWithSerializedAuthority(
         path,
         { dev: String(stats.dev), ino: String(stats.ino) },
         coordinates.readerReaperScaffoldPath,
         coordinates.host,
       );
+      if (outcome === "reaped") continue;
+      if (outcome === "state_SLOW") {
+        // Each slow helper may cost its whole deadline, so one ends the pass, even when it removed the socket first.
+        unfinishedReap = outcome;
+        break;
+      }
+      // A reader's socket name is random and never bound twice, so a missing path proves that reader closed it itself.
+      // Without this look, a caller with no waiting time would be refused over a writer that already left.
+      const gone = await lstat(path).then(() => false, (error) => {
+        if (errorCode(error) === "ENOENT") return true;
+        throw error;
+      });
+      // Only ever set here, never cleared: another reader in this pass may still be writing.
+      if (!gone) unfinishedReap = outcome;
     }
     // Only conclude "drained" when no live readers remain AND no stale sockets
-    // were deferred past the per-pass cap (those must still be reaped).
-    if (liveReaders === 0 && !deferredStale && unsettledReaderPath === null) return;
+    // were deferred past the per-pass cap (those must still be reaped). A reap
+    // that did not finish proves nothing about its socket: the helper may have
+    // found it live.
+    if (liveReaders === 0 && !deferredStale && unsettledReaderPath === null && unknownReaderPath === null &&
+        unfinishedReap === null) return;
     if (Date.now() - started >= timeoutMs) {
       if (unsettledReaderPath !== null) throw unsettledSocketRefusal(unsettledReaderPath);
+      if (unknownReaderPath !== null) {
+        throw new CrossProcessLockError(
+          `master write barrier reader liveness is indeterminate (${unknownReaderPath})`,
+          "io",
+          { diagnosticReason: "probe-unknown" },
+        );
+      }
+      if (unfinishedReap === "state_SLOW") throw slowReaperRefusal();
       throw new CrossProcessLockError(
         `master rotation waited ${timeoutMs}ms for ${liveReaders} active writer session(s) to close` +
-          (deferredStale ? " (plus a stale-reader backlog still draining under the per-pass cap)" : ""),
+          (deferredStale ? " (plus a stale-reader backlog still draining under the per-pass cap)" : "") +
+          (unfinishedReap !== null ? " (plus a stale-reader cleanup that did not finish)" : ""),
         "contention",
       );
     }
@@ -1909,12 +1947,14 @@ async function evictStaleBarrierReaders(
     const probe = await probeSocketOwner(path);
     if (probe !== "stale") continue;
     evictions += 1;
-    await reapStaleSocketWithSerializedAuthority(
+    const outcome = await reapStaleSocketWithSerializedAuthority(
       path,
       { dev: String(stats.dev), ino: String(stats.ino) },
       coordinates.readerReaperScaffoldPath,
       coordinates.host,
-    ).catch(() => undefined);
+    ).catch(() => "failed" as const);
+    // One slow or failed helper ends the sweep: an admitted caller never waits out several deadlines for optional cleanup.
+    if (outcome === "state_SLOW" || outcome === "failed") return;
   }
 }
 
@@ -2278,10 +2318,12 @@ async function acquireKernelLock(
   let deadline = options.monotonicDeadlineMs ?? Infinity;
   let unknownOwner = false;
   let unsettledSocketPath: string | null = null;
+  let slowReaper = false;
   const assertBudget = () => {
     // A timed-out acquisition must never enter its callback; retain the last refusal's meaning across retry delays.
     if (monotonicNow() >= deadline) {
       if (unsettledSocketPath !== null) throw unsettledSocketRefusal(unsettledSocketPath);
+      if (slowReaper) throw slowReaperRefusal();
       throw new CrossProcessLockError(
         unknownOwner
           ? `kernel custody lock owner liveness is indeterminate (${lockIdentity}); refusing to unlink`
@@ -2346,6 +2388,7 @@ async function acquireKernelLock(
       secureKernelListener(acquired);
       // This call now owns and has secured the path, so an earlier look at someone else's socket no longer explains a refusal.
       unsettledSocketPath = null;
+      slowReaper = false;
       // The hook is test-only scheduling control; no hook means no await and no yield.
       const hook = options.__testAfterKernelSocketAcquired;
       if (hook !== undefined) await hook(socketPath);
@@ -2381,6 +2424,7 @@ async function acquireKernelLock(
       });
       // Only the latest look may name the refusal: a socket that is gone is ordinary contention, not a broad one.
       unsettledSocketPath = null;
+      slowReaper = false;
       if (observed === null) continue;
       const settled = await settleOwnedSocketPermissions(socketPath, observed);
       if (settled === null) continue;
@@ -2428,15 +2472,19 @@ async function acquireKernelLock(
         // Another contender may own the reaper lock or may already have replaced
         // the stale inode with its live socket. Retry the main acquire within the
         // caller's bound; never turn normal serialized progress into an I/O fault.
+        // A helper stopped at its deadline proves nothing either way, and a busy machine alone can cause it.
+        slowReaper = reaperOutcome === "state_SLOW";
         contentions += 1;
         options.onContended?.(contentions);
         if (monotonicNow() >= deadline) {
+          if (slowReaper) throw slowReaperRefusal();
           throw new CrossProcessLockError(
             `kernel custody lock ${socketPath} remained held for ${timeoutMs}ms`,
             "contention",
           );
         }
-        await sleepLockRetry(options.retryMs ?? CROSS_PROCESS_LOCK_RETRY_MS, abortSignal, socketPath);
+        await sleepLockRetry(retryWithinBudget(options.retryMs ?? CROSS_PROCESS_LOCK_RETRY_MS, deadline - monotonicNow()),
+          abortSignal, socketPath);
         continue;
       }
       if (probe === "unknown") {
@@ -2452,7 +2500,8 @@ async function acquireKernelLock(
             { diagnosticReason: "probe-unknown" },
           );
         }
-        await sleepLockRetry(options.retryMs ?? CROSS_PROCESS_LOCK_RETRY_MS, abortSignal, socketPath);
+        await sleepLockRetry(retryWithinBudget(options.retryMs ?? CROSS_PROCESS_LOCK_RETRY_MS, deadline - monotonicNow()),
+          abortSignal, socketPath);
         continue;
       }
       contentions += 1;
@@ -2463,7 +2512,8 @@ async function acquireKernelLock(
           "contention",
         );
       }
-      await sleepLockRetry(options.retryMs ?? CROSS_PROCESS_LOCK_RETRY_MS, abortSignal, socketPath);
+      await sleepLockRetry(retryWithinBudget(options.retryMs ?? CROSS_PROCESS_LOCK_RETRY_MS, deadline - monotonicNow()),
+        abortSignal, socketPath);
     }
   }
 }
@@ -2653,6 +2703,19 @@ async function assertExistingTargetLockShape(path: string): Promise<void> {
 }
 
 /**
+ * "reaped" alone proves the stale socket is gone. "retry" means another process
+ * made progress or the socket is still there; "state_SLOW" means the helper was
+ * stopped at its deadline. Neither is authority to proceed: the caller looks
+ * again while its own wait budget lasts.
+ */
+type ReapOutcome = "reaped" | "retry" | "state_SLOW";
+
+/** Permanent form of state_SLOW: thrown only once the caller's own wait budget is spent, or when the helper cannot be stopped. */
+function slowReaperRefusal(): CrossProcessLockError {
+  return new CrossProcessLockError("stale-socket reaper exceeded its bounded deadline", "io", { diagnosticReason: "reaper-deadline" });
+}
+
+/**
  * Serialize the complete stale-socket proof and unlink under an OS advisory
  * lock on the inert scaffold. The parent never unlinks: helper death releases
  * only reaper authority, while the process-owned listening socket remains the
@@ -2665,7 +2728,7 @@ async function reapStaleSocketWithSerializedAuthority(
   scaffoldPath: string,
   host: NodeJS.Platform,
   afterStarted?: (pid: number) => void,
-): Promise<"reaped" | "retry"> {
+): Promise<ReapOutcome> {
   const script = String.raw`
 const fs=require('node:fs'); const net=require('node:net');
 const [path,dev,ino]=process.argv.slice(1); let refusals=0;
@@ -2679,7 +2742,7 @@ probe();`;
   const commandArgs = host === "darwin"
     ? ["-k", "-t", "0", scaffoldPath, process.execPath, "-e", script, socketPath, expected.dev, expected.ino]
     : ["-n", scaffoldPath, process.execPath, "-e", script, socketPath, expected.dev, expected.ino];
-  return await new Promise<"reaped" | "retry">((resolve, reject) => {
+  return await new Promise<ReapOutcome>((resolve, reject) => {
     // `detached: true` makes the reaper command its own process-group leader, so
     // the grandchild node reaper script (spawned by lockf/flock) shares that
     // group. On the bounded deadline we kill the whole GROUP, never just the
@@ -2710,15 +2773,27 @@ probe();`;
     child.stderr.on("data", (chunk) => {
       if (stderr.length < 4096) stderr += String(chunk).slice(0, 4096 - stderr.length);
     });
+    let timedOut = false;
+    let stopTimer: ReturnType<typeof setTimeout> | undefined;
     const timer = setTimeout(() => {
+      timedOut = true;
       killReaperGroup();
-      reject(new CrossProcessLockError("stale-socket reaper exceeded its bounded deadline", "io", { diagnosticReason: "reaper-deadline" }));
+      // A helper that will not stop could still unlink a successor's socket, so this arm refuses instead of looking again.
+      stopTimer = setTimeout(() => reject(slowReaperRefusal()), STALE_REAPER_TIMEOUT_MS);
     }, STALE_REAPER_TIMEOUT_MS);
+    // "close" waits for every process holding the helper's pipes, so the script under flock/lockf has exited too.
+    child.once("close", () => {
+      if (!timedOut) return;
+      clearTimeout(stopTimer);
+      resolve("state_SLOW");
+    });
     child.once("error", (error) => {
       clearTimeout(timer);
       reject(new CrossProcessLockError(`stale-socket reaper failed to start: ${errorMessage(error)}`, "capability"));
     });
     child.once("exit", (code, signal) => {
+      // Past the deadline only "close" may settle: the direct child can exit before the script it started.
+      if (timedOut) return;
       clearTimeout(timer);
       if (code === 0) resolve("reaped");
       else if (signal !== null) {
@@ -2742,7 +2817,7 @@ export async function __testReapStaleSocketWithSerializedAuthority(
   expected: KernelDirectoryIdentity,
   scaffoldPath: string,
   host: NodeJS.Platform,
-): Promise<"reaped" | "retry"> {
+): Promise<ReapOutcome> {
   return await reapStaleSocketWithSerializedAuthority(
     socketPath,
     expected,
@@ -3507,8 +3582,10 @@ async function finishKernelClose(acquired: AcquiredKernelLock): Promise<void> {
       await ensureInertLockScaffold(dirname(acquired.socketPath), name);
       scaffoldPath = join(dirname(acquired.socketPath), name);
     }
-    await reapStaleSocketWithSerializedAuthority(acquired.socketPath,
+    const outcome = await reapStaleSocketWithSerializedAuthority(acquired.socketPath,
       { dev: String(after.dev), ino: String(after.ino) }, scaffoldPath, acquired.host);
+    // A release has no later look, so a helper stopped at its deadline is a failed release, never a quiet one.
+    if (outcome === "state_SLOW") throw slowReaperRefusal();
   }
 }
 
