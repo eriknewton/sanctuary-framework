@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createContext, runInContext } from "node:vm";
 import { getClientScript } from "../../../src/dashboard/v1_1/client.js";
+import { confirmedProof } from "./fixtures/agent-proof.js";
 const DEADLINE_MS = 5 * 1000; // UI responsiveness budget, not evidence freshness.
 const home = {
   origin_machine: "fixture-mac",
@@ -61,6 +62,7 @@ function harness(overrides: Record<string, () => unknown> = {}, hub = "/api/hub"
     document: { getElementById: (id: string) => elements[id] || (id === "main" ? main : id === "fortress" ? fortress : id === "dashboard-config" ? { textContent: JSON.stringify({ hubApiBase: hub }) } : null), addEventListener: (event: string, listener: (event: unknown) => void) => { listeners[event] = listener; }, querySelectorAll: () => [], documentElement: { setAttribute() {}, removeAttribute() {} } },
     window: { addEventListener() {} }, location: { hash: "", search: "", origin: "http://fixture" },
     sessionStorage: { getItem: () => null }, URLSearchParams, URL, AbortController, TextDecoder, Element, Date,
+    performance: { now: () => Date.now() }, // Elapsed time follows the fake clock; clock-skew cases live in agent-named-reason.test.ts.
     setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, EventSource: class { listeners: Record<string, (event: { data: string }) => void> = {}; constructor() { streams.push(this); } close() {} addEventListener(name: string, listener: (event: { data: string }) => void) { this.listeners[name] = listener; } },
     fetch: (url: string) => {
       urls.push(url);
@@ -152,7 +154,9 @@ describe("dashboard bounded independent hydration", () => {
       const evidence = { last_enforcement_evidence_at: timestamp, freshness_window_ms: msPerMinute };
       const h = harness({
         "/api/hub/agents": () => response({ data: { agents: [{ agent_id: "fixture", status: "active" }] } }),
-        "/api/posture/home": () => response({ ...home, castle_wall: { arm_state: "armed", ...evidence }, agents: [{ agent_id: "fixture", enforcement_active: "active", ...evidence }] }),
+        "/api/posture/home": () => response({ ...home, server_now: iso, castle_wall: { arm_state: "armed", ...evidence },
+          // Every other green condition holds, so only the evidence time can be what refuses.
+          agents: [{ agent_id: "fixture", ...confirmedProof(Date.now(), msPerMinute), ...evidence }] }),
       });
       await settle();
       // fail-before-exempt: protective-render plant recorded in the slice 3b evidence.
@@ -514,9 +518,11 @@ describe("dashboard bounded independent hydration", () => {
     expect(homeReads).toBeLessThanOrEqual(maxReadsPerSource);
   });
   it("missing per-agent freshness cannot borrow the machine timestamp", async () => {
-    vi.useFakeTimers(); const h = harness({ "/api/posture/home": () => response({ ...home, castle_wall: { arm_state: "armed", last_enforcement_evidence_at: new Date().toISOString(), freshness_window_ms: 60_000 }, agents: [{ agent_id: "fixture", enforcement_active: "active" }] }) }); await settle();
+    vi.useFakeTimers(); const h = harness({ "/api/posture/home": () => response({ ...home, castle_wall: { arm_state: "armed", last_enforcement_evidence_at: new Date().toISOString(), freshness_window_ms: 60_000 }, server_now: new Date().toISOString(),
+      agents: [{ agent_id: "fixture", status: "active", enforcement_active: "active", enforcement_reason: "confirmed" }] }) }); await settle();
     const html = runInContext('renderPostureAgentRows(state.posture.home)', h.context);
-    expect(html).not.toContain(">Enforcing</span>");
+    expect(html).not.toMatch(/state-chip good|tone-verified|>PROTECTED</);
+    expect(html).toContain("NOT CONFIRMED");
   });
   it("anomaly 503 stays local and cannot render a checked empty detector", async () => {
     vi.useFakeTimers(); const h = harness({ "/api/anomaly/findings": () => response({}, 503) }); await settle();
@@ -664,7 +670,8 @@ describe("D5 closure", () => {
     const rendered = () => h.main.innerHTML + runInContext('renderAgentInspectPanel(state.agents[0])', h.context);
     // The shared Agents table uses the protective chip; tile labels may name protection without claiming it.
     expect(rendered()).not.toMatch(/state-chip good|state-dot live|att-agent verified|tone-verified/i);
-    runInContext(`state.posture.home.agents = [{ agent_id: "other", enforcement_active: "active", last_enforcement_evidence_at: new Date().toISOString(), freshness_window_ms: 60000 }]; rerender()`, h.context);
+    runInContext(`state.posture.home.agents = [${JSON.stringify({ agent_id: "other", ...confirmedProof(Date.now(), 60_000) })}];
+      agentClock = agentResponseClock({ server_now: ${JSON.stringify(new Date().toISOString())} }, agentRequestClock()); rerender()`, h.context);
     // The shared Agents table uses the protective chip; tile labels may name protection without claiming it.
     expect(rendered()).not.toMatch(/state-chip good|state-dot live|att-agent verified|tone-verified/i);
     runInContext('state.posture.home.agents[0].agent_id = "fixture"; rerender()', h.context);
@@ -724,7 +731,7 @@ describe("D5 closure", () => {
     const h = harness({
       "/api/hub/agents": () => response({ data: { agents: [{ agent_id: "fixture", status: "active" }] } }),
       "/api/posture/home": () => ++homeReads === 1
-        ? response({ ...home, agents: [{ agent_id: "fixture", enforcement_active: "active", last_enforcement_evidence_at: new Date().toISOString().replace("Z", "+00:00"), freshness_window_ms: 1000 }] })
+        ? response({ ...home, server_now: new Date().toISOString(), agents: [{ agent_id: "fixture", ...confirmedProof(Date.now(), 1000), last_enforcement_evidence_at: new Date().toISOString().replace("Z", "+00:00") }] })
         : pending(),
     }); await settle(); runInContext('state.route = "agents"; rerender()', h.context);
     // The shared Agents table uses the protective chip; tile labels may name protection without claiming it.
@@ -818,7 +825,7 @@ describe("D5 closure", () => {
     expect(h.main.innerHTML).not.toContain('state-chip good');
     runInContext('state.route = "posture"; rerender()', h.context);
     // Pins the per-agent row after the Overview retarget; Castle Wall can also be UNKNOWN.
-    expect(h.main.innerHTML).toMatch(/data-agent-id="fixture"[\s\S]*?<span class="state-chip unknown overview-chip"><span class="overview-chip-head"><i aria-hidden="true"><\/i>UNKNOWN<\/span>/);
+    expect(h.main.innerHTML).toMatch(/data-agent-id="fixture"[\s\S]*?<span class="state-chip unknown overview-chip"><span class="overview-chip-head"><i aria-hidden="true"><\/i>NOT CONFIRMED<\/span>/);
     expect(h.main.innerHTML).not.toContain("status active");
   });
   it("agent_status events re-read the roster instead of mutating it locally", async () => {

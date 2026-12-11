@@ -27,6 +27,36 @@ export { PAPER_INK_ROOT_TOKENS_CSS, THEME_BOOTSTRAP_SCRIPT } from "../dashboard/
 export { CONSOLE_FONT_FACE_CSS } from "../dashboard/design-fonts.js";
 
 /**
+ * The per-agent evidence clock, shared by every page that can show an agent as
+ * protected: the two posture pages (through AGENT_PILL_FN_SOURCE below) and the
+ * v1.1 dashboard (`dashboard/v1_1/client.ts`, which embeds this constant
+ * directly because it has its own timers, listeners and markup).
+ *
+ * Declarations only: no listener, no timer and no DOM access, so a page can
+ * embed it without acquiring behaviour. `agentClock` holds the clock of the one
+ * response on screen; the embedding page assigns it from `agentResponseClock`.
+ */
+export const AGENT_CLOCK_FN_SOURCE = `
+  // Must match POSTURE_AUDIT_TIMESTAMP_PARSER_SOURCE in posture-home-types.ts, embedded by every page that embeds this.
+  var agentClock = null;
+  // Without a monotonic clock elapsed time cannot be bounded, so the missing reading is NaN and never confers freshness.
+  function agentElapsedNow() { return typeof performance !== "undefined" ? performance.now() : NaN; }
+  function agentRequestClock() { return { elapsed: agentElapsedNow(), wall: Date.now() }; }
+  function agentResponseClock(home, sent) {
+    // Must match server_now in posture-home-types.ts. Each response owns its lifetime, charged from when its request was sent.
+    sent = sent || { elapsed: NaN, wall: NaN }; // Missing request timing cannot confer freshness.
+    return { server: parseEvidenceTimestamp(home.server_now), elapsed: sent.elapsed, wall: sent.wall };
+  }
+  function agentServerNow(clock) {
+    clock = clock || agentClock;
+    return clock ? clock.server + Math.max(0, agentElapsedNow() - clock.elapsed, Date.now() - clock.wall) : NaN;
+  }
+  function agentCurrent(row, clock) {
+    // Must match agentVerdict in posture.ts: browser wall-clock skew cannot extend signed validity.
+    return row.enforcement_active === "active" && Number.isFinite(parseEvidenceTimestamp(row.last_enforcement_evidence_at)) && Number.isFinite(parseEvidenceTimestamp(row.valid_until)) && agentServerNow(clock) < parseEvidenceTimestamp(row.valid_until);
+  }`;
+
+/**
  * The agent Standing pill: the most-screenshotted honesty surface (#634).
  *
  * GREEN ("enforcement active") is earned ONLY by CONFIRMED live enforcement for
@@ -37,33 +67,22 @@ export { CONSOLE_FONT_FACE_CSS } from "../dashboard/design-fonts.js";
  * so neither surface can weaken the color model independently. A test pins the
  * two interpolations byte-identical (#641).
  */
-export const AGENT_PILL_FN_SOURCE = `
-  // Must match POSTURE_AUDIT_TIMESTAMP_PARSER_SOURCE in posture-home-types.ts, embedded by both pages.
-  var agentClock = null;
+export const AGENT_PILL_FN_SOURCE = `${AGENT_CLOCK_FN_SOURCE}
   var agentExpiryTimer = null;
   var agentRedraw = null;
-  function agentRequestClock() { return { elapsed: performance.now(), wall: Date.now() }; }
   if (typeof document !== "undefined") document.addEventListener("visibilitychange", function () {
     if (!document.hidden && agentRedraw) agentRedraw();
   });
+  // Must match the wake events in bindHashRoute (dashboard/v1_1/client.ts).
   // Wake events must recheck wall time even when the performance clock paused during sleep.
   if (typeof window !== "undefined") ["pageshow", "focus"].forEach(function (event) {
     window.addEventListener(event, function () { if (agentRedraw) agentRedraw(); });
   });
-  function agentServerNow(clock) {
-    clock = clock || agentClock;
-    return clock ? clock.server + Math.max(0, performance.now() - clock.elapsed, Date.now() - clock.wall) : NaN;
-  }
-  function agentCurrent(row, clock) {
-    // Must match agentVerdict in posture.ts: browser wall-clock skew cannot extend signed validity.
-    return row.enforcement_active === "active" && Number.isFinite(parseEvidenceTimestamp(row.last_enforcement_evidence_at)) && Number.isFinite(parseEvidenceTimestamp(row.valid_until)) && agentServerNow(clock) < parseEvidenceTimestamp(row.valid_until);
-  }
   function acceptAgentClock(home, redraw, sent) {
     // Must match server_now in posture-home-types.ts; retain one clock and timer, replaced by each response.
     clearTimeout(agentExpiryTimer);
     // Each response owns its lifetime; neither an old server clock nor sleep may extend it.
-    sent = sent || { elapsed: NaN, wall: NaN }; // Missing request timing cannot confer freshness.
-    var clock = { server: parseEvidenceTimestamp(home.server_now), elapsed: sent.elapsed, wall: sent.wall };
+    var clock = agentResponseClock(home, sent);
     agentClock = clock;
     // Must match applyHome in posture-home-html.ts: the draw owns this response's clock across asynchronous polls.
     function pill(row) { return agentPill(row, clock); }

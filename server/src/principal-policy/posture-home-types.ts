@@ -47,7 +47,7 @@ export const AUDIT_CHAIN_VERIFIED_MAX_AGE_MS = 10 * 60 * 1000; // Ten minutes, i
 // Must match parseIsoInstantWithOffset in core/time.ts; the existing client-time-parity test
 // executes this through getClientScript, and all audit consumers embed these same bytes.
 // Must match timestamp parsing in LIVENESS_SCHEDULE_FN_SOURCE in castle-wall/liveness/browser-contract.ts.
-// Must match agentCurrent and acceptAgentClock in posture-html-shared.ts.
+// Must match agentCurrent and agentResponseClock in posture-html-shared.ts, which also run in dashboard/v1_1/client.ts.
 export const POSTURE_AUDIT_TIMESTAMP_PARSER_SOURCE = String.raw`function parseEvidenceTimestamp(value) {
   if (typeof value !== "string") return undefined;
   const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(?:Z|([+-])(\d{2}):(\d{2}))$/.exec(value);
@@ -89,7 +89,7 @@ export const POSTURE_AUDIT_TIMESTAMP_PARSER_SOURCE = String.raw`function parseEv
  * endpoint. Built by `buildHome` in `posture-routes.ts`.
  */
 export interface PostureHome {
-  /** Server wall time at composition; must match acceptAgentClock in posture-html-shared.ts. */
+  /** Server wall time at composition; must match agentResponseClock in posture-html-shared.ts. */
   server_now?: string;
   castle_wall_liveness?: LivenessProjection;
   /** Shared inventory; must match protection_layers in posture-home-html.ts and dashboard/v1_1/client.ts. Older producers may omit it. */

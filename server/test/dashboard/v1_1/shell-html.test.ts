@@ -299,9 +299,10 @@ describe("v1.1 dashboard shell HTML", () => {
   it("the folded posture detail honors the never-overclaim seal (green only on armed)", () => {
     const client = getClientScript();
     // Castle Wall reads green/Enforcing ONLY on an armed arm-state; the
-    // per-agent pill reads green ONLY on confirmed live enforcement.
+    // per-agent chip takes its green tone ONLY from the one verdict function.
     expect(client).toContain('armState === "armed"');
-    expect(client).toContain('a.enforcement_active === "active"');
+    expect(client).toContain('overviewChip(verdict.green ? "good"');
+    expect(client.match(/green: true/g)).toHaveLength(1);
   });
 
   it("the folded posture detail uses named layers only (no L1/L2/L3/L4 in copy)", () => {
