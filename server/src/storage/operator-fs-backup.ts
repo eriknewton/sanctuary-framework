@@ -17,6 +17,9 @@ const PRIVATE_DIRECTORY_MODE = 0o700;
 const PERMISSION_BITS = 0o7777;
 interface ArchiveRecord { version: number; name: string; fingerprint: TreeFingerprint; length: number; sha256: string }
 
+/** Only these completed observations authorize removal of an older incomplete pair. */
+export class IncompleteBackupError extends Error {}
+
 /** Return the companion record name for a stored tar. */
 export function backupRecordPath(path: string): string {
   return path.slice(0, -REHOME_ARCHIVE_SUFFIX.length) + REHOME_RECORD_SUFFIX;
@@ -51,7 +54,12 @@ async function checkPrivateFile(handle: FileHandle, path: string): Promise<void>
 
 async function readRecord(handle: FileHandle, path: string): Promise<ArchiveRecord> {
   await checkPrivateFile(handle, path);
-  const record = await open(backupRecordPath(path), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  let record: FileHandle;
+  try { record = await open(backupRecordPath(path), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new IncompleteBackupError(`Stored archive record is missing at ${backupRecordPath(path)}`, { cause: error });
+    throw error;
+  }
   let parsed: ArchiveRecord;
   try {
     await checkPrivateFile(record, backupRecordPath(path));
@@ -62,7 +70,7 @@ async function readRecord(handle: FileHandle, path: string): Promise<ArchiveReco
   if (!parsed || parsed.version !== FORMAT_VERSION || typeof parsed.name !== "string" || parsed.name.includes("\0") || parsed.name !== basename(parsed.name) || ["", ".", ".."].includes(parsed.name) || !/^[a-f0-9]{64}$/.test(parsed.fingerprint?.legacy) || !/^[a-f0-9]{64}$/.test(parsed.fingerprint?.comparison) || !Number.isSafeInteger(parsed.length) || parsed.length <= 0 || !/^[a-f0-9]{64}$/.test(parsed.sha256)) throw new Error("Stored archive metadata refused");
   const actual = await archiveDigest(handle);
   // Neither reuse nor restore accepts metadata without checking the complete stored tar.
-  if (actual.length !== parsed.length || actual.sha256 !== parsed.sha256) throw new Error(`Stored archive bytes refused at ${path}`);
+  if (actual.length !== parsed.length || actual.sha256 !== parsed.sha256) throw new IncompleteBackupError(`Stored archive bytes refused at ${path}`);
   return parsed;
 }
 
@@ -116,7 +124,7 @@ export async function createTreeBackup(source: string, path: string, root: strin
     const held = await archive.stat();
     if (!held.isFile() || held.uid !== process.getuid?.() || held.nlink !== 1 || (held.mode & PERMISSION_BITS) !== PRIVATE_FILE_MODE) throw new Error(`Backup archive custody refused at ${path}`);
     stage = await change({ op: "stage", path: join(dirname(source), ".rehome-"), base }, owner) as string;
-    await pipeTreeArchive({ path: source, owner }, stage, owner, dependencies, archive);
+    await pipeTreeArchive({ path: source, owner, skippedPaths: before.skippedPaths }, stage, owner, dependencies, archive);
     const copied = await transferFingerprint(join(stage, basename(source)), base, owner, dependencies);
     const after = await transferFingerprint(source, base, owner, dependencies);
     // A backup is retained only when its exact streamed bytes reproduce the unchanged source tree.

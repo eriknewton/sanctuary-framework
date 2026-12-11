@@ -87,7 +87,7 @@ export interface AgentRehomeAdapter {
 /** Operations injected so re-home planning/execution is unit-testable without touching the host. */
 export interface RehomeOps {
   /** Inspect all prospective sources before any plan changes. */
-  verifySourceCustody(paths: string[]): Promise<void>;
+  verifySourceCustody(paths: string[], destinations?: string[]): Promise<void>;
   /**
    * Verify the prospective account home before any secret backup/move.
    * The real implementation must fail closed on symlinks or foreign custody;
@@ -237,6 +237,8 @@ export interface RehomeStepResult {
   sourceHash?: RehomePathHash;
   destinationHash?: RehomePathHash;
   chownExcludedPaths?: string[];
+  /** Original-name sibling retained for rollback reporting. */
+  leftoverPath?: string;
 }
 
 /**
@@ -343,7 +345,7 @@ export async function executeRehomePlan(
   newAccountUidGid: { uid: number; gid: number },
   options: ExecuteRehomePlanOptions = {},
 ): Promise<RehomeStepResult[]> {
-  await ops.verifySourceCustody(plan.steps.map(step => step.entry.sourcePath));
+  await ops.verifySourceCustody(plan.steps.map(step => step.entry.sourcePath), plan.steps.map(step => step.destPath));
   await ops.verifyDestinationHomeCustody(plan.newAccountHome, newAccountUidGid);
   const results: RehomeStepResult[] = [];
   for (const step of plan.steps) {
@@ -421,7 +423,7 @@ export async function executeRehomePlan(
         const backup = await ops.backup(step.entry.sourcePath);
         backupPath = backup.backupPath;
       }
-      const recordMove = (): void => {
+      const recordMove = (leftover?: string): void => {
         if (stepResult === undefined) {
           stepResult = { entry: step.entry, destPath: step.destPath, status: "moved", backupPath };
           results.push(stepResult);
@@ -429,6 +431,7 @@ export async function executeRehomePlan(
           stepResult.status = "moved";
           stepResult.backupPath = backupPath;
         }
+        if (leftover) stepResult.leftoverPath = leftover;
       };
       await ops.move(step.entry.sourcePath, step.destPath, destinationParentGuard, recordMove);
       recordMove();

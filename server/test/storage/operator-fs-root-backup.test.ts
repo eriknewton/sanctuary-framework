@@ -11,6 +11,7 @@ function mapped(path: unknown): any { return typeof path === "string" && path.st
 vi.mock("node:fs/promises", async original => {
   const real = await original<typeof import("node:fs/promises")>();
   return { ...real,
+    lstat: (path: any, ...args: any[]) => (real.lstat as any)(mapped(path), ...args),
     readdir: (path: any, ...args: any[]) => (real.readdir as any)(mapped(path), ...args),
     readlink: (path: any, ...args: any[]) => (real.readlink as any)(mapped(path), ...args),
     open: async (path: any, ...args: any[]) => {

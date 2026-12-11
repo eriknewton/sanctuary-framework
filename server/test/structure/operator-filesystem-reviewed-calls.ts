@@ -438,6 +438,8 @@ export const REVIEWED_FILESYSTEM_CALLS: Record<string, readonly string[]> = {
     "e02f62ffef215c36837892bd4a383be83ea066a1c8bf666686b7a0f40b67c6db"
   ],
   "storage/operator-fs-tree.ts": [
+    // Only the owning non-root helper grants removal permissions through the checked directory.
+    "ebf2b8866ad4e00cd51ae20dc7cf343e3400d7b78893e46c42ccc9f08ad5dc1a",
     "4ac4557516836ee9afbd3639e52e6afa106ef33f94912d5954561b2c64a71a2d",
     "ed9c846051440b9dca3136f8337062784954be8444a5cdb3de97c13eca7b7a31"
   ],

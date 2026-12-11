@@ -897,6 +897,7 @@ describe("castle-wall/provision/orchestrate", () => {
     // clean rollback -- rolledBack must be false, never true, and the
     // ORIGINAL abort reason (the daemon-install failure) must still survive.
     expect(result).toMatchObject({ kind: "aborted", stage: "install-daemon", rolledBack: false });
+    expect(ops.print).toHaveBeenCalledWith("Restore failed: restore also failed");
     if (result.kind === "aborted") {
       expect(result.reason).toMatch(/launchctl bootstrap exited 5/);
     }
@@ -2980,4 +2981,17 @@ it("a stopped existing account still enters home custody and a refusal stops bef
   expect(rehome).toHaveBeenCalledWith(AGENT_UID, AGENT_UID);
   expect(outcome).toMatchObject({ kind: "aborted", stage: "rehome" });
   expect(ops.arm).not.toHaveBeenCalled(); expect(ops.installHarnessDaemon).not.toHaveBeenCalled();
+});
+
+
+it("a completed rollback names its recorded leftover and preserves restore detail", async () => {
+  const leftover = "/tmp/fixture/.sanctuary-moved-source-00000000-0000-0000-0000-000000000000";
+  const ops = happyPathOps({
+    installHarnessDaemon: vi.fn(async () => ({ ok: false as const, error: "fixture install refusal", daemonPreexisted: false })),
+    rehome: vi.fn(async () => ({ results: [{ entry: { sourcePath: "/tmp/fixture/source", destRelativePath: "source", isSecret: true }, destPath: "/tmp/fixture/destination", status: "moved" as const, leftoverPath: leftover }], plan: { harnessId: "hermes", newAccountHome: "/tmp/fixture/destination", steps: [], requiresInteractiveReconsent: false } })),
+    restoreRehome: vi.fn(async () => ({ fullyRestored: true, restoredCount: 1, attemptedCount: 1, backupPaths: [], conflictPaths: [], failedPaths: [], restoreErrors: ["cleanup was incomplete"] })),
+  });
+  await runProvisionFlow(baseCtx(), ops);
+  expect(ops.print).toHaveBeenCalledWith(`Files were restored; inspect the recorded leftover at ${leftover}.`);
+  expect(ops.print).toHaveBeenCalledWith("Restore detail: cleanup was incomplete");
 });

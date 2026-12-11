@@ -89,6 +89,10 @@ export async function performOperatorChange(change: OperatorChange, progress?: (
     } finally { await handle.close(); }
     return;
   }
+  if (change.op === "entryIdentity") {
+    try { const { dev, ino } = await lstat(change.path); return { dev, ino }; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
+  }
   if (change.op === "fingerprint") return fingerprintTree(change.path, progress);
   if (change.op === "inspectOwner") return inspectTreeOwner(change.path, change.uid, progress, change.excludeDataVault === true);
   if (change.op === "stage") {

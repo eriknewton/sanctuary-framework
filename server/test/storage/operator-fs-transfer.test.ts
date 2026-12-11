@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
-import { chmod, link, lstat, mkdir, mkdtemp, readFile, readlink, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, mkdtemp, readFile, readlink, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { operatorChange } from "../../src/storage/operator-fs.js";
-import { fingerprintTree } from "../../src/storage/operator-fs-tree.js";
+import { fingerprintTree, removeTreeWithProgress } from "../../src/storage/operator-fs-tree.js";
 import { transferTree, type TreeTransferDependencies } from "../../src/storage/operator-fs-transfer.js";
 
 const BSD_TAR = process.env.REHOME_TEST_BSDTAR ?? (process.platform === "darwin" ? "/usr/bin/tar" : undefined);
@@ -260,4 +260,111 @@ it.skipIf(!BSD_TAR)("bsdtar preserves the complete Hermes runtime tree", async (
   expect(await fingerprintTree(f.destination)).toEqual(before);
   expect((await lstat(join(f.destination, "executable"))).ino).toBe((await lstat(join(f.destination, "second-name"))).ino);
   expect(await readdir(f.root)).toEqual(["destination"]);
+});
+
+
+it.each(["whole source", "lost reply", "absent names", "replaced source", "failed check", "leftover check fails"])("rename recovery preserves the complete bytes with %s", async state => {
+  const f = await fixture(); await writeFile(f.source, "original");
+  let leftover = ""; let failed = false;
+  const recorded = vi.fn();
+  const action = transferTree(f.source, f.destination, owner, owner, f.root, f.root, true, { change: async (change, identity) => {
+    expect(identity).toEqual(owner);
+    if (failed && state === "failed check" && change.op === "entryIdentity") throw new Error("entry read unavailable");
+    if (failed && state === "leftover check fails" && change.op === "entryIdentity" && change.path === leftover) throw new Error("leftover read unavailable");
+    if (change.op === "rename" && change.path === f.source) {
+      leftover = change.destination;
+      if (state === "lost reply" || state === "leftover check fails") await rename(f.source, leftover);
+      if (state === "absent names") await rm(f.source);
+      if (state === "replaced source") { await rename(f.source, leftover); await writeFile(f.source, "replacement"); }
+      failed = true; throw new Error("rename response unavailable");
+    }
+    return operatorChange(change, identity);
+  } }, recorded);
+  if (state === "lost reply") {
+    await expect(action).resolves.toBeUndefined();
+    expect(recorded).toHaveBeenCalledWith(leftover);
+    await expect(lstat(leftover)).rejects.toMatchObject({ code: "ENOENT" });
+  } else {
+    await expect(action).rejects.toThrow(state === "whole source" ? `complete source remains at ${f.source}` : `complete destination remains at ${f.destination}`);
+  }
+  if (state === "whole source") {
+    expect(await readFile(f.source)).toEqual(Buffer.from("original"));
+    await expect(lstat(f.destination)).rejects.toMatchObject({ code: "ENOENT" });
+  } else expect(await readFile(f.destination)).toEqual(Buffer.from("original"));
+  if (state === "replaced source") {
+    expect(await readFile(f.source)).toEqual(Buffer.from("replacement"));
+    expect(await readFile(leftover)).toEqual(Buffer.from("original"));
+  }
+  if (state === "failed check") expect(await readFile(f.source)).toEqual(Buffer.from("original"));
+  if (state === "absent names" || state === "leftover check fails") expect(recorded).toHaveBeenCalledWith(leftover);
+  if (state === "leftover check fails") {
+    expect(await readFile(leftover)).toEqual(Buffer.from("original"));
+    await expect(lstat(f.source)).rejects.toMatchObject({ code: "ENOENT" });
+  }
+  if (["whole source", "replaced source", "failed check"].includes(state)) expect(recorded).not.toHaveBeenCalled();
+});
+
+it("removal unlinks a socket, fifo, mode-000 file and link and empties an owned read-only folder", async () => {
+  const { createServer } = await import("node:net");
+  const { execFileSync } = await import("node:child_process");
+  const f = await fixture(); await mkdir(f.source);
+  const target = join(f.root, "target"); await writeFile(target, "target bytes");
+  await writeFile(join(f.source, "closed"), "stored bytes", { mode: 0 });
+  await symlink(target, join(f.source, "link"));
+  await mkdir(join(f.source, "readonly")); await writeFile(join(f.source, "readonly", "data"), "data"); await chmod(join(f.source, "readonly"), 0o500);
+  execFileSync("mkfifo", [join(f.source, "fifo")]);
+  const server = createServer(); await new Promise<void>(resolve => server.listen(join(f.source, "socket"), resolve));
+  try { await removeTreeWithProgress(f.source, false); }
+  finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+  await expect(lstat(f.source)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await readFile(target, "utf8")).toBe("target bytes");
+});
+
+it("a home with a socket, fifo and read-only folder moves its stored bytes and names skipped entries", async () => {
+  const { createServer } = await import("node:net");
+  const { execFileSync } = await import("node:child_process");
+  const f = await fixture(); await mkdir(f.source);
+  await mkdir(join(f.source, "readonly")); await writeFile(join(f.source, "readonly", "data"), "data"); await chmod(join(f.source, "readonly"), 0o500);
+  execFileSync("mkfifo", [join(f.source, "fifo")]);
+  const server = createServer(); await new Promise<void>(resolve => server.listen(join(f.source, "socket"), resolve));
+  const print = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  try {
+    await run(f);
+    for (const name of ["socket", "fifo"]) expect(print).toHaveBeenCalledWith(expect.stringContaining(`Skipped socket or fifo at ${join(f.source, name)}`));
+  } finally { await new Promise<void>(resolve => server.close(() => resolve())); print.mockRestore(); }
+  await expect(lstat(f.source)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await readFile(join(f.destination, "readonly", "data"), "utf8")).toBe("data");
+  await expect(lstat(join(f.destination, "fifo"))).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(lstat(join(f.destination, "socket"))).rejects.toMatchObject({ code: "ENOENT" });
+  await chmod(join(f.destination, "readonly"), 0o700);
+});
+
+it("an unreadable stored file leaves its source whole when copying cannot start", async () => {
+  const f = await fixture(); await writeFile(f.source, "complete stored bytes", { mode: 0 });
+  await expect(run(f)).rejects.toMatchObject({ code: "EACCES" });
+  await expect(lstat(f.destination)).rejects.toMatchObject({ code: "ENOENT" });
+  await chmod(f.source, 0o600);
+  expect(await readFile(f.source)).toEqual(Buffer.from("complete stored bytes"));
+});
+
+
+it("failed destination cleanup after a refused rename names the whole source and incomplete destination", async () => {
+  const f = await fixture(); await mkdir(f.source);
+  await writeFile(join(f.source, "first"), "first bytes");
+  await writeFile(join(f.source, "second"), "second bytes");
+  const recorded = vi.fn();
+  const action = transferTree(f.source, f.destination, owner, owner, f.root, f.root, true, { change: async (change, identity) => {
+    if (change.op === "rename" && change.path === f.source) throw new Error("rename unavailable");
+    if (change.op === "remove" && change.path === f.destination) {
+      await rm(join(f.destination, "first"));
+      throw new Error("cleanup unavailable");
+    }
+    return operatorChange(change, identity);
+  } }, recorded);
+  await expect(action).rejects.toThrow(`complete source remains at ${f.source}; destination cleanup incomplete at ${f.destination}; cleanup failed: cleanup unavailable`);
+  expect(await readFile(join(f.source, "first"))).toEqual(Buffer.from("first bytes"));
+  expect(await readFile(join(f.source, "second"))).toEqual(Buffer.from("second bytes"));
+  expect(await readFile(join(f.destination, "second"))).toEqual(Buffer.from("second bytes"));
+  expect(await readdir(f.destination)).toEqual(["second"]);
+  expect(recorded).not.toHaveBeenCalled();
 });

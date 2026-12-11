@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { constants } from "node:fs";
 import { open, type FileHandle } from "node:fs/promises";
@@ -6,7 +5,7 @@ import { basename, dirname, join, resolve, relative, sep } from "node:path";
 import { Transform, type Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { operatorChange, type OperatorIdentity } from "./operator-fs.js";
-import { fingerprintTree, type TreeFingerprint } from "./operator-fs-tree.js";
+import { fingerprintTree, movedTreePath, type TreeFingerprint } from "./operator-fs-tree.js";
 
 export const ROOT_REHOME_BACKUP_DIRECTORY = "/var/root/.sanctuary-rehome-backups";
 export const TRANSFER_STALL_MS = 30 * 1_000; // Thirty seconds without an archive byte.
@@ -67,7 +66,7 @@ export async function transferTarPath(): Promise<string> {
 }
 
 export type TransferInput =
-  | { path: string; owner: OperatorIdentity }
+  | { path: string; owner: OperatorIdentity; skippedPaths?: string[] }
   | { stream: Readable; label: string };
 
 /** One archive flow, with an optional root-owned archive sink, reaps every process before returning. */
@@ -114,7 +113,12 @@ export async function pipeTreeArchive(input: TransferInput, stage: string, desti
   };
   try {
     if ("path" in input) {
-      const reader = launch(["-cf", "-", "-C", dirname(input.path), "--", basename(input.path)], input.owner);
+      const excluded = (input.skippedPaths ?? []).map(name => {
+        const member = name === "." ? basename(input.path) : `${basename(input.path)}/${name.slice(2)}`;
+        process.stderr.write(`Skipped socket or fifo at ${join(input.path, name)}; it carries no stored data.\n`);
+        return `--exclude=${member.replace(/[\\*?[\]]/g, character => `\\${character}`)}`;
+      });
+      const reader = launch(["-cf", "-", ...excluded, "-C", dirname(input.path), "--", basename(input.path)], input.owner);
       stream = reader.stdout ?? undefined;
       reader.stdin?.end();
     } else stream = input.stream;
@@ -170,19 +174,43 @@ export async function transferTree(source: string, destination: string, sourceOw
   if (removeSource && sourceOwner.uid === 0) throw new Error(`Root backup removal is not a tree transfer at ${source}`);
   const change = dependencies.change ?? operatorChange;
   if (sourceOwner.uid !== 0) await change({ op: "inspectOwner", path: source, base: sourceBase, uid: sourceOwner.uid }, sourceOwner);
+  const identity = removeSource ? await change({ op: "entryIdentity", path: source, base: sourceBase }, sourceOwner) as { dev: number; ino: number } : undefined;
   const before = await transferFingerprint(source, sourceBase, sourceOwner, dependencies);
-  await publishArchive({ path: source, owner: sourceOwner }, basename(source), before, destination, destinationBase, destinationOwner, dependencies, async () => {
+  await publishArchive({ path: source, owner: sourceOwner, skippedPaths: before.skippedPaths }, basename(source), before, destination, destinationBase, destinationOwner, dependencies, async () => {
     const after = await transferFingerprint(source, sourceBase, sourceOwner, dependencies);
     // A source changed during transfer cannot authorize a move of the earlier sample.
     if (before.comparison !== after.comparison) throw new Error(`Tree transfer comparison refused at ${source}`);
   });
   if (removeSource) {
-    const leftover = join(dirname(source), `.sanctuary-moved-${randomUUID()}`);
+    const leftover = movedTreePath(source);
     try {
       await change({ op: "rename", path: source, base: sourceBase, destination: leftover, destinationBase: sourceBase }, sourceOwner);
     } catch (error) {
-      await change({ op: "remove", path: destination, base: destinationBase, recursive: true, force: true }, destinationOwner);
-      throw error;
+      let current: { dev: number; ino: number } | undefined;
+      let retired: { dev: number; ino: number } | undefined;
+      let sourceChecked = false;
+      let sameSource = false;
+      let checkError: unknown;
+      try {
+        current = await change({ op: "entryIdentity", path: source, base: sourceBase }, sourceOwner) as typeof current;
+        sourceChecked = true;
+        retired = await change({ op: "entryIdentity", path: leftover, base: sourceBase }, sourceOwner) as typeof retired;
+        if (current && !retired && current.dev === identity?.dev && current.ino === identity.ino) {
+          sameSource = (await transferFingerprint(source, sourceBase, sourceOwner, dependencies)).comparison === before.comparison;
+        }
+      } catch (failure) { checkError = failure; }
+      // Only a whole unchanged source and an absent leftover permit removal of the published copy.
+      if (sameSource && !checkError) {
+        try { await change({ op: "remove", path: destination, base: destinationBase, recursive: true, force: true }, destinationOwner); }
+        catch (cleanupError) { throw new Error(`Rename failed: ${(error as Error).message}; complete source remains at ${source}; destination cleanup incomplete at ${destination}; cleanup failed: ${(cleanupError as Error).message}`, { cause: cleanupError }); }
+        throw new Error(`Rename failed: ${(error as Error).message}; complete source remains at ${source}; destination removed at ${destination}`, { cause: error });
+      }
+      if (checkError || current || !retired) {
+        if (sourceChecked && !current) recorded?.(leftover);
+        throw new Error(`Rename result is unresolved: ${(error as Error).message}; complete destination remains at ${destination}; ${retired ? "leftover" : "possible leftover"} at ${leftover}${checkError ? `; check failed: ${(checkError as Error).message}` : ""}. Nothing was deleted.`, { cause: error });
+      }
+      // An absent source and present leftover confirm a rename whose reply was lost.
+
     }
     // Rollback evidence is committed while the original name is free and before removal starts.
     recorded?.(leftover);

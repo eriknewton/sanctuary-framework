@@ -2587,7 +2587,13 @@ async function safeRestore(
   results: RehomeStepResult[],
 ): Promise<{ rolledBack: boolean | "partial"; backupPaths: string[]; conflictPaths: string[]; failedPaths: string[] }> {
   try {
-    const { fullyRestored, restoredCount, backupPaths, conflictPaths, failedPaths } = await ops.restoreRehome(results);
+    const restored = await ops.restoreRehome(results);
+    const { fullyRestored, restoredCount, backupPaths, conflictPaths, failedPaths } = restored;
+    // restoreErrors must match restoreRehome in wrap/auto-provision.ts.
+    if ("restoreErrors" in restored && Array.isArray(restored.restoreErrors)) {
+      for (const error of restored.restoreErrors) if (typeof error === "string") ops.print(`Restore detail: ${error}`);
+    }
+    for (const result of results) if (result.leftoverPath) ops.print(`Files were ${fullyRestored ? "restored" : "not fully restored"}; inspect the recorded leftover at ${result.leftoverPath}.`);
     const rolledBack: boolean | "partial" = fullyRestored ? true : restoredCount > 0 ? "partial" : false;
     // FIX (round 5 / R5-2, R6-2): surface R6 conflict paths AND genuine
     // failures separately, so the CLI can report "recovered data is safe at
@@ -2595,7 +2601,9 @@ async function safeRestore(
     // LOUD "restore FAILED / backup at X" frame whenever a real failure also
     // occurred (a conflict must never mask a failure).
     return { rolledBack, backupPaths, conflictPaths: conflictPaths ?? [], failedPaths: failedPaths ?? [] };
-  } catch {
+  } catch (error) {
+    ops.print(`Restore failed: ${(error as Error).message}`);
+    for (const result of results) if (result.leftoverPath) ops.print(`Recorded leftover at ${result.leftoverPath}.`);
     // Best-effort call, but the OUTCOME must be honest: a restore that threw
     // is a failed restore, not a successful one. The original abort reason
     // this was invoked from is preserved by the caller; this function only

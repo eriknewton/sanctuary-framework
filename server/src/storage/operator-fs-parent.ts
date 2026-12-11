@@ -28,6 +28,7 @@ export type OperatorChange =
   | { op: "probeRuntime"; path: string }
   | { op: "prepareRuntime"; path: string; worker: string; copyNode: boolean; copyWorker: boolean }
   | { op: "removeRuntime"; path: string }
+  | { op: "entryIdentity"; path: string; base: string }
   | { op: "fingerprint"; path: string; base: string }
   | { op: "inspectOwner"; path: string; base: string; uid: number; excludeDataVault?: boolean }
   | { op: "stage"; path: string; base: string }

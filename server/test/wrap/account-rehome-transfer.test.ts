@@ -54,7 +54,7 @@ vi.mock("../../src/storage/operator-fs.js", async original => {
 import { realRehomeOps } from "../../src/wrap/auto-provision.js";
 import { executeRehomePlan, restoreRehomeSteps, type RehomePlan } from "../../src/castle-wall/provision/rehome.js";
 import { backupRecordPath, backupFingerprint, restoreTreeBackup } from "../../src/storage/operator-fs-backup.js";
-import { fingerprintTree } from "../../src/storage/operator-fs-tree.js";
+import { fingerprintTree, movedTreePath } from "../../src/storage/operator-fs-tree.js";
 
 beforeEach(async () => {
   state.root = await fs.mkdtemp(join(tmpdir(), "rp-"));
@@ -241,6 +241,7 @@ it("partial cleanup is recorded and rollback restores the complete original name
   expect(failure.message).toContain(`leftover at ${leftover}`);
   expect(failure.partialResults).toHaveLength(1);
   expect(failure.partialResults[0].status).toBe("moved");
+  expect(failure.partialResults[0].leftoverPath).toBe(leftover);
   await expect(fs.stat(source)).rejects.toMatchObject({ code: "ENOENT" });
   state.beforeChange = undefined;
   const absentRun = await executeRehomePlan(singlePlan(source, destination), operations(), account);
@@ -248,6 +249,10 @@ it("partial cleanup is recorded and rollback restores the complete original name
   expect((await restoreRehomeSteps(failure.partialResults, operations(), owner)).fullyRestored).toBe(true);
   expect(await fingerprintTree(source)).toEqual(before);
   expect(await fs.readFile(join(leftover, "second"), "utf8")).toBe("second");
+  await expect(executeRehomePlan(singlePlan(source, destination), operations(), account)).rejects.toThrow(`Leftover at ${leftover}`);
+  expect(await fingerprintTree(source)).toEqual(before);
+  expect(await fs.readFile(join(leftover, "second"), "utf8")).toBe("second");
+  await fs.rm(leftover, { recursive: true });
   await executeRehomePlan(singlePlan(source, destination), operations(), account);
   expect(await fingerprintTree(mapped(destination))).toEqual(before);
 });
@@ -302,7 +307,7 @@ it.each(["tar only", "record only", "short tar", "changed byte", "unreadable pai
   expect(await backupFingerprint(next.backupPath, BACKUPS)).toEqual(await fingerprintTree(source));
 });
 
-it.each(["normal", "Library/Caches/com.apple.containermanagerd"])("a source under %s with another owner refuses before any plan change and names the count and repair", async folder => {
+it.each(["normal", "Library/Caches/com.apple.containermanagerd"])("a source under %s with another owner refuses before any plan change and names the owners and manual entry handling", async folder => {
   const { source, destination, ops } = await setup();
   await fs.rm(source); await fs.mkdir(source);
   await fs.mkdir(join(source, folder), { recursive: true });
@@ -315,7 +320,7 @@ it.each(["normal", "Library/Caches/com.apple.containermanagerd"])("a source unde
   });
   state.changes = []; state.processes = [];
   try {
-    await expect(executeRehomePlan(singlePlan(source, destination), ops, account)).rejects.toThrow(`Account home refused at ${first}: 2 entries have another owner; expected uid ${owner.uid}; repair with sudo chown -Rh`);
+    await expect(executeRehomePlan(singlePlan(source, destination), ops, account)).rejects.toThrow(`Account home refused: 2 entries have another owner; expected uid ${owner.uid}`);
     expect(state.changes.every(entry => entry.change.op === "inspectOwner")).toBe(true);
     expect(state.processes).toEqual([]);
     expect(await fs.readdir(join(state.root, "backups"))).toEqual([]);
@@ -335,4 +340,94 @@ it("account ownership verification uses the full home boundary", async () => {
     expect(probe.mock.calls.map(([change]) => "base" in change ? change.base : undefined)).toEqual([ACCOUNT, ACCOUNT, `${ACCOUNT}-neighbor`]);
   } finally { probe.mockRestore(); }
   expect(module.operatorChange).toBe(original);
+});
+
+
+it.each(["source", "destination"])("a second run preserves an interruption immediately after the %s rename", async side => {
+  const { source, destination, ops } = await setup();
+  if (side === "destination") await fs.writeFile(destination, "earlier account bytes");
+  let leftover = ""; let ended = false;
+  state.beforeChange = async change => {
+    if (ended) throw new Error("run ended");
+    const original = side === "source" ? source : destination;
+    if (change.op === "rename" && change.path === original) {
+      leftover = change.destination;
+      await fs.rename(change.path, change.destination); ended = true;
+      throw new Error("run ended after rename");
+    }
+  };
+  await expect(executeRehomePlan(singlePlan(source, destination), ops, account, { overwriteDestination: true })).rejects.toThrow("run ended");
+  const bytes = await fs.readFile(leftover);
+  expect(bytes.toString()).toBe(side === "source" ? "original" : "earlier account bytes");
+  state.beforeChange = undefined;
+  const print = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  try {
+    if (side === "source") {
+      expect((await executeRehomePlan(singlePlan(source, destination), operations(), account))[0].status).toBe("skipped-absent");
+      expect(print).toHaveBeenCalledWith(expect.stringContaining(`Leftover at ${leftover}`));
+      await fs.rm(destination);
+    }
+    await expect(executeRehomePlan(singlePlan(source, destination), operations(), account)).rejects.toThrow(`Leftover at ${leftover}`);
+    expect(await fs.readFile(leftover)).toEqual(bytes);
+  } finally { print.mockRestore(); }
+});
+
+it.each(["source", "destination"])("a %s leftover is reported and kept beside an occupied destination", async side => {
+  const { source, destination } = await setup();
+  await fs.writeFile(destination, "original");
+  const leftover = movedTreePath(side === "source" ? source : destination);
+  await fs.writeFile(leftover, "earlier bytes");
+  const print = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  try {
+    await operations().verifySourceCustody([source], [destination]);
+    expect(print).toHaveBeenCalledWith(expect.stringContaining(`Leftover at ${leftover}`));
+    expect(await fs.readFile(leftover, "utf8")).toBe("earlier bytes");
+  } finally { print.mockRestore(); }
+});
+
+it.each(["missing record", "length", "hash", "transient read", "released file", "released tree", "released link"])("retention handles %s and commits a new backup", async kind => {
+  const { source, ops } = await setup();
+  let { backupPath: earlier } = await ops.backup(source);
+  if (kind === "missing record") await fs.rm(backupRecordPath(earlier));
+  if (kind === "length" || kind === "hash") {
+    const record = JSON.parse(await fs.readFile(backupRecordPath(earlier), "utf8"));
+    if (kind === "length") record.length++;
+    else record.sha256 = "0".repeat(64); // Full SHA-256 hexadecimal width.
+    await fs.writeFile(backupRecordPath(earlier), JSON.stringify(record));
+  }
+  if (kind.startsWith("released")) {
+    await fs.rm(backupRecordPath(earlier)); await fs.rm(earlier);
+    earlier = earlier.replace(/\.rehome\.tar$/, "");
+    if (kind === "released file") await fs.writeFile(earlier, "earlier bytes");
+    if (kind === "released tree") { await fs.mkdir(earlier); await fs.writeFile(join(earlier, "data"), "earlier bytes"); }
+    if (kind === "released link") { const real = await vi.importActual<typeof fs>("node:fs/promises"); await real.symlink("stored-target", mapped(earlier)); }
+  }
+  const original = fs.open;
+  const read = vi.spyOn(fs, "open").mockImplementation(async (...args: Parameters<typeof original>) => {
+    if (kind === "transient read" && String(args[0]) === earlier) throw Object.assign(new Error("temporary read failure"), { code: "EIO" });
+    return original(...args);
+  });
+  const print = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  try {
+    const next = await ops.backup(source);
+    expect(next.backupPath).not.toBe(earlier);
+    expect(await backupFingerprint(next.backupPath, BACKUPS)).toEqual(await fingerprintTree(source));
+    if (["missing record", "length", "hash"].includes(kind)) {
+      await expect(fs.lstat(earlier)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(print).toHaveBeenCalledWith(expect.stringContaining(`Removed incomplete older backup pair at ${earlier}`));
+    } else {
+      expect(await fs.lstat(earlier)).toBeDefined();
+      expect(print).toHaveBeenCalledWith(expect.stringContaining(`Kept ${kind.startsWith("released") ? "released-layout backup" : "backup"} at ${earlier}`));
+    }
+  } finally { read.mockRestore(); print.mockRestore(); }
+});
+
+
+it("a pre-change read failure reports that nothing changed", async () => {
+  const { source, destination, ops } = await setup();
+  state.beforeChange = async change => { if (change.op === "inspectOwner") throw new Error("temporary source read failure"); };
+  await expect(executeRehomePlan(singlePlan(source, destination), ops, account)).rejects.toThrow("Nothing has changed. Pre-change home check refused: temporary source read failure");
+  expect(await fs.readFile(source, "utf8")).toBe("original");
+  await expect(fs.lstat(destination)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(state.processes).toEqual([]);
 });

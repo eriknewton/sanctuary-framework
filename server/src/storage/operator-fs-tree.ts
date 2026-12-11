@@ -1,28 +1,30 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { open, readdir, readlink, lstat, unlink, rmdir } from "node:fs/promises";
-import { join } from "node:path";
+import { join, dirname, basename } from "node:path";
 
 const HASH_BUFFER_BYTES = 64 * 1024; // A bounded sixty-four KiB read buffer.
 const PERMISSION_BITS = 0o7777; // All POSIX permission and special mode bits.
 
-export interface TreeFingerprint { legacy: string; comparison: string }
+export interface TreeFingerprint { legacy: string; comparison: string; skippedPaths?: string[] }
 
 /** Preserve the provenance digest while also comparing regular-file permission bits. */
 export async function fingerprintTree(path: string, progress?: () => void): Promise<TreeFingerprint> {
+  const skippedPaths: string[] = [];
   const legacy = createHash("sha256");
   const comparison = createHash("sha256");
   const visit = async (current: string, name: string): Promise<void> => {
     progress?.();
-    let handle;
-    try { handle = await open(current, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ELOOP") throw error;
+    const entry = await lstat(current);
+    // Sockets and fifos carry no stored bytes and must never be opened during copying.
+    if (entry.isSocket() || entry.isFIFO()) { skippedPaths.push(name); return; }
+    if (entry.isSymbolicLink()) {
       const text = await readlink(current);
       legacy.update(`symlink\0${name}\0`).update(text).update("\0");
       comparison.update(JSON.stringify(["symlink", name, text]));
       return;
     }
+    const handle = await open(current, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const stats = await handle.stat();
       if (stats.isDirectory()) {
@@ -50,7 +52,7 @@ export async function fingerprintTree(path: string, progress?: () => void): Prom
     } finally { await handle.close(); }
   };
   await visit(path, ".");
-  return { legacy: legacy.digest("hex"), comparison: comparison.digest("hex") };
+  return { legacy: legacy.digest("hex"), comparison: comparison.digest("hex"), ...(skippedPaths.length ? { skippedPaths } : {}) };
 }
 
 /** Data-vault exclusions must match isMacosTccDataVaultPath in wrap/auto-provision.ts. */
@@ -62,20 +64,23 @@ export function excludedDataVault(path: string): boolean {
 /** Read only: an existing account tree must already belong to its declared account. */
 export async function inspectTreeOwner(path: string, uid: number, progress?: () => void, excludeDataVault = false): Promise<{ excludedPaths: string[] }> {
   const excludedPaths: string[] = [];
-  let firstForeign: string | undefined;
+  const FOREIGN_ENTRY_LIMIT = 20; // Bound the operator diagnostic to twenty entries.
+  const foreign: string[] = [];
   let foreignCount = 0;
   const visit = async (current: string): Promise<void> => {
     progress?.();
     if (excludeDataVault && excludedDataVault(current)) { excludedPaths.push(current); return; }
     const stats = await lstat(current);
     // Existing contents are never handed to another account as part of rehome.
-    if (stats.uid !== uid) { firstForeign ??= current; foreignCount++; }
+    if (stats.uid !== uid) {
+      foreignCount++;
+      if (foreign.length < FOREIGN_ENTRY_LIMIT) foreign.push(`${current}: owner uid ${stats.uid}, more than one name: ${stats.nlink > 1 ? "yes" : "no"}`);
+    }
     if (stats.isDirectory()) for (const name of await readdir(current)) await visit(join(current, name));
   };
   await visit(path);
   if (foreignCount) {
-    const quoted = "'" + path.replace(/'/g, "'\\''") + "'";
-    throw new Error(`Account home refused at ${firstForeign}: ${foreignCount} entries have another owner; expected uid ${uid}; repair with sudo chown -Rh ${uid} -- ${quoted}`);
+    throw new Error(`Account home refused: ${foreignCount} entries have another owner; expected uid ${uid}.\n${foreign.join("\n")}\n${foreignCount - foreign.length} more entries. Stop the agent, then move or remove these entries yourself; do not change the owner of the whole folder.`);
   }
   return { excludedPaths };
 }
@@ -84,23 +89,34 @@ export async function inspectTreeOwner(path: string, uid: number, progress?: () 
 export async function removeTreeWithProgress(path: string, force: boolean, progress?: () => void): Promise<void> {
   // Account tree removal may execute only under that account.
   if (process.geteuid?.() === 0) throw new Error(`Tree removal refused root identity at ${path}`);
-  let handle;
-  try { handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
-  catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" && force) return;
-    if (code !== "ELOOP") throw error;
-    await unlink(path);
-    progress?.();
-    return;
-  }
+  let entry;
+  try { entry = await lstat(path); }
+  catch (error) { if (force && (error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
+  // Removing a non-directory by name never opens its data or follows its link.
+  if (!entry.isDirectory()) { await unlink(path); progress?.(); return; }
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);
   try {
     const held = await handle.stat();
-    if (held.isDirectory()) {
-      for (const name of await readdir(path)) await removeTreeWithProgress(join(path, name), force, progress);
-      await rmdir(path);
-    } else await unlink(path);
-    // Only completed entry work extends the parent's request deadline.
+    // Removal may change permissions only through the same directory owned by this account.
+    if (held.dev !== entry.dev || held.ino !== entry.ino || held.uid !== process.getuid?.()) throw new Error(`Tree removal custody changed at ${path}`);
+    const OWNER_WRITE_SEARCH = 0o300;
+    // An owned read-only directory needs write and search for removal of its entries.
+    if ((held.mode & OWNER_WRITE_SEARCH) !== OWNER_WRITE_SEARCH) await handle.chmod((held.mode & PERMISSION_BITS) | OWNER_WRITE_SEARCH);
+    for (const name of await readdir(path)) await removeTreeWithProgress(join(path, name), force, progress);
+    await rmdir(path);
     progress?.();
   } finally { await handle.close(); }
+}
+
+/** The finder and every rename use this same original-name encoding. */
+export function movedTreePath(original: string, suffix: string = randomUUID()): string {
+  return join(dirname(original), `.sanctuary-moved-${basename(original)}-${suffix}`);
+}
+
+/** Read sibling names only; a later run never deletes or reuses a discovered leftover. */
+export async function findMovedTrees(original: string): Promise<string[]> {
+  const prefix = basename(movedTreePath(original, ""));
+  try {
+    return (await readdir(dirname(original))).filter(name => name.startsWith(prefix) && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(name.slice(prefix.length))).sort().map(name => join(dirname(original), name));
+  } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
 }

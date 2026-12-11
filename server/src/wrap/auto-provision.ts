@@ -1,8 +1,8 @@
 import { ensureAccountHomeEntry } from "../storage/operator-fs-home.js";
 import { withAccountFilesystemRuntime } from "../storage/operator-fs-runtime.js";
-import { fingerprintTree } from "../storage/operator-fs-tree.js";
+import { fingerprintTree, movedTreePath, findMovedTrees } from "../storage/operator-fs-tree.js";
 import { transferTree, transferFingerprint, transferTarPath, openRootBackupParent, ROOT_REHOME_BACKUP_DIRECTORY, type TreeTransferDependencies } from "../storage/operator-fs-transfer.js";
-import { createTreeBackup, restoreTreeBackup, backupFingerprint, requireBackupPath, prepareBackupDirectory, removeTreeBackup, REHOME_RECORD_SUFFIX, REHOME_ARCHIVE_SUFFIX } from "../storage/operator-fs-backup.js";
+import { IncompleteBackupError, createTreeBackup, restoreTreeBackup, backupFingerprint, requireBackupPath, prepareBackupDirectory, removeTreeBackup, REHOME_RECORD_SUFFIX, REHOME_ARCHIVE_SUFFIX } from "../storage/operator-fs-backup.js";
 /**
  * Auto-provision Step 2 (Build 1): the `sanctuary protect` CLI-facing
  * wrapper around `castle-wall/provision`'s pure orchestration.
@@ -2281,13 +2281,15 @@ export async function runAutoProvisionForWrap(
         // "failed", distinct from a safe "conflict"), so the CLI keeps the
         // loud manual-recovery frame even when conflicts also occur.
         failedPaths: restoreResult.steps.filter((s) => s.status === "failed").map((s) => s.sourcePath),
+        // restoreErrors must match safeRestore in castle-wall/provision/orchestrate.ts.
+        restoreErrors: restoreResult.steps.flatMap(step => step.error ? [`${step.sourcePath}: ${step.error}`] : []),
       };
     },
   };
 
   return withAccountFilesystemRuntime(operatorIdentity, async () => {
   // Every source is inspected before the flow may stop an agent or create an account.
-  await verifyRehomeSourceCustody(hermesRehomeAdapter.pathsToRehome(operatorHome).map(entry => entry.sourcePath));
+  await verifyRehomeSourceCustody(hermesRehomeAdapter.pathsToRehome(operatorHome).map(entry => entry.sourcePath), operatorChange, hermesRehomeAdapter.pathsToRehome(operatorHome).map(entry => join(newAccountHome, entry.destRelativePath)));
   const outcome = await withProvisionLock(PROVISION_LOCK_PATH, realLockOps(), () =>
     runProvisionFlow(
       {
@@ -2509,18 +2511,24 @@ async function findContentAddressedBackup(
 }
 
 async function enforceVersionedBackupRetention(backupRoot: string, sourcePath: string, currentPath?: string): Promise<void> {
-  let entries = await listVersionedBackupsForSource(backupRoot, sourcePath);
+  let entries: ParsedVersionedBackup[];
+  try { entries = await listVersionedBackupsForSource(backupRoot, sourcePath); }
+  catch (error) { process.stderr.write(`Kept backups for ${sourcePath}; retention listing failed: ${(error as Error).message}\n`); return; }
   const retentionKeys = new Map<string, string>();
   if (isPrivilegedFilesystemParent()) {
     const valid: ParsedVersionedBackup[] = [];
     for (const entry of entries) {
+      if (!entry.path.endsWith(REHOME_ARCHIVE_SUFFIX)) {
+        process.stderr.write(`Kept released-layout backup at ${entry.path}\n`);
+        continue;
+      }
       try { retentionKeys.set(entry.path, (await backupFingerprint(entry.path, backupRoot)).comparison); valid.push(entry); }
-      catch {
-        // Invalid older pairs cannot block a new committed backup or qualify for reuse.
-        if (currentPath && entry.name < basename(currentPath)) {
+      catch (error) {
+        // Only observed missing records or mismatched bytes authorize incomplete-pair removal.
+        if (error instanceof IncompleteBackupError && currentPath && entry.name < basename(currentPath)) {
           try { await removeTreeBackup(entry.path); process.stderr.write(`Removed incomplete older backup pair at ${entry.path}\n`); }
           catch { process.stderr.write(`Could not remove incomplete older backup pair at ${entry.path}\n`); }
-        }
+        } else process.stderr.write(`Kept backup at ${entry.path}: ${(error as Error).message}\n`);
       }
     }
     entries = valid;
@@ -2547,11 +2555,7 @@ async function enforceVersionedBackupRetention(backupRoot: string, sourcePath: s
     try {
       await removeTreeBackup(entry.path);
     } catch (err) {
-      throw new Error(
-        `could not enforce re-home backup retention cap (${REHOME_BACKUP_MAX_PER_SOURCE}) for ${sourcePath}: ` +
-          `${(err as Error).message}`,
-        { cause: err },
-      );
+      process.stderr.write(`Kept backup at ${entry.path}; retention removal failed: ${(err as Error).message}\n`);
     }
   }
 }
@@ -3240,11 +3244,27 @@ async function chownRecursiveInner(path: string, uid: number, gid: number, exclu
 }
 
 /** Inspect prospective sources using their owner before any provisioning change. */
-async function verifyRehomeSourceCustody(paths: string[], change = operatorChange): Promise<void> {
+async function verifyRehomeSourceCustody(paths: string[], change = operatorChange, destinations: string[] = []): Promise<void> {
+  try {
+  for (const [index, path] of paths.entries()) {
+    const destination = destinations[index];
+    if (!destination) continue;
+    const destinationPresent = await pathExistsNoFollow(destination);
+    for (const original of [path, destination]) {
+      const leftovers = await findMovedTrees(original);
+      if (!leftovers.length) continue;
+      // An empty destination cannot choose between earlier contents and a new run.
+      if (!destinationPresent) throw new Error(`Nothing has changed. Leftover at ${leftovers.join(", ")} beside ${original}; destination ${destination} is empty. Rename it back to ${original} or remove it, then run again.`);
+      process.stderr.write(`Leftover at ${leftovers.join(", ")} beside ${original}; destination ${destination} exists. Continuing without changing the leftover.\n`);
+    }
+  }
   for (const path of paths) {
     const owner = filesystemOperator(path);
     try { await change({ op: "inspectOwner", path, base: dirname(path), uid: owner.uid }, owner); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  }
+  } catch (error) {
+    throw new Error(`Nothing has changed. Pre-change home check refused: ${(error as Error).message}`, { cause: error });
   }
 }
 
@@ -3278,7 +3298,7 @@ export function realRehomeOps(declaredAccount: { home: string; uid: number; gid:
   };
   const change = opts?.transferDependencies?.change ?? operatorChange;
   return {
-    verifySourceCustody: (paths: string[]) => verifyRehomeSourceCustody(paths, change),
+    verifySourceCustody: (paths: string[], destinations?: string[]) => verifyRehomeSourceCustody(paths, change, destinations),
     verifyDestinationHomeCustody: async (
       newAccountHome: string,
       expectedUidGid: { uid: number; gid: number },
@@ -3389,7 +3409,7 @@ export function realRehomeOps(declaredAccount: { home: string; uid: number; gid:
       const displacedPath = await findUniqueDatedBackupRootPath(backupRoot, destPath, "displaced", isPrivilegedFilesystemParent() ? REHOME_ARCHIVE_SUFFIX : "");
       if (isPrivilegedFilesystemParent()) {
         const account = accountFor(destPath);
-        const leftover = join(dirname(destPath), `.sanctuary-moved-${randomUUID()}`);
+        const leftover = movedTreePath(destPath);
         await change({ op: "rename", path: destPath, base: account.home, destination: leftover, destinationBase: account.home }, account);
         try { await createTreeBackup(leftover, displacedPath, backupRoot, account, account.home, opts?.transferDependencies); }
         catch (error) {
@@ -3495,7 +3515,7 @@ export function realRehomeOps(declaredAccount: { home: string; uid: number; gid:
     },
     removeSourceDuplicate: async (path: string, recorded?: () => void): Promise<void> => {
       const owner = filesystemOperator(path);
-      const leftover = join(dirname(path), `.sanctuary-moved-${randomUUID()}`);
+      const leftover = movedTreePath(path);
       await change({ op: "rename", path, base: dirname(path), destination: leftover, destinationBase: dirname(path) }, owner);
       recorded?.();
       try { await change({ op: "remove", path: leftover, base: dirname(path), recursive: true, force: false }, owner); }
