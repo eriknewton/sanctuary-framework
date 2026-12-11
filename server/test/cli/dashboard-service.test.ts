@@ -139,7 +139,18 @@ async function installThroughCli(f: Awaited<ReturnType<typeof fixture>>, verb = 
 
 function snapshot(root: string): Record<string, string> {
   const result: Record<string, string> = {};
-  function walk(dir: string) { for (const name of fs.readdirSync(dir)) { const path = join(dir, name), st = fs.lstatSync(path); result[path.slice(root.length)] = `${st.mode}:${st.isFile() ? fs.readFileSync(path).toString("hex") : "directory"}`; if (st.isDirectory()) walk(path); } }
+  // Read before inspecting, so the recorded mode and bytes never rest on an earlier check of the name.
+  function bytesOf(path: string): string | undefined {
+    try { return fs.readFileSync(path).toString("hex"); } catch { return undefined; }
+  }
+  function walk(dir: string) {
+    for (const name of fs.readdirSync(dir)) {
+      const path = join(dir, name), bytes = bytesOf(path), st = fs.lstatSync(path);
+      if (st.isFile() && bytes === undefined) throw new Error(`Snapshot could not read ${path}`);
+      result[path.slice(root.length)] = `${st.mode}:${st.isFile() ? bytes : "directory"}`;
+      if (st.isDirectory()) walk(path);
+    }
+  }
   walk(root); return result;
 }
 
@@ -344,21 +355,41 @@ it("bounds launchd log growth on the production service boot", async () => {
   const log = join(f.fortress, "logs", "dashboard.err.log");
   fs.writeFileSync(log, Buffer.alloc(DASHBOARD_LOG_CAP_BYTES, "x"));
   await f.restart();
-  expect(fs.statSync(log).size).toBeLessThanOrEqual(DASHBOARD_LOG_CAP_BYTES);
-  expect(fs.readFileSync(log, "utf8")).toContain("Sanctuary");
+  const text = fs.readFileSync(log);
+  expect(text.length).toBeLessThanOrEqual(DASHBOARD_LOG_CAP_BYTES);
+  expect(text.toString("utf8")).toContain("Sanctuary");
+}, TEST_TIMEOUT);
+
+it.each(["linked", "oversized"] as const)("a %s configuration file refuses installation before anything is written", async kind => {
+  const f = await fixture(), configPath = join(f.fortress, "sanctuary.json");
+  const valid = JSON.stringify({ dashboard: { host: "127.0.0.1" } });
+  if (kind === "linked") {
+    const target = join(f.root, "elsewhere.json");
+    fs.writeFileSync(target, valid); fs.rmSync(configPath, { force: true }); fs.symlinkSync(target, configPath);
+  } else {
+    // 16 KiB is MAX_HTTP_BYTES in src/cli/dashboard-service.ts; trailing spaces keep the JSON valid, so only the size can refuse it.
+    fs.writeFileSync(configPath, valid.padEnd(16 * 1024 + 1));
+  }
+  expect(await f.invoke("install-service")).toBe(1);
+  expect(f.err.text).toContain("Dashboard configuration is invalid");
+  expect(fs.existsSync(f.plistPath)).toBe(false);
+  expect(fs.existsSync(dashboardCredentialPath(f.fortress))).toBe(false);
 }, TEST_TIMEOUT);
 
 it("status refuses unreadable configuration while uninstall retains it without reading", async () => {
   const f = await fixture(); expect(await f.invoke("install-service"), f.err.text).toBe(0);
   const configPath = join(f.fortress, "sanctuary.json");
   fs.writeFileSync(configPath, "malformed token-bearing configuration");
-  f.ctx.fs = { ...fs, readFileSync: ((path: fs.PathOrFileDescriptor, ...args: unknown[]) => {
-    if (path === configPath) throw new Error("Configuration must not be read");
-    return Reflect.apply(fs.readFileSync, fs, [path, ...args]);
-  }) as typeof fs.readFileSync };
+  let opens = 0;
+  f.ctx.fs = { ...fs, openSync: ((path: fs.PathLike, ...args: unknown[]) => {
+    if (path === configPath) { opens++; throw new Error("Configuration must not be read"); }
+    return Reflect.apply(fs.openSync, fs, [path, ...args]);
+  }) as typeof fs.openSync };
   expect(await f.invoke("service-status"), f.err.text).toBe(1);
   expect(f.err.text).toContain("sanctuary.json");
+  expect(opens).toBe(1);
   expect(await f.invoke("uninstall-service"), f.err.text).toBe(0);
+  expect(opens).toBe(1);
   expect(fs.readFileSync(configPath, "utf8")).toBe("malformed token-bearing configuration");
 }, TEST_TIMEOUT);
 

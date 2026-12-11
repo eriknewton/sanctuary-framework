@@ -129,14 +129,27 @@ async function portFree(port: number): Promise<boolean> {
 }
 
 function readOptional(path: string, io = fs): string | undefined {
-  try {
-    const info = io.lstatSync(path);
-    if (!info.isFile() || info.size > MAX_HTTP_BYTES) throw new Error("Service configuration is unsafe or exceeds its size bound.");
-    return io.readFileSync(path, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
+  const unsafe = () => new Error("Service configuration is unsafe or exceeds its size bound.");
+  let fd: number;
+  // The checks and the read use one descriptor, so the file that was checked is the file that is read.
+  try { fd = io.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return undefined;
+    throw code === "ELOOP" ? unsafe() : error;
   }
+  try {
+    if (!io.fstatSync(fd).isFile()) throw unsafe();
+    const bytes = Buffer.alloc(MAX_HTTP_BYTES + 1); // One overflow byte detects a file over the bound, including growth during the read.
+    let length = 0;
+    while (length < bytes.length) {
+      const count = io.readSync(fd, bytes, length, bytes.length - length, null);
+      if (count === 0) break;
+      length += count;
+    }
+    if (length > MAX_HTTP_BYTES) throw unsafe();
+    return bytes.toString("utf8", 0, length);
+  } finally { io.closeSync(fd); }
 }
 
 interface Target {
@@ -561,8 +574,11 @@ async function installService(ctx: Target): Promise<number> {
     rollback.ensureDir(join(ctx.fortress, "logs"), 0o700);
     for (const name of ["dashboard.log", "dashboard.err.log"]) {
       const path = join(ctx.fortress, "logs", name);
-      if (!ctx.io.existsSync(path)) {
-        const fd = ctx.io.openSync(path, "wx", 0o600);
+      let fd: number | undefined;
+      // Exclusive creation decides whether this run owns the log; an existing entry of any kind is judged below.
+      try { fd = ctx.io.openSync(path, "wx", 0o600); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+      if (fd !== undefined) {
         rollback.createdLog(path);
         ctx.io.closeSync(fd);
       }
