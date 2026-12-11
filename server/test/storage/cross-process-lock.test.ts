@@ -1,3 +1,4 @@
+// fail-before-exempt: one existing case now passes a zero wait, so it still checks the cleanup deadline's typed reason; that held before this change too.
 /**
  * Unit tests for the cross-process advisory lock used to serialize a
  * read-modify-write across processes (the federation sync-state lost-update
