@@ -1,3 +1,4 @@
+import { DEFAULT_HTTP_SHUTDOWN_GRACE_MS } from "../http/server-lifecycle.js";
 // Resolver precedence must match resolveSignerClientPath in server/src/cli/castle-wall-signer-client-path.ts.
 import { resolveSignerClientPath, type SignerClientPathContext } from "./castle-wall-signer-client-path.js";
 /** Attended installation and observation of the operator-user full daemon. */
@@ -40,6 +41,7 @@ const LAUNCHD_PID = 1; // macOS launchd is the system's initial process.
 const LAUNCHCTL_TIMEOUT_MS = 10 * MS_PER_SECOND; // One local launchctl request budget.
 const STABLE_SAMPLE_INTERVAL_MS = MS_PER_SECOND;
 /** Distinguish incomplete rollback from success (0), ordinary failure (1) and usage refusal (2). Must match WATCH_EXIT_ROLLBACK_INCOMPLETE in server/src/cli/castle-wall-watch.ts. */
+// Must match DASHBOARD_ROLLBACK_INCOMPLETE in dashboard-service.ts.
 export const FULL_AGENT_ROLLBACK_INCOMPLETE_EXIT_CODE = 3;
 const PROGRAM_ARGUMENT_COUNT = 7; // Interpreter, CLI, group, verb, fortress flag, fortress path, supervision flag.
 // must match FULL_AGENT_THROTTLE_INTERVAL_S derivation in server/src/cli/castle-wall-full-agent-state.ts.
@@ -112,7 +114,8 @@ ${programArguments.map(argument => `\t\t<string>${escapeXml(argument)}</string>`
 `;
 }
 
-function plistProgramArguments(contents: string): string[] {
+/** Read the argument vector from a validated installer plist. */
+export function plistProgramArguments(contents: string): string[] {
   const array = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(contents)?.[1] ?? "";
   return [...array.matchAll(/<string>([\s\S]*?)<\/string>/g)].map(match => unescapeXml(match[1]!));
 }
@@ -163,7 +166,8 @@ function stableRuntimeFor(ctx: AgentContext, input: FullAgentCommandContext): St
   return (input.stableRuntime ?? resolveStableRuntime)(running);
 }
 
-function launchctl(command: string, args: string[]): FullAgentExecResult {
+/** Bounded launchctl runner shared by per-user service commands. */
+export function launchctl(command: string, args: string[]): FullAgentExecResult {
   const result = spawnSync(command, args, { encoding: "utf8", timeout: LAUNCHCTL_TIMEOUT_MS });
   return { code: result.status, signal: result.signal, error: result.error, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
 }
@@ -200,11 +204,13 @@ function refuseUnsupported(ctx: AgentContext): boolean {
   return false;
 }
 /** Interpret only service-level fields and the service's own arguments block. */
-export function parseFullAgentPrint(stdout: string): { valid: boolean; pid: number | null; arguments: string[] } {
+export function parseFullAgentPrint(stdout: string): { valid: boolean; pid: number | null; arguments: string[]; lastExit?: string; lastExitReason?: string } {
   const blocks: string[] = [];
   const args: string[] = [];
   let pid: number | null = null;
   let pidFields = 0;
+  let lastExit: string | undefined;
+  let lastExitReason: string | undefined;
   let argumentBlocks = 0;
   let state_CLOSED = false;
   // Only depth-1 service fields describe this job; nested dictionaries and argument text cannot establish a running pid.
@@ -237,6 +243,10 @@ export function parseFullAgentPrint(stdout: string): { valid: boolean; pid: numb
       continue;
     }
     if (blocks.length === 1) {
+      const exit = /^last exit (?:code|status)\s*=\s*(-?\d+|\(never exited\))$/.exec(line);
+      if (exit) lastExit = exit[1]!.replace(/[()]/g, "");
+      const reason = /^last exit reason\s*=\s*(.+)$/.exec(line);
+      if (reason && lastExitReason === undefined) lastExitReason = reason[1];
       const field = /^pid\s*=\s*(.*)$/.exec(line);
       if (field) {
         pidFields++;
@@ -246,11 +256,11 @@ export function parseFullAgentPrint(stdout: string): { valid: boolean; pid: numb
     }
   }
   if (!state_CLOSED || blocks.length !== 0) return { valid: false, pid: null, arguments: [] };
-  return { valid: true, pid: pidFields === 1 && argumentBlocks === 1 ? pid : null, arguments: argumentBlocks === 1 ? args : [] };
+  return { valid: true, pid: pidFields === 1 && argumentBlocks === 1 ? pid : null, arguments: argumentBlocks === 1 ? args : [], ...(lastExit === undefined ? {} : { lastExit }), ...(lastExitReason === undefined ? {} : { lastExitReason }) };
 }
 
 export type FullAgentPrint =
-  | { state: "state_LOADED"; pid: number | null; arguments: string[] }
+  | { state: "state_LOADED"; pid: number | null; arguments: string[]; lastExit?: string; lastExitReason?: string }
   | { state: "state_UNLOADED" }
   | { state: "state_INDETERMINATE"; spawnFailure: boolean };
 
@@ -263,7 +273,7 @@ export function observeJob(exec: NonNullable<FullAgentCommandContext["execFileFn
       !/^[^\n]*=\s*\{\s*$/m.test(printed.stdout)) return { state: "state_UNLOADED" };
   const parsed = parseFullAgentPrint(printed.stdout);
   if (!printed.error && !printed.signal && printed.code === 0 && parsed.valid) {
-    return { state: "state_LOADED", pid: parsed.pid, arguments: parsed.arguments };
+    return { state: "state_LOADED", pid: parsed.pid, arguments: parsed.arguments, ...(parsed.lastExit === undefined ? {} : { lastExit: parsed.lastExit }), ...(parsed.lastExitReason === undefined ? {} : { lastExitReason: parsed.lastExitReason }) };
   }
   return { state: "state_INDETERMINATE", spawnFailure: !!printed.error };
 }
@@ -343,13 +353,17 @@ function removePlist(ctx: AgentContext): void {
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
 }
 
-async function state_CONFIRM_UNLOADED(ctx: AgentContext): Promise<boolean> {
-  // Reuse the local launchctl request budget and sample cadence to bound unload observation.
-  for (let elapsed = 0; elapsed <= LAUNCHCTL_TIMEOUT_MS; elapsed += STABLE_SAMPLE_INTERVAL_MS) {
+// Must match DEFAULT_HTTP_SHUTDOWN_GRACE_MS in http/server-lifecycle.ts: allow one additional close grace for process teardown.
+const UNLOAD_BUDGET_MS = DEFAULT_HTTP_SHUTDOWN_GRACE_MS * 2;
+
+/** Confirm observed absence after bootout, including a draining HTTP stream. */
+export async function state_CONFIRM_UNLOADED(ctx: Pick<AgentContext, "exec" | "target" | "sleep">): Promise<boolean> {
+  // The observed state, not the bootout exit code, authorizes artifact removal.
+  for (let elapsed = 0; elapsed <= UNLOAD_BUDGET_MS; elapsed += STABLE_SAMPLE_INTERVAL_MS) {
     const printed = observeJob(ctx.exec, ctx.target);
     if (printed.state === "state_INDETERMINATE") throw new Error("Full LaunchAgent job state is INDETERMINATE; unload refused.");
     if (printed.state === "state_UNLOADED") return true;
-    if (elapsed < LAUNCHCTL_TIMEOUT_MS) await ctx.sleep(STABLE_SAMPLE_INTERVAL_MS);
+    if (elapsed < UNLOAD_BUDGET_MS) await ctx.sleep(STABLE_SAMPLE_INTERVAL_MS);
   }
   return false;
 }

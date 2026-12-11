@@ -24,7 +24,7 @@ import { extractTopLevelFortressFlag } from "./cli/top-level-fortress.js";
 import { SUPERVISOR_KEY_FD_ENV } from "./supervisor/spawn-launcher.js";
 import { createRequire } from "node:module";
 import { basename } from "node:path";
-import { argvTokenForDisplay } from "./cli/argv.js";
+import { argvTokenForDisplay, consumeFlagValue } from "./cli/argv.js";
 export { TOP_LEVEL_SUBCOMMANDS } from "./cli/subcommands.js";
 
 const require = createRequire(import.meta.url);
@@ -153,7 +153,7 @@ async function main(): Promise<void> {
   // Check for subcommands first
   if (args[0] === "dashboard") {
     serverBootStarted = true;
-    await runStandaloneDashboard(args.slice(1));
+    await runStandaloneDashboard(args.slice(1), fortressFlag.fortressPath !== undefined);
     return;
   }
 
@@ -947,7 +947,16 @@ Commands:
  * the dashboard shows historical data from the audit log. Live monitoring
  * requires running the dashboard alongside the MCP server (--dashboard flag).
  */
-async function runStandaloneDashboard(args: string[]): Promise<void> {
+async function runStandaloneDashboard(args: string[], topLevelFortress = false): Promise<void> {
+  const { isDashboardServiceVerb, runDashboardServiceCommand } = await import("./cli/dashboard-service.js");
+  if (isDashboardServiceVerb(args[0])) {
+    // Must match resolveTarget in cli/dashboard-service.ts: promotion preserves the command-line source.
+    process.exitCode = await runDashboardServiceCommand(args[0], args.slice(1), topLevelFortress ? { fortressSource: "--fortress" } : {});
+    return;
+  }
+  const serviceMode = args.includes("--service-managed");
+  let storagePath: string | undefined;
+  let noOpen = false;
   let passphrase = process.env.SANCTUARY_PASSPHRASE;
   let port: number | undefined;
   let host: string | undefined;
@@ -979,6 +988,12 @@ async function runStandaloneDashboard(args: string[]): Promise<void> {
       allowPlaintextRemote = true;
     } else if (args[i] === "--recovery-out" && args[i + 1]) {
       recoveryOut = args[++i];
+    } else if (args[i] === "--service-managed") {
+      // Service mode is a non-secret boot marker, not authentication authority.
+    } else if (args[i] === "--fortress" && args[i + 1] && serviceMode) {
+      storagePath = args[++i];
+    } else if (args[i] === "--no-open") {
+      noOpen = true;
     } else if (args[i] === "--allow-park") {
       // Slice 2 (park-not-exit): opt-in. Set by the supervised LaunchAgent so
       // a locked-no-credential start boots PARKED (listener up, readiness
@@ -992,7 +1007,9 @@ async function runStandaloneDashboard(args: string[]): Promise<void> {
     }
   }
 
-  if (multi || process.env.SANCTUARY_MULTI_DASHBOARD === "true") {
+  // The installed argv always names the standalone approval dashboard, regardless of session defaults.
+  if (serviceMode && multi) throw new Error("Dashboard service does not support --multi.");
+  if (!serviceMode && (multi || process.env.SANCTUARY_MULTI_DASHBOARD === "true")) {
     const { startMultiDashboardServer } = await import(
       "./dashboard/multi-server.js"
     );
@@ -1018,18 +1035,21 @@ async function runStandaloneDashboard(args: string[]): Promise<void> {
       `Sanctuary multi-agent dashboard running at ${handle.url} (press Ctrl+C to stop).`
     );
     const shutdown = () => {
-      // Fire and forget: the finally callback exits the process whether or
-      // not stop() rejects, so there is nothing left to propagate to.
-      void handle.stop().finally(() => process.exit(0));
+      // Both settled paths exit, and the rejection handler consumes stop failures.
+      void handle.stop().then(() => process.exit(0), () => process.exit(0));
     };
     process.on("SIGINT", shutdown);
     process.on("SIGTERM", shutdown);
     return;
   }
 
+  if (serviceMode) {
+    const { boundDashboardServiceLogs } = await import("./cli/dashboard-service-state.js");
+    boundDashboardServiceLogs();
+  }
   const { startStandaloneDashboard } = await import("./dashboard-standalone.js");
 
-  await startStandaloneDashboard({
+  const started = await startStandaloneDashboard({
     passphrase,
     port,
     host,
@@ -1038,8 +1058,19 @@ async function runStandaloneDashboard(args: string[]): Promise<void> {
     ...(allowPlaintextRemote ? { allowPlaintextRemote } : {}),
     noConfirm,
     allowPark,
+    serviceMode,
+    storagePath,
+    noOpen,
   });
 
+  if (serviceMode && started.addrInUse()) {
+    // A lost listener race is a terminal clean exit for the installed SuccessfulExit=false job.
+    const { publishDashboardServiceRefusal } = await import("./cli/dashboard-service-state.js");
+    if (storagePath) publishDashboardServiceRefusal(storagePath, "port-taken");
+    // SAFETY: this fixed operator diagnostic contains no credential material.
+    console.error("Dashboard service stopped because its port is occupied; inspect service-status.");
+    return;
+  }
   // Keep the process alive. The HTTP server is listening.
   // SAFETY: stderr / stdout is the operator-facing CLI channel for this subcommand; no logger module is in scope yet.
   console.error(`\nSanctuary Dashboard running (standalone mode). Press Ctrl+C to stop.\n`);
@@ -1310,8 +1341,10 @@ failed. The MCP stdio server opens the same fortress the same way.
 
 Usage:
   sanctuary-mcp-server dashboard [options]
+  sanctuary dashboard install-service|service-status|uninstall-service|rotate-token|unlock [--help]
 
 Options:
+  --no-open           Do not open a browser on startup
   --port <port>        Dashboard port (default: from config or 3501; 3500 for --multi)
   --host <host>        Bind address (default: 127.0.0.1)
   --tenant <name>      Boot against a specific wrapped tenant by the name printed
@@ -1373,7 +1406,8 @@ Examples:
   # Start on a custom port
   sanctuary-mcp-server dashboard --port 8080
 
-  # macOS launchd: add to ~/Library/LaunchAgents/ for auto-start
+  # macOS: install the standalone dashboard at a stable address
+  sanctuary dashboard install-service --fortress /absolute/fortress --port 3502
 `);
 }
 
@@ -1389,9 +1423,13 @@ async function handleHelpEarly(args: string[]): Promise<boolean> {
   }
 
   switch (command) {
-    case "dashboard":
+    case "dashboard": {
+      const { isDashboardServiceVerb } = await import("./cli/dashboard-service.js");
+      // Service help follows the verb parser so unsupported hosts and unknown flags remain refusals.
+      if (isDashboardServiceVerb(args[1])) return false;
       printDashboardHelp();
       return true;
+    }
     case "hermes-memory-bridge":
       process.stdout.write("Usage: sanctuary hermes-memory-bridge run --relay-fd <fd>\n");
       return true;
@@ -2105,7 +2143,23 @@ async function classifiesAsCommandCleanupFailure(err: unknown): Promise<boolean>
  * wiring) has nothing else to await. Nothing in production reads it.
  */
 export const cliEntryInvocation: Promise<void> = main().catch(async (err) => {
-  if (await classifiesAsCommandCleanupFailure(err)) {
+  if (process.argv.includes("--service-managed")) {
+    const { DashboardServiceRefusal, publishDashboardServiceRefusal } = await import("./cli/dashboard-service-state.js");
+    if (err instanceof DashboardServiceRefusal) {
+      const fortress = consumeFlagValue(process.argv, "--fortress").value;
+      if (fortress) publishDashboardServiceRefusal(fortress, err.reason);
+      // SAFETY: classified service refusals contain only fixed operator guidance.
+      console.error(err.message);
+      // Only named operator-correctable refusals suppress SuccessfulExit=false restarts.
+      await dashboardToStopOnFailure?.stop().catch(() => undefined);
+      process.exit(0);
+    }
+    // Supervised errors must not serialize configuration or credential-bearing exception causes into launchd logs.
+    const message = err instanceof Error && /^Dashboard (?:credential|service)\b/.test(err.message)
+      ? err.message : "Dashboard service failed to start; verify fortress configuration and service-status.";
+    // SAFETY: the supervised diagnostic is restricted to the safe prefixes above.
+    console.error(message);
+  } else if (await classifiesAsCommandCleanupFailure(err)) {
     // Must match CUSTODY_RELEASE_FAILURE_MESSAGE in cli/custody-release-message.ts.
     // SAFETY: this fixed operator line contains no credential, path, or internal identifier.
     console.error(CUSTODY_RELEASE_FAILURE_MESSAGE, err);

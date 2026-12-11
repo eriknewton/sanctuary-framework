@@ -1,6 +1,6 @@
 {
   "compilerDigest": "9e0411682f1ade1dad504e01c538bed57ffd59beed610af55d880045b9a6dacc",
-  "driftDigest": "bedb4d1b9247f91ea1c06c7e9ebe193b3c5d0b3dc7af28c15d3f19e33d5a571b",
+  "driftDigest": "7de1f820f6d73a96cd94c0d8b4053d1fea84e2ffaa0b2a9b3939c1c3c40b85c9",
   "sources": [
     "server/src/agent-contract/adapters/claude-code.ts",
     "server/src/agent-contract/adapters/cline.ts",
@@ -1571,13 +1571,6 @@
       "kind": "floating",
       "fingerprint": "902c84e515f7dee541579a7c0351a8b97b33da933a0ab8d25366e2473c4a8eae",
       "preimage": "{\"context\":[[\"named\",\"ClassDeclaration\",[[\"Identifier\",\"OperatorChatService\"]]],[\"named\",\"MethodDeclaration\",[[\"Identifier\",\"sendConcierge\"]]],[\"branch\",[[\"ThisKeyword\",\"this\"],[\"DotToken\",\".\"],[\"Identifier\",\"substrateSelector\"],[\"AmpersandAmpersandToken\",\"&&\"],[\"ThisKeyword\",\"this\"],[\"DotToken\",\".\"],[\"Identifier\",\"queryAnonymityConfig\"]],\"then\"],[\"branch\",[[\"Identifier\",\"gates\"],[\"EqualsEqualsEqualsToken\",\"===\"],[\"NullKeyword\",\"null\"],[\"BarBarToken\",\"||\"],[\"Identifier\",\"configFailure\"],[\"ExclamationEqualsEqualsToken\",\"!==\"],[\"NullKeyword\",\"null\"]],\"then\"]],\"statement\":[\"statement\",[[\"VoidKeyword\",\"void\"],[\"ThisKeyword\",\"this\"],[\"DotToken\",\".\"],[\"Identifier\",\"auditLog\"],[\"DotToken\",\".\"],[\"Identifier\",\"append\"],[\"OpenParenToken\",\"(\"],[\"StringLiteral\",\"\\\"l2\\\"\"],[\"CommaToken\",\",\"],[\"Identifier\",\"PII_REWRITE_AUDIT_OPS\"],[\"DotToken\",\".\"],[\"Identifier\",\"CONFIG_UNREADABLE\"],[\"CommaToken\",\",\"],[\"ThisKeyword\",\"this\"],[\"DotToken\",\".\"],[\"Identifier\",\"identityId\"],[\"CommaToken\",\",\"],[\"FirstPunctuation\",\"{\"],[\"Identifier\",\"fortress_id\"],[\"ColonToken\",\":\"],[\"Identifier\",\"tierBFortressId\"],[\"CommaToken\",\",\"],[\"Identifier\",\"reason\"],[\"ColonToken\",\":\"],[\"Identifier\",\"configFailure\"],[\"CloseBraceToken\",\"}\"],[\"CommaToken\",\",\"],[\"StringLiteral\",\"\\\"failure\\\"\"],[\"CommaToken\",\",\"],[\"CloseParenToken\",\")\"],[\"SemicolonToken\",\";\"]]],\"tokenPosition\":0}"
-    },
-    {
-      "path": "server/src/cli.ts",
-      "rule": "@typescript-eslint/no-floating-promises",
-      "kind": "floating",
-      "fingerprint": "2aca3e9fce6ca96b18bfb8463c29e2f2627f31be9a2469488e4b7cccb33e3ed7",
-      "preimage": "{\"context\":[[\"named\",\"FunctionDeclaration\",[[\"Identifier\",\"runStandaloneDashboard\"]]],[\"branch\",[[\"Identifier\",\"multi\"],[\"BarBarToken\",\"||\"],[\"Identifier\",\"process\"],[\"DotToken\",\".\"],[\"Identifier\",\"env\"],[\"DotToken\",\".\"],[\"Identifier\",\"SANCTUARY_MULTI_DASHBOARD\"],[\"EqualsEqualsEqualsToken\",\"===\"],[\"StringLiteral\",\"\\\"true\\\"\"]],\"then\"],[\"named\",\"VariableDeclaration\",[[\"Identifier\",\"shutdown\"]]]],\"statement\":[\"statement\",[[\"VoidKeyword\",\"void\"],[\"Identifier\",\"handle\"],[\"DotToken\",\".\"],[\"Identifier\",\"stop\"],[\"OpenParenToken\",\"(\"],[\"CloseParenToken\",\")\"],[\"DotToken\",\".\"],[\"Identifier\",\"finally\"],[\"OpenParenToken\",\"(\"],[\"OpenParenToken\",\"(\"],[\"CloseParenToken\",\")\"],[\"EqualsGreaterThanToken\",\"=>\"],[\"Identifier\",\"process\"],[\"DotToken\",\".\"],[\"Identifier\",\"exit\"],[\"OpenParenToken\",\"(\"],[\"FirstLiteralToken\",\"0\"],[\"CloseParenToken\",\")\"],[\"CloseParenToken\",\")\"],[\"SemicolonToken\",\";\"]]],\"tokenPosition\":0}"
     },
     {
       "path": "server/src/cli.ts",

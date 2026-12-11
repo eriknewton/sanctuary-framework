@@ -1,3 +1,4 @@
+import { OperatorCredential, type OperatorCredentialInput } from "../http/operator-credential.js";
 /**
  * Sanctuary Operator Console v1.0 -- Auth Middleware
  *
@@ -10,7 +11,6 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  constantTimeEquals,
   extractToken,
 } from "../dashboard/api.js";
 import { AuthGateError } from "./errors.js";
@@ -19,7 +19,7 @@ export interface AuthConfig {
   /** When true, loopback (127.0.0.1 / ::1) requests bypass auth. */
   loopbackAutoAuth: boolean;
   /** Bearer token for non-loopback. If undefined, non-loopback fails closed. */
-  authToken?: string;
+  authToken?: OperatorCredentialInput;
 }
 
 /**
@@ -70,7 +70,7 @@ export function resolveAuthAdmission(
   options?: AuthOptions,
 ): AuthAdmission | null {
   const token = config.authToken ? extractToken(req, url) : null;
-  if (token && config.authToken && constantTimeEquals(token, config.authToken)) {
+  if (token && config.authToken && OperatorCredential.from(config.authToken)!.matches(token)) {
     return "operator_credential";
   }
   if (!options?.requireToken && config.loopbackAutoAuth && isLoopback(req)) {
@@ -111,7 +111,7 @@ export function enforceAuth(
     throw new AuthGateError("missing authentication token");
   }
 
-  if (!constantTimeEquals(token, config.authToken)) {
+  if (!OperatorCredential.from(config.authToken)!.matches(token)) {
     throw new AuthGateError("invalid authentication token");
   }
 

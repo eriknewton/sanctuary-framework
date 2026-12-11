@@ -1,8 +1,7 @@
 // fail-before-exempt: the fixture now stalls harness detection instead of its audit append, and the existing assertions are unchanged, so they hold on pre-fix source too.
 /** Production home routes keep independent panels available across repeated producer waves. */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { getFreePort } from "../helpers/free-port.js";
 import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -35,13 +34,6 @@ const TOKEN = "isolated-panel-fixture";
 const TEST_TIMER_MS = 1; // Smallest timer interval, retaining production budget ordering in the wire status.
 const WAVE_SIZE = 20;
 afterEach(() => vi.restoreAllMocks());
-async function freePort() {
-  const server = createServer();
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const port = (server.address() as AddressInfo).port;
-  await new Promise<void>(resolve => server.close(() => resolve()));
-  return port;
-}
 function heldProducer<T>(value: T) {
   const holders: (() => void)[] = [];
   let active = 0, peak = 0;
@@ -55,7 +47,7 @@ async function rig(stalls: string[], options: { syncThrow?: boolean; syncOverrun
   const home = options.homeDirectory ?? await mkdtemp(join(tmpdir(), "posture-panels-"));
   const priorHome = process.env.HOME; process.env.HOME = home;
   const auditLog = options.auditLog ?? new AuditLog(new MemoryStorage(), generateRandomKey());
-  const port = await freePort();
+  const port = await getFreePort();
   const dashboard = new DashboardApprovalChannel({ port, host: "127.0.0.1", timeout_seconds: 30, auth_token: TOKEN, auto_open: false, producer_key_load_options: { platform: "linux" } });
   (dashboard as any)._sanctuaryConfig = { storage_path: home };
   let clock = Date.now();

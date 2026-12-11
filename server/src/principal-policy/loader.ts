@@ -1138,18 +1138,21 @@ approval_redirect:
  * Thrown when a principal-policy.yaml file exists on disk but cannot be
  * parsed or validated. Sanctuary refuses to substitute a default policy
  * when an existing file is present, to avoid silently overriding operator
- * intent.
+ * intent. Underlying read failures carry a cause so supervised callers can
+ * distinguish retryable I/O from malformed contents.
  */
 export class MalformedPrincipalPolicyError extends Error {
   constructor(
     public readonly policyPath: string,
-    public readonly reason: string
+    public readonly reason: string,
+    options?: ErrorOptions
   ) {
     super(
       `Principal policy at ${policyPath} is malformed and cannot be loaded.\n` +
         `Reason: ${reason}\n` +
         `Sanctuary refuses to substitute a default policy when an existing file is present, ` +
-        `to avoid silently overriding operator intent. Fix the file or delete it to regenerate the default.`
+        `to avoid silently overriding operator intent. Fix the file or delete it to regenerate the default.`,
+      options
     );
     this.name = "MalformedPrincipalPolicyError";
   }
@@ -1290,12 +1293,14 @@ export async function writeDefaultPrincipalPolicyFile(
 
 /**
  * Load the Principal Policy from disk.
- * If no policy file exists, generate the default and save it.
+ * If no policy file exists, generate the default and save it unless persistMissingDefault is false.
+ * Managed service boot uses false so a failed installation cannot leave an unrelated policy file.
  * If the file exists but is malformed, throw MalformedPrincipalPolicyError.
  * The returned policy is frozen -- immutable at runtime.
  */
 export async function loadPrincipalPolicy(
-  storagePath: string
+  storagePath: string,
+  options: { persistMissingDefault?: boolean } = {}
 ): Promise<PrincipalPolicy> {
   const policyPath = principalPolicyPath(storagePath);
 
@@ -1308,6 +1313,8 @@ export async function loadPrincipalPolicy(
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === "ENOENT") {
+      // Must match managed loadPrincipalPolicy in dashboard-standalone.ts: startup may not create untracked installation artifacts.
+      if (options.persistMissingDefault === false) return freezePolicy(parsePolicy(generateDefaultPolicyYaml()));
       // Expected on first boot; generate default. `sanctuary init` calls the
       // SAME writer (writeDefaultPrincipalPolicyFile) so a fresh fortress
       // already carries the file `sanctuary doctor` checks for; this branch
@@ -1321,23 +1328,34 @@ export async function loadPrincipalPolicy(
             `${(writeErr as Error).message}. Continuing with in-memory default.`
         );
       }
-      return Object.freeze({ ...DEFAULT_POLICY });
+      return freezePolicy(parsePolicy(generateDefaultPolicyYaml()));
     }
     // I/O error other than missing-file: propagate
     throw new MalformedPrincipalPolicyError(
       policyPath,
-      `read failed: ${(err as Error).message}`
+      `read failed: ${(err as Error).message}`,
+      // Must match startStandaloneDashboard in dashboard-standalone.ts: I/O faults remain restartable rather than malformed policy.
+      { cause: err }
     );
   }
 
   // File read succeeded; parse + validate
   try {
     const policy = parsePolicy(content);
-    return Object.freeze(policy);
+    return freezePolicy(policy);
   } catch (parseErr) {
     throw new MalformedPrincipalPolicyError(
       policyPath,
       (parseErr as Error).message
     );
   }
+}
+
+/** Freeze every policy field so in-memory and persisted defaults have identical custody. */
+function freezePolicy<T>(value: T): T {
+  if (value !== null && typeof value === "object") {
+    for (const child of Object.values(value)) freezePolicy(child);
+    Object.freeze(value);
+  }
+  return value;
 }

@@ -1,3 +1,4 @@
+import type { OperatorCredentialInput } from "../http/operator-credential.js";
 import type { ProtectionRuntimeSources } from "../agent-native/protection-observations.js";
 /**
  * Sanctuary Sovereignty Dashboard — public surface.
@@ -72,7 +73,7 @@ export type { ApprovalHandlers, StreamEvent } from "./api.js";
 export interface StartDashboardOptions {
   port?: number;
   host?: string;
-  authToken?: string;
+  authToken?: OperatorCredentialInput;
   mode: "co-located" | "standalone";
   serverVersion: string;
   auditLog?: AuditLog;
