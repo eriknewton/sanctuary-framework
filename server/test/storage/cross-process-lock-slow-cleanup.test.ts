@@ -37,6 +37,8 @@ const RETRY_LONGER_THAN_BUDGET_MS = HELPER_DEADLINE_MS * 100;
 const CASE_TIMEOUT_MS = PATIENT_TIMEOUT_MS + HELPER_DEADLINE_MS * 5;
 // Must match the "another process is there" exit of the helper script in reapStaleSocketWithSerializedAuthority.
 const HELPER_FOUND_LIVE_EXIT = 75;
+// Must match the "this socket is no longer here" exit of the same script.
+const HELPER_FOUND_GONE_EXIT = 73;
 // The gap between the outer process's exit and the inner script's: long enough for a wrong early look to enter first.
 const SCRIPT_OUTLIVES_SHELL_MS = 500;
 // Above BARRIER_READER_EVICTION_THRESHOLD (16) in src/storage/cross-process-lock.ts, so the sweep runs.
@@ -62,7 +64,7 @@ afterEach(async () => {
 });
 
 type Spawned = { child: ChildProcess; closed: boolean };
-type Behaviour = "late" | "finds-live" | "unstoppable" | "script-outlives-shell" | "normal";
+type Behaviour = "late" | "finds-live" | "unstoppable" | "script-outlives-shell" | "finds-gone" | "normal";
 
 /** Runs each cleanup helper with the next listed behaviour, and normally after that. Other processes are untouched. */
 function helpers(...behaviours: Behaviour[]): Spawned[] {
@@ -83,9 +85,15 @@ function helpers(...behaviours: Behaviour[]): Spawned[] {
       }
     } else if (behaviour === "finds-live") {
       child = real("/bin/sh", ["-c", `exit ${HELPER_FOUND_LIVE_EXIT}`], args[2]);
+    } else if (behaviour === "finds-gone") {
+      // The owner removes its own socket after it was seen and before the helper looks.
+      const socketPath = args[1]!.at(-3)!;
+      child = real("/bin/sh", ["-c", `rm -f "$1"; exit ${HELPER_FOUND_GONE_EXIT}`, "sh", socketPath], args[2]);
+    } else if (behaviour === "late") {
+      // Never reaches the socket, however the machine schedules it; pausing the real helper could leave its script running.
+      child = real("/bin/sh", ["-c", "exec sleep 600"], args[2]);
     } else {
       child = real(...args);
-      if (behaviour === "late") process.kill(child.pid!, "SIGSTOP");
     }
     const entry: Spawned = { child, closed: false };
     child.once("close", () => { entry.closed = true; });
@@ -225,6 +233,25 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("a
       await withExclusiveMasterRotationBarrier(storage, "_meta", BARRIER, callback, patient);
       expect(callback).toHaveBeenCalledTimes(1);
       expect(started).toHaveLength(2);
+    }, CASE_TIMEOUT_MS);
+
+    it.each([0, PATIENT_TIMEOUT_MS])("a rotation with %i ms to wait starts when the writer's socket is already gone", async timeoutMs => {
+      const path = await readerSocketPath();
+      await abandon(path);
+      const started = helpers("finds-gone");
+      const callback = vi.fn(async () => { expect(existsSync(path)).toBe(false); });
+      await withExclusiveMasterRotationBarrier(storage, "_meta", BARRIER, callback, { timeoutMs, retryMs: RETRY_MS });
+      expect(callback).toHaveBeenCalledTimes(1);
+      expect(started).toHaveLength(1);
+    }, CASE_TIMEOUT_MS);
+
+    it("a rotation with no time to wait is refused when the helper finds the writer alive", async () => {
+      await abandon(await readerSocketPath());
+      helpers("finds-live");
+      const callback = vi.fn(async () => undefined);
+      await expect(withExclusiveMasterRotationBarrier(storage, "_meta", BARRIER, callback, { timeoutMs: 0 }))
+        .rejects.toMatchObject({ kind: "contention" });
+      expect(callback).not.toHaveBeenCalled();
     }, CASE_TIMEOUT_MS);
 
     it("a rotation is refused with the helper's deadline once its budget is spent", async () => {

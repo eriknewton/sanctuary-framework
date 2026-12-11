@@ -1830,7 +1830,15 @@ async function waitForMasterBarrierReaders(
         coordinates.readerReaperScaffoldPath,
         coordinates.host,
       );
-      if (outcome !== "reaped") unfinishedReap = outcome;
+      if (outcome === "reaped") continue;
+      // A reader's socket name is random and never bound twice, so a missing path proves that reader closed it itself.
+      // Without this look, a caller with no waiting time would be refused over a writer that already left.
+      const gone = await lstat(path).then(() => false, (error) => {
+        if (errorCode(error) === "ENOENT") return true;
+        throw error;
+      });
+      if (gone) continue;
+      unfinishedReap = outcome;
       // Each slow helper may cost its whole deadline, so one ends the pass.
       if (outcome === "state_SLOW") break;
     }
