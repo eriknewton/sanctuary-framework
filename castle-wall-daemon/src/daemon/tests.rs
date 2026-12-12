@@ -4,12 +4,12 @@ use super::*;
 #[cfg(test)]
 mod cases {
     use super::*;
-    use test_support::fresh_config_in;
     use crate::crypto::castle_wall_signing_key_id;
     use crate::policy::{DeniedReason, Verdict};
     use ed25519_dalek::SigningKey;
     use std::fs;
     use tempfile::TempDir;
+    use test_support::fresh_config_in;
 
     #[derive(Clone, Copy)]
     enum AttemptSideEffect {

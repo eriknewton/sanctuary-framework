@@ -1132,12 +1132,14 @@ fn write_secret_file_atomic(path: &Path, secret: &[u8]) -> Result<(), OwnershipJ
     write_private_file_atomic(path, secret)
 }
 
-
 mod persistence;
-pub use persistence::{load_or_generate_auth_key, read_auth_key};
-use persistence::{boot_id_grammar_ok, ct_eq, hmac_sha256, open_secure_regular_file, path_is_absent, record_mac, validate_record_grammars};
 #[cfg(test)]
 use persistence::open_private_temp_at;
+use persistence::{
+    boot_id_grammar_ok, ct_eq, hmac_sha256, open_secure_regular_file, path_is_absent, record_mac,
+    validate_record_grammars,
+};
+pub use persistence::{load_or_generate_auth_key, read_auth_key};
 
 use persistence::{create_private_temp, remove_private_temp_best_effort};
 

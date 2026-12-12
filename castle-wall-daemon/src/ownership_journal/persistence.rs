@@ -199,7 +199,10 @@ fn fill_random(buf: &mut [u8]) -> std::io::Result<()> {
 /// explicit `O_NOFOLLOW` makes the no-symlink contract visible and defense in
 /// depth across platform implementations. A collision is retried with fresh
 /// kernel-random bytes and is never opened for truncation.
-pub(super) fn create_private_temp(parent: &Path, label: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+pub(super) fn create_private_temp(
+    parent: &Path,
+    label: &str,
+) -> std::io::Result<(PathBuf, std::fs::File)> {
     for _ in 0..128 {
         let mut nonce = [0u8; 16];
         fill_random(&mut nonce)?;

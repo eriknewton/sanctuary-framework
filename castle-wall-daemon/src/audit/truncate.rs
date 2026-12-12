@@ -413,5 +413,4 @@ impl WalWriter {
         self.last_chain_hash_hex = new_chain_hash;
         Ok(newly_dropped)
     }
-
 }

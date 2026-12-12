@@ -1173,5 +1173,5 @@ mod tests;
 mod mutation_tests;
 
 mod outcome;
-pub use outcome::{AttemptError, EvaluationOutcome, OutcomeEvidence};
 use outcome::{current_timestamp_iso8601, should_log};
+pub use outcome::{AttemptError, EvaluationOutcome, OutcomeEvidence};
