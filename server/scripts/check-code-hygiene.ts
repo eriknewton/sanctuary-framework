@@ -14,13 +14,12 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, relative, resolve } from "node:path";
 import {
-  allTsFiles,
   buildGraph,
   stronglyConnectedComponents,
 } from "./check-import-cycles.lib.js";
 
 export const MAX_NEW_FILE_LOC = 600;
-const CHECKED_EXTS = new Set([".ts", ".tsx", ".js", ".mjs", ".cjs"]);
+const CHECKED_EXTS = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
 
 export interface HygieneRatchetConfig {
   maxNewFileLoc: number;
@@ -76,8 +75,7 @@ export function evaluateCodeHygiene(
     }
   }
 
-  const tsFiles = allTsFiles(srcDir);
-  const graph = buildGraph(tsFiles, srcDir);
+  const graph = buildGraph(files, srcDir);
   if (graph.selfImports.length > 0) {
     for (const s of graph.selfImports) {
       errors.push(`Self-import detected: src/${relative(srcDir, s).replaceAll("\\", "/")}`);

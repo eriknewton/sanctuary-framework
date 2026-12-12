@@ -308,7 +308,7 @@ done < <(grep -E '\.test\.tsx?$' "$CHANGED_TESTS_RAW" || true)
 rm -f "$CHANGED_TESTS_RAW"
 
 CHANGED_NONDELETE_SRC_RAW="$(mktemp "${TMPDIR:-/tmp}/verify-fail-before-src-acmr.XXXXXX")"
-if ! git diff --name-only --diff-filter=ACMR "$BASE_REF"...HEAD -- server/src > "$CHANGED_NONDELETE_SRC_RAW"; then
+if ! git diff --name-only --diff-filter=d "$BASE_REF"...HEAD -- server/src > "$CHANGED_NONDELETE_SRC_RAW"; then
   echo "FAIL: could not inspect non-deleted server/src changes between $BASE_REF and HEAD." >&2
   rm -f "$CHANGED_NONDELETE_SRC_RAW"
   exit 2

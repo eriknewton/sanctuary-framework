@@ -94,7 +94,25 @@ if (result.error) {
   process.exit(1);
 }
 
-const current = normalizeDiagnostics(`${result.stdout ?? ""}${result.stderr ?? ""}`);
+if (result.signal) {
+  console.error(`tsc terminated abnormally by signal ${result.signal}.`);
+  process.exit(1);
+}
+
+const rawOutput = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+const current = normalizeDiagnostics(rawOutput);
+const unparsedTsErrors = rawOutput
+  .split(/\r?\n/)
+  .map((line) => line.trimEnd())
+  .filter((line) => /\berror TS\d+:/.test(line) && !diagnosticLinePattern.test(line.replaceAll("\\", "/").replaceAll(normalizedPackageRoot, "<server>")));
+
+if (unparsedTsErrors.length > 0 || (result.status !== 0 && current.length === 0)) {
+  console.error(`tsc exited with status ${result.status} and unparsed/global failure:`);
+  for (const line of (unparsedTsErrors.length > 0 ? unparsedTsErrors : rawOutput.split(/\r?\n/).filter(Boolean)).slice(0, 20)) {
+    console.error(line);
+  }
+  process.exit(1);
+}
 
 if (update) {
   writeBaseline(current);
