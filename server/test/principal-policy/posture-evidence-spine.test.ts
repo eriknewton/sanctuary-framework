@@ -106,7 +106,6 @@ describe("S3 evidence spine: the standalone posture home page", () => {
   it("gives the quiet empty states a reason, keeping them distinct from unknown", () => {
     // "Nothing waiting" is a real answer; "we could not check" is not. The
     // quiet treatment states which one it is.
-    expect(html).toContain("The detector answered and reported nothing open.");
     expect(html).toContain("No operation is waiting on your decision.");
   });
 

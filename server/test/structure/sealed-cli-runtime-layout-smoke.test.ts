@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 1A feature museum excision
+// fail-before-exempt: simplification: Wave 1B retires dist/templates directory
 
 /**
  * Runtime smoke for the sealed Castle Wall CLI layout, without signing.
@@ -78,7 +78,6 @@ describe("sealed Castle Wall CLI runtime layout", () => {
 
       expect(missingSealedCliRuntimeEntries(dist)).toEqual([]);
       expect(statSync(join(dist, "directory-capability-worker.js")).isFile()).toBe(true);
-      expect(readdirSync(join(dist, "templates")).length).toBeGreaterThan(0);
       expect(existsSync(join(dist, "reference-plugin", "blocklist", "governance.yaml"))).toBe(true);
       expect(existsSync(join(runtime, "package.json"))).toBe(true);
 

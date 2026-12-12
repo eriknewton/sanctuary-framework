@@ -391,7 +391,7 @@
       "platform": "Cross-platform server and CLI",
       "status": "not_implemented",
       "evidence": [],
-      "evidence_text": "—",
+      "evidence_text": "none",
       "bounds": "Retired in the approved Wave 1B simplification; this capability is not shipped.",
       "next": "No current claim."
     },
@@ -588,7 +588,7 @@
       "platform": "Cross-platform server and CLI; signing custody macOS helper-as-signer",
       "status": "not_implemented",
       "evidence": [],
-      "evidence_text": "—",
+      "evidence_text": "none",
       "bounds": "Retired in the approved Wave 1B simplification; this capability is not shipped.",
       "next": "No current claim."
     },
@@ -652,7 +652,7 @@
       "platform": "Cross-platform server, CLI, and daemon federation roster",
       "status": "not_implemented",
       "evidence": [],
-      "evidence_text": "—",
+      "evidence_text": "none",
       "bounds": "Retired in the approved Wave 1B simplification; this capability is not shipped.",
       "next": "No current claim."
     },

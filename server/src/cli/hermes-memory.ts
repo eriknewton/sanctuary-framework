@@ -537,7 +537,7 @@ async function withOwnerCustody<T>(input: {
   // Like the bridge, no owner verb opens a fortress with an unfinished exit import: its view would be half-applied,
   // and recovery belongs to the operator exit-recover path. Must match the allowlist entry in fortress-open-recovery-wiring.test.ts.
   if (await hasInterruptedExitImport(readonlyStorage)) {
-    throw new OwnerRefusal("An interrupted rollback journal did not finish; recover it with `sanctuary hermes recover-save --apply` first. " + NOTHING_CHANGED);
+    throw new OwnerRefusal("An exit import did not finish; recover it with `sanctuary hermes recover-save --apply` first. " + NOTHING_CHANGED);
   }
   const resolved = await resolveHostLocalBootCredential({ storage: readonlyStorage, storagePath, home: env.HOME });
   let keychainKey: Uint8Array | undefined;
