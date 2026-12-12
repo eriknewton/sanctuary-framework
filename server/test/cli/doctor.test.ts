@@ -725,7 +725,9 @@ approval_channel:
   });
 
   it("covers missing state dir, permissive permissions, missing key, malformed policy, and missing audit", async () => {
-    const missing = join(tmpdir(), `sanctuary-missing-${Date.now()}`);
+    const missingParent = await mkdtemp(join(tmpdir(), "sanctuary-missing-"));
+    tempDirs.push(missingParent);
+    const missing = join(missingParent, "absent");
     const missingChecks = await runDoctorChecks({ hermesConfigPath: ABSENT_HERMES_CONFIG,
       storagePath: missing,
       env: {},

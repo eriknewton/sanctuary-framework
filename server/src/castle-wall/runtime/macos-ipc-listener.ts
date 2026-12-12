@@ -700,10 +700,12 @@ export class MacOSFlowIpcListener {
       // only clamped numerics and fixed field names are interpolated (no
       // operator-socket value reaches the sink).
       console.error(
-        `[castle-wall] arm_lease numeric field(s) out of range; clamped before ` +
+        (
+          `[castle-wall] arm_lease numeric field(s) out of range; clamped before ` +
           `signing (fields=${clampedFields.join(",")}; ` +
           `heartbeat_interval_seconds=${clampedInterval}, ` +
-          `ttl_seconds=${clampedTtl ?? "null"})`,
+          `ttl_seconds=${clampedTtl ?? "null"})`
+        ).replace(/[\r\n]/g, ""),
       );
     }
     const stamped: ArmLeaseNotification = {
@@ -904,7 +906,7 @@ export class MacOSFlowIpcListener {
       );
       // SAFETY: listener route failures must surface in daemon stderr.
       console.error(
-        `[castle-wall] listener routeMessage failed for type=${type}: ${reason}`,
+        `[castle-wall] listener routeMessage failed for type=${type}: ${reason}`.replace(/[\r\n]/g, ""),
       );
     }).finally(() => {
       // Disconnects and audit deadlines retain the charge until the scoped

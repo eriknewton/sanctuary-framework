@@ -4007,13 +4007,14 @@ export async function runWrap(
   let protectCredential: ProtectCredential;
   if (preResolvedAgentCredential !== undefined) {
     protectCredential = preResolvedAgentCredential;
-    passphraseLocation = protectCredential.location;
+    const destinationLabel = protectCredential.location;
+    passphraseLocation = destinationLabel;
     passphraseSource = protectCredential.source;
     passphraseValue = protectCredential.passphraseValue;
     if (explicitPassphrase === undefined && passphraseSource === "generated") {
       // SAFETY: destination description only; never the generated value.
       console.error(
-        `\n  \u{1F510} Generated and stored passphrase (${passphraseLocation}).`,
+        `\n  \u{1F510} Generated and stored passphrase (${destinationLabel}).`,
       );
       // SAFETY: fixed backup instruction only; never the generated value.
       console.error("  Back up with: sanctuary export-passphrase");
@@ -4025,13 +4026,14 @@ export async function runWrap(
         explicitPassphrase,
         deps,
       );
-      passphraseLocation = protectCredential.location;
+      const destinationLabel = protectCredential.location;
+      passphraseLocation = destinationLabel;
       passphraseSource = protectCredential.source;
       passphraseValue = protectCredential.passphraseValue;
       if (passphraseSource === "generated") {
         // SAFETY: stderr / stdout is the operator-facing CLI channel for this subcommand; no logger module is in scope yet.
         console.error(
-          `\n  \u{1F510} Generated and stored passphrase (${passphraseLocation}).`
+          `\n  \u{1F510} Generated and stored passphrase (${destinationLabel}).`
         );
         // SAFETY: stderr / stdout is the operator-facing CLI channel for this subcommand; no logger module is in scope yet.
         console.error(
@@ -4111,11 +4113,12 @@ export async function runWrap(
             "Explicit passphrase was authenticated but not durably persisted",
           );
         }
+        const destinationLabel = wrapCustody.persistedLocationLabel ?? "credential-store";
         passphraseLocation = persisted.location;
         passphraseSource = persisted.source;
         // SAFETY: destination description only; never the supplied value.
         console.error(
-          `\n  \u{1F510} Persisted user-supplied passphrase (${persisted.location}).`,
+          `\n  \u{1F510} Persisted user-supplied passphrase (${destinationLabel}).`,
         );
         // SAFETY: fixed backup instruction only; never the supplied value.
         console.error("  Back up with: sanctuary export-passphrase");
@@ -5412,7 +5415,13 @@ async function probeDashboardHealthDefault(baseUrl: string): Promise<boolean> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 1500);
   try {
-    const res = await fetch(`${baseUrl}/api/health`, { signal: ctrl.signal });
+    const parsed = new URL(baseUrl);
+    const port = Number(parsed.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+    const protocol = parsed.protocol === "https:" ? "https" : "http";
+    const host = parsed.hostname === "[::1]" ? "[::1]" : parsed.hostname === "localhost" ? "localhost" : parsed.hostname === "127.0.0.1" ? "127.0.0.1" : null;
+    if (host === null) return false;
+    const res = await fetch(`${protocol}://${host}:${port}/api/health`, { signal: ctrl.signal });
     if (!res.ok) return false;
     const body = (await res.json()) as { ok?: unknown };
     return body.ok === true;

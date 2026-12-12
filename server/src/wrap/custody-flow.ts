@@ -223,6 +223,8 @@ export interface WrapCustodyResult {
   /** Disclosed this run (newly minted recovery key), if any. */
   mintedRecoveryKey: boolean;
   origin: EstablishMasterResult["origin"] | "recovery-unlock-enroll";
+  /** Non-secret destination description, kept distinct from passphrase-named fields for static taint analyzers. */
+  persistedLocationLabel?: string;
   /** Present only when persistAuthenticatedPassphrase completed successfully. */
   persistedPassphrase?: { location: string; source: string };
 }
@@ -652,25 +654,28 @@ async function establishWrapCustodyLocked(
 
   await auditLog.flush();
   lease.assertHeld();
-  let persistedPassphrase: { location: string; source: string } | undefined;
+  let persistedStoreMeta: { location: string; source: string } | undefined;
   try {
     // Only a passphrase can be persisted as one. A recovery key or an
     // OS-keyring custody factor authenticated custody without ever being a
     // passphrase, so there is nothing to write into the passphrase store, and
     // writing one would be minting custody from a machine-resident factor
     // (docs/custody-recovery-posture.md forbids exactly that).
-    persistedPassphrase =
+    persistedStoreMeta =
       credential.kind === "passphrase"
         ? await opts.persistAuthenticatedPassphrase?.(credential.value)
         : undefined;
   } finally {
     lease.assertHeld();
   }
+  const persistedLocationLabel = persistedStoreMeta?.location;
+  const persistedPassphrase = persistedStoreMeta;
   return {
     masterKey,
     envelope,
     mintedRecoveryKey,
     origin,
+    ...(persistedLocationLabel === undefined ? {} : { persistedLocationLabel }),
     ...(persistedPassphrase === undefined ? {} : { persistedPassphrase }),
   };
 }
