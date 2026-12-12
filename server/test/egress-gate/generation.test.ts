@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * Tests for the gate-port generation state machine + bind-first helper
  * (Unified Protect Slice 5 S5-2, folds Codex M6 + M4). Every side effect
@@ -524,7 +525,7 @@ describe("egress-gate/generation per-uid lock (TOCTOU guard)", () => {
   it("refuses to start a concurrent bring-up for the same uid while the lock is held", async () => {
     const h = makeHarness();
     // Simulate the lock already held by another in-flight run.
-    await h.lock.acquire();
+    await h.lock.acquire("/test/generation.lock");
     await expect(h.coord.bringUp({ agent_uid: 502, fortress_path: "/f/a" })).rejects.toThrow(/lock held|in progress/i);
     // No bind happened -- the race was refused before G1.
     expect(h.events).not.toContain("bind");

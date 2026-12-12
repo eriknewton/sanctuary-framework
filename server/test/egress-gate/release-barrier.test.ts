@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * Release-barrier primitives (Unified Protect Slice 5 S5-5): hold-file
  * render/parse, argv digest, wrapper script invariants, barrier plist form,
@@ -1301,7 +1302,8 @@ describe("executeParkedHarnessInstall", () => {
 
   it("B1: the thrown error states the OBSERVED restore, and still carries the original failure", async () => {
     const { ops } = upgradeHostThatNeverStops();
-    const err = await executeParkedHarnessInstall(plan, ops).catch((e: unknown) => e as Error);
+    const err: unknown = await executeParkedHarnessInstall(plan, ops).catch((e: unknown) => e);
+    if (!(err instanceof Error)) throw new Error("Expected parked install to fail");
     // The original refusal is not swallowed by the recovery.
     expect(err.message).toMatch(/reports RUNNING after a parked install/);
     expect(err.message).toMatch(/put back/i);
@@ -1356,7 +1358,8 @@ describe("executeParkedHarnessInstall", () => {
       statusSamples: [{ known: true, installed: true, running: true }],
       restoreRunningHarnessError: "launchctl bootstrap exited 5: Input/output error",
     });
-    const err = await executeParkedHarnessInstall(plan, ops).catch((e: unknown) => e as Error);
+    const err: unknown = await executeParkedHarnessInstall(plan, ops).catch((e: unknown) => e);
+    if (!(err instanceof Error)) throw new Error("Expected parked install to fail");
     expect(err.message).toMatch(/could NOT be put back/);
     expect(err.message).toMatch(/could NOT be restarted/);
     expect(err.message).toMatch(/The agent is RUNNING/);
@@ -1370,7 +1373,8 @@ describe("executeParkedHarnessInstall", () => {
 
   it("B1: a clean-host post-mutation failure removes what THIS run created, and says so without claiming a rescue", async () => {
     const { ops, log } = makeParkedOps({ disableCode: 5 });
-    const err = await executeParkedHarnessInstall(plan, ops).catch((e: unknown) => e as Error);
+    const err: unknown = await executeParkedHarnessInstall(plan, ops).catch((e: unknown) => e);
+    if (!(err instanceof Error)) throw new Error("Expected parked install to fail");
     expect(err.message).toMatch(/Nothing that existed before this run was modified/);
     expect(err.message).not.toMatch(/is STOPPED/);
     expect(log.files.has(plan.plistPath)).toBe(false);
@@ -1863,7 +1867,7 @@ describe("revertParkedHarnessInstall (drill-D2 fix-round: the stand-down is reve
     // The invariant `standDownAdvice` relies on. Without it a future branch
     // could go silent here, which is the failure mode this subsystem keeps
     // reproducing.
-    const cases: Array<{ name: string; snapshot: typeof runningSnapshot; restartError?: string }> = [
+    const cases: Array<{ name: string; snapshot: Parameters<typeof revertParkedHarnessInstall>[0]; restartError?: string }> = [
       { name: "restart failed over a live harness", snapshot: runningSnapshot, restartError: "boom" },
       { name: "no prior plist to restart from", snapshot: { ...runningSnapshot, priorPlistContent: undefined } },
       { name: "restart succeeded", snapshot: runningSnapshot },
@@ -1989,6 +1993,12 @@ describe("parked install against a REAL, NON-EXISTENT hold directory (drill D1)"
           },
           async harnessStatus() {
             return { known: true, installed: true, running: false };
+          },
+          async restoreRunningHarness() {
+            throw new Error("Unexpected restore on clean-host install");
+          },
+          async setJobDisabled() {
+            throw new Error("Unexpected revert on clean-host install");
           },
           notify() {
             /* captured by the unit suite; irrelevant here */

@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 import { unitResponseScreen } from "../helpers/response-screen.js"; import { describe, it, expect, vi, afterEach } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { DynamicProxyToolRegistry } from "../../src/proxy/dynamic-proxy.js";
@@ -8,6 +9,7 @@ import {
 import { ProxyRouter } from "../../src/proxy/proxy-router.js";
 import { ApprovalGate } from "../../src/principal-policy/gate.js";
 import type { ApprovalChannel } from "../../src/principal-policy/approval-channel.js";
+import { DEFAULT_POLICY } from "../../src/principal-policy/loader.js";
 import type { PrincipalPolicy } from "../../src/principal-policy/types.js";
 import type { ToolDefinition } from "../../src/router.js";
 import type { UpstreamServer } from "../../src/sovereignty-profile.js";
@@ -142,7 +144,7 @@ describe("dynamic proxy discovery", () => {
         name: "proxy/upstream/late_tool",
         description: "late",
         inputSchema: { type: "object", properties: {} },
-        handler: vi.fn(async () => ({ content: [{ type: "text", text: "ok" }] })),
+        handler: vi.fn<ToolDefinition["handler"]>(async () => ({ content: [{ type: "text", text: "ok" }] })),
       },
     ];
 
@@ -209,17 +211,16 @@ describe("dynamic proxy discovery", () => {
 describe("proxied call enforcement preservation", () => {
   it("keeps Tier 1 proxied tools behind operator approval", async () => {
     const policy: PrincipalPolicy = {
+      ...DEFAULT_POLICY,
       tier1_always_approve: [],
-      tier2_confirm_on_anomaly: [],
       tier3_always_allow: [],
-      notification_channels: ["stderr"],
     };
     const channel: ApprovalChannel = {
-      requestApproval: vi.fn(async () => ({
+      requestApproval: vi.fn<ApprovalChannel["requestApproval"]>(async () => ({
         request_id: "req-1",
         decision: "deny",
         decided_at: new Date().toISOString(),
-        decided_by: "test",
+        decided_by: "human",
       })),
     };
     const baseline = { recordToolCall: vi.fn() };

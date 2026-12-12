@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * Unified Protect Slice 5 S5-6: the exclusive-egress arming stage, the
  * repair verb sequence, and the boot release driver -- every abort/degrade
@@ -554,7 +555,7 @@ describe("runBootExclusiveEgressRelease", () => {
       if (uid === 502) return await parkedBarrierOutcome();
       throw new Error("registry corrupt for 503");
     });
-    const audit = vi.fn(async () => undefined);
+    const audit = vi.fn<Parameters<typeof runBootExclusiveEgressRelease>[1]["audit"]>(async () => undefined);
     const print = vi.fn();
     const results = await runBootExclusiveEgressRelease(
       [{ agent_uid: 501 }, { agent_uid: 502 }, { agent_uid: 503 }],
@@ -587,7 +588,7 @@ describe("runBootExclusiveEgressRelease", () => {
   });
 
   it("fix-round-2 BLOCKER-1: parked cleanup FAILURES surface in the print and the audit record, never swallowed", async () => {
-    const audit = vi.fn(async () => undefined);
+    const audit = vi.fn<Parameters<typeof runBootExclusiveEgressRelease>[1]["audit"]>(async () => undefined);
     const print = vi.fn();
     const results = await runBootExclusiveEgressRelease([{ agent_uid: 502 }], {
       releaseAgent: async () => ({
@@ -627,14 +628,14 @@ describe("runBootExclusiveEgressRelease", () => {
     // `outcome: "parked"` and DISCARDED the claim -- so a SIEM saw a park over
     // a host where the code had just observed a live pid. Same gap, left
     // asymmetric.
-    const audit = vi.fn(async () => undefined);
+    const audit = vi.fn<Parameters<typeof runBootExclusiveEgressRelease>[1]["audit"]>(async () => undefined);
     await runBootExclusiveEgressRelease([{ agent_uid: 502 }], {
       releaseAgent: async () =>
         await parkedBarrierOutcome({ known: true, installed: true, running: true, pid: 9001 }),
       audit,
       print: vi.fn(),
     });
-    const details = audit.mock.calls[0]![1] as Record<string, unknown>;
+    const details = audit.mock.calls[0]![1];
     // The outcome token still means only "the barrier did not release"...
     expect(details.outcome).toBe("parked");
     // ...and the record now says, machine-readably, that a live pid was seen.

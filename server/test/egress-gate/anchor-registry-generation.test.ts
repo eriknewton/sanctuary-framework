@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * Tests for the S5-2 ADDITIVE registry surface: the optional `generation_id`
  * field (version-compatible with v1 on-disk state) and the block-only
@@ -63,9 +64,13 @@ function makeRegistry(initial: PfAnchorRegistryState | null = null) {
     runner: { async run() { return { code: 0, stdout: "", stderr: "" }; } },
     armUnion: async (entries, options): Promise<ArmPfAnchorResult> => {
       armCalls.push(entries.map((e) => ({ ...e })));
-      return options.existingEnableToken !== undefined
-        ? { settleProbes: 1, enableToken: options.existingEnableToken }
-        : { settleProbes: 1, enableToken: "1" };
+      return {
+        settleProbes: 1,
+        enableReference: options.existingEnableReference ?? {
+          token: "1",
+          boot_session_uuid: "1A2B3C4D-0000-4444-8888-ABCDEFABCDEF",
+        },
+      };
     },
     disarm: async () => {},
     unionLiveness: async () => live,
@@ -238,9 +243,13 @@ describe("egress-gate/anchor-registry remove() generation-floor fold (S5-7)", ()
         // fail the FORWARD arm (the one-entry union after the remove), succeed
         // on the rollback re-assert (two entries).
         if (entries.length === 1) throw new Error("settle probe failed");
-        return options.existingEnableToken !== undefined
-          ? { settleProbes: 1, enableToken: options.existingEnableToken }
-          : { settleProbes: 1, enableToken: "1" };
+        return {
+        settleProbes: 1,
+        enableReference: options.existingEnableReference ?? {
+          token: "1",
+          boot_session_uuid: "1A2B3C4D-0000-4444-8888-ABCDEFABCDEF",
+        },
+      };
       },
       disarm: async () => {},
       unionLiveness: async () => live,

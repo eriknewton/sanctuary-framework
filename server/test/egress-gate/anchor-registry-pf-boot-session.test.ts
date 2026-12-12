@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * REGISTRY-LEVEL REGRESSIONS for the two pf enable-state defects measured on
  * Mini1 on 2026-07-26 against merged main `ed7722ce`, plus the operator escape
@@ -24,12 +25,11 @@ import { describe, it, expect } from "vitest";
 import {
   PfAnchorRegistry,
   PF_ANCHOR_REGISTRY_STATE_VERSION,
-  type ArmPfAnchorResult,
   type PfAnchorRegistryOps,
   type PfAnchorRegistryState,
   type PfAnchorRegistryStore,
 } from "../../src/egress-gate/anchor-registry.js";
-import type { PfLivenessResult } from "../../src/egress-gate/pf-anchor.js";
+import type { ArmPfAnchorResult, PfLivenessResult } from "../../src/egress-gate/pf-anchor.js";
 import type { PfEnableReference } from "../../src/egress-gate/pf-enable-state.js";
 
 import {

@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * Tests for the pure/injectable pieces of the S5-6 production wiring
  * (`egress-gate/arming-wiring.ts`): the lsof-backed loopback TCP port-owner
@@ -1590,8 +1591,8 @@ describe("reconcileStaleExclusiveRoutingProduction (D8 stale-marker self-heal)",
     agentUid: number;
     intent: "observe" | "clear";
     fortressPath: string;
-    audit: ReturnType<typeof vi.fn>;
-    print: ReturnType<typeof vi.fn>;
+    audit: ReturnType<typeof vi.fn<ExclusiveEgressWiringInput["audit"]>>;
+    print: ReturnType<typeof vi.fn<ExclusiveEgressWiringInput["print"]>>;
   } {
     return {
       agentUid: MARKER.agent_uid,
@@ -2128,8 +2129,8 @@ describe("reconcileStaleExclusiveRoutingProduction (D8 stale-marker self-heal)",
       agentUid: number;
       intent: "clear";
       fortressPath: string;
-      audit: ReturnType<typeof vi.fn>;
-      print: ReturnType<typeof vi.fn>;
+      audit: ReturnType<typeof vi.fn<ExclusiveEgressWiringInput["audit"]>>;
+      print: ReturnType<typeof vi.fn<ExclusiveEgressWiringInput["print"]>>;
     } {
       return {
         agentUid: MARKER.agent_uid,
