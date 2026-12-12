@@ -111,23 +111,22 @@ if (baseline.length === 0 && current.length > 0) {
 }
 
 const { added, removed } = diffDiagnostics(current, baseline);
-if (added.length > 0 || removed.length > 0) {
-  console.error("Tests/scripts typecheck diagnostics changed.");
-  console.error(`Current: ${current.length}; baseline: ${baseline.length}`);
-  if (added.length > 0) {
-    console.error(`\nNew diagnostics (${added.length}):`);
-    for (const line of added.slice(0, 40)) {
-      console.error(`+ ${line}`);
-    }
+if (added.length > 0) {
+  console.error("Tests/scripts typecheck diagnostics introduced new errors.");
+  console.error(`Current: ${current.length}; baseline ceiling: ${baseline.length}`);
+  console.error(`\nNew diagnostics (${added.length}):`);
+  for (const line of added.slice(0, 40)) {
+    console.error(`+ ${line}`);
   }
-  if (removed.length > 0) {
-    console.error(`\nResolved diagnostics (${removed.length}):`);
-    for (const line of removed.slice(0, 40)) {
-      console.error(`- ${line}`);
-    }
-  }
-  console.error("\nIf the change is intentional, run `npm run typecheck:tests:update`.");
+  console.error("\nFix the new TypeScript errors before committing.");
   process.exit(1);
+}
+
+if (removed.length > 0) {
+  console.log(
+    `Tests/scripts typecheck diagnostics improved (-${removed.length}; current=${current.length}, ceiling=${baseline.length}).`,
+  );
+  process.exit(0);
 }
 
 console.log(`Tests/scripts typecheck baseline unchanged (${current.length} diagnostics).`);

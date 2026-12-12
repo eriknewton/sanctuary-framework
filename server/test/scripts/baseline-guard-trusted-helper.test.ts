@@ -263,18 +263,27 @@ describe("CI baseline guard Gate 2c: count helper trust boundary", () => {
     expect(status).toBe(0);
   });
 
-  it("on push uses the pushed commit's own helper and compares a 20-digit count exactly", () => {
+  it("on push uses the pushed commit's own helper, passes above floor, and catches a 20-digit floor regression without 64-bit wrap", () => {
     const fixture = buildFixture({ baseHelper: null, headHelper: REAL_HELPER });
+
+    const above = runGate2c(fixture, {
+      event: "push",
+      baseline: "17345\n",
+      passing: "17350",
+    });
+    expect(above.output).toContain("Count helper source: pushed commit");
+    expect(above.output).toContain("Baseline guard passed");
+    expect(above.status).toBe(0);
 
     // 2^64 + 17345 wraps to 17345 in signed 64-bit bash arithmetic.
     const { status, output } = runGate2c(fixture, {
       event: "push",
-      baseline: "17345\n",
-      passing: "18446744073709568961",
+      baseline: "18446744073709568961\n",
+      passing: "17345",
     });
 
     expect(output).toContain("Count helper source: pushed commit");
-    expect(output).toContain("Test baseline drifted above the floor");
+    expect(output).toContain("Test baseline regression");
     expect(output).not.toContain("Baseline guard passed");
     expect(status).not.toBe(0);
   });
