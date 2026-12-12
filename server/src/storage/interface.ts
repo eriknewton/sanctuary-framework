@@ -232,8 +232,8 @@ export interface FilesystemStorageCapabilities {
  * which must match the import-graph pin in filesystem-internal-importers.test.ts.
  */
 export type NamespaceLockOptions = {
-  [K in keyof import("./lock-contract.js").CrossProcessLockOptions as K extends `__test${string}` ? never : K]:
-    import("./lock-contract.js").CrossProcessLockOptions[K];
+  [K in keyof import("./lock-contract.js").BaseCrossProcessLockOptions as K extends `__test${string}` | "monotonicNow" ? never : K]:
+    import("./lock-contract.js").BaseCrossProcessLockOptions[K];
 };
 
 export interface NamespaceLockStorageCapabilities {

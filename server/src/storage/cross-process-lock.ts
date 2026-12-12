@@ -4,12 +4,45 @@ import { lstat, mkdir, open, rm } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { StorageBackend, NamespaceLockStorageCapabilities } from "./interface.js";
-import { CrossProcessLockError, classifyCustodyLockScaffold, type CrossProcessLockOptions, type CrossProcessLockLease, type MasterWriteBarrierOptions, type MasterWriteBarrierLease, type KernelLockCapability } from "./lock-contract.js";
-import { acquireSharedBarrier, acquireSocket, filesystem, finishWithRelease, socketCoordinates, waitBudget } from "./master-write-barrier.js";
+import { CrossProcessLockError, classifyCustodyLockScaffold, type BaseCrossProcessLockOptions, type CrossProcessLockLease, type MasterWriteBarrierOptions, type MasterWriteBarrierLease, type KernelLockCapability } from "./lock-contract.js";
+import { acquireSharedBarrier, acquireSocket, filesystem, finishWithRelease, registerReleaseKernelLock, socketCoordinates, waitBudget, type KernelReleaseFn } from "./master-write-barrier.js";
 import { code, same, assertLocalFilesystem, assertPrivateDirectory, ensureKernelSocketRuntimeDirectory, kernelBackedCrossProcessLockPlatformSupported } from "./lock-runtime.js";
 
 export { CrossProcessLockError } from "./lock-contract.js";
-export type { CrossProcessLockErrorKind, KernelLockCapability, CrossProcessLockOptions, CrossProcessLockLease, MasterWriteBarrierLease, MasterWriteBarrierOptions } from "./lock-contract.js";
+export type { CrossProcessLockErrorKind, KernelLockCapability, CrossProcessLockLease, MasterWriteBarrierLease, MasterWriteBarrierOptions } from "./lock-contract.js";
+export interface CrossProcessLockOptions extends BaseCrossProcessLockOptions {
+  /** Test-only monotonic clock; must match __testMonotonicNow in operational/audit-log.ts. */
+  __testMonotonicNow?: () => number;
+}
+function releaseKernelLock(input: Parameters<KernelReleaseFn>[0]): Promise<void> {
+  try {
+    if (!input.identityReady) {
+      throw new CrossProcessLockError("custody lock bind identity is unknown", "holder-lost");
+    }
+    input.held();
+  } catch (cause) {
+    const error = cause instanceof CrossProcessLockError ? cause
+      : new CrossProcessLockError("custody lock ownership validation failed", "io", { cause });
+    return Promise.reject(error);
+  }
+  input.markReleased();
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new CrossProcessLockError(`process-owned custody lock listener did not close within ${input.timeoutMs}ms`, "poisoned")),
+      input.timeoutMs,
+    );
+    input.server.close(error => {
+      clearTimeout(timer);
+      if (error) {
+        reject(error instanceof CrossProcessLockError ? error : new CrossProcessLockError("custody lock listener close failed", "io", { cause: error }));
+      } else {
+        input.onClosed();
+        resolve();
+      }
+    });
+  });
+}
+registerReleaseKernelLock(releaseKernelLock);
 export { CROSS_PROCESS_LOCK_TIMEOUT_MS, CROSS_PROCESS_LOCK_RETRY_MS, KERNEL_LOCK_RELEASE_TIMEOUT_MS, MAX_RETAINED_KERNEL_LOCK_LISTENERS, assertStorageMasterWriteBarrierHeld, withExclusiveMasterRotationBarrier, __testListMasterBarrierReaderSockets } from "./master-write-barrier.js";
 export { KERNEL_SOCKET_PATH_MAX_BYTES, kernelBackedCrossProcessLockPlatformSupported, resolveAuditGuardRuntimeRoot, AUDIT_GUARD_GETCONF_TIMEOUT_MS, auditGuardDarwinUserTempDir, custodyLockRootFits, resolveCustodyLockRoot, ensureKernelSocketRuntimeDirectory } from "./lock-runtime.js";
 export type { CustodyLockRootContext } from "./lock-runtime.js";
@@ -83,7 +116,8 @@ async function custodyMarker(directory: string, name: string, ownerUid: number):
   } finally { await handle.close(); }
 }
 /** Plain locks never stale-break; kernel locks recover only after serialized ECONNREFUSED proof. */
-export async function withPathLock<T>(directory: string, name: string, operation: (lease: CrossProcessLockLease) => Promise<T>, options: CrossProcessLockOptions = {}): Promise<T> {
+export async function withPathLock<T>(directory: string, name: string, operation: (lease: CrossProcessLockLease) => Promise<T>, rawOptions: CrossProcessLockOptions = {}): Promise<T> {
+  const options: CrossProcessLockOptions = rawOptions.__testMonotonicNow ? { ...rawOptions, monotonicNow: rawOptions.__testMonotonicNow } : rawOptions;
   const budget = waitBudget(options);
   budget.check();
   if (options.kernelBacked) {

@@ -26,7 +26,7 @@ export type KernelLockCapability =
   | { readonly available: false; readonly reason: string };
 
 /** Options shared with NamespaceLockOptions in interface.ts; test hooks are excluded from that public capability. */
-export interface CrossProcessLockOptions {
+export interface BaseCrossProcessLockOptions {
   /** Explicit validated rendezvous; must match runtimeRoot in operational/audit-log.ts. */
   runtimeRoot?: string;
   /** Custody principal; must match expectedDirOwnerUid in operational/audit-log.ts. */
@@ -34,7 +34,7 @@ export interface CrossProcessLockOptions {
   scaffold?: boolean;
   /** Caller deadline in performance.now units; must match monotonicDeadlineMs in operational/audit-log.ts. */
   monotonicDeadlineMs?: number;
-  __testMonotonicNow?: () => number;
+  monotonicNow?: () => number;
   timeoutMs?: number;
   retryMs?: number;
   abortSignal?: AbortSignal;

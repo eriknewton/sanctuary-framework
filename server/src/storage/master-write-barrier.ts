@@ -7,7 +7,7 @@ import { createConnection, createServer, type Server } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import type { StorageBackend, FilesystemStorageCapabilities } from "./interface.js";
-import { CrossProcessLockError, type CrossProcessLockOptions, type MasterWriteBarrierOptions, type MasterWriteBarrierLease } from "./lock-contract.js";
+import { CrossProcessLockError, type BaseCrossProcessLockOptions, type MasterWriteBarrierOptions, type MasterWriteBarrierLease } from "./lock-contract.js";
 import { code, same, directoryWitness, ensureKernelSocketRuntimeDirectory, KERNEL_SOCKET_PATH_MAX_BYTES, kernelBackedCrossProcessLockPlatformSupported } from "./lock-runtime.js";
 
 export const CROSS_PROCESS_LOCK_TIMEOUT_MS = 5_000; // Five seconds to acquire, never a holder expiry.
@@ -25,8 +25,18 @@ export function filesystem(storage: StorageBackend): (StorageBackend & Filesyste
   const value = storage as StorageBackend & Partial<FilesystemStorageCapabilities>;
   return typeof value.namespacePath === "function" ? value as StorageBackend & FilesystemStorageCapabilities : undefined;
 }
-export function waitBudget(options: CrossProcessLockOptions) {
-  const now = options.__testMonotonicNow ?? (() => performance.now());
+export type KernelReleaseFn = (input: {
+  server: Server;
+  identityReady: boolean;
+  held: () => void;
+  markReleased: () => void;
+  onClosed: () => void;
+  timeoutMs: number;
+}) => Promise<void>;
+let customReleaseKernelLock: KernelReleaseFn | undefined;
+export function registerReleaseKernelLock(fn: KernelReleaseFn): void { customReleaseKernelLock = fn; }
+export function waitBudget(options: BaseCrossProcessLockOptions) {
+  const now = options.monotonicNow ?? (() => performance.now());
   const local = options.timeoutMs ?? CROSS_PROCESS_LOCK_TIMEOUT_MS;
   const deadline = Math.min(now() + local, options.monotonicDeadlineMs ?? Infinity);
   const zeroWait = local === 0 && options.monotonicDeadlineMs === undefined;
@@ -65,7 +75,7 @@ async function cleanupGuard(path: string): Promise<(() => Promise<void>) | undef
   return guard && (() => finishWithRelease(() => guard.close(), async () => { unlinkSync(guardPath); }));
 }
 /** Continuing paths: absent -> retry bind; live/unknown -> wait; twice-refused same inode under guard -> unlink. */
-async function clearDeadSocket(path: string, options: CrossProcessLockOptions = {}): Promise<boolean> {
+async function clearDeadSocket(path: string, options: BaseCrossProcessLockOptions = {}): Promise<boolean> {
   const before = await snapshot(path);
   if (!before) return true;
   assertSocket(before);
@@ -86,7 +96,7 @@ async function clearDeadSocket(path: string, options: CrossProcessLockOptions = 
   } finally { await releaseGuard(); }
 }
 /** Bind directly in the private runtime directory; no advisory-lock subprocess owns this lease. */
-export async function acquireSocket(socketPath: string, options: CrossProcessLockOptions = {}): Promise<SocketLease> {
+export async function acquireSocket(socketPath: string, options: BaseCrossProcessLockOptions = {}): Promise<SocketLease> {
   if (Buffer.byteLength(socketPath) > KERNEL_SOCKET_PATH_MAX_BYTES) throw new CrossProcessLockError("socket path exceeds 100-byte limit", "capability");
   const budget = waitBudget(options);
   budget.check();
@@ -118,11 +128,22 @@ export async function acquireSocket(socketPath: string, options: CrossProcessLoc
     };
     const release = (): Promise<void> => {
       if (closing) return closing;
-      // Node close unlinks its pathname: retain a changed/unknown listener rather than delete another owner's socket.
+      const timeoutMs = options.__testReleaseTimeoutMs ?? KERNEL_LOCK_RELEASE_TIMEOUT_MS;
+      if (customReleaseKernelLock) {
+        closing = customReleaseKernelLock({
+          server,
+          identityReady: identity !== undefined,
+          held,
+          markReleased: () => { released = true; controller.abort(); },
+          onClosed: () => { listeners.delete(server); },
+          timeoutMs,
+        });
+        return closing;
+      }
       held();
       released = true; controller.abort();
       closing = new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new CrossProcessLockError("kernel listener close timed out", "poisoned")), options.__testReleaseTimeoutMs ?? KERNEL_LOCK_RELEASE_TIMEOUT_MS);
+        const timer = setTimeout(() => reject(new CrossProcessLockError(`process-owned custody lock listener did not close within ${timeoutMs}ms`, "poisoned")), timeoutMs);
         server.close(error => {
           clearTimeout(timer);
           if (error) reject(error instanceof CrossProcessLockError ? error : new CrossProcessLockError("custody lock listener close failed", "io", { cause: error }));
@@ -183,7 +204,7 @@ export async function finishWithRelease<T>(operation: () => Promise<T>, release:
   if (failed) throw failure;
   return result;
 }
-export async function socketCoordinates(directory: string, name: string, options: CrossProcessLockOptions = {}) {
+export async function socketCoordinates(directory: string, name: string, options: BaseCrossProcessLockOptions = {}) {
   const host = options.__testPlatform ?? process.platform;
   const target = await directoryWitness(directory, options.expectedDirOwnerUid ?? process.getuid?.(), host);
   const runtime = await ensureKernelSocketRuntimeDirectory(undefined, undefined, options.runtimeRoot, host);
