@@ -1,6 +1,6 @@
 {
   "maxNewFileLoc": 600,
-  "maxImportCycles": 2,
+  "maxImportCycles": 1,
   "legacyFileCeilings": {
     "agent-native/cooperative-surface.ts": 1503,
     "audit/analyzer.ts": 1037,

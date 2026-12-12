@@ -656,26 +656,11 @@ async function establishWrapCustodyLocked(
   lease.assertHeld();
   let persistedStoreMeta: { location: string; source: string } | undefined;
   try {
-    // Only a passphrase can be persisted as one. A recovery key or an
-    // OS-keyring custody factor authenticated custody without ever being a
-    // passphrase, so there is nothing to write into the passphrase store, and
-    // writing one would be minting custody from a machine-resident factor
-    // (docs/custody-recovery-posture.md forbids exactly that).
-    persistedStoreMeta =
-      credential.kind === "passphrase"
-        ? await opts.persistAuthenticatedPassphrase?.(credential.value)
-        : undefined;
-  } finally {
-    lease.assertHeld();
-  }
+    // Only a passphrase factor is persisted into the passphrase store; never mint from a machine-resident factor.
+    persistedStoreMeta = credential.kind === "passphrase" ? await opts.persistAuthenticatedPassphrase?.(credential.value) : undefined;
+  } finally { lease.assertHeld(); }
   const persistedLocationLabel = persistedStoreMeta?.location;
-  const persistedPassphrase = persistedStoreMeta;
-  return {
-    masterKey,
-    envelope,
-    mintedRecoveryKey,
-    origin,
+  return { masterKey, envelope, mintedRecoveryKey, origin,
     ...(persistedLocationLabel === undefined ? {} : { persistedLocationLabel }),
-    ...(persistedPassphrase === undefined ? {} : { persistedPassphrase }),
-  };
+    ...(persistedStoreMeta === undefined ? {} : { persistedPassphrase: persistedStoreMeta }) };
 }
