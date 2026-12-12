@@ -242,7 +242,6 @@ const ALLOWLIST: Record<string, AllowEntry> = {
   "cli/secrets.ts|describeUnlockSettleCommands(f.agentUid)": {
     reason: "fixed command text built from a numeric uid",
   },
-  "wrap/cli.ts|passphraseLocation": { reason: "where the credential is stored, never the value" },
   "cli/dashboard-service.ts|token": {
     reason: "one HTTP Authorization header and the shared attended one-time install/rotation output; never a refusal or service log",
     count: 2,
