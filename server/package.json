@@ -124,7 +124,7 @@
     "@stryker-mutator/core": "10.1.1",
     "@stryker-mutator/vitest-runner": "10.1.1",
     "@types/node": "26.6.6",
-    "@vitest/coverage-v8": "4.1.11",
+    "@vitest/coverage-v8": "5.1.2",
     "ajv": "8.20.0",
     "eslint": "10.14.0",
     "it-length-prefixed": "10.0.2",
