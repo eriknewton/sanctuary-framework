@@ -36,14 +36,15 @@ export type KernelReleaseFn = (input: {
 let customReleaseKernelLock: KernelReleaseFn | undefined;
 export function registerReleaseKernelLock(fn: KernelReleaseFn): void { customReleaseKernelLock = fn; }
 export function waitBudget(options: BaseCrossProcessLockOptions) {
-  const now = options.monotonicNow ?? (() => performance.now());
+  const useMonotonic = options.monotonicNow !== undefined || options.monotonicDeadlineMs !== undefined;
+  const now = options.monotonicNow ?? (useMonotonic ? () => performance.now() : () => Date.now());
   const local = options.timeoutMs ?? CROSS_PROCESS_LOCK_TIMEOUT_MS;
   const deadline = Math.min(now() + local, options.monotonicDeadlineMs ?? Infinity);
   const zeroWait = local === 0 && options.monotonicDeadlineMs === undefined;
   return {
     check(waited = false) {
       if (options.abortSignal?.aborted) throw new CrossProcessLockError("lock wait aborted", "operation_aborted");
-      if ((waited || !zeroWait) && now() >= deadline) throw new CrossProcessLockError("cross-process lock held past acquisition deadline; inspect before manual rm", "contention");
+      if ((waited || !zeroWait) && now() >= deadline) throw new CrossProcessLockError(`Cross-process lock remained held >${local}ms past acquisition deadline; refusing to proceed concurrently`, "contention");
     },
     async retry() {
       this.check(true);
@@ -140,10 +141,14 @@ export async function acquireSocket(socketPath: string, options: BaseCrossProces
         });
         return closing;
       }
-      held();
+      try { held(); }
+      catch (error) { server.unref(); return Promise.reject(error); }
       released = true; controller.abort();
       closing = new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new CrossProcessLockError(`process-owned custody lock listener did not close within ${timeoutMs}ms`, "poisoned")), timeoutMs);
+        const timer = setTimeout(() => {
+          server.unref();
+          reject(new CrossProcessLockError(`process-owned custody lock listener did not close within ${timeoutMs}ms`, "poisoned"));
+        }, timeoutMs);
         server.close(error => {
           clearTimeout(timer);
           if (error) reject(error instanceof CrossProcessLockError ? error : new CrossProcessLockError("custody lock listener close failed", "io", { cause: error }));
@@ -160,7 +165,7 @@ export async function acquireSocket(socketPath: string, options: BaseCrossProces
     }
     try {
       // Bind shares cleanup's guard: ECONNREFUSED during a peer's bind-before-listen window cannot authorize unlink.
-      try { await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(socketPath, resolve); }); }
+      try { await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen({ path: socketPath, readableAll: false, writableAll: false }, resolve); }); }
       finally { await releaseGuard(); }
     } catch (error) {
       if (server.listening) { server.unref(); throw new CrossProcessLockError("bound listener cleanup guard failed", "poisoned", { cause: error }); }
@@ -222,7 +227,7 @@ export function assertStorageMasterWriteBarrierHeld(storage: StorageBackend): vo
   if (scope?.storage === storage) return scope.assertHeld();
   const leases = sessions.get(storage);
   if (!leases) return;
-  if (!leases.size) throw new CrossProcessLockError("master write session was released", "holder-lost");
+  if (!leases.size) throw new CrossProcessLockError("master write session was released; refusing a later raw fortress mutation", "holder-lost");
   for (const lease of leases) lease.assertHeld();
 }
 function session(storage: StorageBackend, socket?: SocketLease, refusal?: Error, witness?: () => void): MasterWriteBarrierLease {
@@ -231,7 +236,7 @@ function session(storage: StorageBackend, socket?: SocketLease, refusal?: Error,
   const lease: MasterWriteBarrierLease = {
     signal: socket?.signal ?? controller.signal, filesystemBacked: !!socket || !!refusal, socketPath: socket?.socketPath,
     assertSessionHeld() {
-      if (released) throw new CrossProcessLockError("master session released", "holder-lost");
+      if (released) throw new CrossProcessLockError("master write session was released; refusing a later raw fortress mutation", "holder-lost");
       socket?.assertHeld(); witness?.();
     },
     assertHeld() { lease.assertSessionHeld(); if (refusal) throw refusal; },

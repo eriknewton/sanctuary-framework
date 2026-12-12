@@ -21,6 +21,7 @@ function releaseKernelLock(input: Parameters<KernelReleaseFn>[0]): Promise<void>
     }
     input.held();
   } catch (cause) {
+    input.server.unref();
     const error = cause instanceof CrossProcessLockError ? cause
       : new CrossProcessLockError("custody lock ownership validation failed", "io", { cause });
     return Promise.reject(error);
@@ -28,7 +29,10 @@ function releaseKernelLock(input: Parameters<KernelReleaseFn>[0]): Promise<void>
   input.markReleased();
   return new Promise<void>((resolve, reject) => {
     const timer = setTimeout(
-      () => reject(new CrossProcessLockError(`process-owned custody lock listener did not close within ${input.timeoutMs}ms`, "poisoned")),
+      () => {
+        input.server.unref();
+        reject(new CrossProcessLockError(`process-owned custody lock listener did not close within ${input.timeoutMs}ms`, "poisoned"));
+      },
       input.timeoutMs,
     );
     input.server.close(error => {
@@ -110,7 +114,7 @@ async function custodyMarker(directory: string, name: string, ownerUid: number):
   try {
     const value = await handle.stat();
     const shape = classifyCustodyLockScaffold(value, ownerUid);
-    if (shape === "unsafe") throw new CrossProcessLockError("unexpected custody marker shape", "scaffold-integrity");
+    if (shape === "unsafe") throw new CrossProcessLockError("unexpected custody marker shape: expected single-link empty owner-only file", "scaffold-integrity");
     if (shape === "legacy-0644") await handle.chmod(0o600);
     if (!same(value, await lstat(path))) throw new CrossProcessLockError("custody marker changed", "scaffold-integrity");
   } finally { await handle.close(); }
