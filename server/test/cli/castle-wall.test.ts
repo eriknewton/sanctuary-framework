@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: refactor: Wave 4E burn down frozen TypeScript test diagnostics
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
@@ -1831,7 +1831,7 @@ describe("castle-wall audit-chain operator override", () => {
     );
     const q = await reader.query({ limit: 1000 });
     return q.entries.map((e, i) => ({
-      sequence: typeof e.sequence === "number" ? e.sequence : i,
+      sequence: "sequence" in e && typeof e.sequence === "number" ? e.sequence : i,
       operation: e.operation,
     }));
   }

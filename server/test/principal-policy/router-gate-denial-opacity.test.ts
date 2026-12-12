@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 1A feature museum excision
+// fail-before-exempt: refactor: Wave 4E burn down frozen TypeScript test diagnostics
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -91,8 +91,9 @@ function makeTool(
 }
 
 function parseTextPayload(result: Awaited<ReturnType<Client["callTool"]>>): TextPayload {
-  const first = result.content[0];
-  if (!first || first.type !== "text") throw new Error("missing text payload");
+  if (!Array.isArray(result.content)) throw new Error("missing content array");
+  const first: unknown = result.content[0];
+  if (!first || typeof first !== "object" || !("type" in first) || first.type !== "text" || !("text" in first) || typeof first.text !== "string") throw new Error("missing text payload");
   return JSON.parse(first.text) as TextPayload;
 }
 

@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: refactor: Wave 4E burn down frozen TypeScript test diagnostics
 // fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * ZZZZZ Batch 5b PR 3/3 — audit-write regression tests for singleton mutators:
@@ -38,7 +38,8 @@ const offlineProbe = async (
   running: false,
   status: null,
   reason: "ECONNREFUSED",
-});
+  // Preserve the legacy offline fixture without adding a runtime state field.
+} as HealthProbeResult);
 
 async function makeTenant(root: string, name: string): Promise<string> {
   const dir = join(root, name);

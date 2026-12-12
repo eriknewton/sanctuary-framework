@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: refactor: Wave 4E burn down frozen TypeScript test diagnostics
 // fail-before-exempt: IC-11 adds only the required refusing lift fixture method; this drill does not exercise per-agent restoration.
 /**
  * Sanctuary v1.1 Acceptance Drill - Pillar 2: Operator Hub.
@@ -220,7 +220,7 @@ async function startDrillRig(): Promise<DrillRig> {
   };
 }
 
-function withAuth(headers: HeadersInit, token: string): HeadersInit {
+function withAuth(headers: Record<string, string>, token: string): Record<string, string> {
   return { ...headers, Authorization: `Bearer ${token}` };
 }
 

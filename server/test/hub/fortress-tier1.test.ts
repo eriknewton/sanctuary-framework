@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: refactor: Wave 4E burn down frozen TypeScript test diagnostics
 // fail-before-exempt: fixture type widened so the HTTP helper can present a raw token; no tested behavior changed.
 // fail-before-exempt: IC-11 adds only the required refusing lift fixture method; this suite does not exercise per-agent restoration.
 /**
@@ -266,7 +266,7 @@ async function startRig(options: RigOptions = {}): Promise<TestRig> {
   return rig;
 }
 
-function withAuth(headers: HeadersInit, token: string): HeadersInit {
+function withAuth(headers: Record<string, string>, token: string): Record<string, string> {
   return { ...headers, Authorization: `Bearer ${token}` };
 }
 

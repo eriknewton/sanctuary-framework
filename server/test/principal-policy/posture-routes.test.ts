@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: refactor: Wave 4E burn down frozen TypeScript test diagnostics
 // fail-before-exempt: simplification: Wave 1A feature museum excision
 import { createFixtureLivenessSource } from "../helpers/fixture-liveness-source.js"; import { describe, expect, it, afterEach } from "vitest";
 import { createServer, type Server } from "node:http";
@@ -14,7 +14,10 @@ import {
   POSTURE_HOME_PATH,
   POSTURE_AGENT_PATH_PREFIX,
   type PostureRouteDeps,
+  type PostureHome,
 } from "../../src/principal-policy/posture-routes.js";
+import type { FeatureHealthPanel } from "../../src/principal-policy/feature-health.js";
+import type { AgentEffectiveReach, RecognitionPanel } from "../../src/principal-policy/posture.js";
 import type { DetectedHarness } from "../../src/principal-policy/posture.js";
 import type { FleetRoster } from "../../src/principal-policy/fleet-roster.js";
 import { createDashboardReadFlightMap } from "../../src/dashboard/read-response.js"; import { createPosturePanelStore } from "../../src/principal-policy/panel-producer.js";
@@ -170,7 +173,7 @@ describe("posture route layer", () => {
     const base = await serve(baseDeps(log, [wrappedAgent("a1", "claude_code")]));
     const res = await fetch(`${base}${POSTURE_API_PREFIX}/home`);
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = await res.json() as PostureHome & { protected_agent_count?: unknown };
     // #634 honest split: an active agent is "protection requested" (policy
     // intent), but enforcement is NOT confirmed per-agent, so the confirmed
     // count is 0 and the agent row never claims green enforcement even though
@@ -179,10 +182,10 @@ describe("posture route layer", () => {
     expect(body.enforcement_confirmed_count).toBe(0);
     expect(body.protected_agent_count).toBeUndefined();
     expect(body.agents).toHaveLength(1);
-    expect(body.agents[0].policy_protected).toBe(true);
-    expect(body.agents[0].enforcement_active).toBe("unknown");
+    expect(body.agents[0]!.policy_protected).toBe(true);
+    expect(body.agents[0]!.enforcement_active).toBe("unknown");
     expect(body.castle_wall.arm_state).toBe("armed");
-    expect(body.unwrapped.unwrapped[0].harness).toBe("cursor");
+    expect(body.unwrapped.unwrapped[0]!.harness).toBe("cursor");
     expect(body.digest.kernel_allows).toBe(1);
     expect(body.origin_machine).toBe(FORTRESS);
   });
@@ -206,13 +209,13 @@ describe("posture route layer", () => {
         resolveEnforcementAvailability: () => UNDETERMINED_AVAILABILITY,
       }),
     );
-    const body = await (await fetch(`${base}${POSTURE_API_PREFIX}/home`)).json();
+    const body = await (await fetch(`${base}${POSTURE_API_PREFIX}/home`)).json() as PostureHome;
     expect(body.castle_wall.arm_state).toBe("unknown");
     expect(body.castle_wall.arm_state).not.toBe("armed");
     expect(
       body.feature_health.rows.find(
         (r: { feature_id: string }) => r.feature_id === "castle_wall_egress",
-      ).status,
+      )!.status,
     ).toBe("unknown");
   });
 
@@ -309,7 +312,7 @@ describe("posture route layer", () => {
     });
     const base = await serve(baseDeps(log, []));
 
-    const first = await (await fetch(`${base}${POSTURE_API_PREFIX}/home`)).json();
+    const first = await (await fetch(`${base}${POSTURE_API_PREFIX}/home`)).json() as PostureHome;
     expect(first.digest.total_operations).toBe(1);
     expect(first.digest.chain_verified).toBe(true);
     expect(first.digest.integrity_finding_count).toBe(0);
@@ -326,7 +329,7 @@ describe("posture route layer", () => {
       },
       timestamp: new Date(Date.now() - 15_000).toISOString(),
     });
-    const second = await (await fetch(`${base}${POSTURE_API_PREFIX}/home`)).json();
+    const second = await (await fetch(`${base}${POSTURE_API_PREFIX}/home`)).json() as PostureHome;
     // Immediately reflected - the eager view is maintained on append, not lazily
     // cached. No throttle wait, no stale count.
     expect(second.digest.total_operations).toBe(2);
@@ -374,7 +377,7 @@ describe("posture route layer", () => {
     // the eager home read must report the tampered chain as NOT verified.
     const reader = new AuditLog(storage, masterKey, { integrityMode: "lenient" });
     const base = await serve(baseDeps(reader, []));
-    const home = await (await fetch(`${base}${POSTURE_API_PREFIX}/home`)).json();
+    const home = await (await fetch(`${base}${POSTURE_API_PREFIX}/home`)).json() as PostureHome;
     expect(home.digest.chain_verified).toBe(false);
     expect(home.digest.integrity_finding_count).toBeGreaterThan(0);
   });
@@ -397,37 +400,37 @@ describe("posture route layer", () => {
 
     const panelRes = await fetch(`${base}${POSTURE_API_PREFIX}/feature-health`);
     expect(panelRes.status).toBe(200);
-    const panel = await panelRes.json();
+    const panel = await panelRes.json() as FeatureHealthPanel;
     const cw = panel.rows.find(
       (r: { feature_id: string }) => r.feature_id === "castle_wall_egress",
     );
-    expect(cw.status).toBe("active");
+    expect(cw!.status).toBe("active");
     // Event-driven features with no activity are non-green unconfirmed.
     const broker = panel.rows.find(
       (r: { feature_id: string }) => r.feature_id === "secret_broker",
     );
-    expect(broker.status).toBe("unconfirmed");
+    expect(broker!.status).toBe("unconfirmed");
     expect(panel.disclosure.broken_zero_undetectable_for_event_driven).toBe(true);
 
     // The home payload carries the same panel, so the Home surface can render
     // the feature-health rows without a second fetch (Slice 2).
     const homeRes = await fetch(`${base}${POSTURE_API_PREFIX}/home`);
-    const home = await homeRes.json();
+    const home = await homeRes.json() as PostureHome;
     expect(home.feature_health.rows.length).toBe(panel.rows.length);
     // Each row carries a status the surface maps to a chip; a quiet event-driven
     // feature is honestly non-green ("unconfirmed"), never reported as active.
     const homeBroker = home.feature_health.rows.find(
       (r: { feature_id: string }) => r.feature_id === "secret_broker",
     );
-    expect(homeBroker.status).toBe("unconfirmed");
-    expect(homeBroker.status).not.toBe("active");
+    expect(homeBroker!.status).toBe("unconfirmed");
+    expect(homeBroker!.status).not.toBe("active");
   });
 
   it("serves per-agent reach (G5) and 404s an unknown agent", async () => {
     const base = await serve(baseDeps(newLog(), [wrappedAgent("a1", "claude_code")]));
     const ok = await fetch(`${base}${POSTURE_API_PREFIX}/reach/a1`);
     expect(ok.status).toBe(200);
-    const reach = await ok.json();
+    const reach = await ok.json() as AgentEffectiveReach;
     expect(reach.agent_id).toBe("a1");
     expect(reach.destinations.some((d: { destination: string }) => d.destination === "api.anthropic.com")).toBe(true);
 
@@ -440,7 +443,7 @@ describe("posture route layer", () => {
     // payload must say enforcement is NOT confirmed - the renderer keys all
     // OS-enforcement coloring + the default-deny claim on this flag.
     const base = await serve(baseDeps(newLog(), [wrappedAgent("a1", "claude_code")]));
-    const reach = await (await fetch(`${base}${POSTURE_API_PREFIX}/reach/a1`)).json();
+    const reach = await (await fetch(`${base}${POSTURE_API_PREFIX}/reach/a1`)).json() as AgentEffectiveReach;
     expect(reach.enforcement_confirmed).toBe(false);
     // A configured wall rule is present (the test override supplies one), but
     // enforcement is still not confirmed: configured != enforced.
@@ -459,7 +462,7 @@ describe("posture route layer", () => {
       platform: "darwin",
     };
     const base = await serve(deps);
-    const reach = await (await fetch(`${base}${POSTURE_API_PREFIX}/reach/a1`)).json();
+    const reach = await (await fetch(`${base}${POSTURE_API_PREFIX}/reach/a1`)).json() as AgentEffectiveReach;
     // No enabled ruleset readable => honest red gap, never a default-deny claim.
     expect(reach.has_wall_policy).toBe(false);
     expect(reach.default_deny).toBe(false);
@@ -480,7 +483,7 @@ describe("posture route layer", () => {
       platform: "darwin",
     };
     const base = await serve(deps);
-    const reach = await (await fetch(`${base}${POSTURE_API_PREFIX}/reach/a1`)).json();
+    const reach = await (await fetch(`${base}${POSTURE_API_PREFIX}/reach/a1`)).json() as AgentEffectiveReach;
     expect(reach.has_wall_policy).toBe(true);
     const dests = reach.destinations.map((d: { destination: string }) => d.destination);
     expect(dests).toContain("api.anthropic.com");
@@ -520,7 +523,7 @@ describe("posture route layer", () => {
     const base = await serve(baseDeps(null, []));
     const res = await fetch(`${base}${POSTURE_API_PREFIX}/castle-wall`);
     expect(res.status).toBe(503);
-    const body = await res.json();
+    const body = await res.json() as { error: string; origin_machine: string };
     expect(body.error).toBe("posture_unavailable");
   });
 
@@ -537,7 +540,7 @@ describe("posture route layer", () => {
     });
     const res = await fetch(`${base}${POSTURE_API_PREFIX}/composition`);
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = await res.json() as { composition_enabled: boolean; origin_machine: string };
     expect(body.composition_enabled).toBe(true);
     expect(body.origin_machine).toBe(FORTRESS);
     // ONLY the gate flag + origin_machine - no Concordia/Verascore data.
@@ -552,7 +555,7 @@ describe("posture route layer", () => {
     const baseOff = await serve(baseDeps(newLog(), []));
     const offRes = await fetch(`${baseOff}${POSTURE_API_PREFIX}/composition`);
     expect(offRes.status).toBe(200);
-    expect((await offRes.json()).composition_enabled).toBe(false);
+    expect((await offRes.json() as { composition_enabled: boolean; origin_machine: string }).composition_enabled).toBe(false);
 
     const baseExplicit = await serve({
       ...baseDeps(newLog(), []),
@@ -561,7 +564,7 @@ describe("posture route layer", () => {
     const explicitRes = await fetch(
       `${baseExplicit}${POSTURE_API_PREFIX}/composition`,
     );
-    expect((await explicitRes.json()).composition_enabled).toBe(false);
+    expect((await explicitRes.json() as { composition_enabled: boolean; origin_machine: string }).composition_enabled).toBe(false);
   });
 
   it("GET /api/posture/composition is config, not evidence: served even when the audit log is locked", async () => {
@@ -570,7 +573,7 @@ describe("posture route layer", () => {
     const base = await serve({ ...baseDeps(null, []), compositionEnabled: true });
     const res = await fetch(`${base}${POSTURE_API_PREFIX}/composition`);
     expect(res.status).toBe(200);
-    expect((await res.json()).composition_enabled).toBe(true);
+    expect((await res.json() as { composition_enabled: boolean; origin_machine: string }).composition_enabled).toBe(true);
   });
 
   it("returns 400 (not 500) for a malformed percent-encoded agent id, with origin_machine", async () => {
@@ -578,7 +581,7 @@ describe("posture route layer", () => {
     // %ZZ is not valid percent-encoding; decodeURIComponent throws.
     const res = await fetch(`${base}${POSTURE_API_PREFIX}/reach/%ZZ`);
     expect(res.status).toBe(400);
-    const body = await res.json();
+    const body = await res.json() as { error: string; origin_machine: string };
     expect(body.error).toBe("invalid_agent_id");
     expect(body.origin_machine).toBe(FORTRESS);
   });
@@ -587,7 +590,7 @@ describe("posture route layer", () => {
     const base = await serve(baseDeps(null, []));
     const res = await fetch(`${base}${POSTURE_API_PREFIX}/home`);
     expect(res.status).toBe(503);
-    const body = await res.json();
+    const body = await res.json() as { error: string; origin_machine: string };
     expect(body.origin_machine).toBe(FORTRESS);
   });
 
@@ -597,16 +600,16 @@ describe("posture route layer", () => {
     const base = await serve(baseDeps(newLog(), []));
     const res = await fetch(`${base}${POSTURE_API_PREFIX}/home`);
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = await res.json() as PostureHome;
     expect(body.query_privacy).toBeDefined();
     // Overclaim guard: header stripping is metadata hygiene, NEVER anonymity.
     expect(body.query_privacy.header_strip_is_anonymity).toBe(false);
     // No header-strip evidence on a fresh log -> Tier A unconfirmed (not green).
     const tierA = body.query_privacy.rows.find((r: { tier: string }) => r.tier === "A");
-    expect(tierA.status).toBe("unconfirmed");
+    expect(tierA!.status).toBe("unconfirmed");
     // Tier B PII rewrite is never green from config (emitter unwired).
     const tierB = body.query_privacy.rows.find((r: { tier: string }) => r.tier === "B");
-    expect(tierB.status).not.toBe("active");
+    expect(tierB!.status).not.toBe("active");
   });
 });
 
@@ -670,16 +673,16 @@ describe("posture recognition panel — impartiality contract", () => {
     });
     const res = await fetch(`${base}${POSTURE_API_PREFIX}/recognition`);
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = await res.json() as RecognitionPanel;
     // No `score` anywhere on the payload — not at the top level and not on the
     // reputation evidence block. The only Verascore reference is a LOCAL boolean.
     const json = JSON.stringify(body);
     expect(json).not.toContain('"score"');
     expect(body.reputation_evidence).not.toHaveProperty("score");
-    expect(body.reputation_evidence.verascore_linked).toBe(true);
-    expect(typeof body.reputation_evidence.verascore_linked).toBe("boolean");
+    expect(body.reputation_evidence!.verascore_linked).toBe(true);
+    expect(typeof body.reputation_evidence!.verascore_linked).toBe("boolean");
     // The evidence is counts only.
-    expect(body.reputation_evidence.attestation_count).toBe(3);
+    expect(body.reputation_evidence!.attestation_count).toBe(3);
   });
 
   // IMPARTIALITY TEST 2: the panel does not render when composition is off — the
@@ -689,7 +692,7 @@ describe("posture recognition panel — impartiality contract", () => {
     const baseOff = await serve(baseDeps(newLog(), []));
     const offRes = await fetch(`${baseOff}${POSTURE_API_PREFIX}/recognition`);
     expect(offRes.status).toBe(404);
-    const offBody = await offRes.json();
+    const offBody = await offRes.json() as { error: string; origin_machine: string };
     expect(offBody.error).toBe("recognition_unavailable");
     expect(offBody.origin_machine).toBe(FORTRESS);
 
@@ -710,7 +713,7 @@ describe("posture recognition panel — impartiality contract", () => {
     });
     const onRes = await fetch(`${baseOn}${POSTURE_API_PREFIX}/recognition`);
     expect(onRes.status).toBe(200);
-    expect((await onRes.json()).composition_enabled).toBe(true);
+    expect((await onRes.json() as RecognitionPanel).composition_enabled).toBe(true);
   });
 
   // IMPARTIALITY TEST 3: counterparty verification is LOCAL bridge crypto. The
@@ -725,7 +728,7 @@ describe("posture recognition panel — impartiality contract", () => {
     });
     const res = await fetch(`${base}${POSTURE_API_PREFIX}/recognition`);
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = await res.json() as RecognitionPanel;
     expect(body.receipts.verification_basis).toBe("local_bridge_crypto");
     // Honest verify split from the seeded evidence.
     expect(body.receipts.verified_true).toBe(1);
@@ -753,7 +756,7 @@ describe("posture recognition panel — impartiality contract", () => {
       `${baseNoEvidence}${POSTURE_API_PREFIX}/recognition`,
     );
     expect(noEvRes.status).toBe(200);
-    const noEvBody = await noEvRes.json();
+    const noEvBody = await noEvRes.json() as RecognitionPanel;
     expect(noEvBody.reputation_evidence).toBeNull();
     expect(noEvBody.reputation_state).toBe("amber");
 
@@ -771,7 +774,7 @@ describe("posture recognition panel — impartiality contract", () => {
       }),
     });
     const emptyRes = await fetch(`${baseEmpty}${POSTURE_API_PREFIX}/recognition`);
-    expect((await emptyRes.json()).reputation_state).toBe("amber");
+    expect((await emptyRes.json() as RecognitionPanel).reputation_state).toBe("amber");
 
     // (c) Locked audit log → 503 fail-closed (the panel is evidence-bearing).
     const baseLocked = await serve({
@@ -782,7 +785,7 @@ describe("posture recognition panel — impartiality contract", () => {
       `${baseLocked}${POSTURE_API_PREFIX}/recognition`,
     );
     expect(lockedRes.status).toBe(503);
-    expect((await lockedRes.json()).error).toBe("posture_unavailable");
+    expect((await lockedRes.json() as { error: string; origin_machine: string }).error).toBe("posture_unavailable");
 
     // (d) Present evidence (>=1 attestation) earns green.
     const basePresent = await serve({
@@ -799,7 +802,7 @@ describe("posture recognition panel — impartiality contract", () => {
     const presentRes = await fetch(
       `${basePresent}${POSTURE_API_PREFIX}/recognition`,
     );
-    expect((await presentRes.json()).reputation_state).toBe("present");
+    expect((await presentRes.json() as RecognitionPanel).reputation_state).toBe("present");
   });
 });
 
@@ -894,7 +897,7 @@ describe("GET /api/posture/fleet — Fleet Console Slice 1 route", () => {
     });
     const res = await fetch(`${base}${POSTURE_API_PREFIX}/fleet`);
     expect(res.status).toBe(503);
-    expect((await res.json()).error).toBe("posture_unavailable");
+    expect((await res.json() as { error: string; origin_machine: string }).error).toBe("posture_unavailable");
   });
 });
 

@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4E burn down frozen TypeScript test diagnostics
 /**
  * Sovereignty Posture Dashboard - SSE live-refresh stream tests.
  *
@@ -32,6 +33,7 @@ import {
   handlePostureRoute,
   POSTURE_STREAM_PATH,
   type PostureRouteDeps,
+  type PostureHome,
 } from "../../src/principal-policy/posture-routes.js";
 import {
   createPostureStreamRegistry,
@@ -286,7 +288,7 @@ describe("posture SSE stream (server)", () => {
       }),
     );
     const homeRes = await fetch(`${base}/api/posture/home`);
-    const home = await homeRes.json();
+    const home = await homeRes.json() as PostureHome;
     const { text } = await readStreamUntil(base, POSTURE_STREAM_PATH, (buf) =>
       buf.includes("event: home"),
     );
@@ -346,7 +348,7 @@ describe("posture SSE stream (server)", () => {
     );
     const res = await fetch(`${base}${POSTURE_STREAM_PATH}`);
     expect(res.status).toBe(503);
-    const body = await res.json();
+    const body = await res.json() as { error: string };
     expect(body.error).toBe("posture_unavailable");
     // Crucially NOT a text/event-stream - the stream never opened.
     expect(res.headers.get("content-type")).toContain("application/json");
@@ -361,7 +363,7 @@ describe("posture SSE stream (server)", () => {
     // The existing /home endpoint still works (page keeps functioning).
     const home = await fetch(`${base}/api/posture/home`);
     expect(home.status).toBe(200);
-    const body = await home.json();
+    const body = await home.json() as PostureHome;
     expect(body.stream_available).toBe(false);
   });
 
@@ -397,7 +399,7 @@ describe("posture SSE stream (server)", () => {
     // stream or increment the count.
     const refused = await fetch(`${base}${POSTURE_STREAM_PATH}`);
     expect(refused.status).toBe(503);
-    const body = await refused.json();
+    const body = await refused.json() as { error: string };
     expect(body.error).toBe("too_many_streams");
     expect(registry.active).toBe(1);
 

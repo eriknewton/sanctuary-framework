@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: refactor: Wave 4E burn down frozen TypeScript test diagnostics
 // fail-before-exempt: simplification: Wave 1A feature museum excision
 // fail-before-exempt: cognitive tools now take a session binding together with its boot decision, so this file supplies a named boot decision beside its existing binding; it also passes an empty surrogateBoundSecrets set to its Broker constructions. Neither edit asserts new behavior.
 /**
@@ -151,8 +151,8 @@ describe("agent-audit-allowlist: unit (redactAuditEntryForAgent)", () => {
       expect(serialized).not.toContain("exceeds limit");
       expect(serialized).not.toContain("above average");
       expect(serialized).not.toContain("deny-secret-rule");
-      expect((view as Record<string, unknown>).details).toBeUndefined();
-      expect((view as Record<string, unknown>).identity_id).toBeUndefined();
+      expect((view as unknown as Record<string, unknown>).details).toBeUndefined();
+      expect((view as unknown as Record<string, unknown>).identity_id).toBeUndefined();
     }
   });
 
@@ -351,7 +351,7 @@ describe("agent-audit-allowlist: LOW-1 gate-entry identity invariant", () => {
     for (const e of gateDenies) {
       expect(e.identity_id).toBe("system");
       const view = redactAuditEntryForAgent(e);
-      expect((view as Record<string, unknown>).details).toBeUndefined();
+      expect((view as unknown as Record<string, unknown>).details).toBeUndefined();
       // The agent view never carries the policy tier or reason.
       const s = JSON.stringify(view);
       expect(s).not.toContain("tier");

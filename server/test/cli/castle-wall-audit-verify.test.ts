@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: refactor: Wave 4E burn down frozen TypeScript test diagnostics
 /**
  * Castle Wall `audit-verify` CLI verb tests (Slice M / Slice R reader leg).
  *
@@ -113,7 +113,8 @@ describe("castle-wall audit-verify", () => {
     return {
       type: "flow_decision_recorded",
       decision,
-      destination: { host: "api.anthropic.com", ip: "1.2.3.4", port: 443, protocol: "tcp" },
+      // Keep the legacy destination bytes used by the signed audit fixture.
+      destination: { host: "api.anthropic.com", ip: "1.2.3.4", port: 443, protocol: "tcp" } as FlowDecisionRecordedNotification["destination"],
       agent: { id: auditTokenForRuid(503), template: "coding-assistant" },
       matched_rule_id: decision === "allow" ? "allow-anthropic" : null,
       // The audit consumer enforces signature FRESHNESS (5-min default max age

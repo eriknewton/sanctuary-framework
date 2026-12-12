@@ -173,7 +173,7 @@ export const test = base.extend<{
  * so the e2e and unit-level harnesses stay consistent.
  */
 export function ollamaTagsStub(modelNames: string[]): typeof fetch {
-  return (async (input: RequestInfo | URL): Promise<Response> => {
+  return (async (input: Parameters<typeof fetch>[0]): Promise<Response> => {
     const url = typeof input === "string" ? input : input.toString();
     if (url.includes("/api/tags")) {
       return new Response(

@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: refactor: Wave 4E burn down frozen TypeScript test diagnostics
 // fail-before-exempt: call sites only pass the capturedAtUnixMs argument the signer now requires; no tested behavior changed.
 /**
  * Castle Wall macOS IPC listener tests.
@@ -222,7 +222,8 @@ function attachPersistentBuffer(socket: Socket): ClientBuffer {
       const env = JSON.parse(step.body) as { params: CastleWallMessage };
       resolve(env.params);
     } catch (e) {
-      buf.pendingReject?.(e as Error);
+      // The resolver may synchronously install another waiter before throwing.
+      (buf.pendingReject as ClientBuffer["pendingReject"])?.(e as Error);
     }
   };
   socket.on("data", (chunk: Buffer) => {

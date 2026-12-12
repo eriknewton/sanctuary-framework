@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: refactor: Wave 4E burn down frozen TypeScript test diagnostics
 // fail-before-exempt: A1a root_daemon fixture identity only; existing assertions remain unchanged while readers use the operator uid.
 /**
  * Castle Wall wrap-banner enforcement probes (fix-round MED-4c for PR #843,
@@ -18,6 +18,8 @@
  *   - any probe error reads false (fail-closed), never true.
  */
 
+import type { Observed } from "../../src/claim-witness.js";
+import type { ProvisionFlowOutcome } from "../../src/castle-wall/provision/orchestrate.js";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { startedCoarseDisposition, type HarnessDisposition } from "../../src/egress-gate/parked-claim.js";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -118,7 +120,8 @@ function armedExclusiveOutcome(uid: number, generationId: number) {
   return {
     kind: "armed-exclusive" as const,
     uid,
-    generationId,
+    // Fixture-only brand: preserve the observed generation value without I/O.
+    generationId: generationId as Observed<number>,
     liveness: UNVERIFIED_NO_CHANNEL,
   };
 }
@@ -127,7 +130,8 @@ function armedExclusiveReparkFailedOutcome(uid: number, generationId: number, re
   return {
     kind: "armed-exclusive-repark-failed" as const,
     uid,
-    generationId,
+    // Fixture-only brand: preserve the observed generation value without I/O.
+    generationId: generationId as Observed<number>,
     reparkError,
     liveness: UNVERIFIED_NO_CHANNEL,
   };
@@ -404,7 +408,8 @@ describe("Castle Wall wrap-banner evidence probes", () => {
                 rules: [],
               },
               signature: {
-                signature_scheme: "ed25519",
+                // Preserve the legacy fixture scheme; this consumer does not verify the manifest.
+                signature_scheme: "ed25519" as "ed25519-v1",
                 signing_key_id: "test",
                 signature_b64url: "dGVzdA",
               },
@@ -757,7 +762,8 @@ describe("Castle Wall wrap-banner evidence probes", () => {
       auditLog: undefined,
       autoProvisionSummary: {
         ran: true,
-        outcome: { kind: "armed", uid: 503 },
+        // Retain the legacy fixture without introducing a liveness observation.
+        outcome: { kind: "armed", uid: 503 } as Extract<ProvisionFlowOutcome, { kind: "armed" }>,
       },
       castleWallDaemonLivenessSince: currentWrapSince(),
       storagePath,
@@ -1347,7 +1353,7 @@ describe("Castle Wall wrap-banner evidence probes", () => {
           uid: 503,
           stage: "bring-up",
           reason: "generation bring-up failed",
-          coarseCompositionRestored: true,
+          coarseCompositionRestored: true as Observed<boolean>,
           harness: startedCoarseDisposition(),
           cleanupErrors: [],
         },
@@ -1373,7 +1379,7 @@ describe("Castle Wall wrap-banner evidence probes", () => {
           uid: 503,
           stage: "bring-up",
           reason: "generation bring-up failed",
-          coarseCompositionRestored: true,
+          coarseCompositionRestored: true as Observed<boolean>,
           harness: startedCoarseDisposition(),
           cleanupErrors: ["cleanup marker failed"],
         },
@@ -1401,7 +1407,7 @@ describe("Castle Wall wrap-banner evidence probes", () => {
           uid: 503,
           stage: "bring-up",
           reason: "generation bring-up failed",
-          coarseCompositionRestored: true,
+          coarseCompositionRestored: true as Observed<boolean>,
           harness: startedCoarseDisposition(),
           cleanupErrors: [],
         },
@@ -1434,7 +1440,7 @@ describe("Castle Wall wrap-banner evidence probes", () => {
           uid: 503,
           stage: "bring-up",
           reason: "generation bring-up failed",
-          coarseCompositionRestored: true,
+          coarseCompositionRestored: true as Observed<boolean>,
           harness: startedCoarseDisposition(),
           cleanupErrors: [],
         },
@@ -1466,7 +1472,7 @@ describe("Castle Wall wrap-banner evidence probes", () => {
           uid: 503,
           stage: "bring-up",
           reason: "coarse restore failed",
-          coarseCompositionRestored: false,
+          coarseCompositionRestored: false as Observed<boolean>,
           harness: { disposition: "not-started" } as unknown as HarnessDisposition,
           cleanupErrors: [],
         },
@@ -1498,7 +1504,7 @@ describe("Castle Wall wrap-banner evidence probes", () => {
           stage: "arm",
           reason: "arm failed and status observed disabled",
           rolledBack: true,
-          disarmObservedOff: true,
+          disarmObservedOff: true as Observed<true>,
         },
       },
       castleWallDaemonLivenessSince: livenessSince,

@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { AuditLog } from "../operational/audit-log.js";
-import type { ToolDefinition } from "../router.js";
+import type { ToolDefinition } from "./tool-contract.js";
 import { decodeExportBundleNamespaces } from "../cognitive/state-store.js";
 import {
   normalizeToolArgsForValidation,
