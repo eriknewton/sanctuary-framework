@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
 import { buildSovereigntyView } from "../../../src/principal-policy/sovereignty-view.js";
 /**
  * Sanctuary v1.1 Dashboard - top-bar seal freshness tests.
@@ -115,7 +115,7 @@ async function armedWallPosture(now: number): Promise<CastleWallPosture> {
   await log.appendCritical({
     layer: "l1",
     operation: "egress_allowed",
-    identity_id: CLAIM_SUBJECT,
+    identity_id: CLAIM_SUBJECT!,
     result: "success",
     details: {
       agent_id: CLAIM_TOKEN,
@@ -138,7 +138,7 @@ async function availabilityCappedWallPosture(now: number): Promise<CastleWallPos
   await log.appendCritical({
     layer: "l1",
     operation: "egress_allowed",
-    identity_id: CLAIM_SUBJECT,
+    identity_id: CLAIM_SUBJECT!,
     result: "success",
     details: {
       agent_id: CLAIM_TOKEN,

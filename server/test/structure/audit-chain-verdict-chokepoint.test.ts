@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
 /**
  * F2 BLOCKER-1 (adversarial re-gate round 3, 2026-07-14) ANTI-REGRESSION,
  * hardened to PER-OCCURRENCE in round 4 (HIGH-2, 2026-07-15).
@@ -110,7 +111,9 @@ const CHOKEPOINT_HOME = "operational/audit-log.ts";
 const CONSUMER_EXEMPT: Record<string, string> = {
   "principal-policy/posture-home-html.ts":
     "renderer: switches on the folded digest.chain_verdict string, derives nothing",
-  "dashboard/v1_1/client.ts":
+  "dashboard/v1_1/client/agent-proof.ts":
+    "renderer: consumes the folded digest verdict and freshness, derives nothing",
+  "dashboard/v1_1/client/render-posture-agent-rows.ts":
     "renderer: switches on the folded digest.chain_verdict string, derives nothing",
   "health/evidence.ts":
     "neutral: emits chain_verified:\"unknown\" unconditionally (no AuditLog, never a clean claim)",

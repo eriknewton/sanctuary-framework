@@ -10,7 +10,7 @@
  *
  * The wrap CLI entry point (cli.ts) is intentionally NOT re-exported: it is
  * the shebang binary entrypoint whose exports are command-handler internals,
- * not library API. The Fortress View HTML renderer (fortress-view.ts) and
+ * not library API. The dashboard discovery helpers and
  * the internal config-injection helpers (hermes-yaml.ts,
  * claude-code-allowlist.ts) are likewise excluded as non-library surface.
  */

@@ -1,4 +1,6 @@
 import { OperatorCredential, type OperatorCredentialInput } from "../http/operator-credential.js";
+import type { LiveEventRelay } from "./live-event-relay.js";
+import { extractToken } from "./request-token.js";
 /**
  * Sanctuary Dashboard — HTTP API + SSE
  *
@@ -15,15 +17,15 @@ import { OperatorCredential, type OperatorCredentialInput } from "../http/operat
  * pinned exports + test anchors; do not add NEW routes here.
  */
 
-import { observeInjectedProducerKey } from "../principal-policy/posture-routes.js";
 import type { PosturePanelStore } from "../principal-policy/panel-producer.js";
+import { observeInjectedProducerKey } from "../principal-policy/posture-routes.js";
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type {
-  AggregatorSources,
-  ProtectionSnapshot,
-  PendingApproval,
   ActivityEntry,
+  AggregatorSources,
+  PendingApproval,
+  ProtectionSnapshot,
 } from "./aggregator.js";
 import {
   getProtectionSnapshot,
@@ -34,20 +36,16 @@ import {
   isHubApprovalPendingItem,
   pendingApprovalsRedactedMarker,
 } from "./pending-redaction.js";
-import { renderDashboardHTML } from "./html.js";
 import { dispatchV11Request } from "./v1_1/dispatch.js";
+import { renderDashboardV11Html } from "./v1_1/html.js";
 import type { V11Bindings } from "./v1_1/wiring.js";
 
-import { getProcessInstance, getProcessSince } from "./process-identity.js";
+import { surfaceSourceFor, type LivenessSurfaceSource } from "../castle-wall/liveness/surface-reader.js";
+import { livenessFortressId, productionHostClock } from "../cli/castle-wall-liveness-status.js";
 import { logCaughtError } from "../http/error-envelope.js";
+import type { FleetRoster } from "../principal-policy/fleet-roster.js";
+import { absentFleetRoster } from "../principal-policy/fleet-roster.js";
 import { renderPostureHomeHTML } from "../principal-policy/posture-home-html.js";
-import {
-  renderMobileCompanionHTML,
-  MOBILE_COMPANION_WEBMANIFEST,
-  MOBILE_COMPANION_SERVICE_WORKER_JS,
-  MOBILE_COMPANION_CSP,
-  MOBILE_COMPANION_ROUTE_PREFIX,
-} from "./mobile.js";
 import {
   handlePostureRoute,
   POSTURE_AGENT_PATH_PREFIX,
@@ -55,11 +53,15 @@ import {
   POSTURE_EVIDENCE_PATH,
   POSTURE_HOME_PATH,
 } from "../principal-policy/posture-routes.js";
-import { absentFleetRoster } from "../principal-policy/fleet-roster.js";
-import type { FleetRoster } from "../principal-policy/fleet-roster.js";
+import {
+  MOBILE_COMPANION_CSP,
+  MOBILE_COMPANION_ROUTE_PREFIX,
+  MOBILE_COMPANION_SERVICE_WORKER_JS,
+  MOBILE_COMPANION_WEBMANIFEST,
+  renderMobileCompanionHTML,
+} from "./mobile.js";
+import { getProcessInstance, getProcessSince } from "./process-identity.js";
 import type { DashboardReadFlightMap } from "./read-response.js";
-import { surfaceSourceFor, type LivenessSurfaceSource } from "../castle-wall/liveness/surface-reader.js";
-import { productionHostClock, livenessFortressId } from "../cli/castle-wall-liveness-status.js";
 
 
 export { constantTimeEquals } from "../http/auth.js";
@@ -70,6 +72,8 @@ export interface ApprovalHandlers {
 }
 
 export interface APIDeps {
+  /** Server-owned relay, subscribed only after stream admission. */
+  liveRelay?: LiveEventRelay;
   fortressPath?: string;
   livenessSource?: Pick<LivenessSurfaceSource, "readProjection">;
   sources: AggregatorSources;
@@ -194,22 +198,11 @@ type DashboardReadAdmission =
  * wires every name verbatim through `event: <type>` SSE frames.
  */
 export interface StreamEvent {
-  type: "snapshot" | "activity" | "approval" | "inbox" | "agent_status";
+  type: "snapshot" | "activity" | "approval" | "inbox" | "agent_status" | "live-relay";
   data: unknown;
 }
 
-/**
- * Pull the bearer token from Authorization header only. Long-lived URL
- * query tokens are deliberately ignored; SSE uses short-lived sessions.
- */
-export function extractToken(req: IncomingMessage, url: URL): string | null {
-  const header = req.headers.authorization;
-  if (header && header.startsWith("Bearer ")) {
-    return header.slice(7).trim();
-  }
-  void url;
-  return null;
-}
+export { extractToken } from "./request-token.js";
 
 function parseCookie(req: IncomingMessage, name: string): string | null {
   const cookie = req.headers.cookie;
@@ -493,7 +486,7 @@ export async function handleRequest(
       writeJSON(res, 401, { error: "unauthorized" });
       return true;
     }
-    writeText(res, 200, renderPostureHomeHTML(), "text/html; charset=utf-8");
+    writeText(res, 200, renderDashboardV11Html({}), "text/html; charset=utf-8");
     return true;
   }
 
@@ -570,26 +563,26 @@ export async function handleRequest(
       decision_capable: false,
       policy: deps.sources.policy
         ? {
-            version: deps.sources.policy.version,
-            tier1_always_approve: deps.sources.policy.tier1_always_approve,
-            tier2_anomaly: deps.sources.policy.tier2_anomaly,
-            tier3_always_allow: deps.sources.policy.tier3_always_allow,
-            approval_channel: {
-              type: deps.sources.policy.approval_channel.type,
-              timeout_seconds: deps.sources.policy.approval_channel.timeout_seconds,
-              auto_deny: true,
-            },
-            approval_redirect: {
-              enabled: deps.sources.policy.approval_redirect?.enabled === true,
-              mode:
-                deps.sources.policy.approval_redirect?.mode === "notify"
-                  ? "notify"
-                  : "replace",
-            },
-          }
-        : {
-            approval_redirect: { enabled: false, mode: "replace" },
+          version: deps.sources.policy.version,
+          tier1_always_approve: deps.sources.policy.tier1_always_approve,
+          tier2_anomaly: deps.sources.policy.tier2_anomaly,
+          tier3_always_allow: deps.sources.policy.tier3_always_allow,
+          approval_channel: {
+            type: deps.sources.policy.approval_channel.type,
+            timeout_seconds: deps.sources.policy.approval_channel.timeout_seconds,
+            auto_deny: true,
           },
+          approval_redirect: {
+            enabled: deps.sources.policy.approval_redirect?.enabled === true,
+            mode:
+              deps.sources.policy.approval_redirect?.mode === "notify"
+                ? "notify"
+                : "replace",
+          },
+        }
+        : {
+          approval_redirect: { enabled: false, mode: "replace" },
+        },
     });
     return true;
   }
@@ -627,11 +620,10 @@ export async function handleRequest(
   // alias preserved on the legacy path.
   if (
     method === "GET" &&
-    (path === "/v1.0" || path === "/v1.0/" || path === "/v1.0/index.html")
+    (path === "/classic" || path === "/v1.0" || path === "/v1.0/" || path === "/v1.0/index.html")
   ) {
-    const snapshot = await getProtectionSnapshot(deps.sources);
-    const html = renderDashboardHTML({ snapshot });
-    writeText(res, 200, html, "text/html; charset=utf-8");
+    res.writeHead(302, { Location: "/#posture", "Cache-Control": "no-store" });
+    res.end();
     return true;
   }
 
@@ -678,7 +670,7 @@ export async function handleRequest(
 
   // ── SSE stream ──────────────────────────────────────────────────────
   if (method === "GET" && path === "/api/stream") {
-    await handleStream(deps, res, readAdmission);
+    await handleStream(deps, req, res, readAdmission);
     return true;
   }
 
@@ -689,6 +681,7 @@ export async function handleRequest(
 
 async function handleStream(
   deps: APIDeps,
+  req: IncomingMessage,
   res: ServerResponse,
   readAdmission: DashboardReadAdmission,
 ): Promise<void> {
@@ -702,6 +695,7 @@ async function handleStream(
 
   // Initial snapshot
   const snapshot = await getProtectionSnapshot(deps.sources);
+  if (res.destroyed) return;
   const visibleSnapshot = redactPendingApprovals
     ? redactPendingApprovalsForPositionOnly(snapshot)
     : snapshot;
@@ -709,17 +703,20 @@ async function handleStream(
 
   const unsubscribe = deps.onEvent
     ? deps.onEvent((event) => {
-        try {
-          const data = redactPendingApprovals
-            ? redactStreamEventForPositionOnly(event, deps)
-            : event.data;
-          res.write(`event: ${event.type}\ndata: ${JSON.stringify(data)}\n\n`);
-        } catch {
-          // socket gone — cleanup happens in 'close'
-        }
-      })
-    : () => {};
+      // Position-only admission cannot reveal raw audit records, including held-operation details.
+      if (redactPendingApprovals && event.type === "live-relay") return;
+      try {
+        const data = redactPendingApprovals
+          ? redactStreamEventForPositionOnly(event, deps)
+          : event.data;
+        res.write(`event: ${event.type}\ndata: ${JSON.stringify(data)}\n\n`);
+      } catch {
+        // socket gone — cleanup happens in 'close'
+      }
+    })
+    : () => { };
 
+  const unsubscribeRelay = deps.liveRelay?.addSubscriber() ?? (() => { });
   const keepAlive = setInterval(() => {
     try {
       res.write(": keepalive\n\n");
@@ -731,8 +728,10 @@ async function handleStream(
   const cleanup = () => {
     clearInterval(keepAlive);
     unsubscribe();
+    unsubscribeRelay();
   };
 
+  req.on("close", cleanup);
   res.on("close", cleanup);
   res.on("error", cleanup);
 }
@@ -758,7 +757,7 @@ function redactStreamEventForPositionOnly(
 }
 
 // Re-export helpers used by tests
-export type { ProtectionSnapshot, PendingApproval, ActivityEntry };
+export type { ActivityEntry, PendingApproval, ProtectionSnapshot };
 
 function apiLivenessSource(deps: APIDeps): Pick<LivenessSurfaceSource, "readProjection"> {
   const path = deps.fortressPath ?? "";

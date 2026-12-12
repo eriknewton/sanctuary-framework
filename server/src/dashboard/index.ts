@@ -1,5 +1,5 @@
-import type { OperatorCredentialInput } from "../http/operator-credential.js";
 import type { ProtectionRuntimeSources } from "../agent-native/protection-observations.js";
+import type { OperatorCredentialInput } from "../http/operator-credential.js";
 /**
  * Sanctuary Sovereignty Dashboard — public surface.
  *
@@ -21,52 +21,44 @@ import type { ProtectionRuntimeSources } from "../agent-native/protection-observ
  * principal-policy dashboard instead.
  */
 
-import type { AuditLog } from "../operational/audit-log.js";
+import type { ResolvedEnforcementAvailability } from "../castle-wall/runtime/enforcement-availability.js";
 import type { IdentityManager } from "../cognitive/tools.js";
-import type { ClientManager } from "../proxy/client-manager.js";
+import type { AuditLog } from "../operational/audit-log.js";
 import type { BaselineTracker } from "../principal-policy/baseline.js";
+import type { FleetRoster } from "../principal-policy/fleet-roster.js";
 import type { PrincipalPolicy } from "../principal-policy/types.js";
+import type { ClientManager } from "../proxy/client-manager.js";
 import type {
   ActivityEntry,
   PendingApproval,
 } from "./aggregator.js";
+import { composeAggregatorSources } from "./aggregator.js";
+import type { ApprovalHandlers } from "./api.js";
 import {
   startDashboardServer,
   type DashboardHandle,
   type DashboardServerOptions,
 } from "./server.js";
-import type { ApprovalHandlers } from "./api.js";
-import { composeAggregatorSources } from "./aggregator.js";
-import type { FleetRoster } from "../principal-policy/fleet-roster.js";
-import type { ResolvedEnforcementAvailability } from "../castle-wall/runtime/enforcement-availability.js";
 
-export { getProtectionSnapshot, composeAggregatorSources } from "./aggregator.js";
+export { composeAggregatorSources, getProtectionSnapshot } from "./aggregator.js";
 export type { AggregatorSourcesInput } from "./aggregator.js";
-export { renderDashboardHTML, HERO_COPY } from "./html.js";
-export { handleRequest, isAuthorized, extractToken, constantTimeEquals } from "./api.js";
+export { constantTimeEquals, extractToken, handleRequest, isAuthorized } from "./api.js";
 export { startDashboardServer } from "./server.js";
 
 export type {
-  ActivityEntry,
-  PendingApproval,
-  ProtectionSnapshot,
-  ReputationLookup,
-} from "./aggregator.js";
-export type {
-  AggregatorSources,
-  CognitiveStatus,
-  OperationalStatus,
-  DisclosureStatus,
-  ReputationStatus,
+  ActivityEntry, AggregatorSources,
+  CognitiveStatus, DisclosureStatus,
   // Back-compat aliases (L1-L4 rename PR-3): kept exported so downstream
   // imports keep working.
   L1Status,
   L2Status,
   L3Status,
-  L4Status,
+  L4Status, OperationalStatus, PendingApproval,
+  ProtectionSnapshot,
+  ReputationLookup, ReputationStatus
 } from "./aggregator.js";
-export type { DashboardHandle, DashboardServerOptions } from "./server.js";
 export type { ApprovalHandlers, StreamEvent } from "./api.js";
+export type { DashboardHandle, DashboardServerOptions } from "./server.js";
 
 export interface StartDashboardOptions {
   port?: number;
@@ -163,8 +155,10 @@ export async function startDashboard(
     auditLog: options.auditLog,
     identityManager: options.identityManager,
     // Must match ProtectionRuntimeProvider in protection-observations.ts: observe sources at composition time.
-    protectionRuntime: () => ({ identityManager: options.identityManager, stateStore: options.stateStore,
-      responseScreen: options.responseScreen, currentSessionBinding: options.currentSessionBinding }),
+    protectionRuntime: () => ({
+      identityManager: options.identityManager, stateStore: options.stateStore,
+      responseScreen: options.responseScreen, currentSessionBinding: options.currentSessionBinding
+    }),
     clientManager: options.clientManager,
     baseline: options.baseline,
     policy: options.policy,

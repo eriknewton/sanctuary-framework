@@ -1,3 +1,5 @@
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
+import type { ProtectionSnapshot } from "../../src/dashboard/aggregator.js";
 // fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * The fleet-posture reads require the operator bearer, never loopback position.
@@ -204,7 +206,7 @@ describe("fleet-posture reads require the operator bearer, never loopback positi
       const res = await fetch(`${rig.base}${path}`);
       expect([path, res.status]).toEqual([path, 401]);
       // Invariant 7: the denial is generic and names no rule or tier.
-      expect(await res.json()).toEqual({ error: "unauthorized" });
+      expect((await res.json() as Record<string, unknown>)).toEqual({ error: "unauthorized" });
     });
   }
 
@@ -304,14 +306,14 @@ describe("the approval queue read requires the operator bearer, never loopback p
     const rig = await loopbackAutoAuthRig();
     const res = await fetch(`${rig.base}/api/pending`);
     expect(res.status).toBe(401);
-    expect(await res.json()).toEqual({ error: "unauthorized" });
+    expect((await res.json() as Record<string, unknown>)).toEqual({ error: "unauthorized" });
   });
 
   it("still serves the approval queue to the operator bearer with auto-auth enabled", async () => {
     const rig = await loopbackAutoAuthRig();
     const res = await fetch(`${rig.base}/api/pending`, { headers: rig.bearer });
     expect(res.status).toBe(200);
-    expect(Array.isArray(await res.json())).toBe(true);
+    expect(Array.isArray((await res.json() as Record<string, unknown>))).toBe(true);
   });
 
   it("REJECTS a wrong bearer on the approval queue", async () => {
@@ -400,7 +402,7 @@ describe("the approval-inbox reads require the operator bearer, never loopback p
       const res = await fetch(`${rig.base}${path}`);
       expect([path, res.status]).toEqual([path, 401]);
       // Invariant 7: the denial is generic and names no rule or tier.
-      expect(await res.json()).toEqual({ error: "unauthorized" });
+      expect((await res.json() as Record<string, unknown>)).toEqual({ error: "unauthorized" });
     });
   }
 
@@ -514,7 +516,7 @@ describe("snapshot pending approvals redact for position-only callers", () => {
     try {
       const res = await fetch(`${rig.base}/api/snapshot`);
       expect(res.status).toBe(200);
-      const body = await res.json();
+      const body = (await res.json() as Record<string, unknown>);
       expect(body.pending_approvals).toEqual([]);
       expect(body.pending_approvals_redacted).toBe(true);
       expect(body.pending_approvals_count).toBe(1);
@@ -664,7 +666,7 @@ describe("snapshot pending approvals redact for position-only callers", () => {
         headers: rig.bearer,
       });
       expect(bearerSnapshot.status).toBe(200);
-      const bearerBody = await bearerSnapshot.json();
+      const bearerBody = (await bearerSnapshot.json() as ProtectionSnapshot);
       expect(bearerBody.pending_approvals).toHaveLength(1);
       expect(bearerBody.pending_approvals[0].operation).toBe("secret-req-1");
       expect(bearerBody.pending_approvals_redacted).toBeUndefined();
@@ -682,7 +684,7 @@ describe("snapshot pending approvals redact for position-only callers", () => {
         `${rig.base}/api/snapshot?session=${encodeURIComponent(sessionId)}`,
       );
       expect(sessionSnapshot.status).toBe(200);
-      const sessionBody = await sessionSnapshot.json();
+      const sessionBody = (await sessionSnapshot.json() as ProtectionSnapshot);
       expect(sessionBody.pending_approvals).toHaveLength(1);
       expect(sessionBody.pending_approvals[0].reason).toBe(
         "secret reason must not leak",
@@ -714,7 +716,7 @@ describe("snapshot pending approvals redact for position-only callers", () => {
         headers: { Authorization: `Bearer ${TOKEN}-wrong` },
       });
       expect(res.status).toBe(200);
-      const body = await res.json();
+      const body = (await res.json() as Record<string, unknown>);
       expect(body.pending_approvals).toEqual([]);
       expect(body.pending_approvals_redacted).toBe(true);
       expect(body.pending_approvals_count).toBe(1);
@@ -730,7 +732,7 @@ describe("snapshot pending approvals redact for position-only callers", () => {
     try {
       const res = await fetch(`${rig.base}/api/status`);
       expect(res.status).toBe(200);
-      const body = await res.json();
+      const body = (await res.json() as Record<string, unknown>);
       expect(body.pending_count).toBe(1);
       expect(JSON.stringify(body)).not.toContain("secret-req-1");
     } finally {

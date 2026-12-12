@@ -2238,8 +2238,6 @@ export {
   startDashboard,
   startDashboardServer,
   getProtectionSnapshot,
-  renderDashboardHTML,
-  HERO_COPY,
 } from "./dashboard/index.js";
 export type {
   StartDashboardOptions,

@@ -1,4 +1,4 @@
-// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
 import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -16,7 +16,6 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const SERVER_SRC = join(REPO_ROOT, "server", "src");
 const CHOKEPOINT = "server/src/egress-gate/protection-claim.ts";
 const GENERIC_ADVICE_OWNER = "server/src/egress-gate/operator-advice.ts";
-const FROZEN_DASHBOARD_HERO = "server/src/dashboard/html.ts";
 const CHOKEPOINT_SOURCE_TEXT = readFileSync(join(REPO_ROOT, CHOKEPOINT), "utf8");
 
 function tsFiles(dir: string): string[] {
@@ -524,12 +523,7 @@ function allowedFilesFor(phrase: string): Set<string> {
   if (phrase === GENERIC_UID_CONFINEMENT_REMEDY) {
     allowed.add(GENERIC_ADVICE_OWNER);
   }
-  if (phrase === "Your agent is protected.") {
-    // Frozen dashboard token: server/reorg-surface-manifest.md protects this
-    // exact HERO_COPY string and id="hero-copy". Dashboard HTML tests prove it
-    // renders only when the snapshot is green.
-    allowed.add(FROZEN_DASHBOARD_HERO);
-  }
+
   return allowed;
 }
 

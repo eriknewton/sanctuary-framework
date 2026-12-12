@@ -14,9 +14,10 @@ export function classifyAuditEntryCategory(entry: Pick<AuditEntry, "layer" | "op
   return layer === "operational" || layer === "cognitive" ? "tool" : "system";
 }
 
-/** Events consumed by the future dashboard SSE router; this module owns no HTTP transport. */
+/** Events consumed by the dashboard SSE routers; this module owns no HTTP transport. */
 export type LiveDashboardEvent =
   | { type: "audit-entry"; sequence: number; category: LiveEventCategory; entry: AuditEntry }
+  | { type: "tail-gap"; fromSequence: number; toSequence: number }
   | { type: "wall-status"; status: Record<string, unknown>; changedAt: string }
   | { type: "relay-state"; state: "live" | "locked" | "integrity-alert" | "degraded"; reason?: string };
 
@@ -73,6 +74,10 @@ export function createLiveEventRelay(options: LiveEventRelayOptions): LiveEventR
   const requestedLimit = options.batchLimit ?? DEFAULT_BATCH_LIMIT;
   const limit = Number.isNaN(requestedLimit) ? DEFAULT_BATCH_LIMIT
     : Math.max(1, Math.min(MAX_BATCH_LIMIT, Math.floor(requestedLimit)));
+  const requestedInterval = options.intervalMs ?? DEFAULT_INTERVAL_MS;
+  // Fifty milliseconds is the minimum poll spacing; invalid inputs must not create a busy timer.
+  const intervalMs = !Number.isFinite(requestedInterval) || requestedInterval < 50
+    ? DEFAULT_INTERVAL_MS : Math.floor(requestedInterval);
   const nowIso = options.nowIso ?? (() => new Date().toISOString());
   const schedule = options.scheduleInterval ?? ((fn, ms) => {
     const timer = setInterval(fn, ms);
@@ -107,11 +112,23 @@ export function createLiveEventRelay(options: LiveEventRelayOptions): LiveEventR
       if (snapshot !== "locked") {
         const entries = snapshot.entries.filter(sequenced).sort((a, b) => a.sequence - b.sequence);
         if (highWater === null) highWater = entries.at(-1)?.sequence ?? 0;
-        else for (const entry of entries) {
-          if (stopped || started !== generation) return;
-          if (entry.sequence <= highWater) continue;
-          highWater = entry.sequence;
-          emit({ type: "audit-entry", sequence: entry.sequence, category: classifyAuditEntryCategory(entry), entry });
+        else {
+          const newest = entries.at(-1);
+          if (newest && newest.sequence < highWater) {
+            // A recreated store starts a new cursor epoch; seed without replaying its history.
+            highWater = newest.sequence;
+          }
+          const oldest = entries[0];
+          // Only a full bounded page proves tail loss; sparse partial pages do not.
+          if (entries.length >= limit && oldest && oldest.sequence > highWater + 1) {
+            emit({ type: "tail-gap", fromSequence: highWater + 1, toSequence: oldest.sequence - 1 });
+          }
+          for (const entry of entries) {
+            if (stopped || started !== generation) return;
+            if (entry.sequence <= highWater) continue;
+            highWater = entry.sequence;
+            emit({ type: "audit-entry", sequence: entry.sequence, category: classifyAuditEntryCategory(entry), entry });
+          }
         }
       }
       if (stopped || started !== generation) return;
@@ -167,9 +184,9 @@ export function createLiveEventRelay(options: LiveEventRelayOptions): LiveEventR
     subscriberCount: () => subscribers,
     highWaterSequence: () => highWater,
     addSubscriber() {
-      if (stopped) return () => {};
+      if (stopped) return () => { };
       if (++subscribers === 1) {
-        timer = schedule(() => { if (subscribers > 0) void pollNow(); }, options.intervalMs ?? DEFAULT_INTERVAL_MS);
+        timer = schedule(() => { if (subscribers > 0) void pollNow(); }, intervalMs);
         notifyLocalAppend();
       }
       let active = true;

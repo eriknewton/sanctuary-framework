@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
 // fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * Frozen-surface guard (the Q1 "frozen-token tripwire").
@@ -99,7 +99,7 @@ const FROZEN_SURFACES: ReadonlyArray<string> = [
   "Selective Disclosure",
   "Verifiable Reputation",
   "Your agent is protected.",
-  "hero-copy",
+  // Wave 3 retires the v1.0 hero markup; its element id is no longer a served contract.
 
   // --- HKDF / crypto domain-separation labels (the at-rest decryption trap) ---
   // l-number-embedding labels (a layer rename must NOT touch these):

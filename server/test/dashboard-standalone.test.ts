@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 1A feature museum excision
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
 /**
  * Sanctuary MCP Server - Standalone Dashboard Tests
  *
@@ -18,7 +18,7 @@ import {
 } from "../src/storage/cross-process-lock.js";
 
 type StandaloneDashboardStartOptions = Omit<
-  Parameters<typeof startStandaloneDashboard>[0],
+  NonNullable<Parameters<typeof startStandaloneDashboard>[0]>,
   "port"
 >;
 
@@ -32,7 +32,7 @@ let isolatedDiscoveryOptions:
  * so address read-back failure can still close the listener.
  */
 async function startDashboardOnFreePort(
-  options: Omit<Parameters<typeof startStandaloneDashboard>[0], "port"> = {},
+  options: Omit<NonNullable<Parameters<typeof startStandaloneDashboard>[0]>, "port"> = {},
 ): Promise<{ dashboard: DashboardApprovalChannel; port: number }> {
   return (async () => {
     const port = EPHEMERAL_PORT;
@@ -161,7 +161,7 @@ describe("Standalone Dashboard", () => {
       headers: { Authorization: "Bearer test-token-audit" },
     });
     expect(res.status).toBe(200);
-    const data = await res.json();
+    const data = (await res.json() as Record<string, unknown>);
     // Audit log returns array of entries (or object with entries array)
     // For fresh installation, should be empty
     if (Array.isArray(data)) {
@@ -186,7 +186,7 @@ describe("Standalone Dashboard", () => {
       headers: { Authorization: "Bearer test-token-status" },
     });
     expect(res.status).toBe(200);
-    const data = await res.json();
+    const data = (await res.json() as Record<string, unknown>);
     expect(data).toHaveProperty("pending_count");
     expect(data).toHaveProperty("connected_clients");
     expect(data.pending_count).toBe(0);
@@ -211,7 +211,7 @@ describe("Standalone Dashboard", () => {
       headers: { Authorization: "Bearer test-token-snapshot" },
     });
     expect(res.status).toBe(200);
-    const snapshot = await res.json();
+    const snapshot = (await res.json() as Record<string, unknown>);
     expect(snapshot.mode).toBe("standalone");
     expect(snapshot).toHaveProperty("overall");
     expect(snapshot).toHaveProperty("agent");
@@ -414,7 +414,7 @@ describe("Standalone Dashboard", () => {
     // API endpoints must also work without a bearer token on loopback.
     const statusRes = await fetch(`http://127.0.0.1:${result.port}/api/status`);
     expect(statusRes.status).toBe(200);
-    const statusJson = await statusRes.json();
+    const statusJson = (await statusRes.json() as Record<string, unknown>);
     expect(statusJson).toHaveProperty("pending_count");
   });
 
@@ -489,7 +489,7 @@ describe("Standalone Dashboard", () => {
     });
     // Must not return task_service_not_configured (which would be 500 or 400).
     // Accept 200/201 as success.
-    const createBody = await createRes.json();
+    const createBody = (await createRes.json() as { data?: { task?: { id: string } }; id?: string; task_id?: string });
     if (createRes.status >= 300) {
       throw new Error(`task create returned ${createRes.status}: ${JSON.stringify(createBody)}`);
     }
@@ -500,7 +500,7 @@ describe("Standalone Dashboard", () => {
     // GET /api/hub/tasks/:id - retrieve the created task
     const showRes = await fetch(`${base}/api/hub/tasks/${taskId}`, { headers });
     expect(showRes.status).toBe(200);
-    const showBody = await showRes.json();
+    const showBody = (await showRes.json() as { data?: { task?: { id: string; title: string } }; id?: string; title?: string });
     const fetchedTask = showBody.data?.task ?? showBody;
     expect(fetchedTask.title).toBe("Standalone TaskService test");
 
@@ -518,15 +518,16 @@ describe("Standalone Dashboard", () => {
       body: JSON.stringify({ status: "ready_for_review", actor: "test" }),
     });
     expect(rfrRes.status).toBe(200);
-    const rfrBody = await rfrRes.json();
+    const rfrBody = (await rfrRes.json() as { data?: { task?: { approval_request_id: string } }; approval_request_id?: string });
     const approvalRequestId =
       rfrBody.data?.task?.approval_request_id ?? rfrBody.approval_request_id;
     expect(approvalRequestId).toBeTruthy();
+    if (!approvalRequestId) throw new Error("Expected task approval request id");
 
     // List inbox - should contain the approval
     const inboxRes = await fetch(`${base}/api/hub/inbox`, { headers });
     expect(inboxRes.status).toBe(200);
-    const inboxBody = await inboxRes.json();
+    const inboxBody = (await inboxRes.json() as { data?: { items?: Array<{ item_id: string }> } });
     const items = inboxBody.data?.items ?? [];
     const matchingItem = items.find(
       (i: any) => i.item_id === approvalRequestId,
@@ -539,7 +540,7 @@ describe("Standalone Dashboard", () => {
       { method: "POST", headers, body: JSON.stringify({}) },
     );
     if (approveRes.status >= 400) {
-      const errBody = await approveRes.json();
+      const errBody = (await approveRes.json() as Record<string, unknown>);
       throw new Error(
         `approve returned ${approveRes.status}: ${JSON.stringify(errBody)}`,
       );
@@ -573,7 +574,7 @@ describe("Standalone Dashboard", () => {
     expect(res.headers.get("access-control-allow-origin")).toBe(crossOrigin);
     // SECURITY: never the reflected-origin + credentials account-takeover combo.
     expect(res.headers.get("access-control-allow-credentials")).toBeNull();
-    const body = await res.json();
+    const body = (await res.json() as Record<string, unknown>);
     expect(body.ok).toBe(true);
     // The probe stays liveness-only: no secrets, no posture, no auth state.
     expect(body).not.toHaveProperty("supervisor");
@@ -728,7 +729,7 @@ describe("Standalone Dashboard", () => {
         headers,
       });
       expect(res.status, path).toBe(200);
-      expect(await res.json()).toEqual(dashboardModeNotServedBody("standalone"));
+      expect((await res.json() as Record<string, unknown>)).toEqual(dashboardModeNotServedBody("standalone"));
     }
 
     const missing = await fetch(
@@ -861,7 +862,7 @@ describe.skipIf(!kernelBackedCrossProcessLockPlatformSupported(process.platform)
   let channels: DashboardApprovalChannel[];
   let listeners: DistressListener[];
   const passphrase = "standalone-session-test-passphrase";
-  const startup = (options: Parameters<typeof startStandaloneDashboard>[0] = {}) => startStandaloneDashboard({
+  const startup = (options: NonNullable<Parameters<typeof startStandaloneDashboard>[0]> = {}) => startStandaloneDashboard({
     passphrase, host: "127.0.0.1", port: EPHEMERAL_PORT, distressPort: EPHEMERAL_PORT,
     ...options,
   });

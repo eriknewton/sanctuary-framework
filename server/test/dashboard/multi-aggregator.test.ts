@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
 /**
  * Unit tests for the multi-tenant aggregator.
  *
@@ -53,7 +54,7 @@ describe("dashboard/multi-aggregator", () => {
   it("returns empty rows when no tenants on host", async () => {
     const snap = await getMultiTenantSnapshot({
       discovery: { home, env: {} },
-      probe: async () => ({ running: false, status: null, reason: "stub" }),
+      probe: async () => ({ state: "not_running", running: false, status: null, reason: "stub" }),
     });
     expect(snap.tenant_count).toBe(0);
     expect(snap.running_count).toBe(0);
@@ -67,8 +68,8 @@ describe("dashboard/multi-aggregator", () => {
       discovery: { home, env: {} },
       probe: async (t) =>
         t.name === "nsa"
-          ? { running: true, status: 200, reason: null }
-          : { running: false, status: null, reason: "no runtime.json" },
+          ? { state: "confirmed", running: true, status: 200, reason: null }
+          : { state: "not_running", running: false, status: null, reason: "no runtime.json" },
     });
     expect(snap.tenant_count).toBe(2);
     expect(snap.running_count).toBe(1);
@@ -91,8 +92,8 @@ describe("dashboard/multi-aggregator", () => {
       discovery: { home, env: {} },
       probe: async (t) =>
         t.name === "a"
-          ? { running: true, status: 200, reason: null }
-          : { running: false, status: null, reason: "no" },
+          ? { state: "confirmed", running: true, status: 200, reason: null }
+          : { state: "not_running", running: false, status: null, reason: "no" },
     });
     expect(snap.tenant_count).toBe(3);
     expect(snap.running_count).toBe(1);
@@ -104,7 +105,7 @@ describe("dashboard/multi-aggregator", () => {
     await makeTenant(root, "alpha", { withRuntime: false });
     const snap = await getMultiTenantSnapshot({
       discovery: { home, env: {} },
-      probe: async () => ({ running: false, status: null, reason: "stub" }),
+      probe: async () => ({ state: "not_running", running: false, status: null, reason: "stub" }),
     });
     expect(snap.tenants.map((t) => t.name)).toEqual([
       "default",
@@ -117,7 +118,7 @@ describe("dashboard/multi-aggregator", () => {
     await makeTenant(root, "nsa", { withRuntime: false });
     const snap = await getMultiTenantSnapshot({
       discovery: { home, env: {} },
-      probe: async () => ({ running: false, status: null, reason: "stub" }),
+      probe: async () => ({ state: "not_running", running: false, status: null, reason: "stub" }),
     });
     expect(snap.tenants[0]!.last_activity).toBeTruthy();
   });

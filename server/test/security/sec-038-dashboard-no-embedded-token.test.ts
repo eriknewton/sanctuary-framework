@@ -1,46 +1,25 @@
-/**
- * SEC-038: Dashboard HTML must not embed the long-lived auth token.
- *
- * The auth token should only be stored in sessionStorage by the login flow,
- * never embedded as a JavaScript literal in the page source.
- */
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
+/** SEC-038: the shipped HTTP shell never embeds its configured operator credential. */
+import { afterEach, describe, expect, it } from "vitest";
+import { startDashboardServer, type DashboardHandle } from "../../src/dashboard/server.js";
+import { generateLoginHTML } from "../../src/principal-policy/dashboard-html.js";
 
-import { describe, it, expect } from "vitest";
-import { generateDashboardHTML } from "../../src/principal-policy/dashboard-html.js";
+let handle: DashboardHandle | undefined;
+afterEach(async () => { await handle?.stop(); });
 
-describe("SEC-038: Dashboard HTML does not embed auth token", () => {
-  const testToken = "test-secret-token-abc123def456";
-
-  it("does not embed the auth token as a JavaScript literal", () => {
-    const html = generateDashboardHTML({
-      timeoutSeconds: 300,
-      serverVersion: "0.5.11",
-      authToken: testToken,
-    });
-
-    // The token should NOT appear anywhere in the HTML
-    expect(html).not.toContain(testToken);
+describe("SEC-038: dashboard HTML does not embed the configured auth token", () => {
+  it.each(["test-secret-token-abc123def456", "some-other-token"])("keeps configured token %s out of the served shell", async token => {
+    handle = await startDashboardServer({ port: 0, mode: "standalone", authToken: token,
+      sources: { mode: "standalone", server_version: "test" } });
+    const response = await fetch(handle.url, { headers: { Authorization: `Bearer ${token}` } });
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).not.toContain(token);
+    expect(html).toContain('sessionStorage.getItem("authToken")');
   });
-
-  it("uses sessionStorage.getItem for auth token", () => {
-    const html = generateDashboardHTML({
-      timeoutSeconds: 300,
-      serverVersion: "0.5.11",
-      authToken: testToken,
-    });
-
-    // The HTML should use sessionStorage to get the token
-    expect(html).toContain("sessionStorage.getItem('authToken')");
-  });
-
-  it("does not contain template interpolation of authToken", () => {
-    const html = generateDashboardHTML({
-      timeoutSeconds: 300,
-      serverVersion: "0.5.11",
-      authToken: "some-other-token",
-    });
-
-    // Should not have the old pattern: '${options.authToken}'
-    expect(html).not.toContain("some-other-token");
+  it("keeps login token entry client-side", () => {
+    const html = generateLoginHTML({ serverVersion: "test" });
+    expect(html).toContain("/auth/session");
+    expect(html).not.toContain("test-secret-token-abc123def456");
   });
 });

@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 2B standalone dashboard cross-process live event relay
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuditEntry, AuditIntegrityFinding } from "../../src/operational/audit-log.js";
 import {
@@ -70,7 +70,7 @@ describe("live event relay", () => {
     expect(auditSequences(r.events)).toEqual([4, 5]);
     expect(r.events.at(-1)).toEqual({ type: "audit-entry", sequence: 5, category: "egress", entry: latest });
     r.read.mockResolvedValue({ entries: [entry(1)] }); await r.relay.pollNow();
-    expect(r.relay.highWaterSequence()).toBe(5);
+    expect(r.relay.highWaterSequence()).toBe(1);
   });
 
   it("deduplicates locked states and seeds only on first unlock", async () => {
@@ -197,7 +197,7 @@ describe("live event relay", () => {
     "bounds batchLimit %s to %s", async (batchLimit, expected) => {
       const r = rig({ batchLimit, intervalMs: 25 }); r.relay.addSubscriber(); await r.relay.pollNow();
       expect(r.read).toHaveBeenCalledExactlyOnceWith(expected);
-      expect(r.schedule).toHaveBeenCalledExactlyOnceWith(expect.any(Function), 25); r.relay.stop();
+      expect(r.schedule).toHaveBeenCalledExactlyOnceWith(expect.any(Function), 2_000); r.relay.stop();
     },
   );
 
@@ -254,4 +254,35 @@ describe("live event relay", () => {
     expect(r.read).toHaveBeenCalledTimes(2); expect(auditSequences(r.events)).toEqual([1]); r.relay.stop();
   });
 
+});
+
+describe("bounded tail continuity", () => {
+  it("reports loss before new entries only when the returned page is full", async () => {
+    const r = rig({ batchLimit: 2 });
+    r.read.mockResolvedValue({ entries: [entry(1)] }); await r.relay.pollNow();
+    r.read.mockResolvedValue({ entries: [entry(3)] }); await r.relay.pollNow();
+    expect(r.events.some(e => e.type === "tail-gap")).toBe(false);
+    r.read.mockResolvedValue({ entries: [entry(7), entry(6)] }); await r.relay.pollNow();
+    expect(r.events.slice(-3)).toEqual([
+      { type: "tail-gap", fromSequence: 4, toSequence: 5 },
+      { type: "audit-entry", sequence: 6, category: "memory", entry: entry(6) },
+      { type: "audit-entry", sequence: 7, category: "memory", entry: entry(7) },
+    ]);
+  });
+  it("reseeds a recreated smaller store and delivers its subsequent append", async () => {
+    const r = rig();
+    r.read.mockResolvedValue({ entries: [entry(10)] }); await r.relay.pollNow();
+    r.read.mockResolvedValue({ entries: [entry(1)] }); await r.relay.pollNow();
+    expect(r.relay.highWaterSequence()).toBe(1);
+    expect(auditSequences(r.events)).toEqual([]);
+    r.read.mockResolvedValue({ entries: [entry(1), entry(2)] }); await r.relay.pollNow();
+    expect(auditSequences(r.events)).toEqual([2]);
+  });
+  it.each([[NaN, 2000], [Infinity, 2000], [-1, 2000], [0, 2000], [49, 2000], [50.9, 50]])(
+    "clamps poll interval %s to %s", async (intervalMs, expected) => {
+      const r = rig({ intervalMs }); const off = r.relay.addSubscriber(); await r.relay.pollNow();
+      expect(r.schedule).toHaveBeenCalledExactlyOnceWith(expect.any(Function), expected);
+      off(); r.relay.stop();
+    },
+  );
 });

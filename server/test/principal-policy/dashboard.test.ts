@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
 // fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * Sanctuary MCP Server — Principal Dashboard Tests
@@ -171,18 +171,10 @@ describe("Principal Dashboard", () => {
   // ── HTTP Server ──────────────────────────────────────────────────────
 
   describe("HTTP Server", () => {
-    it("serves the legacy dashboard HTML at /v1.0", async () => {
-      // v1.1.7: legacy four-panel dashboard moved to /v1.0; root + /dashboard
-      // route to the v1.1 SPA via dispatchV11 when v11Bindings are wired
-      // (not in this rig). This rig boots a bare DashboardApprovalChannel,
-      // so the v1.1 dispatch is dormant and the legacy route is the active
-      // surface — pinned at the new /v1.0 URL.
-      const res = await fetch(`http://127.0.0.1:${port}/v1.0`);
-      expect(res.status).toBe(200);
-      expect(res.headers.get("content-type")).toContain("text/html");
-      const text = await res.text();
-      expect(text).toContain("Sanctuary");
-      expect(text).toContain("Principal Dashboard");
+    it.each([["/v1.0", "/#approvals"], ["/classic", "/#approvals"], ["/fortress", "/#posture"]])("redirects retired surface %s to the unified console", async (path, location) => {
+      const res = await fetch(`http://127.0.0.1:${port}${path}`, { redirect: "manual" });
+      expect(res.status).toBe(302);
+      expect(res.headers.get("location")).toBe(location);
     });
 
     it("returns 404 for unknown routes", async () => {
@@ -193,7 +185,7 @@ describe("Principal Dashboard", () => {
     it("returns status at /api/status", async () => {
       const res = await fetch(`http://127.0.0.1:${port}/api/status`);
       expect(res.status).toBe(200);
-      const data = await res.json();
+      const data = (await res.json() as Record<string, unknown>);
       expect(data.pending_count).toBe(0);
       expect(data.connected_clients).toBe(0);
     });
@@ -201,7 +193,7 @@ describe("Principal Dashboard", () => {
     it("returns empty pending list at /api/pending", async () => {
       const res = await fetch(`http://127.0.0.1:${port}/api/pending`);
       expect(res.status).toBe(200);
-      const data = await res.json();
+      const data = (await res.json() as Record<string, unknown>);
       expect(data).toEqual([]);
     });
   });
@@ -217,7 +209,7 @@ describe("Principal Dashboard", () => {
     it("reports supervisor=unwired when no bridge is bound (Protect would 503)", async () => {
       const res = await fetch(`http://127.0.0.1:${port}/api/readiness`);
       expect(res.status).toBe(200);
-      const body = await res.json();
+      const body = (await res.json() as Record<string, unknown>);
       expect(body.supervisor).toBe("unwired");
       // It must NOT mask the absent bridge as "n/a": absence => 503.
       expect(body.supervisor).not.toBe("n/a");
@@ -247,7 +239,7 @@ describe("Principal Dashboard", () => {
         const listRes = await fetch(`http://127.0.0.1:${port}/api/pending`, {
           headers: authHeaders,
         });
-        const pending = await listRes.json();
+        const pending = (await listRes.json() as Array<{ id: string; operation: string }>);
         expect(pending).toHaveLength(1);
         expect(pending[0].operation).toBe("state_export");
 
@@ -274,7 +266,7 @@ describe("Principal Dashboard", () => {
         const listRes = await fetch(`http://127.0.0.1:${port}/api/pending`, {
           headers: authHeaders,
         });
-        const pending = await listRes.json();
+        const pending = (await listRes.json() as Array<{ id: string; operation: string }>);
         expect(pending).toHaveLength(1);
 
         const denyRes = await fetch(
@@ -342,7 +334,7 @@ describe("Principal Dashboard", () => {
         const listRes = await fetch(`http://127.0.0.1:${port}/api/pending`, {
           headers: authHeaders,
         });
-        const pending = await listRes.json();
+        const pending = (await listRes.json() as Array<{ id: string; operation: string }>);
         expect(pending).toHaveLength(2);
 
         // Approve first, deny second
@@ -529,7 +521,7 @@ describe("Principal Dashboard", () => {
     it("rejects requests without auth token", async () => {
       const res = await fetch(`http://127.0.0.1:${authPort}/api/status`);
       expect(res.status).toBe(401);
-      const data = await res.json();
+      const data = (await res.json() as Record<string, unknown>);
       expect(data.error).toContain("unauthorized");
     });
 
@@ -546,7 +538,7 @@ describe("Principal Dashboard", () => {
         headers: { Authorization: `Bearer ${AUTH_TOKEN}` },
       });
       expect(res.status).toBe(200);
-      const data = await res.json();
+      const data = (await res.json() as Record<string, unknown>);
       expect(data.pending_count).toBe(0);
     });
 
@@ -554,7 +546,7 @@ describe("Principal Dashboard", () => {
     it("rejects /api/readiness without an auth token", async () => {
       const res = await fetch(`http://127.0.0.1:${authPort}/api/readiness`);
       expect(res.status).toBe(401);
-      const data = await res.json();
+      const data = (await res.json() as Record<string, unknown>);
       // It must not leak readiness in the unauthorized body.
       expect(data.ready).toBeUndefined();
       expect(data.supervisor).toBeUndefined();
@@ -573,7 +565,7 @@ describe("Principal Dashboard", () => {
         headers: { Authorization: `Bearer ${AUTH_TOKEN}` },
       });
       expect(res.status).toBe(200);
-      const data = await res.json();
+      const data = (await res.json() as Record<string, unknown>);
       expect(Object.keys(data).sort()).toEqual(["ready", "supervisor"]);
       // No identity manager wired on this rig -> honest "locked". No supervisor
       // bridge bound on this rig -> honest "unwired" (the principal-policy
@@ -594,7 +586,7 @@ describe("Principal Dashboard", () => {
         headers: { Authorization: `Bearer ${AUTH_TOKEN}` },
       });
       expect(res.status).toBe(200);
-      const data = await res.json();
+      const data = (await res.json() as Record<string, unknown>);
       expect(data.ready).toBe("serving");
       // Still no supervisor bridge bound -> honest "unwired" (see above).
       expect(data.supervisor).toBe("unwired");
@@ -633,8 +625,8 @@ describe("Principal Dashboard", () => {
         headers: { Authorization: `Bearer ${AUTH_TOKEN}` },
       });
       expect(res.status).toBe(200);
-      const data = await res.json();
-      expect(data.policy.approval_redirect).toEqual({
+      const data = (await res.json() as Record<string, unknown>);
+      expect((data.policy as { approval_redirect: unknown }).approval_redirect).toEqual({
         enabled: true,
         mode: "replace",
       });
@@ -662,7 +654,7 @@ describe("Principal Dashboard", () => {
         { headers: { Authorization: `Bearer ${AUTH_TOKEN}` } },
       );
       expect(res.status).toBe(200);
-      const body = await res.json();
+      const body = (await res.json() as Record<string, unknown>);
       // Honest default-off: composition is disabled by default, so the gate
       // reports false (config, not absence-of-evidence).
       expect(body.composition_enabled).toBe(false);
@@ -713,12 +705,12 @@ describe("Principal Dashboard", () => {
         headers: { Authorization: `Bearer ${AUTH_TOKEN}` },
       });
       expect(exchangeRes.status).toBe(200);
-      const { session_id } = await exchangeRes.json();
+      const { session_id } = (await exchangeRes.json() as { session_id: string });
 
       // Use the session token in the URL — this is the safe replacement
       const res = await fetch(`http://127.0.0.1:${authPort}/api/status?session=${session_id}`);
       expect(res.status).toBe(200);
-      const data = await res.json();
+      const data = (await res.json() as Record<string, unknown>);
       expect(data.pending_count).toBe(0);
     });
 
@@ -753,14 +745,14 @@ describe("Principal Dashboard", () => {
       });
       expect(exchangeRes.status).toBe(200);
       expect(exchangeRes.headers.get("set-cookie") ?? "").toContain("SameSite=Lax");
-      const { session_id } = await exchangeRes.json();
+      const { session_id } = (await exchangeRes.json() as { session_id: string });
       const session = encodeURIComponent(session_id);
 
       const postureRes = await fetch(
         `http://127.0.0.1:${authPort}/api/posture/home?session=${session}`,
       );
       expect(postureRes.status).toBe(200);
-      const posture = await postureRes.json();
+      const posture = (await postureRes.json() as Record<string, unknown>);
       expect(posture.stream_available).toBe(true);
 
       const request: ApprovalRequest = {
@@ -775,7 +767,7 @@ describe("Principal Dashboard", () => {
         `http://127.0.0.1:${authPort}/api/pending?session=${session}`,
       );
       expect(pendingRes.status).toBe(200);
-      const pending = await pendingRes.json();
+      const pending = (await pendingRes.json() as Array<{ id: string; operation: string }>);
       expect(pending).toHaveLength(1);
 
       const badRead = await fetch(
@@ -844,9 +836,9 @@ describe("Principal Dashboard", () => {
           timestamp: new Date().toISOString(),
         });
         void approvalPromise.catch(() => undefined);
-        const pending = await (
+        const pending = (await (
           await fetch(`http://127.0.0.1:${noTokenPort}/api/pending`)
-        ).json();
+        ).json() as Array<{ id: string; operation: string }>);
         const id = pending[0].id;
         const cases = [
           [`/api/unlock`, { passphrase: "irrelevant" }],
@@ -876,7 +868,7 @@ describe("Principal Dashboard", () => {
         headers: { Authorization: `Bearer ${AUTH_TOKEN}` },
       });
       expect(exchangeRes.status).toBe(200);
-      const { session_id } = await exchangeRes.json();
+      const { session_id } = (await exchangeRes.json() as { session_id: string });
       const routes = [
         [`/api/sovereignty-profile`, {}],
         [`/api/proxy/servers`, { upstream_servers: [] }],
@@ -936,7 +928,7 @@ describe("Principal Dashboard", () => {
           headers: authHeaders,
         });
         expect(exchangeRes.status).toBe(200);
-        const { session_id } = await exchangeRes.json();
+        const { session_id } = (await exchangeRes.json() as { session_id: string });
         const body = JSON.stringify({ passphrase: "secret" });
 
         const tokenless = await fetch(`http://127.0.0.1:${port}/api/unlock`, {
@@ -979,17 +971,12 @@ describe("Principal Dashboard", () => {
       });
     });
 
-    it("serves legacy dashboard HTML at /v1.0 with bearer header (SEC-012)", async () => {
-      // SEC-012: Dashboard is accessed via Authorization header, not ?token= in URL.
-      // v1.1.7: legacy four-panel dashboard moved to /v1.0. This rig has no
-      // v11Bindings, so the v1.1 dispatch is dormant and we test legacy.
+    it("redirects /v1.0 with bearer header (SEC-012)", async () => {
       const res = await fetch(`http://127.0.0.1:${authPort}/v1.0`, {
-        headers: { Authorization: `Bearer ${AUTH_TOKEN}` },
+        headers: { Authorization: `Bearer ${AUTH_TOKEN}` }, redirect: "manual",
       });
-      expect(res.status).toBe(200);
-      const text = await res.text();
-      expect(text).toContain("Sanctuary");
-      expect(text).toContain("Principal Dashboard");
+      expect(res.status).toBe(302);
+      expect(res.headers.get("location")).toBe("/#approvals");
     });
 
     it("serves login page instead of legacy dashboard at /v1.0 when unauthenticated", async () => {
@@ -1026,7 +1013,7 @@ describe("Principal Dashboard", () => {
       const listRes = await fetch(`http://127.0.0.1:${authPort}/api/pending`, {
         headers: { Authorization: `Bearer ${AUTH_TOKEN}` },
       });
-      const pending = await listRes.json();
+      const pending = (await listRes.json() as Array<{ id: string; operation: string }>);
       expect(pending).toHaveLength(1);
 
       // Try to approve without auth — should fail
@@ -1062,7 +1049,7 @@ describe("Principal Dashboard", () => {
         method: "POST",
         headers: { Authorization: `Bearer ${AUTH_TOKEN}` },
       });
-      const { session_id } = await exchangeRes.json();
+      const { session_id } = (await exchangeRes.json() as { session_id: string });
 
       // With session — should connect
       const withSession = await fetch(`http://127.0.0.1:${authPort}/events?session=${session_id}`);
@@ -1139,7 +1126,7 @@ describe("Principal Dashboard", () => {
       expect(setCookie).toContain("sanctuary_session=");
       // Lax (the Finding 5 fix) so the cross-host top-level navigation carries it.
       expect(setCookie).toContain("SameSite=Lax");
-      const sessionId = (await exchange.json()).session_id as string;
+      const sessionId = ((await exchange.json() as Record<string, unknown>)).session_id as string;
 
       // Return visit on a fresh load: the browser sends only the cookie.
       const res = await requestNoKeepAlive(`http://127.0.0.1:${remotePort}/`, {
@@ -1257,7 +1244,7 @@ describe("Principal Dashboard", () => {
         headers: { Authorization: `Bearer ${AUTH_TOKEN}` },
       });
       expect(listRes.status).toBe(200);
-      const pending = await listRes.json();
+      const pending = (await listRes.json() as Array<{ id: string; operation: string }>);
       expect(pending).toHaveLength(1);
 
       const res = await fetch(
@@ -1274,11 +1261,11 @@ describe("Principal Dashboard", () => {
 
     it("rejects a tokenless loopback POST /api/deny/:id (401) even with auto-auth on", async () => {
       const approvalPromise = autoDashboard.requestApproval(makeReq());
-      const pending = await (
+      const pending = (await (
         await fetch(`http://127.0.0.1:${autoPort}/api/pending`, {
           headers: { Authorization: `Bearer ${AUTH_TOKEN}` },
         })
-      ).json();
+      ).json() as Array<{ id: string; operation: string }>);
       const res = await fetch(
         `http://127.0.0.1:${autoPort}/api/deny/${pending[0].id}`,
         { method: "POST" },
@@ -1290,11 +1277,11 @@ describe("Principal Dashboard", () => {
 
     it("accepts POST /api/approve/:id WITH the operator token (200) under auto-auth", async () => {
       const approvalPromise = autoDashboard.requestApproval(makeReq());
-      const pending = await (
+      const pending = (await (
         await fetch(`http://127.0.0.1:${autoPort}/api/pending`, {
           headers: { Authorization: `Bearer ${AUTH_TOKEN}` },
         })
-      ).json();
+      ).json() as Array<{ id: string; operation: string }>);
       const res = await fetch(
         `http://127.0.0.1:${autoPort}/api/approve/${pending[0].id}`,
         { method: "POST", headers: { Authorization: `Bearer ${AUTH_TOKEN}` } },
@@ -1348,11 +1335,11 @@ describe("Principal Dashboard", () => {
     // must not approve, and the op must stay pending.
     it("a GET to /api/approve/:id never approves (POST-only decision surface, no GET door)", async () => {
       const approvalPromise = autoDashboard.requestApproval(makeReq());
-      const pending = await (
+      const pending = (await (
         await fetch(`http://127.0.0.1:${autoPort}/api/pending`, {
           headers: { Authorization: `Bearer ${AUTH_TOKEN}` },
         })
-      ).json();
+      ).json() as Array<{ id: string; operation: string }>);
       expect(pending).toHaveLength(1);
 
       // GET — the legacy buttons USED to emit this (via the GET-only
@@ -1371,11 +1358,11 @@ describe("Principal Dashboard", () => {
 
     it("a GET to /api/deny/:id never denies (POST-only decision surface, no GET door)", async () => {
       const approvalPromise = autoDashboard.requestApproval(makeReq());
-      const pending = await (
+      const pending = (await (
         await fetch(`http://127.0.0.1:${autoPort}/api/pending`, {
           headers: { Authorization: `Bearer ${AUTH_TOKEN}` },
         })
-      ).json();
+      ).json() as Array<{ id: string; operation: string }>);
       const getRes = await fetch(
         `http://127.0.0.1:${autoPort}/api/deny/${pending[0].id}`,
         { method: "GET", headers: { Authorization: `Bearer ${AUTH_TOKEN}` } },
@@ -1477,7 +1464,7 @@ describe("Principal Dashboard", () => {
       }
 
       const listRes = await fetch(`http://127.0.0.1:${port}/api/pending`);
-      const pending = await listRes.json();
+      const pending = (await listRes.json() as Array<{ id: string; operation: string }>);
       expect(pending.length).toBeGreaterThan(20);
 
       const results: number[] = [];
@@ -1580,7 +1567,7 @@ describe("Principal Dashboard", () => {
     it("/api/health returns 200 without auth (XXXXX)", async () => {
       const res = await fetch(`http://127.0.0.1:${port}/api/health`);
       expect(res.status).toBe(200);
-      const data = await res.json();
+      const data = (await res.json() as Record<string, unknown>);
       expect(data.ok).toBe(true);
       expect(data.mode).toBe("principal-policy");
       // brief D3: opaque restart-detection signal is present.
@@ -1656,7 +1643,7 @@ describe("Principal Dashboard", () => {
           headers: authHeaders,
         });
         expect(pendingRes.status).toBe(200);
-        expect(await pendingRes.json()).toEqual([]);
+        expect((await pendingRes.json() as Record<string, unknown>)).toEqual([]);
 
         // An Approve still round-trips through /api/approve/:id and resolves the
         // blocked Tier-1 call (the same approval behavior, reached via the board).
@@ -1667,11 +1654,11 @@ describe("Principal Dashboard", () => {
           context: { namespace: "test" },
           timestamp: new Date().toISOString(),
         });
-        const approveList = await (
+        const approveList = (await (
           await fetch(`http://127.0.0.1:${port}/api/pending`, {
             headers: authHeaders,
           })
-        ).json();
+        ).json() as Array<{ id: string; operation: string }>);
         expect(approveList).toHaveLength(1);
         const approveRes = await fetch(
           `http://127.0.0.1:${port}/api/approve/${approveList[0].id}`,
@@ -1688,11 +1675,11 @@ describe("Principal Dashboard", () => {
           context: { namespace: "test" },
           timestamp: new Date().toISOString(),
         });
-        const denyList = await (
+        const denyList = (await (
           await fetch(`http://127.0.0.1:${port}/api/pending`, {
             headers: authHeaders,
           })
-        ).json();
+        ).json() as Array<{ id: string; operation: string }>);
         expect(denyList).toHaveLength(1);
         const denyRes = await fetch(
           `http://127.0.0.1:${port}/api/deny/${denyList[0].id}`,
@@ -1703,11 +1690,11 @@ describe("Principal Dashboard", () => {
       });
     });
 
-    it("root-flip leaves /v1.0 and unknown routes intact", async () => {
+    it("retired-page redirect leaves unknown routes intact", async () => {
       // The legacy four-panel dashboard is still reachable at its own URL.
-      const v10 = await fetch(`http://127.0.0.1:${port}/v1.0`);
-      expect(v10.status).toBe(200);
-      expect(await v10.text()).toContain("Principal Dashboard");
+      const v10 = await fetch(`http://127.0.0.1:${port}/v1.0`, { redirect: "manual" });
+      expect(v10.status).toBe(302);
+      expect(v10.headers.get("location")).toBe("/#approvals");
       // The flip matches ONLY the bare root path; unknown routes still 404.
       const unknown = await fetch(`http://127.0.0.1:${port}/nonexistent`);
       expect(unknown.status).toBe(404);
@@ -1727,7 +1714,7 @@ describe("Principal Dashboard", () => {
     it("returns ONLY { ok, mode, instance, since } — no castle_wall, no posture, no readiness", async () => {
       const res = await fetch(`http://127.0.0.1:${port}/api/health`);
       expect(res.status).toBe(200);
-      const data = await res.json();
+      const data = (await res.json() as Record<string, unknown>);
       expect(data.ok).toBe(true);
       expect(data.mode).toBe("principal-policy");
       // brief D3: the opaque restart-detection signal is allowed (instance is a

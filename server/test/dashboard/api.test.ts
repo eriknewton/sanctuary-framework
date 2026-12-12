@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
 /**
  * Dashboard API tests: SSE emission, REST snapshot JSON, and auth-token
  * enforcement. Uses the startDashboardServer helper.
@@ -12,7 +13,7 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { startDashboardServer } from "../../src/dashboard/server.js";
 import type { DashboardHandle } from "../../src/dashboard/server.js";
-import type { ActivityEntry, PendingApproval, AggregatorSources } from "../../src/dashboard/aggregator.js";
+import type { ProtectionSnapshot, ActivityEntry, PendingApproval, AggregatorSources } from "../../src/dashboard/aggregator.js";
 
 async function startForTest(overrides: {
   authToken?: string;
@@ -97,29 +98,20 @@ describe("Dashboard HTTP API", () => {
     handle = await startForTest();
     const res = await fetch(`${handle.url}/api/snapshot`);
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = (await res.json() as ProtectionSnapshot);
     expect(body.layers).toBeDefined();
     expect(body.layers.l1.label).toBe("Cognitive");
     expect(body.overall.light).toMatch(/^(green|yellow|red)$/);
     expect(body.server_version).toBe("0.9.0-test");
   });
 
-  it("serves the legacy hero HTML at /v1.0 (v1.1.7 path-flip)", async () => {
-    // v1.1.7: legacy four-panel hero dashboard moved from `/` to `/v1.0`.
-    // Default-flip (2026-06-30): root serves the v1.1 concierge (the single
-    // default surface) when production wiring provides v11Bindings; /posture
-    // serves the posture board; /dashboard and /v1.1 are v1.1 SPA aliases. This
-    // rig boots without v11Bindings, so legacy serves at the new /v1.0 URL.
+  it.each(["/v1.0", "/v1.0/", "/v1.0/index.html", "/classic"])("redirects %s to the unified posture view", async (path) => {
     handle = await startForTest();
-    const res = await fetch(`${handle.url}/v1.0`);
-    expect(res.status).toBe(200);
-    const html = await res.text();
-    expect(html).toContain("<!DOCTYPE html>");
-    expect(html).toContain("Cognitive");
-    expect(html).toContain("Operational");
-    expect(html).toContain("Selective Disclosure");
-    expect(html).toContain("Verifiable Reputation");
-    expect(html).toContain("id=\"shield\"");
+    const res = await fetch(`${handle.url}${path}`, { redirect: "manual" });
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/#posture");
+    const shell = await fetch(`${handle.url}/`);
+    expect(await shell.text()).toContain("dashboard-config");
   });
 
   it("returns 401 when auth token is required and missing", async () => {
@@ -132,7 +124,7 @@ describe("Dashboard HTTP API", () => {
     handle = await startForTest({ authToken: "secret-xyz" });
     const res = await fetch(`${handle.url}/api/health`);
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = (await res.json() as Record<string, unknown>);
     // brief D3: `{ ok, mode }` plus the opaque restart-detection signal
     // (`instance` per-boot id + `since` start time). NO readiness/posture.
     expect(Object.keys(body).sort()).toEqual(["instance", "mode", "ok", "since"]);
@@ -279,7 +271,7 @@ describe("Dashboard HTTP API", () => {
     handle.setV11LoopbackAutoAuth(true);
     const res = await fetch(`${handle.url}/api/pending`);
     expect(res.status).toBe(401);
-    expect(await res.json()).toEqual({ error: "unauthorized" });
+    expect((await res.json() as Record<string, unknown>)).toEqual({ error: "unauthorized" });
   });
 
   it("control: keeps tokenless loopback GET /api/status open when loopback auto-auth is enabled", async () => {
@@ -306,7 +298,7 @@ describe("Dashboard HTTP API", () => {
       headers: { Authorization: "Bearer secret-xyz" },
     });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual([pending]);
+    expect((await res.json() as Record<string, unknown>)).toEqual([pending]);
   });
 
   it("rejects a wrong bearer on GET /api/pending even with loopback auto-auth enabled", async () => {
@@ -316,7 +308,7 @@ describe("Dashboard HTTP API", () => {
       headers: { Authorization: "Bearer wrong-secret-xyz" },
     });
     expect(res.status).toBe(401);
-    expect(await res.json()).toEqual({ error: "unauthorized" });
+    expect((await res.json() as Record<string, unknown>)).toEqual({ error: "unauthorized" });
   });
 
   it("redacts pending approvals from tokenless loopback GET /api/snapshot when loopback auto-auth is enabled", async () => {
@@ -335,7 +327,7 @@ describe("Dashboard HTTP API", () => {
 
     const res = await fetch(`${handle.url}/api/snapshot`);
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = (await res.json() as Record<string, unknown>);
     expect(body.pending_approvals).toEqual([]);
     expect(body.pending_approvals_redacted).toBe(true);
     expect(body.pending_approvals_count).toBe(1);
@@ -478,7 +470,7 @@ describe("Dashboard HTTP API", () => {
       headers: { Authorization: "Bearer secret-xyz" },
     });
     expect(bearerSnapshot.status).toBe(200);
-    const bearerBody = await bearerSnapshot.json();
+    const bearerBody = (await bearerSnapshot.json() as Record<string, unknown>);
     expect(bearerBody.pending_approvals).toEqual([pending]);
     expect(bearerBody.pending_approvals_redacted).toBeUndefined();
 
@@ -515,7 +507,7 @@ describe("Dashboard HTTP API", () => {
       headers: { Authorization: "Bearer wrong-secret-xyz" },
     });
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = (await res.json() as Record<string, unknown>);
     expect(body.pending_approvals).toEqual([]);
     expect(body.pending_approvals_redacted).toBe(true);
     expect(body.pending_approvals_count).toBe(1);
@@ -624,7 +616,7 @@ describe("Dashboard HTTP API", () => {
     handle = await startForTest();
     const res = await fetch(`${handle.url}/api/health`);
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = (await res.json() as Record<string, unknown>);
     // brief D3: `{ ok, mode }` plus the opaque `instance`/`since` restart
     // signal; NO readiness/posture (brief HIGH-1).
     expect(Object.keys(body).sort()).toEqual(["instance", "mode", "ok", "since"]);
@@ -640,7 +632,7 @@ describe("Dashboard HTTP API", () => {
     expect(res.status).toBe(404);
   });
 
-  it("serves the posture shell at / as the fallback when v1.1 bindings are absent", async () => {
+  it("serves the unified console at / when v1.1 bindings are absent", async () => {
     // Default-flip (2026-06-30): `/` normally serves the v1.1 concierge via the
     // v1.1 dispatch, but that dispatch is gated on v11Bindings. This rig boots
     // WITHOUT v11Bindings (the degraded/startup-race window). `/` must keep
@@ -654,7 +646,7 @@ describe("Dashboard HTTP API", () => {
     // S2 (2026-07-18): posture page identity renamed off the internal
     // "sovereignty" term to a user-facing "Security Posture" per the
     // 2026-06-21 copy rule (sovereignty never on screen).
-    expect(html).toContain("Sanctuary - Security Posture");
+    expect(html).toContain("dashboard-config");
   });
 
   it("401s / fallback shell when an operator token is required and missing", async () => {

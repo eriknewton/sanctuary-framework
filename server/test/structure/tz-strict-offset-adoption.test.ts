@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
 // fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * TZ-SIB-01 / TZ-SIB-02 — server-wide structure pin for the strict-offset
@@ -82,7 +82,7 @@ const GRANDFATHERED: ReadonlyMap<string, { count: number; why: string }> =
     ["castle-wall/observe/store.ts", { count: 2, why: "shape checks on persisted metadata" }],
     ["cli/audit.ts", { count: 3, why: "operator-typed search bounds + entry filtering (CLI)" }],
     ["cognitive/state-store.ts", { count: 1, why: "round-trip equality check (exact-form by construction)" }],
-    ["dashboard/v1_1/client.ts", { count: 3, why: "date-filter bounds in the dashboard inbox client" }],
+    ["dashboard/v1_1/client/normalize-inbox-prefs.ts", { count: 3, why: "date-filter bounds in the dashboard inbox client" }],
     ["disclosure/broker/token-issuer.ts", { count: 2, why: "expiry comparisons on locally-issued bindings" }],
     ["egress-gate/arming-wiring.ts", { count: 1, why: "subprocess lstart parsing, LC_ALL=C pinned (MED-4)" }],
     ["operational/audit-log.ts", { count: 1, why: "ordering of local audit entries" }],

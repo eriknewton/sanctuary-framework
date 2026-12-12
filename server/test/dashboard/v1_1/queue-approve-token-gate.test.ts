@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
 /**
  * Sanctuary v1.1 Dashboard. Wave 1 approvals-queue token-gate test.
  *
@@ -71,17 +71,19 @@ function makeAgent(): LocalAgentRecord {
     policy_id: "policy-default",
     channel_template_id: "request-approve-act",
     status: "active",
-    status_reason_class: "running_nominal",
+    budget_summary: { last_refreshed_at: new Date().toISOString() },
     wrapped_at: "2026-04-25T00:00:00.000Z",
-    last_seen_at: "2026-04-25T01:00:00.000Z",
+    last_activity_at: "2026-04-25T01:00:00.000Z",
     capabilities: {
+      can_chat: false,
+      can_change_template: false,
       can_pause: true,
       can_resume: true,
       can_restart: true,
       can_lockdown: true,
       can_unwrap: true,
     },
-  } as LocalAgentRecord;
+  };
 }
 
 /**

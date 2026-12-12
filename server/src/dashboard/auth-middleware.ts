@@ -12,7 +12,7 @@ import { OperatorCredential, type OperatorCredentialInput } from "../http/operat
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   extractToken,
-} from "./api.js";
+} from "./request-token.js";
 /** Authentication refusal shared by dashboard HTTP consumers. */
 export class AuthGateError extends Error {
   readonly statusCode = 401;
