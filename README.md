@@ -39,7 +39,6 @@ Capability bounds are recorded in the [Assurance Matrix](ASSURANCE_MATRIX.md), w
 | **Custody.** State in Sanctuary's encrypted stores under operator-controlled credentials | **State encryption: proven by tests.** Hardware-backed key custody and host-compromise confidentiality are unproven. Inference providers receive the data sent to them. |
 | **The gate.** Operator policy loaded at startup; denial responses conceal rules, while an approved `principal_policy_view` call discloses them | **Proven by software tests.** Tests cover approval gating and fail-closed channel behavior. No installed operator-surface approval drill is recorded. |
 | **The record.** Hash-chained audit of calls routed through Sanctuary | **Partial.** Audit completeness and tamper evidence remain partial; see the Assurance Matrix (IC-05). |
-| **Exit.** Export and import of keys, state, memory and reputation | **Partial.** Complete exit portability remains partial; see the Assurance Matrix (IC-07, IC-08, IC-09). |
 
 ## Why this shape
 
@@ -78,7 +77,7 @@ In this order, about an hour:
 5. [ROADMAP.md](ROADMAP.md). What ships today with its bounds, and what is next. The Linux row moved only for Ubuntu 24.04 (x86-64) after an install-grade proof of kernel enforcement on a shipped artifact with independent adjudication; the next Linux gates are fault injection, a real-agent harness, and broader platform coverage.
 6. [The Base Layer](https://sanctuaryprotocol.ai/2026/07/23/the-base-layer.html), for the why.
 
-The vocabulary, so the rest reads: **Castle Wall** is the kernel-level egress filter. **Sentinels** observe and report; they do not block, and they are unrelated to any vendor's "sentinel." **Charter** is the policy-mediated tool surface the agent cooperates with. **Heralds** are how your agent is recognized by other sovereigns. **Protect** is the install verb; `wrap` is its CLI name.
+The vocabulary, so the rest reads: **Castle Wall** is the kernel-level egress filter. **Charter** is the policy-mediated tool, encrypted custody, and audit surface the agent cooperates with. **Protect** is the install verb; `wrap` is its CLI alias.
 
 ---
 
@@ -106,7 +105,7 @@ socket as cross-host exclusion.
 2. Your existing harness config is backed up to `~/.sanctuary/backup/`.
 3. The MCP server entries in the config are rewritten to point at Sanctuary. The harness's own built-in tools are not MCP calls and are not touched. The rewrite is tested on representative harness paths and is not proven for every harness version (Assurance Matrix, Agent wrapping).
 4. The Sovereignty Dashboard starts on `http://localhost:3501` (or the next free port, trying up to twenty ports from 3501) and opens in your browser with a one-click auth token.
-5. Every MCP tool call Sanctuary executes or forwards is policy-gated first and logged. Sensitive-content redaction and query-layer anonymity layer on top per the Assurance Matrix: fingerprintable-header stripping is on by default, and an opt-in, consent-gated PII rewrite scrubs query content before it leaves the machine, with the rewrite's internal classifier pinned to local processing so a privacy feature can never become an egress channel. Dangerous operations require your approval.
+5. Every MCP tool call Sanctuary executes or forwards is policy-gated first and logged. Sensitive-content redaction and fingerprintable-header stripping layer on top per the Assurance Matrix. Dangerous operations require your approval.
 
 Useful flags: `--dry-run` previews changes without touching anything. `--no-open` runs headless: it skips opening the dashboard in a browser and switches custody confirmation to the non-interactive mode `protect` already uses whenever stdin is not a terminal. `--unwrap` restores the original harness config. `--passphrase-stdin` (from 1.9.0, including the 1.9.0-rc.1 preview; an unknown-flag refusal on the v1.8.4 tag and on the 1.8.6 pre-releases) reads the fortress passphrase from piped stdin. Two other verbs have non-interactive forms: `sanctuary init --no-confirm` skips the recovery-key confirmation that otherwise refuses to run without a terminal, and `sanctuary export-passphrase --yes` skips its `Continue? [y/N]` prompt. An installing agent never runs `export-passphrase`; see the agent section below.
 
@@ -184,20 +183,16 @@ Current capability summary:
 
 | Surface | Current status |
 |---|---|
-| Local `sanctuary protect` (alias `wrap`), dashboard, policy gates, encrypted state, audit trail, exit bundle | Shipped; complete exit portability and audit assurance remain partial |
-| Cooperative MCP gates: three-tier approval, four canonical policy slots, channel templates | Shipped |
-| Context gating, sensitive-field redaction, query-layer anonymity (header strip default-on; opt-in PII rewrite live, classifier surface pinned local-only) | Shipped |
-| Portable identity, state export/import, recovery flows, reputation bundles | Partial exit portability; see the Assurance Matrix (**IC-07, IC-08, IC-09**) |
-| Local multi-agent coordination, fortress-local hub APIs, audit chain | Shipped; audit assurance remains partial in the Assurance Matrix (IC-05) |
-| Federation Protocol v0.1 foundation | Shipped; cross-operator federation hardening underway per Wave 1 design (2026-05-26) |
-| Concordia composition (negotiation receipts), Verascore composition (reputation) | Optional, default off; both shipped |
-| Local intelligence (signed model manifest, macOS) | Shipped: the provisioning ceremony verifies the Sanctuary-signed model manifest before it pulls a model, refuses tampered or foreign-signed manifests before any download, and the dashboard shows which route answered. Bounds: macOS only today; verification confirms the digest Ollama reports against the signed manifest and does not by itself prove every model byte on disk; the concierge is read-only over fortress state; no TEE. See [Local intelligence](docs/local-intelligence.md) |
+| Local `sanctuary protect` (alias `wrap`), unified operator console, policy gates, encrypted state, signed SDW/Hermes memory, audit trail | Shipped; audit assurance remains partial in the Assurance Matrix (IC-05) |
+| Cooperative MCP gates: three-tier approval, behavioral baseline tracking, context gating, and selective disclosure | Shipped |
+| Portable identity, encrypted state export/import, passphrase rotation, and recovery-key custody | Shipped |
+| Local multi-agent coordination, fortress-local hub APIs, and cross-process live SSE event relay | Shipped |
+| Concordia composition (commitment receipts) and Verascore composition (external reputation) | Optional external protocols; zero required runtime coupling |
 | Castle Wall (OS-level egress enforcement): Linux | Proven only for the narrowed Ubuntu 24.04 (x86-64) claim: a fresh install of the separate Castle Wall Linux 0.1.0-1 package (a GitHub pre-release, not part of the npm package) enforces a signed operator policy per user account, blocked destinations stay blocked and allowed ones connect, through five reboots, on three fresh servers, with evidence checked by two independent reviewers. Fault-injection witnesses, a real-agent harness, and every other distribution or architecture remain unproven |
 | Castle Wall macOS: signed sysext, host app, content-filter provider, retail UX | Shipped; enforces a signed operator policy with a clean per-uid allow/deny demonstration that survives attended reboot cycles (N=5, drill 2026-06-22, one host / one OS version, Dev-ID-signed and notarized). Not an audited per-rule-per-flow trail |
 | Castle Wall Windows | Roadmapped |
 | Mobile (PWA) operator companion | Roadmapped |
 | Fleet console, operator-cloud deployment, sovereign-managed TEE | Roadmapped |
-| Post-quantum migration | Hybrid Ed25519 and ML-DSA signing exists in source. No Assurance Matrix row covers it, so treat it as unproven in any release. |
 
 Trust and security claims are tracked in the [Sanctuary Assurance Matrix](ASSURANCE_MATRIX.md). Public-facing claims trace to `proven`, `proven (tests)` or `partial` rows in that matrix; the platform, gap, and next-proof limits named on each row are preserved.
 
@@ -388,32 +383,6 @@ Read-only diagnostics for the state directory, identity, principal policy, audit
 
 ---
 
-## First agent after install: scaffold a template
-
-After `protect`, the dashboard exposes a one-click template picker. Click "Add agent" on the Agents view, pick a template, fill in a name and model provider, click Scaffold. The template provisions sensible defaults for egress allowed-hosts, budgets, retention windows, and policy gates.
-
-Channel-shape archetypes that ship with Sanctuary:
-
-| Archetype | Channel shape | Reads from | Recommended model |
-|---|---|---|---|
-| **research-assistant** | General-purpose research helper | configurable | any |
-| **coding-assistant** | Reads your codebase, suggests changes | local + git remote | any |
-| **ops-runner** | Runs ops scripts on approval | scoped per agent | any |
-| **planner** | Generates plans without executing them | none | any |
-| **handoff-coordinator** | Coordinates work across multiple agents | inter-agent only | any |
-
-Sanctuary ships channel-shape governance templates (policy, egress, budgets, retention) instead of named-agent runtimes. Operators bring their own harnesses and protect them; `template init` binds a channel shape to an already-wrapped harness.
-
-The CLI accepts its built-in template names and requires a fortress tenant with state or a wrap profile. Custom-directory loading through `template init` is unavailable.
-
-For `--agent-id`, use the fortress tenant name shown by `sanctuary agents list`. Substitute that name below:
-
-```bash
-sanctuary template init research-assistant --agent-id <fortress-tenant-name>
-```
-
----
-
 ## Deployment modes
 
 Sanctuary is designed to run the same rights substrate in three places. Local mode is shipping today; operator-cloud and sovereign-managed TEE modes are roadmap surfaces that build on the same federation and policy foundations.
@@ -430,19 +399,13 @@ The operator remains the custody root in every mode. Commodity operator-cloud mo
 
 ## The Castle Architecture
 
-A fortress has its own custody root. Harness registration, OS-account enforcement, and memory ownership are separate mappings that must be configured and verified. Multiple wrapped harnesses can use one fortress. Sanctuary ships as five named mechanisms.
+A fortress has its own custody root. Harness registration, OS-account enforcement, and memory ownership are separate mappings that must be configured and verified. Multiple wrapped harnesses can use one fortress behind one unified operator console.
 
 **Castle Wall: the perimeter.** What the world cannot cross without your consent. OS-level egress enforcement at the operator-external boundary. macOS enforces a signed operator policy with a proven per-uid allow/deny demonstration that survives attended reboot cycles, captured on a real host (drills 2026-06-11 through 2026-06-22, boot survival 5 of 5 on a Dev-ID-signed and notarized binary): agent egress to a non-allowlisted address blocked, allowlisted egress allowed, operator egress unaffected, and enforcement live again after every attended reboot. On Ubuntu 24.04 (x86-64), a fresh install of the separate Castle Wall Linux 0.1.0-1 package (a GitHub pre-release, not part of the npm package) enforces a signed operator policy per user account: blocked destinations stay blocked and allowed ones connect, through five reboots, on three fresh servers, with the evidence checked by two independent reviewers. The macOS proof is one host and one OS version, not an audited per-rule-per-flow trail; the Linux proof does not cover fault-injection witnesses, a real-agent harness, or any other distribution or architecture. Windows on the roadmap.
 
-**Sentinels: the nerves.** What surfaces what's happening to your awareness. Internal observation via process introspection and behavioral baselining. Anomalies surface through the menubar or notifications. Observation, not enforcement.
+**Charter: the cooperative substrate.** The additive MCP surface for compliant agents: operator-rooted cryptographic identity (Ed25519 signing, Argon2id passphrase unlock, per-purpose HKDF subkeys), AES-256-GCM encrypted state and signed SDW/Hermes memory at rest, three-tier Principal Policy approval gates with behavioral baseline tracking, selective disclosure commitments, cooperative distress availability, and a hash-chained audit trail (bounded as partial in the Assurance Matrix, **IC-05**).
 
-**Charter: the will.** What you train your agent to choose voluntarily. The additive cooperative MCP surface for compliant agents. Operator-rooted cryptographic identity (Ed25519 signing, Argon2id passphrase unlock, per-purpose HKDF subkeys). Per-agent encrypted state at rest (AES-256-GCM). Three-tier Principal Policy gates with channel-template binding. Hash-chained audit; audit completeness and tamper evidence remain partial in the Assurance Matrix (**IC-05**).
-
-**Heralds: the voice.** How you speak to and are recognized by other sovereigns. Optional composition surface (Concordia for structured negotiation, Verascore for portable reputation). Receipts and reputation attestations can be exported through current paths; complete exit portability remains partial. Default off; both compositions are optional.
-
-**Mantle: installation binding.** No Assurance Matrix row covers Mantle; on `main` the server reports its status as unknown. `template init` requires a fortress tenant with state or a wrap profile. Cryptographic confinement to one machine is not claimed.
-
-**Today:** Ed25519 signing, Argon2id passphrase unlock, and per-purpose HKDF subkeys. **Crypto-agility:** the source contains hybrid Ed25519 and ML-DSA signing. No Assurance Matrix row covers it, so treat it as unproven in any release. Hardware-backed secure elements are on the roadmap.
+**Today:** Ed25519 signing, Argon2id passphrase unlock, per-purpose HKDF subkeys, and AES-256-GCM authenticated encryption. Hardware-backed secure elements are on the roadmap.
 
 **Working on the code?** The TypeScript server has an orientation map at [`server/src/README.md`](server/src/README.md): a maintained index of what each module owns, the confusable-name disambiguations, and the frozen surfaces a refactor must never change. Start there, then see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
@@ -500,7 +463,7 @@ Sanctuary composes with the existing open ecosystem.
 
 - **Identity:** W3C DIDs, KERI, Verifiable Credentials.
 - **Execution:** Trusted Execution Environments (Intel TDX, AMD SEV-SNP, ARM CCA) on the v2 roadmap.
-- **Cryptography:** Ed25519 today; NIST Post-Quantum Cryptography (ML-DSA / FIPS 204, ML-KEM / FIPS 203) on the migration path; hybrid signing exists in source and no Assurance Matrix row covers it.
+- **Cryptography:** Ed25519, Ristretto255, HKDF-SHA256, Argon2id, and AES-256-GCM today; post-quantum migration and hardware-backed custody on the roadmap.
 - **Settlement:** x402 (Coinbase micropayments), AP2 (Google Agent Payments Protocol), ACP.
 
 ---
@@ -555,13 +518,10 @@ Three audiences, three pointers each.
 
 **Developer track:** how it works.
 - [SANCTUARY_ARCHITECTURE.md](SANCTUARY_ARCHITECTURE.md): architecture, data flow, trust model, and the sovereignty properties as testable assertions.
-- [SHR_SPEC.md](docs/SHR_SPEC.md): Sovereignty Health Report format.
-- [federation-v0.1-hard-gate-walkthrough.md](server/docs/federation-v0.1-hard-gate-walkthrough.md): federation protocol v0.1 design record.
 - [DID_ENCODING.md](docs/DID_ENCODING.md): agent DID encoding (base58btc-compliant `did:key` with legacy base64url migration notes).
 - [security audit](docs/audit/): structured review artifacts and remediation history.
 
 **Standards / research track:** where this composes.
-- Sanctuary Agent Contract (v0.1 spec, W3C AIVS track, shipping).
 - Concordia composition (receipts, negotiation, binding commitments; see the Concordia repo).
 - Verascore composition (portable agent reputation; see the Verascore repo).
 

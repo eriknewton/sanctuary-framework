@@ -211,18 +211,20 @@ export async function stopHttpServer(this: DashboardContext): Promise<void> {
   // Clean up rate limit tracking
   this.rateLimits.clear();
 
-  // Close HTTP server
-  if (this.httpServer) {
-    const server = this.httpServer;
-    this.httpServer = null;
-    await closeHttpServer(server, {
-      label: "Sanctuary Principal Dashboard HTTP server",
-      graceMs:
-        this.config.shutdown_grace_ms ?? DEFAULT_HTTP_SHUTDOWN_GRACE_MS,
-    });
+  // Close HTTP server and always re-arm a fresh relay in finally so a later restart stays live.
+  try {
+    if (this.httpServer) {
+      const server = this.httpServer;
+      this.httpServer = null;
+      await closeHttpServer(server, {
+        label: "Sanctuary Principal Dashboard HTTP server",
+        graceMs:
+          this.config.shutdown_grace_ms ?? DEFAULT_HTTP_SHUTDOWN_GRACE_MS,
+      });
+    }
+  } finally {
+    this.liveRelay = this.createLiveRelay();
   }
-  // Replace only after sockets close: late handlers must still subscribe to the stopped relay.
-  this.liveRelay = this.createLiveRelay();
 }
 
 /** Channel-owned lifecycle handler; admission and lifetime remain with the channel. */
