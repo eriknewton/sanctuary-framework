@@ -3226,7 +3226,8 @@ export async function refreshActiveConfig(
   }
   // Checked again after the read: shutdown may have begun while it was pending.
   if (fenced()) return "fenced";
-  return publishActiveConfigHeartbeat(configPath, config, fenced);
+  const createDir = dirname(configPath) !== CASTLE_GLOBAL_PINNED_PUBKEY_DIR;
+  return publishActiveConfigHeartbeat(configPath, config, fenced, createDir);
 }
 
 async function removeActiveConfigIfCurrent(

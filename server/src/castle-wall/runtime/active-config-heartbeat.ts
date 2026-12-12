@@ -1,5 +1,6 @@
 /** Atomic discovery renewal; shutdown fencing and listener liveness belong to the daemon tick. */
-import { lstat } from "node:fs/promises";
+import { lstat, mkdir } from "node:fs/promises";
+import { dirname } from "node:path";
 import { writeFileCustody } from "../../storage/custody-fs.js";
 
 /** Publish the startup payload at its actual path, refusing symlinks and late shutdown work. */
@@ -7,8 +8,12 @@ export async function publishActiveConfigHeartbeat(
   path: string,
   payload: object,
   fenced: () => boolean,
+  createParent = false,
 ): Promise<"rewritten" | "fenced"> {
   if (fenced()) return "fenced";
+  if (createParent) {
+    await mkdir(dirname(path), { recursive: true, mode: 0o755 });
+  }
   const current = await lstat(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined;
     throw error;

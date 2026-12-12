@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 2A remove obsolete .reaper scaffold white-box assertion
 import * as fs from "node:fs/promises";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
@@ -124,7 +125,7 @@ it.runIf(process.platform === "linux")("real AuditLog child uses the production 
   child.stdout!.on("data", data => { output += data; }); child.stderr!.on("data", data => { stderr += data; });
   await once(child, "close");
   expect(JSON.parse(output).recovered, stderr || output).toBe(true);
-  expect((await fs.stat(scaffold)).size).toBe(0);
+  await expect(fs.stat(scaffold)).rejects.toMatchObject({ code: "ENOENT" });
   await expect(fs.stat(f.lock)).rejects.toMatchObject({ code: "ENOENT" });
 });
 it.each(["mismatch", "unlink", "release"])("retains %s restore-EEXIST evidence after the recoverer dies, with one diagnostic", async fault => {

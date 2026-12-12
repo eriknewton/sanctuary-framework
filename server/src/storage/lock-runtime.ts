@@ -48,22 +48,30 @@ export function same(a: Pick<Stats, "dev" | "ino">, b: Pick<Stats, "dev" | "ino"
 export function kernelBackedCrossProcessLockPlatformSupported(host: NodeJS.Platform): boolean { return host === "linux" || host === "darwin"; }
 // Linux magic.h: ext, btrfs, xfs, f2fs, tmpfs, ramfs, zfs, jfs, reiserfs, nilfs, bcachefs, overlay, erofs, squashfs, cramfs.
 const LOCAL_LINUX = new Set([0xef53, 0x9123683e, 0x58465342, 0xf2f52010, 0x01021994, 0x858458f6, 0x2fc12fc1, 0x3153464a, 0x52654973, 0x3434, 0xca451a4e, 0x794c7630, 0xe0f5e1e2, 0x73717368, 0x28cd3d45]);
+const darwinDevVerdicts = new Map<number, Promise<boolean>>();
 // Darwin assigns VFS numbers dynamically (xnu/bsd/vfs/kpi_vfs.c); Linux magic numbers cannot classify those mounts.
 async function darwinLocalFilesystem(path: string): Promise<boolean> {
-  const canonical = await realpath(path);
-  // Native OS inventory only: no Node helper, lock holder, or reaper process. One second and one MiB bound the query.
-  const output = await new Promise<string>((resolve, reject) => {
-    execFile("/sbin/mount", [], { env: { LC_ALL: "C" }, timeout: 1000, maxBuffer: 1024 * 1024, encoding: "utf8" },
-      (error, stdout) => { if (error) reject(error); else resolve(stdout); });
-  });
-  const mounts = output.split("\n").flatMap(line => {
-    const match = line.match(/^.+ on (.+) \(([^)]+)\)$/u);
-    if (!match) return [];
-    const mount = match[1]!;
-    return canonical === mount || canonical.startsWith(mount === "/" ? "/" : `${mount}/`) ? [{ mount, flags: match[2]!.split(", ") }] : [];
-  }).sort((a, b) => b.mount.length - a.mount.length);
-  const flags = mounts[0]?.flags;
-  return !!flags && flags.includes("local") && ["apfs", "hfs", "devfs", "tmpfs"].includes(flags[0]!);
+  const { dev } = await stat(path);
+  const cached = darwinDevVerdicts.get(dev);
+  if (cached) return cached;
+  const check = (async () => {
+    const canonical = await realpath(path);
+    // Native OS inventory only: no Node helper, lock holder, or reaper process. One second and one MiB bound the query.
+    const output = await new Promise<string>((resolve, reject) => {
+      execFile("/sbin/mount", [], { env: { LC_ALL: "C" }, timeout: 1000, maxBuffer: 1024 * 1024, encoding: "utf8" },
+        (error, stdout) => { if (error) reject(error); else resolve(stdout); });
+    });
+    const mounts = output.split("\n").flatMap(line => {
+      const match = line.match(/^.+ on (.+) \(([^)]+)\)$/u);
+      if (!match) return [];
+      const mount = match[1]!;
+      return canonical === mount || canonical.startsWith(mount === "/" ? "/" : `${mount}/`) ? [{ mount, flags: match[2]!.split(", ") }] : [];
+    }).sort((a, b) => b.mount.length - a.mount.length);
+    const flags = mounts[0]?.flags;
+    return !!flags && flags.includes("local") && ["apfs", "hfs", "devfs", "tmpfs"].includes(flags[0]!);
+  })().catch(error => { darwinDevVerdicts.delete(dev); throw error; });
+  if (darwinDevVerdicts.size < 64) darwinDevVerdicts.set(dev, check);
+  return check;
 }
 export async function assertLocalFilesystem(path: string, host = platform()): Promise<void> {
   const type = Number((await statfs(path)).type) >>> 0;
@@ -73,7 +81,7 @@ export async function assertLocalFilesystem(path: string, host = platform()): Pr
 export function assertPrivateDirectory(value: Stats, uid: number | undefined): void {
   if (!value.isDirectory()) throw new CrossProcessLockError("custody directory was substituted", "scaffold-integrity");
   if (uid === undefined || value.uid !== uid || (value.mode & 0o077) !== 0) {
-    throw new CrossProcessLockError("custody directory must be owned by the invoking uid with mode 0700; run as its owner and chmod 700", "capability");
+    throw new CrossProcessLockError("custody directory must be owned by the invoking uid and must be mode 0700; run as its owner and chmod 700", "capability");
   }
 }
 /** Snapshot the entire canonical ancestry so a later rename cannot silently change the lock domain. */
@@ -101,7 +109,7 @@ export async function directoryWitness(path: string, uid = process.getuid?.(), h
 /** Create only the leaf beneath verified ancestry; never fall back after selecting a rendezvous. */
 export async function ensureKernelSocketRuntimeDirectory(context?: CustodyLockRootContext, hooks?: {
   __testAfterAncestryVerified?: () => void | Promise<void>;
-}, runtimeRoot?: string): Promise<string> {
+}, runtimeRoot?: string, host = platform()): Promise<string> {
   const uid = process.getuid?.();
   if (uid === undefined) throw new CrossProcessLockError("Unix process owner identity unavailable", "capability");
   const root = runtimeRoot ?? resolveCustodyLockRoot(uid, context ?? { env: process.env, platform: platform() });
@@ -134,7 +142,7 @@ export async function ensureKernelSocketRuntimeDirectory(context?: CustodyLockRo
     if (!value.isDirectory()) throw new CrossProcessLockError("runtime path is not a non-symlink directory", "scaffold-integrity");
     assertPrivateDirectory(value, uid);
     if (!same(value, await lstat(root))) throw new CrossProcessLockError("runtime path rebound", "scaffold-integrity");
-    await assertLocalFilesystem(root);
+    await assertLocalFilesystem(root, host);
   } finally { await held.close(); }
   return root;
 }

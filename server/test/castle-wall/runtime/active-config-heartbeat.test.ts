@@ -39,3 +39,8 @@ it("shutdown during the existence check fences publication", async () => {
   expect(await publishActiveConfigHeartbeat(path, payload, () => ++calls > 1)).toBe("fenced");
   expect(await readdir(root)).toEqual([]);
 });
+it("recreates a deleted non-root parent directory when createParent is true", async () => {
+  const nested = join(root, "sub", "active.json");
+  expect(await publishActiveConfigHeartbeat(nested, payload, () => false, true)).toBe("rewritten");
+  expect(JSON.parse(await readFile(nested, "utf8"))).toEqual(payload);
+});

@@ -73,7 +73,7 @@ export async function withRequiredCrossProcessLock<T>(storage: StorageBackend, n
 }
 async function custodyMarker(directory: string, name: string, ownerUid: number): Promise<void> {
   const path = join(directory, name);
-  const handle = await open(path, constants.O_CREAT | constants.O_RDONLY | constants.O_NOFOLLOW, 0o600);
+  const handle = await open(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0), 0o600);
   try {
     const value = await handle.stat();
     const shape = classifyCustodyLockScaffold(value, ownerUid);
@@ -89,7 +89,7 @@ export async function withPathLock<T>(directory: string, name: string, operation
   if (options.kernelBacked) {
     const coords = await socketCoordinates(directory, name, options);
     // The zero-byte target marker remains a freshness contract, never a lock or reaper scaffold.
-    if (options.scaffold !== false) await custodyMarker(directory, name, options.expectedDirOwnerUid ?? process.getuid!());
+    if (options.scaffold !== false) await custodyMarker(directory, name, process.getuid!());
     budget.check();
     const socket = await acquireSocket(coords.socketPath, options);
     return finishWithRelease(async () => {

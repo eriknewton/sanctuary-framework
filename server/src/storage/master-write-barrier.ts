@@ -1,7 +1,7 @@
 /** Process-owned Unix sockets and the shared/exclusive master-session barrier. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, lstatSync, type Stats } from "node:fs";
+import { chmodSync, lstatSync, unlinkSync, type Stats } from "node:fs";
 import { lstat, open, opendir, unlink } from "node:fs/promises";
 import { createConnection, createServer, type Server } from "node:net";
 import { basename, dirname, join } from "node:path";
@@ -15,11 +15,12 @@ export const CROSS_PROCESS_LOCK_RETRY_MS = 100; // Ten contention polls per seco
 export const KERNEL_LOCK_RELEASE_TIMEOUT_MS = 2_000; // Bound close without abandoning ownership.
 export const MAX_RETAINED_KERNEL_LOCK_LISTENERS = 64; // Process-wide budget including pending and failed disposal.
 const PROBE_MS = 500; // Half-second maximum for a liveness probe.
-const MAX_READERS = MAX_RETAINED_KERNEL_LOCK_LISTENERS; // Per barrier cross-process reader quota and scan/work cap.
+const MAX_READERS = MAX_RETAINED_KERNEL_LOCK_LISTENERS; // Per barrier cross-process reader quota.
+const MAX_RUNTIME_DIR_SCAN_ENTRIES = 16_384; // Shared runtime directory scan bound across multiple fortresses and legacy markers.
 const registryKey = Symbol.for("sanctuary.simple-kernel-lock-listeners.v1");
 const shared = globalThis as typeof globalThis & { [registryKey]?: Set<Server> };
 const listeners = shared[registryKey] ??= new Set<Server>();
-export interface SocketLease { socketPath: string; signal: AbortSignal; assertHeld(): void; release(): Promise<void> }
+export interface SocketLease { socketPath: string; signal: AbortSignal; assertHeld(): void; unref(): void; release(): Promise<void> }
 export function filesystem(storage: StorageBackend): (StorageBackend & FilesystemStorageCapabilities) | undefined {
   const value = storage as StorageBackend & Partial<FilesystemStorageCapabilities>;
   return typeof value.namespacePath === "function" ? value as StorageBackend & FilesystemStorageCapabilities : undefined;
@@ -61,7 +62,7 @@ function probe(path: string): Promise<"live" | "dead" | "unknown"> {
 async function cleanupGuard(path: string): Promise<(() => Promise<void>) | undefined> {
   const guardPath = `${path}.reap.lock`;
   const guard = await open(guardPath, "wx", 0o600).catch(error => { if (code(error) === "EEXIST") return undefined; throw error; });
-  return guard && (() => finishWithRelease(() => guard.close(), () => unlink(guardPath)));
+  return guard && (() => finishWithRelease(() => guard.close(), async () => { unlinkSync(guardPath); }));
 }
 /** Continuing paths: absent -> retry bind; live/unknown -> wait; twice-refused same inode under guard -> unlink. */
 async function clearDeadSocket(path: string, options: CrossProcessLockOptions = {}): Promise<boolean> {
@@ -99,15 +100,21 @@ export async function acquireSocket(socketPath: string, options: CrossProcessLoc
     const controller = new AbortController();
     let identity: Stats | undefined;
     let closing: Promise<void> | undefined;
+    let holderLostError: CrossProcessLockError | undefined;
     let released = false;
     const held = () => {
+      if (holderLostError) throw holderLostError;
       try {
         if (released || controller.signal.aborted || !server.listening || !identity) throw new Error("listener no longer held");
         const current = lstatSync(socketPath);
         if (!same(parent, lstatSync(dirname(socketPath))) || !same(identity, current)) throw new Error("socket identity changed");
         assertSocket(current);
         if ((current.mode & 0o777) !== 0o600) throw new Error("socket permissions changed");
-      } catch (cause) { controller.abort(); throw new CrossProcessLockError("kernel lock ownership was lost", "holder-lost", { cause }); }
+      } catch (cause) {
+        controller.abort();
+        holderLostError = new CrossProcessLockError("kernel lock socket identity was lost", "holder-lost", { cause });
+        throw holderLostError;
+      }
     };
     const release = (): Promise<void> => {
       if (closing) return closing;
@@ -118,7 +125,7 @@ export async function acquireSocket(socketPath: string, options: CrossProcessLoc
         const timer = setTimeout(() => reject(new CrossProcessLockError("kernel listener close timed out", "poisoned")), options.__testReleaseTimeoutMs ?? KERNEL_LOCK_RELEASE_TIMEOUT_MS);
         server.close(error => {
           clearTimeout(timer);
-          if (error) reject(new CrossProcessLockError("kernel listener close failed", "poisoned", { cause: error }));
+          if (error) reject(error instanceof CrossProcessLockError ? error : new CrossProcessLockError("custody lock listener close failed", "io", { cause: error }));
           else { listeners.delete(server); resolve(); }
         });
       });
@@ -150,15 +157,17 @@ export async function acquireSocket(socketPath: string, options: CrossProcessLoc
       continue;
     }
     server.on("error", () => controller.abort());
-    server.unref();
     try {
       identity = lstatSync(socketPath);
       assertSocket(identity);
       chmodSync(socketPath, 0o600);
       held();
+      if (options.__testAfterKernelHolderAcquired && options.__testAfterKernelHolderAcquired.length === 0) {
+        options.__testAfterKernelHolderAcquired(process.pid);
+      }
       if (options.__testAfterKernelSocketAcquired) await options.__testAfterKernelSocketAcquired(socketPath);
       budget.check(); held();
-      return { socketPath, signal: controller.signal, assertHeld: held, release };
+      return { socketPath, signal: controller.signal, assertHeld: held, unref: () => { server.unref(); }, release };
     } catch (error) { return finishWithRelease(async () => { throw error; }, release); }
   }
 }
@@ -168,7 +177,7 @@ export async function finishWithRelease<T>(operation: () => Promise<T>, release:
   try { result = await operation(); } catch (error) { failed = true; failure = error; }
   try { await release(); } catch (error) {
     // eslint-disable-next-line preserve-caught-error -- the operation remains the cause; disposal is retained in errors[].
-    if (failed) throw new AggregateError([failure, error], "operation and lock release failed", { cause: failure });
+    if (failed) throw new AggregateError(Object.is(failure, error) ? [failure] : [failure, error], "operation and lock release failed", { cause: failure });
     throw error;
   }
   if (failed) throw failure;
@@ -177,8 +186,8 @@ export async function finishWithRelease<T>(operation: () => Promise<T>, release:
 export async function socketCoordinates(directory: string, name: string, options: CrossProcessLockOptions = {}) {
   const host = options.__testPlatform ?? process.platform;
   const target = await directoryWitness(directory, options.expectedDirOwnerUid ?? process.getuid?.(), host);
-  const runtime = await ensureKernelSocketRuntimeDirectory(undefined, undefined, options.runtimeRoot);
-  const root = await directoryWitness(runtime);
+  const runtime = await ensureKernelSocketRuntimeDirectory(undefined, undefined, options.runtimeRoot, host);
+  const root = await directoryWitness(runtime, undefined, host);
   // Preserve the existing 40-hex gate and 24-hex reader prefix so every barrier consumer recognizes these sockets.
   const digest = createHash("sha256").update(`${target.identity}:${name}`).digest("hex");
   return { socketPath: join(runtime, `${digest.slice(0, 40)}.sock`), readers: join(runtime, `${digest.slice(0, 24)}.reader-`),
@@ -218,9 +227,8 @@ async function readerPaths(path: string): Promise<string[]> {
   const result: string[] = [];
   const directory = await opendir(dirname(path));
   let scanned = 0;
-  // Four entries per reader budgets its socket, cleanup guard and two historical inert markers; never scan 4096 entries.
   for await (const entry of directory) {
-    if (++scanned > MAX_READERS * 4) throw new CrossProcessLockError("custody runtime entry quota exceeded; inspect stale entries", "capability");
+    if (++scanned > MAX_RUNTIME_DIR_SCAN_ENTRIES) throw new CrossProcessLockError("custody runtime entry quota exceeded; inspect stale entries", "capability");
     if (!entry.name.startsWith(basename(path)) || !entry.name.endsWith(".sock")) continue;
     if (result.length >= MAX_READERS) throw new CrossProcessLockError("master reader quota exceeded", "capability");
     result.push(join(dirname(path), entry.name));
@@ -256,6 +264,7 @@ export async function acquireSharedBarrier(storage: StorageBackend, namespace: s
     if (await liveReaders(coords.readers, () => budget.check()) >= MAX_READERS) throw new CrossProcessLockError("master reader quota reached", "capability");
     // 24 digest + 8 prefix + 10 random hex + 5 suffix = 47 bytes, preserving the root path budget.
     reader = await acquireSocket(`${coords.readers}${randomBytes(5).toString("hex")}.sock`, options);
+    reader.unref();
     options.__testAfterSharedSocketAcquired?.(reader.socketPath);
     budget.check(); coords.assertHeld(); reader.assertHeld();
     await gate.release();

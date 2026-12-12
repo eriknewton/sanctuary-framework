@@ -13,12 +13,13 @@ afterEach(async () => { vi.restoreAllMocks(); await rm(root, { recursive: true, 
 it.each([0x6969, 0xff534d42, 0x517b, 0x65735546, 0xdeadbeef])("refuses shared or unknown filesystem magic %s before callback", async magic => {
   vi.spyOn(fs, "statfs").mockResolvedValue({ type: magic } as never);
   const operation = vi.fn(async () => {});
-  await expect(withPathLock(join(root, "state"), "lock", operation, { kernelBacked: true, runtimeRoot: join(root, "locks") })).rejects.toMatchObject({ kind: "capability" });
+  await expect(withPathLock(join(root, "state"), "lock", operation, { kernelBacked: true, runtimeRoot: join(root, "locks"), __testPlatform: "linux" })).rejects.toMatchObject({ kind: "capability" });
   expect(operation).not.toHaveBeenCalled();
 });
 it("locality is checked again on later acquisitions, without spawning helpers", async () => {
   const spawn = vi.spyOn(cp, "spawn"), exec = vi.spyOn(cp, "execFile");
-  const options = { kernelBacked: true, runtimeRoot: join(root, "locks") };
+  vi.spyOn(fs, "statfs").mockResolvedValue({ type: 0xef53 } as never);
+  const options = { kernelBacked: true, runtimeRoot: join(root, "locks"), __testPlatform: "linux" as const };
   const target = join(root, "state");
   await withPathLock(target, "lock", async () => {}, options);
   vi.spyOn(fs, "statfs").mockResolvedValue({ type: 0x6969 } as never);
