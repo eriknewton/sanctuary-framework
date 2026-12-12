@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * Hostile-plugin CONTRACT drill (plugin-host slice S5) — platform-independent half.
  *
@@ -172,7 +173,12 @@ describe("S5 hostile-plugin CONTRACT drill (N>=3)", () => {
     // inbox-only fallback (notify_operator).
     const auditLog = new AuditLog(new MemoryStorage(), generateRandomKey(), { checkpointInterval: 0 });
     const registry = AutoTriggerActionRegistry.withDefaults(auditLog, "system", "fortress-test");
-    const context: ActionClassContext = { rule_type: "sentinel" };
+    const context: ActionClassContext = {
+      rule_type: "sentinel",
+      rule_id: "hostile-plugin-rule",
+      action_type: "auto_immediate",
+      fortress_id: "fortress-test",
+    };
 
     const hostileFindings: SentinelFinding[] = [
       makeFinding("plugin:com.acme.egress-classifier", {}),

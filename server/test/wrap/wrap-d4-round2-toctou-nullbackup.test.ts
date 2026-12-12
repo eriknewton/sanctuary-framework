@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * Wrap D4 — round-2 adversarial findings on the round-1 fixes
  *
@@ -45,7 +46,7 @@ describe("Wrap D4 round-2: TOCTOU-safe sinks + null-backup allowlist + missing-p
   let originalStoragePath: string | undefined;
   let backupDir: string;
   let hermesDir: string;
-  let errSpy: ReturnType<typeof vi.spyOn>;
+  let errSpy: import("vitest").MockInstance<typeof console.error>;
   let exitSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(async () => {

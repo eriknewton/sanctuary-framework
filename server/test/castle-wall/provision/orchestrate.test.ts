@@ -1,4 +1,4 @@
-// Historical file-level fail-before exemption retired: this file now contains an agent-guided provisioning behavior regression.
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * Tests for the one-flow orchestration (fold of the target flow's steps 1
  * through 11, folded fixes B2/H1/H3/H4/L2): every fail-closed branch is
@@ -136,7 +136,7 @@ function baseCtx(overrides: Partial<ProvisionFlowContext> = {}): ProvisionFlowCo
 }
 
 /** A passing as-uid egress report matching TEST_ENDPOINT_SET + the negative control. */
-function passingEgressReport() {
+function passingEgressReport(): Awaited<ReturnType<ProvisionFlowOps["verifyAgentEgressAfterArm"]>> {
   return {
     ok: true,
     rows: [
@@ -181,9 +181,9 @@ function happyPathOps(overrides: Partial<ProvisionFlowOps> = {}): ProvisionFlowO
       dnsRulePresent: true,
     })),
     restoreProvisionedEgressToPreRunState: vi.fn(async () => ({ restored: true, reloadOk: true, problems: [] })),
-    verifyAgentEgressAfterArm: vi.fn(async () => passingEgressReport()),
+    verifyAgentEgressAfterArm: vi.fn<ProvisionFlowOps["verifyAgentEgressAfterArm"]>(async () => passingEgressReport()),
     auditEgress: vi.fn(async () => undefined),
-    createAccount: vi.fn(async () => ({
+    createAccount: vi.fn<ProvisionFlowOps["createAccount"]>(async () => ({
       plan: { action: "create", accountName: "sanctuary-hermes", uid: AGENT_UID },
       uid: AGENT_UID,
     })),
@@ -224,16 +224,17 @@ function happyPathOps(overrides: Partial<ProvisionFlowOps> = {}): ProvisionFlowO
     ensurePolicyDaemon: vi.fn(async () => ({ ok: true as const, freshlyInstalled: false })),
     teardownPolicyDaemon: vi.fn(async () => undefined),
     preArmEndpoints: vi.fn(() => [{ name: "LLM", probe: async () => true }]),
-    checkUidExistence: vi.fn(async () => ({ ok: true, accountName: "sanctuary-hermes", uid: AGENT_UID })),
+    checkUidExistence: vi.fn<ProvisionFlowOps["checkUidExistence"]>(async () => ({ ok: true, accountName: "sanctuary-hermes", uid: AGENT_UID })),
     arm: vi.fn(async () => ({ ok: true as const })),
     postArmEndpoints: vi.fn(() => [{ name: "LLM", probe: async () => true }]),
     disarm: vi.fn(async () => ({ nePreferenceOutcome: "corroborated_off" as const })),
-    restoreRehome: vi.fn(async () => ({
+    restoreRehome: vi.fn<ProvisionFlowOps["restoreRehome"]>(async () => ({
       fullyRestored: true,
       restoredCount: REHOME_RESULTS.length,
       attemptedCount: REHOME_RESULTS.length,
       backupPaths: REHOME_RESULTS.filter((r) => r.backupPath).map((r) => r.backupPath!),
       conflictPaths: [],
+      failedPaths: [],
     })),
     // FIX F-COARSE-AFTER-EXCLUSIVE (honesty half): the default is a host with
     // NOTHING confined, which is what the pre-fix flat sentence assumed. The
@@ -261,7 +262,7 @@ function happyPathOps(overrides: Partial<ProvisionFlowOps> = {}): ProvisionFlowO
  * split is the whole point of FIX F1: the judgement may run before the operator
  * confirm, the removal may not.
  */
-function residueOp(): ReturnType<typeof vi.fn> {
+function residueOp() {
   const detail = "no S5-1 registry entry and no serving gate for uid 707";
   return vi.fn(async (_armTargetUid: number | undefined, intent: "observe" | "clear") =>
     intent === "observe" ? { kind: "orphaned" as const, detail } : { kind: "reconciled" as const, detail },
@@ -446,7 +447,7 @@ describe("castle-wall/provision/orchestrate", () => {
           checks: committedChecks,
           dnsRulePresent: true,
         })),
-        verifyAgentEgressAfterArm: vi.fn(async () => partialReport),
+        verifyAgentEgressAfterArm: vi.fn<ProvisionFlowOps["verifyAgentEgressAfterArm"]>(async () => partialReport),
       });
 
       const result = await runProvisionFlow(baseCtx(), ops);
@@ -535,7 +536,7 @@ describe("castle-wall/provision/orchestrate", () => {
 
     it("a throwing as-uid liveness probe weakens only the liveness claim and preserves the normal provision outcome", async () => {
       const ops = happyPathOps({
-        verifyAgentEgressAfterArm: vi.fn(async () => {
+        verifyAgentEgressAfterArm: vi.fn<ProvisionFlowOps["verifyAgentEgressAfterArm"]>(async () => {
           throw new Error("sudo probe unavailable");
         }),
       });
@@ -629,7 +630,7 @@ describe("castle-wall/provision/orchestrate", () => {
 
   it("fail-closed: account creation failure aborts before re-home, no rollback needed (nothing moved yet)", async () => {
     const ops = happyPathOps({
-      createAccount: vi.fn(async () => {
+      createAccount: vi.fn<ProvisionFlowOps["createAccount"]>(async () => {
         throw new Error("sysadminctl exit 1");
       }),
     });
@@ -660,7 +661,7 @@ describe("castle-wall/provision/orchestrate", () => {
 
   it("FIX (round 5, R3-2): a create-account abort reports rehomeAttempted:false (no account, nothing moved -> neutral CLI frame, not a false 'restore FAILED')", async () => {
     const ops = happyPathOps({
-      createAccount: vi.fn(async () => {
+      createAccount: vi.fn<ProvisionFlowOps["createAccount"]>(async () => {
         throw new Error("sysadminctl -addUser failed");
       }),
     });
@@ -732,7 +733,7 @@ describe("castle-wall/provision/orchestrate", () => {
 
   it("fix H1: uid-existence-gate failure (account missing/mismatched) aborts before arm, with restore", async () => {
     const ops = happyPathOps({
-      checkUidExistence: vi.fn(async () => ({
+      checkUidExistence: vi.fn<ProvisionFlowOps["checkUidExistence"]>(async () => ({
         ok: false,
         accountName: "sanctuary-hermes",
         reason: "account does not exist",
@@ -791,7 +792,7 @@ describe("castle-wall/provision/orchestrate", () => {
 
   it("FIX (round 5, N3): the uid-existence-gate and arm aborts also tear the daemon down", async () => {
     const uidGateOps = happyPathOps({
-      checkUidExistence: vi.fn(async () => ({ ok: false as const, accountName: "sanctuary-hermes", reason: "account does not exist" })),
+      checkUidExistence: vi.fn<ProvisionFlowOps["checkUidExistence"]>(async () => ({ ok: false as const, accountName: "sanctuary-hermes", reason: "account does not exist" })),
     });
     await runProvisionFlow(baseCtx(), uidGateOps);
     expect(uidGateOps.uninstallHarnessDaemon).toHaveBeenCalledTimes(1);
@@ -888,7 +889,7 @@ describe("castle-wall/provision/orchestrate", () => {
   it("a restore failure during rollback does not mask the original abort reason, and reports rolledBack: false honestly (fix F2/F5)", async () => {
     const ops = happyPathOps({
       installHarnessDaemon: vi.fn(async () => ({ ok: false as const, error: "launchctl bootstrap exited 5", daemonPreexisted: false })),
-      restoreRehome: vi.fn(async () => {
+      restoreRehome: vi.fn<ProvisionFlowOps["restoreRehome"]>(async () => {
         throw new Error("restore also failed");
       }),
     });
@@ -905,12 +906,13 @@ describe("castle-wall/provision/orchestrate", () => {
   it("fix F2/F5: a PARTIAL restore (some but not all paths recovered) reports rolledBack: 'partial', not a clean true", async () => {
     const ops = happyPathOps({
       installHarnessDaemon: vi.fn(async () => ({ ok: false as const, error: "launchctl bootstrap exited 5", daemonPreexisted: false })),
-      restoreRehome: vi.fn(async () => ({
+      restoreRehome: vi.fn<ProvisionFlowOps["restoreRehome"]>(async () => ({
         fullyRestored: false,
         restoredCount: 1,
         attemptedCount: 2,
         backupPaths: ["/root/backup/.hermes/.env.bak"],
         conflictPaths: [],
+        failedPaths: ["/Users/operator/.hermes/.env"],
       })),
     });
     const result = await runProvisionFlow(baseCtx(), ops);
@@ -923,12 +925,13 @@ describe("castle-wall/provision/orchestrate", () => {
   it("FIX (round 5, R5-2): a post-install abort whose restore hit an R6 CONFLICT carries conflictPaths onto the outcome (so the CLI surfaces it, not a false 'restore FAILED')", async () => {
     const ops = happyPathOps({
       installHarnessDaemon: vi.fn(async () => ({ ok: false as const, error: "launchctl bootstrap exited 5", daemonPreexisted: false })),
-      restoreRehome: vi.fn(async () => ({
+      restoreRehome: vi.fn<ProvisionFlowOps["restoreRehome"]>(async () => ({
         fullyRestored: false,
         restoredCount: 0,
         attemptedCount: 1,
         backupPaths: ["/root/backup/.hermes/.env.bak"],
         conflictPaths: ["/Users/operator/.hermes/.env.restored-conflict"],
+        failedPaths: [],
       })),
     });
     const result = await runProvisionFlow(baseCtx(), ops);
@@ -955,7 +958,7 @@ describe("castle-wall/provision/orchestrate", () => {
           },
         ],
       })),
-      checkUidExistence: vi.fn(async () => ({ ok: false as const, accountName: "sanctuary-hermes", reason: "account does not exist" })),
+      checkUidExistence: vi.fn<ProvisionFlowOps["checkUidExistence"]>(async () => ({ ok: false as const, accountName: "sanctuary-hermes", reason: "account does not exist" })),
     });
     const result = await runProvisionFlow(baseCtx(), ops);
     expect(result).toMatchObject({ kind: "aborted", stage: "uid-existence-gate", rehomeAttempted: false });
@@ -1041,7 +1044,7 @@ describe("castle-wall/provision/orchestrate", () => {
   it("FIX (round 5, R7-3): a verify-before-arm abort whose restore hit a CONFLICT-only outcome does NOT say 'restore FAILED' in its reason (matches the R5-2 conflict-safe render)", async () => {
     const ops = happyPathOps({
       preArmEndpoints: vi.fn(() => [{ name: "LLM", probe: async () => false }]),
-      restoreRehome: vi.fn(async () => ({
+      restoreRehome: vi.fn<ProvisionFlowOps["restoreRehome"]>(async () => ({
         fullyRestored: false,
         restoredCount: 0,
         attemptedCount: 1,
@@ -1458,7 +1461,7 @@ describe("castle-wall/provision/orchestrate", () => {
         ],
       };
       const ops = happyPathOps({
-        verifyAgentEgressAfterArm: vi.fn(async () => failingReport),
+        verifyAgentEgressAfterArm: vi.fn<ProvisionFlowOps["verifyAgentEgressAfterArm"]>(async () => failingReport),
       });
       const result = await runProvisionFlow(baseCtx(), ops);
       expect(result).toMatchObject({
@@ -1508,7 +1511,7 @@ describe("castle-wall/provision/orchestrate", () => {
           },
         ],
       };
-      const ops = happyPathOps({ verifyAgentEgressAfterArm: vi.fn(async () => report) });
+      const ops = happyPathOps({ verifyAgentEgressAfterArm: vi.fn<ProvisionFlowOps["verifyAgentEgressAfterArm"]>(async () => report) });
       const result = await runProvisionFlow(baseCtx(), ops);
       expect(result).toMatchObject({ kind: "egress-unprovisioned-rolled-back", uid: AGENT_UID });
       expect(ops.disarm).toHaveBeenCalledTimes(1);
@@ -1517,7 +1520,7 @@ describe("castle-wall/provision/orchestrate", () => {
 
     it("post-arm as-uid verify failure + disarm THROW routes to armed-rollback-failed (the wall is still up; loud manual recovery)", async () => {
       const ops = happyPathOps({
-        verifyAgentEgressAfterArm: vi.fn(async () => ({
+        verifyAgentEgressAfterArm: vi.fn<ProvisionFlowOps["verifyAgentEgressAfterArm"]>(async () => ({
           ok: false,
           rows: [
             {
@@ -1548,7 +1551,7 @@ describe("castle-wall/provision/orchestrate", () => {
 
     it("a later abort (uid-existence-gate) after a successful provisionEgress scrubs the provisioned rules (no orphan grants on a failed run)", async () => {
       const ops = happyPathOps({
-        checkUidExistence: vi.fn(async () => ({
+        checkUidExistence: vi.fn<ProvisionFlowOps["checkUidExistence"]>(async () => ({
           ok: false as const,
           accountName: "sanctuary-hermes",
           reason: "account does not exist",
@@ -1561,7 +1564,7 @@ describe("castle-wall/provision/orchestrate", () => {
 
     it("a FAILED egress scrub on abort is surfaced LOUDLY in the reason, never silently swallowed", async () => {
       const ops = happyPathOps({
-        checkUidExistence: vi.fn(async () => ({
+        checkUidExistence: vi.fn<ProvisionFlowOps["checkUidExistence"]>(async () => ({
           ok: false as const,
           accountName: "sanctuary-hermes",
           reason: "account does not exist",
@@ -1660,7 +1663,7 @@ describe("castle-wall/provision/orchestrate", () => {
     describe("F-REVOKE: a rollback that did not restore the agent's grants says so loudly", () => {
       it("REGRESSION: an unrestored rule set warns that a still-running agent may reach nothing, and names the recovery command", async () => {
         const ops = happyPathOps({
-          checkUidExistence: vi.fn(async () => ({
+          checkUidExistence: vi.fn<ProvisionFlowOps["checkUidExistence"]>(async () => ({
             ok: false as const,
             accountName: "sanctuary-hermes",
             reason: "account does not exist",
@@ -1680,7 +1683,7 @@ describe("castle-wall/provision/orchestrate", () => {
 
       it("REGRESSION: rules back on disk but no confirmed reload is reported as not-yet-serving, with the reload command", async () => {
         const ops = happyPathOps({
-          checkUidExistence: vi.fn(async () => ({
+          checkUidExistence: vi.fn<ProvisionFlowOps["checkUidExistence"]>(async () => ({
             ok: false as const,
             accountName: "sanctuary-hermes",
             reason: "account does not exist",
@@ -1699,7 +1702,7 @@ describe("castle-wall/provision/orchestrate", () => {
 
       it("REGRESSION: the post-arm outcome does NOT claim the pre-run rule state was restored when the reload was unconfirmed", async () => {
         const ops = happyPathOps({
-          verifyAgentEgressAfterArm: vi.fn(async () => ({
+          verifyAgentEgressAfterArm: vi.fn<ProvisionFlowOps["verifyAgentEgressAfterArm"]>(async () => ({
             ok: false,
             rows: [
               {
@@ -1738,7 +1741,7 @@ describe("castle-wall/provision/orchestrate", () => {
     function happyExclusiveOps() {
       return {
         bringUpGeneration: vi.fn(async () => COMMITTED),
-        runReleaseSequence: vi.fn(async () => ({ kind: "released" as const, generation_id: COMMITTED.generation_id })),
+        runReleaseSequence: vi.fn<NonNullable<ProvisionFlowOps["exclusiveEgress"]>["runReleaseSequence"]>(async () => ({ kind: "released" as const, generation_id: COMMITTED.generation_id })),
         restoreCoarseComposition: vi.fn(async () => undefined),
         startHarnessCoarse: vi.fn(async () => undefined),
         assessHarnessParked: vi.fn(async () => assessHarnessParked({
@@ -2430,7 +2433,7 @@ describe("castle-wall/provision/orchestrate", () => {
     function exclusiveOps() {
       return {
         bringUpGeneration: vi.fn(async () => COMMITTED),
-        runReleaseSequence: vi.fn(async () => ({ kind: "released" as const, generation_id: COMMITTED.generation_id })),
+        runReleaseSequence: vi.fn<NonNullable<ProvisionFlowOps["exclusiveEgress"]>["runReleaseSequence"]>(async () => ({ kind: "released" as const, generation_id: COMMITTED.generation_id })),
         restoreCoarseComposition: vi.fn(async () => undefined),
         startHarnessCoarse: vi.fn(async () => undefined),
         assessHarnessParked: vi.fn(async () => assessHarnessParked({
@@ -2473,7 +2476,7 @@ describe("castle-wall/provision/orchestrate", () => {
       {
         stage: "uid-existence-gate",
         overrides: {
-          checkUidExistence: vi.fn(async () => ({ ok: false as const, reason: "uid 503 no longer exists" })),
+          checkUidExistence: vi.fn<ProvisionFlowOps["checkUidExistence"]>(async () => ({ ok: false as const, accountName: "sanctuary-hermes", reason: "uid 503 no longer exists" })),
         },
       },
       {
@@ -2509,9 +2512,9 @@ describe("castle-wall/provision/orchestrate", () => {
       expect(String((postArmResult as { reason: string }).reason)).toMatch(/re-home was deliberately NOT reversed/i);
 
       const asUid = stoodDownOps({
-        verifyAgentEgressAfterArm: vi.fn(async () => ({
+        verifyAgentEgressAfterArm: vi.fn<ProvisionFlowOps["verifyAgentEgressAfterArm"]>(async () => ({
           ok: false as const,
-          rows: [{ name: "LLM", kind: "allow" as const, pass: false, detail: "blocked" }],
+          rows: [{ name: "LLM", host: "api.venice.ai", port: 443, expected: "reachable", observed: "blocked", pass: false, detail: "blocked" }],
         })),
       });
       const asUidResult = await runProvisionFlow(baseCtx({ fineGrainedDeclared: true }), asUid);
@@ -2540,7 +2543,7 @@ describe("castle-wall/provision/orchestrate", () => {
       // The abort path nobody enumerates. A restore driven off the outcome
       // would miss it, so the chokepoint covers the throw explicitly.
       const ops = stoodDownOps({
-        checkUidExistence: vi.fn(async () => {
+        checkUidExistence: vi.fn<ProvisionFlowOps["checkUidExistence"]>(async () => {
           throw new Error("dscl blew up");
         }),
       });
@@ -2893,7 +2896,7 @@ describe("castle-wall/provision/orchestrate", () => {
       const printed: string[] = [];
       const ops = stoodDownOps({
         print: vi.fn((line: string) => printed.push(line)),
-        checkUidExistence: vi.fn(async () => {
+        checkUidExistence: vi.fn<ProvisionFlowOps["checkUidExistence"]>(async () => {
           throw new Error("dscl blew up");
         }),
         restoreStoodDownHarness: vi.fn(async () => ({

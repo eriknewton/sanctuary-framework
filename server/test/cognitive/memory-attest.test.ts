@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * Memory Attestation — Tests
  *
@@ -41,7 +42,7 @@ describe("memory_attest tool", () => {
   let tool: ToolDefinition;
 
   beforeEach(async () => {
-    masterKey = generateRandomKey(32);
+    masterKey = generateRandomKey();
     storage = new MemoryStorage();
     identityManager = new IdentityManager(storage, masterKey);
     auditLog = new AuditLog(storage, masterKey);

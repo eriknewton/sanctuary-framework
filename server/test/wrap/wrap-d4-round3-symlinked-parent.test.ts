@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * Wrap D4 — round-3 adversarial findings: the symlinked-PARENT class
  *
@@ -62,7 +63,7 @@ describe("Wrap D4 round-3: symlinked-parent redirection closed across every sink
   let originalStoragePath: string | undefined;
   let backupDir: string;
   let hermesDir: string;
-  let errSpy: ReturnType<typeof vi.spyOn>;
+  let errSpy: import("vitest").MockInstance<typeof console.error>;
   let exitSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(async () => {

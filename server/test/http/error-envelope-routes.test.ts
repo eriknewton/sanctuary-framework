@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 import {
   afterEach,
   beforeEach,
@@ -33,7 +34,7 @@ const AUTH_TOKEN = "route-error-envelope-token";
 const LEAKY_MESSAGE =
   "tier1_always_approve bulk_read_threshold /Users/eriknewton/secret/path";
 
-function authHeaders(): HeadersInit {
+function authHeaders(): Record<string, string> {
   return { Authorization: `Bearer ${AUTH_TOKEN}` };
 }
 

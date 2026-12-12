@@ -1,4 +1,4 @@
-// fail-before-exempt: deterministic replacement for a probabilistic ciphertext-absence check; behavior unchanged
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 import { describe, expect, it } from "vitest";
 import {
   LocalPrivacyEngine,
@@ -229,6 +229,7 @@ describe("v1.1 local privacy core", () => {
 
     expect(result.status).toBe("denied");
     expect(result.audit_payload.kind).toBe("denied");
+    if (result.audit_payload.kind !== "denied") throw new Error("Expected denied audit payload");
     expect(result.audit_payload.denial_reason_class).toBe("fail_closed_filter_error");
   });
 
@@ -245,6 +246,7 @@ describe("v1.1 local privacy core", () => {
     });
 
     expect(result.status).toBe("denied");
+    if (result.audit_payload.kind !== "denied") throw new Error("Expected denied audit payload");
     expect(result.audit_payload.denial_reason_class).toBe("fail_closed_filter_error");
   });
 
@@ -317,6 +319,7 @@ describe("v1.1 local privacy core", () => {
     expect(denied.response).toEqual({
       text: "Send the draft to EMAIL_1 for CLIENT_1.",
     });
+    if (denied.audit_payload.kind !== "denied") throw new Error("Expected denied audit payload");
     expect(denied.audit_payload.denial_reason_class).toBe("policy_deny_rule");
   });
 

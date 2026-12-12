@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -366,7 +367,7 @@ describe("LmdbStorageBackend", () => {
       );
       await expect(backend.list("ordinary", "catalog.")).resolves.toHaveLength(2);
       await expect(backend.exists("other", "sdw-replay-anchors-v1")).resolves.toBe(true);
-      await expect(backend.delete("ordinary", "catalog.other", true)).resolves.toBe(true);
+      await expect(backend.delete("ordinary", "catalog.other")).resolves.toBe(true);
       await expect(backend.exists("ordinary", "catalog.other")).resolves.toBe(false);
       await expect(
         backend.write("_sdw_catalog", "catalog.raw", new Uint8Array([5])),
@@ -440,7 +441,7 @@ function workingStateRecord(stateId: string, summary: string): SdwWorkingStateRe
 async function overwriteCatalogVersion(
   storage: StorageBackend,
   version: number,
-  storageKey = catalogKey(),
+  storageKey: string = catalogKey(),
 ): Promise<void> {
   const key = derivePurposeKey(MASTER_KEY, SDW_CATALOG_HKDF_INFO);
   const record = {

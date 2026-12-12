@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * Property-style proof of the verdict-algebra invariant (design §3.4; RFC §4.2a):
  * ADDING A PLUGIN NEVER LOOSENS AN OUTCOME.
@@ -25,7 +26,7 @@ const HOSTS: HostDecision[] = ["permit", "escalate", "deny"];
 const PLUGINS: EnforcementDecision[] = ["deny", "plugin_error", "escalate", "observe", "no_objection"];
 
 // permit(0) == no_objection(0) at the floor; ascend toward deny.
-const STRICTNESS: Record<ComposedOutcome, number> = {
+const STRICTNESS: Record<ComposedOutcome | EnforcementDecision, number> = {
   permit: 0,
   no_objection: 0,
   observe: 1,

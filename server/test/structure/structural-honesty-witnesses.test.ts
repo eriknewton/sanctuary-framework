@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 import { readFileSync, readdirSync } from "node:fs";
 import { join, posix, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -111,6 +112,7 @@ function importTypeNamesWitnessBrand(
   fromRel: string,
   node: ts.ImportTypeNode,
 ): boolean {
+  if (!ts.isLiteralTypeNode(node.argument)) return false;
   const literal = node.argument.literal;
   if (!ts.isStringLiteral(literal)) return false;
   if (!moduleSpecifierTargetsClaimWitness(fromRel, literal.text)) return false;
@@ -264,6 +266,7 @@ describe("structural honesty witnesses", () => {
           const parent = node.parent;
           const witnessed =
             parent !== undefined &&
+            ts.isCallExpression(parent) &&
             allowedLiteralHelpers(literal).some((helper) => isHelperCall(parent, helper)) &&
             parent.arguments[0] === node;
           if (!witnessed) {

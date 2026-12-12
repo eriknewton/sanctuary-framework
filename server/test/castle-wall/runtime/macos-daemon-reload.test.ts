@@ -1,4 +1,4 @@
-// fail-before-exempt: type-forced stub only — this PR's delta adds an inert recycleConnection() to the fake listener because MacOSCastleWallListenerHandle widened; nothing this file locks changed here. The behavior change fails-before in lease-delivery-watchdog.test.ts (W1/W4/W6 RED on base).
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * Castle Wall macOS daemon — policy-reload hang-guard tests.
  *
@@ -222,10 +222,7 @@ describe("Castle Wall macOS daemon — policy reload hang guard", () => {
       // Baseline signed at start; now wedge the signer and reload.
       helper.setSign("hang");
       const started = Date.now();
-      const reply = await handle.reloadPolicy({
-        type: "policy_reload_request",
-        request_id: "req-hang-sign",
-      });
+      const reply = await handle.reloadPolicy();
       const elapsed = Date.now() - started;
       expect(reply.ok).toBe(false);
       expect(reply.error ?? "").toMatch(/did not compose and sign within 50ms/);
@@ -252,10 +249,7 @@ describe("Castle Wall macOS daemon — policy reload hang guard", () => {
     try {
       listener.hang();
       const started = Date.now();
-      const reply = await handle.reloadPolicy({
-        type: "policy_reload_request",
-        request_id: "req-hang-broadcast",
-      });
+      const reply = await handle.reloadPolicy();
       const elapsed = Date.now() - started;
       expect(reply.ok).toBe(false);
       expect(reply.error ?? "").toMatch(/manifest broadcast did not complete within 50ms/);
@@ -289,10 +283,7 @@ describe("Castle Wall macOS daemon — policy reload hang guard", () => {
       auditLog.append = (() => new Promise<void>(() => {})) as typeof auditLog.append;
       auditLog.flushDurable = (() => new Promise<void>(() => {})) as typeof auditLog.flushDurable;
       const started = Date.now();
-      const reply = await handle.reloadPolicy({
-        type: "policy_reload_request",
-        request_id: "req-audit-wedged",
-      });
+      const reply = await handle.reloadPolicy();
       const elapsed = Date.now() - started;
       expect(reply.ok).toBe(true);
       expect(reply.loaded_rule_count).toBeGreaterThan(0);
@@ -330,10 +321,7 @@ describe("Castle Wall macOS daemon — policy reload hang guard", () => {
       // Freeze the audit log AFTER startup (startup's own appends already ran).
       auditLog.append = (() => new Promise<void>(() => {})) as typeof auditLog.append;
       auditLog.flushDurable = (() => new Promise<void>(() => {})) as typeof auditLog.flushDurable;
-      const reply = await handle.reloadPolicy({
-        type: "policy_reload_request",
-        request_id: "req-audit-degraded",
-      });
+      const reply = await handle.reloadPolicy();
       expect(reply.ok).toBe(true);
       // Let the detached audit write's internal deadline (50ms) actually fire
       // and its catch handler run BEFORE restoring the audit log.
@@ -465,10 +453,7 @@ describe("Castle Wall macOS daemon — policy reload hang guard", () => {
       // own append and cleanly restores its reservation.
       auditLog.append = (() =>
         Promise.reject(new Error("audit wedged"))) as typeof auditLog.append;
-      const reply1 = await handle.reloadPolicy({
-        type: "policy_reload_request",
-        request_id: "req-overlap-drop-1",
-      });
+      const reply1 = await handle.reloadPolicy();
       expect(reply1.ok).toBe(true);
       await sleep(80);
 
@@ -494,10 +479,7 @@ describe("Castle Wall macOS daemon — policy reload hang guard", () => {
       // Drop 2 (the false-assurance half): must still emit a marker.
       auditLog.append = (() =>
         Promise.reject(new Error("audit wedged again"))) as typeof auditLog.append;
-      const reply2 = await handle.reloadPolicy({
-        type: "policy_reload_request",
-        request_id: "req-overlap-drop-2",
-      });
+      const reply2 = await handle.reloadPolicy();
       expect(reply2.ok).toBe(true);
       await sleep(80);
     } finally {
@@ -539,10 +521,7 @@ describe("Castle Wall macOS daemon — policy reload hang guard", () => {
     });
     try {
       const started = Date.now();
-      const reply = await handle.reloadPolicy({
-        type: "policy_reload_request",
-        request_id: "req-top-hang",
-      });
+      const reply = await handle.reloadPolicy();
       const elapsed = Date.now() - started;
       expect(reply.ok).toBe(false);
       expect(reply.error ?? "").toMatch(/did not compose and sign within 50ms/);
@@ -563,10 +542,7 @@ describe("Castle Wall macOS daemon — policy reload hang guard", () => {
     const listener = makeControllableListener();
     const handle = await startDaemon(fortressPath, auditLog, masterKey, helper, listener.factory);
     try {
-      const baseline = await handle.reloadPolicy({
-        type: "policy_reload_request",
-        request_id: "req-baseline",
-      });
+      const baseline = await handle.reloadPolicy();
       expect(baseline.ok).toBe(true);
       expect(baseline.loaded_rule_count).toBeGreaterThan(0);
       const broadcastsAfterBaseline = listener.broadcasts;
@@ -575,10 +551,7 @@ describe("Castle Wall macOS daemon — policy reload hang guard", () => {
       // Publish a provisioned allow rule; the reload must pick it up (its count
       // rises: the rule itself plus the #380 derived DNS allow) and re-broadcast.
       await writeProvisionedRule(fortressPath);
-      const reloaded = await handle.reloadPolicy({
-        type: "policy_reload_request",
-        request_id: "req-with-rule",
-      });
+      const reloaded = await handle.reloadPolicy();
       expect(reloaded.ok).toBe(true);
       expect(reloaded.loaded_rule_count).toBeGreaterThan(baseline.loaded_rule_count);
       expect(reloaded.loaded_manifest_signature_b64url).toBeTruthy();
@@ -609,10 +582,7 @@ describe("Castle Wall macOS daemon — policy reload hang guard", () => {
     });
     try {
       helper.setSign("error");
-      const reply = await handle.reloadPolicy({
-        type: "policy_reload_request",
-        request_id: "req-sign-error",
-      });
+      const reply = await handle.reloadPolicy();
       expect(reply.ok).toBe(false);
       // A genuine helper error, NOT the deadline message: refuse-to-arm holds.
       expect(reply.error ?? "").toMatch(/root signer helper unavailable/);

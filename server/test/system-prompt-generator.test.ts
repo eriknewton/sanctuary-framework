@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * System Prompt Generator Tests
  *
@@ -15,13 +16,21 @@ import { describe, it, expect } from "vitest";
 import { generateSystemPrompt } from "../src/system-prompt-generator.js";
 import { createDefaultProfile, type SovereigntyProfile } from "../src/sovereignty-profile.js";
 
-function makeProfile(overrides: Partial<SovereigntyProfile["features"]> = {}): SovereigntyProfile {
+function makeProfile(
+  overrides: Partial<Omit<SovereigntyProfile["features"], "approval_gate">> & {
+    approval_gate?: { enabled: boolean };
+  } = {}
+): SovereigntyProfile {
   const defaults = createDefaultProfile();
   return {
     ...defaults,
     features: {
       ...defaults.features,
       ...overrides,
+      // Deliberately model legacy disabled-gate input to exercise the renderer;
+      // valid stored profiles always require this field to be true.
+      approval_gate: (overrides.approval_gate ?? defaults.features.approval_gate) as
+        SovereigntyProfile["features"]["approval_gate"],
     },
   };
 }

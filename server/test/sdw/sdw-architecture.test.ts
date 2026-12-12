@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4B break circular imports without behavior change
 // fail-before-exempt: this file is the SDW architecture GATE (re-asserted 2026-08-22 for Rung-1 point 3, --allow-file classifier override), not a test of a
 // behavior change. Widening it to recognize an additional compliant shape
 // cannot fail against the base ref, because the base's source already passes

@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -53,6 +54,11 @@ describe("wrap CLI cleanup", () => {
       publish: () => {},
       publishActivity: () => {},
       publishApproval: () => {},
+      publishInbox: () => {},
+      publishAgentStatus: () => {},
+      setV11Bindings: () => {},
+      setV11LoopbackAutoAuth: () => {},
+      updateSources: () => {},
     });
     const rewriteConfig: RunWrapDeps["rewriteConfig"] = async (
       _agentConfig,

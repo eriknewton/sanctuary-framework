@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * Dashboard port fallback — v0.10.1 regression guard for v0.10.0-rc.2 finding #2.
  *
@@ -47,6 +48,11 @@ function makeStarter(busyPorts: number[]): {
       publish: () => {},
       publishActivity: () => {},
       publishApproval: () => {},
+      publishInbox: () => {},
+      publishAgentStatus: () => {},
+      setV11Bindings: () => {},
+      setV11LoopbackAutoAuth: () => {},
+      updateSources: () => {},
     };
   };
   return { starter, attempts };
@@ -101,6 +107,11 @@ describe("startDashboardWithFallback — rc.2 MAX_PORT regression", () => {
         publish: () => {},
         publishActivity: () => {},
         publishApproval: () => {},
+        publishInbox: () => {},
+        publishAgentStatus: () => {},
+        setV11Bindings: () => {},
+        setV11LoopbackAutoAuth: () => {},
+        updateSources: () => {},
       };
     };
 

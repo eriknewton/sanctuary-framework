@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * Hermes config.yaml parse-parity guard
  * (Review/Sanctuary/PR849_Hermes_YAML_ParseParity_Decision_2026-07-03.md)
@@ -679,7 +680,7 @@ describe("runWrap --hermes parse-parity guard (end-to-end)", () => {
   let tmpHome: string;
   let originalHome: string | undefined;
   let originalStoragePath: string | undefined;
-  let errSpy: ReturnType<typeof vi.spyOn>;
+  let errSpy: import("vitest").MockInstance<typeof console.error>;
   let exitSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(async () => {

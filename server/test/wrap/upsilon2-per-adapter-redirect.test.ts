@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * Sanctuary v1.3 WP-V1.3-10 Cross-Harness Approval Inbox Upsilon-2
  *
@@ -62,7 +63,7 @@ function makePolicy(): PrincipalPolicy {
 
 async function buildHarness(harnessId: string) {
   const masterKey = generateRandomKey();
-  const storage = new MemoryStorage(masterKey);
+  const storage = new MemoryStorage();
   const auditLog = new AuditLog(storage, masterKey);
   const baseline = new BaselineTracker(storage, masterKey);
   await baseline.load();

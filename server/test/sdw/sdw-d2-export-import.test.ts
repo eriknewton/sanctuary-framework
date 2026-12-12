@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * SDW D2 — Option A+ export/import tests (Erik-ratified 2026-06-09).
  *
@@ -1350,7 +1351,7 @@ describe("SDW D2 approval-proof replay defenses", () => {
 
     // Proof created against the CURRENT vault state (gate-time args include
     // the scope digest, so the envelope binds it automatically).
-    const gateArgsAtProofTime = harness.exportTool.approvalTargetArgs!(args);
+    const gateArgsAtProofTime = await harness.exportTool.approvalTargetArgs!(args);
     const proof = gate.createApprovedProof({
       toolName: "sdw_export",
       args: gateArgsAtProofTime,
@@ -1376,7 +1377,7 @@ describe("SDW D2 approval-proof replay defenses", () => {
     // cost a spurious fail-closed retry).
     const retryProof = gate.createApprovedProof({
       toolName: "sdw_export",
-      args: harness.exportTool.approvalTargetArgs!(args),
+      args: await harness.exportTool.approvalTargetArgs!(args),
       session: OPERATOR_SESSION,
     });
     const first = await callThroughGate(harness.exportTool, args, gate, retryProof.approval_ref);
@@ -1390,7 +1391,7 @@ describe("SDW D2 approval-proof replay defenses", () => {
     // Expired proof: dead on arrival.
     const expiredProof = gate.createApprovedProof({
       toolName: "sdw_export",
-      args: harness.exportTool.approvalTargetArgs!(args),
+      args: await harness.exportTool.approvalTargetArgs!(args),
       session: OPERATOR_SESSION,
       expiresAt: new Date(Date.now() - 60_000).toISOString(),
     });

@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * Tests for the exclusive-egress gate DAEMON module (Unified Protect Slice 5
  * S5-6): the plist renderer's refusal set, the strict runtime-state parse,
@@ -9,9 +10,8 @@
  * root, no pf.
  */
 
-// fail-before-exempt: existing daemon fixtures inject the new surrogate directory so tests never read host artifacts.
 import { connect, createServer } from "node:net";
-import { createHash, generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync, type KeyObject } from "node:crypto";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -326,7 +326,7 @@ describe("egress-gate/gate-daemon peerRunner wiring (2026-07-24 S5-3 fix)", () =
   async function primeLiveOracle(input: {
     gatePort: number;
     generationId: number;
-  }): Promise<{ loadOraclePublicKey: () => Promise<ReturnType<typeof generateKeyPairSync>["publicKey"]> }> {
+  }): Promise<{ loadOraclePublicKey: () => Promise<KeyObject> }> {
     const { canonicalLivenessPayload } = await import("../../src/egress-gate/liveness-oracle.js");
     const { sign } = await import("node:crypto");
     const { publicKey, privateKey } = generateKeyPairSync("ed25519");

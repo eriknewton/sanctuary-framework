@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * Master-custody envelope tests (sovereign-custody build, 2026-06-12).
  *
@@ -373,6 +374,7 @@ describe("establishMaster — legacy migration", () => {
     const second = custodySessions.track(await establishMaster({ storage, passphrase: "legacy-pass" }));
     expect(second.origin).toBe("envelope");
     expect(b64(second.masterKey)).toBe(b64(legacyMaster));
+    if (!second.envelope) throw new Error("Expected custody envelope after migration");
     expect(second.envelope.install_mode).toBe("legacy-migrated");
   });
 
@@ -780,6 +782,7 @@ describe("recovery wrap lifecycle", () => {
       firstRun: { installMode: "interactive", mintRecoveryKey: false },
     }));
 
+    if (!established.envelope) throw new Error("Expected established custody envelope");
     const minted = await mintRecoveryWrap(
       storage,
       established.envelope,
