@@ -10,7 +10,7 @@ import { derivePurposeKey } from "../core/key-derivation.js";
 import { hash, hashToString, hmacSha256 } from "../core/hashing.js";
 import { parseIsoInstantWithOffset } from "../core/time.js";
 import { sdwAad, assertSdwIdentifier } from "./grammar.js";
-import { assertTainted, type Tainted } from "./provenance.js";
+import { assertTainted, type Tainted, type Taint } from "./provenance.js";
 import {
   SDW_CATALOG_NAMESPACE,
   SDW_DOCUMENT_CORPUS_NAMESPACE,
@@ -70,14 +70,7 @@ const PRIVATE_KEY_MARKER_PROBES: readonly RegExp[] = [
   /\bBEGIN [A-Z0-9 ]*PRIVATE KEY\b/i,
 ];
 
-export type Taint =
-  | "user_content"
-  | "agent_derived_clean"
-  | "system_generated"
-  | "policy"
-  | "secret"
-  | "identity_key"
-  | "unknown";
+export type { Taint } from "./provenance.js";
 
 export interface Untrusted<T extends SdwRecord> {
   readonly value: T;

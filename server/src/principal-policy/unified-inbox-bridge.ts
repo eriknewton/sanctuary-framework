@@ -1,4 +1,4 @@
-import { BlockedEgressAdmissions, blockedEgressIdentityKey, parseBlockedEgressAdmissionRecord } from "./blocked-egress-projection.js";
+import { BlockedEgressAdmissions, blockedEgressIdentityKey } from "./blocked-egress-projection.js";
 import { readConsumerMintedBlockedEgress, type ConsumerMintedBlockedEgress } from "../castle-wall/runtime/blocked-egress-attribution.js";
 import { parseBlockedEgressMetadata, type BlockedEgressMetadata } from "../contracts/v1.1/index.js";
 
@@ -59,8 +59,8 @@ import type {
 // ── Public types ─────────────────────────────────────────────────────
 
 // Must match the shared entry types in blocked-egress-projection.ts; bridge exports remain source-compatible.
-export type { UnifiedInboxSourceClass, UnifiedInboxSeverity, UnifiedInboxEntryState, UnifiedInboxEntry } from "./blocked-egress-projection.js";
-import type { UnifiedInboxSourceClass, UnifiedInboxSeverity, UnifiedInboxEntryState, UnifiedInboxEntry } from "./blocked-egress-projection.js";
+export type { UnifiedInboxSourceClass, UnifiedInboxSeverity, UnifiedInboxEntryState, UnifiedInboxEntry } from "./unified-inbox-shared.js";
+import { parseBlockedEgressAdmissionRecord, type UnifiedInboxSourceClass, type UnifiedInboxSeverity, type UnifiedInboxEntryState, type UnifiedInboxEntry } from "./unified-inbox-shared.js";
 
 /** Hard cap on summary text. */
 export const UNIFIED_INBOX_SUMMARY_MAX_CHARS = 240;
