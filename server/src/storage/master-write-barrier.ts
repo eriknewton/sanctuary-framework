@@ -18,8 +18,17 @@ const PROBE_MS = 500; // Half-second maximum for a liveness probe.
 const MAX_READERS = MAX_RETAINED_KERNEL_LOCK_LISTENERS; // Per barrier cross-process reader quota.
 const MAX_RUNTIME_DIR_SCAN_ENTRIES = 16_384; // Shared runtime directory scan bound across multiple fortresses and legacy markers.
 const registryKey = Symbol.for("sanctuary.simple-kernel-lock-listeners.v1");
-const shared = globalThis as typeof globalThis & { [registryKey]?: Set<Server> };
+const guardKey = Symbol.for("sanctuary.simple-kernel-lock-before-exit-guard.v1");
+const shared = globalThis as typeof globalThis & { [registryKey]?: Set<Server>; [guardKey]?: boolean };
 const listeners = shared[registryKey] ??= new Set<Server>();
+export function retainListener(server: Server): void {
+  if (!shared[guardKey]) {
+    // Synchronous before unref: exit on drain before libuv's normal handle teardown unlinks a successor's socket.
+    process.once("beforeExit", code => process.exit(code));
+    shared[guardKey] = true;
+  }
+  server.unref();
+}
 export interface SocketLease { socketPath: string; signal: AbortSignal; assertHeld(): void; unref(): void; release(): Promise<void> }
 export function filesystem(storage: StorageBackend): (StorageBackend & FilesystemStorageCapabilities) | undefined {
   const value = storage as StorageBackend & Partial<FilesystemStorageCapabilities>;
@@ -142,11 +151,11 @@ export async function acquireSocket(socketPath: string, options: BaseCrossProces
         return closing;
       }
       try { held(); }
-      catch (error) { server.unref(); return Promise.reject(error); }
+      catch (error) { retainListener(server); return Promise.reject(error); }
       released = true; controller.abort();
       closing = new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => {
-          server.unref();
+          retainListener(server);
           reject(new CrossProcessLockError(`process-owned custody lock listener did not close within ${timeoutMs}ms`, "poisoned"));
         }, timeoutMs);
         server.close(error => {
@@ -168,7 +177,7 @@ export async function acquireSocket(socketPath: string, options: BaseCrossProces
       try { await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen({ path: socketPath, readableAll: false, writableAll: false }, resolve); }); }
       finally { await releaseGuard(); }
     } catch (error) {
-      if (server.listening) { server.unref(); throw new CrossProcessLockError("bound listener cleanup guard failed", "poisoned", { cause: error }); }
+      if (server.listening) { retainListener(server); throw new CrossProcessLockError("bound listener cleanup guard failed", "poisoned", { cause: error }); }
       listeners.delete(server); // Failed bind never owned the pathname; calling close here could unlink a peer.
       if (code(error) !== "EADDRINUSE") throw new CrossProcessLockError("kernel listener bind failed", "io", { cause: error });
       await options.onContended?.(++contentions);

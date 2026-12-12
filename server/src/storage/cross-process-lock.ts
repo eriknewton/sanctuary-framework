@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { StorageBackend, NamespaceLockStorageCapabilities } from "./interface.js";
 import { CrossProcessLockError, classifyCustodyLockScaffold, type BaseCrossProcessLockOptions, type CrossProcessLockLease, type MasterWriteBarrierOptions, type MasterWriteBarrierLease, type KernelLockCapability } from "./lock-contract.js";
-import { acquireSharedBarrier, acquireSocket, filesystem, finishWithRelease, registerReleaseKernelLock, socketCoordinates, waitBudget, type KernelReleaseFn } from "./master-write-barrier.js";
+import { acquireSharedBarrier, acquireSocket, filesystem, finishWithRelease, registerReleaseKernelLock, retainListener, socketCoordinates, waitBudget, type KernelReleaseFn } from "./master-write-barrier.js";
 import { code, same, assertLocalFilesystem, assertPrivateDirectory, ensureKernelSocketRuntimeDirectory, kernelBackedCrossProcessLockPlatformSupported } from "./lock-runtime.js";
 
 export { CrossProcessLockError } from "./lock-contract.js";
@@ -21,7 +21,7 @@ function releaseKernelLock(input: Parameters<KernelReleaseFn>[0]): Promise<void>
     }
     input.held();
   } catch (cause) {
-    input.server.unref();
+    retainListener(input.server);
     const error = cause instanceof CrossProcessLockError ? cause
       : new CrossProcessLockError("custody lock ownership validation failed", "io", { cause });
     return Promise.reject(error);
@@ -30,7 +30,7 @@ function releaseKernelLock(input: Parameters<KernelReleaseFn>[0]): Promise<void>
   return new Promise<void>((resolve, reject) => {
     const timer = setTimeout(
       () => {
-        input.server.unref();
+        retainListener(input.server);
         reject(new CrossProcessLockError(`process-owned custody lock listener did not close within ${input.timeoutMs}ms`, "poisoned"));
       },
       input.timeoutMs,
