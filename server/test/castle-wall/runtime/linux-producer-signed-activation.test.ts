@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * C4 (tamper-proof half) - deterministic Linux producer-signed binding harness.
  *
@@ -1975,11 +1976,13 @@ describe("C4 — round-5 HIGH: initial-drain probe never skips an unsettled even
       async drainRequest(afterSeq: number | null): Promise<AuditDrainResponse> {
         requested.push(afterSeq);
         return {
+          type: "audit_drain_response",
+          request_id: "resume-cursor-test",
           events: [],
           next_after_seq: afterSeq,
           more_pending: false,
           wal_overflow_count: 0,
-        } as AuditDrainResponse;
+        };
       },
       async sendDrainAck(): Promise<void> {},
     } as unknown as IpcClient;

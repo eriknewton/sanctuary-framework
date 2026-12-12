@@ -1,10 +1,11 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * Wrap CLI tests — argument parser, success panel, and port fallback logic.
  *
  * These exercise the pure functions only: config rewriting and dashboard
  * boot are covered by integration tests elsewhere.
  */
-// fail-before-exempt: comment-only edit repoints a retired public audit reference to private finding ids; no behavior under test changed.
+import { observing } from "../../src/claim-witness.js";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { startedCoarseDisposition, type HarnessDisposition } from "../../src/egress-gate/parked-claim.js";
 import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
@@ -40,6 +41,14 @@ const PINNED_SANCTUARY_ARGS = [
   `@sanctuary-framework/mcp-server@${SANCTUARY_VERSION}`,
   "sanctuary",
 ];
+
+// Simulated observation evidence for these fixtures, not a platform drill.
+const observedArmedUid = await observing("provision-orchestrate.armed", () => 503);
+const observedCoarseRestored = await observing(
+  "provision-exclusive-arm.coarse-composition-restored", () => true,
+);
+const observedDisarmed = await observing("provision-orchestrate.disarmed", () => true as const);
+const observedGeneration = await observing("provision-exclusive-arm.exclusive-armed", () => 9);
 
 const UNVERIFIED_NO_CHANNEL = {
   kind: "cos_liveness_unverified" as const,
@@ -376,7 +385,7 @@ describe("formatWrapSuccess", () => {
         stage: "arm",
         reason: "arm failed and disarm observed off",
         rolledBack: true,
-        disarmObservedOff: true,
+        disarmObservedOff: observedDisarmed,
       },
     });
     expect(protection?.state).toBe("unprotected");
@@ -393,7 +402,7 @@ describe("formatWrapSuccess", () => {
   it("kind armed renders a current-run armed summary instead of unknown", () => {
     const protection = protectionClaimFromAutoProvisionSummary({
       ran: true,
-      outcome: { kind: "armed", uid: 503, liveness: UNVERIFIED_NO_CHANNEL },
+      outcome: { kind: "armed", uid: observedArmedUid, liveness: UNVERIFIED_NO_CHANNEL },
     });
     expect(protection?.state).toBe("coarse-only");
     expect(protection?.basis).toBe("castle_wall_arm_observed");
@@ -412,7 +421,7 @@ describe("formatWrapSuccess", () => {
     // carries an explicit liveness verdict and the renderer must surface it.
     const lines = renderAutoProvisionOutcomeLines({
       ran: true,
-      outcome: { kind: "armed", uid: 503, liveness: UNVERIFIED_NO_CHANNEL },
+      outcome: { kind: "armed", uid: observedArmedUid, liveness: UNVERIFIED_NO_CHANNEL },
     });
     const text = lines.join("\n");
     expect(text).toContain("Castle Wall armed (uid 503)");
@@ -428,7 +437,7 @@ describe("formatWrapSuccess", () => {
       outcome: {
         kind: "armed-exclusive-repark-failed",
         uid: 503,
-        generationId: 9,
+        generationId: observedGeneration,
         reparkError: "launchctl disable failed",
         liveness: UNVERIFIED_NO_CHANNEL,
       },
@@ -451,7 +460,7 @@ describe("formatWrapSuccess", () => {
         uid: 503,
         stage: "bring-up",
         reason: "generation bring-up failed",
-        coarseCompositionRestored: true,
+        coarseCompositionRestored: observedCoarseRestored,
         harness: startedCoarseDisposition(),
         cleanupErrors: [],
       },
@@ -529,6 +538,11 @@ describe("port fallback", () => {
         publish: () => {},
         publishActivity: () => {},
         publishApproval: () => {},
+        publishInbox: () => {},
+        publishAgentStatus: () => {},
+        setV11Bindings: () => {},
+        setV11LoopbackAutoAuth: () => {},
+        updateSources: () => {},
       };
     };
     return { starter, attempts };
@@ -609,6 +623,11 @@ describe("runWrap — SEC-061 passphrase leak regression", () => {
       publish: () => {},
       publishActivity: () => {},
       publishApproval: () => {},
+      publishInbox: () => {},
+      publishAgentStatus: () => {},
+      setV11Bindings: () => {},
+      setV11LoopbackAutoAuth: () => {},
+      updateSources: () => {},
     });
   }
 
@@ -645,8 +664,8 @@ describe("runWrap — SEC-061 passphrase leak regression", () => {
    * (which reads configPath and expects `mcp.servers.sanctuary.command`)
    * passes without coupling the test to the real rewrite implementation.
    */
-  function makeRewriteSpy(): ReturnType<typeof vi.fn> {
-    return vi.fn(async (_agentConfig, command: string, args: string[]) => {
+  function makeRewriteSpy() {
+    return vi.fn<NonNullable<RunWrapDeps["rewriteConfig"]>>(async (_agentConfig, command, args) => {
       await writeFile(
         configPath,
         JSON.stringify({
@@ -811,12 +830,17 @@ describe("runWrap — v0.10.0 WP1 multi-tenancy env vars", () => {
         publish: () => {},
         publishActivity: () => {},
         publishApproval: () => {},
+        publishInbox: () => {},
+        publishAgentStatus: () => {},
+        setV11Bindings: () => {},
+        setV11LoopbackAutoAuth: () => {},
+        updateSources: () => {},
       };
     };
   }
 
-  function makeRewriteSpy(path: string): ReturnType<typeof vi.fn> {
-    return vi.fn(async (_agentConfig, command: string, args: string[]) => {
+  function makeRewriteSpy(path: string) {
+    return vi.fn<NonNullable<RunWrapDeps["rewriteConfig"]>>(async (_agentConfig, command, args) => {
       await writeFile(
         path,
         JSON.stringify({
@@ -1082,6 +1106,11 @@ describe("runWrap — --hermes wrap path (WP-MVP-1 follow-up)", () => {
       publish: () => {},
       publishActivity: () => {},
       publishApproval: () => {},
+      publishInbox: () => {},
+      publishAgentStatus: () => {},
+      setV11Bindings: () => {},
+      setV11LoopbackAutoAuth: () => {},
+      updateSources: () => {},
     });
   }
 

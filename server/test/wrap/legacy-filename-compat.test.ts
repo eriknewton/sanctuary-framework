@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * Legacy on-disk filename compatibility — read-both, write-new migration.
  *
@@ -43,6 +44,11 @@ function capturingDashboardStarter(): DashboardStarter {
     publish: () => {},
     publishActivity: () => {},
     publishApproval: () => {},
+    publishInbox: () => {},
+    publishAgentStatus: () => {},
+    setV11Bindings: () => {},
+    setV11LoopbackAutoAuth: () => {},
+    updateSources: () => {},
   });
 }
 

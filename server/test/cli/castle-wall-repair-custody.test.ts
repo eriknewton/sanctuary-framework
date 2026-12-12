@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 import { describe, expect, it } from "vitest";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import type { Stats } from "node:fs";
@@ -127,7 +128,7 @@ const SUDO_ENV = { SUDO_UID: "501", SUDO_GID: "20", SUDO_USER: "mini2" };
 function baseCtx(
   fake: { ops: FortressCustodyFsOps },
   manifestDir: string,
-  overrides: Partial<RepairCustodyContext> = {},
+  overrides: Partial<Omit<RepairCustodyContext, "out" | "err">> = {},
 ): RepairCustodyContext & {
   out: CaptureStream;
   err: CaptureStream;

@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * Tests for A1: agent-origin descriptor delivery through the daemon and
  * operator rule-id attribution in the stored audit entry (#381).
@@ -137,7 +138,7 @@ describe("castle-wall/runtime/daemon-agent-origin", () => {
       operation: string;
       namespaceId: string;
       metadata: Record<string, unknown>;
-      status: string;
+      status: string | undefined;
     }>;
 
     beforeEach(() => {
@@ -154,7 +155,7 @@ describe("castle-wall/runtime/daemon-agent-origin", () => {
                   rules: [],
                 },
                 signature: {
-                  signature_scheme: "ed25519",
+                  signature_scheme: "ed25519-v1",
                   signing_key_id: "test",
                   signature_b64url: "dGVzdA",
                 },

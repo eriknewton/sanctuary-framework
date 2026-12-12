@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * F6 (v1.6.1 wrap safety): re-running wrap must not destroy the pristine
  * unwrap point.
@@ -53,7 +54,7 @@ describe("wrap -> wrap -> unwrap restores the pristine pre-wrap config (F6)", ()
   let tmpHome: string;
   let originalHome: string | undefined;
   let originalStoragePath: string | undefined;
-  let stderrSpy: ReturnType<typeof vi.spyOn> | undefined;
+  let stderrSpy: import("vitest").MockInstance<typeof console.error> | undefined;
 
   beforeEach(async () => {
     // mkdtemp (not a predictable join(tmpdir(), ...) + mkdir): the kernel

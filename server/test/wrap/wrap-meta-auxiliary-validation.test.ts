@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * Wrap-meta auxiliary validation — D4 adversarial finding P1-2
  *
@@ -31,7 +32,7 @@ describe("validateWrapMetaAuxiliary + unwrap abort (D4 P1-2)", () => {
   let originalStoragePath: string | undefined;
   let backupDir: string;
   let hermesDir: string;
-  let errSpy: ReturnType<typeof vi.spyOn>;
+  let errSpy: import("vitest").MockInstance<typeof console.error>;
   let exitSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(async () => {

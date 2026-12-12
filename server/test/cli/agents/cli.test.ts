@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * End-to-end tests for the `sanctuary agents` CLI.
  *
@@ -55,8 +56,8 @@ async function makeTenant(
 function fakeProbe(running: boolean) {
   return async (_t: TenantDescriptor): Promise<HealthProbeResult> =>
     running
-      ? { running: true, status: 200, reason: null }
-      : { running: false, status: null, reason: "ECONNREFUSED" };
+      ? { running: true, state: "confirmed", status: 200, reason: null }
+      : { running: false, state: "not_running", status: null, reason: "ECONNREFUSED" };
 }
 
 describe("sanctuary agents CLI", () => {
@@ -121,8 +122,8 @@ describe("sanctuary agents CLI", () => {
       env: {},
       probe: async (t) =>
         t.name === "nsa"
-          ? { running: true, status: 200, reason: null }
-          : { running: false, status: null, reason: "no runtime.json" },
+          ? { running: true, state: "confirmed", status: 200, reason: null }
+          : { running: false, state: "not_running", status: null, reason: "no runtime.json" },
     });
     expect(code).toBe(0);
     const text = out.text;
@@ -297,8 +298,8 @@ describe("sanctuary agents CLI", () => {
       env: {},
       probe: async (t) =>
         t.name === "nsa"
-          ? { running: true, status: 200, reason: null }
-          : { running: false, status: null, reason: "ECONNREFUSED" },
+          ? { running: true, state: "confirmed", status: 200, reason: null }
+          : { running: false, state: "not_running", status: null, reason: "ECONNREFUSED" },
     });
     expect(code).toBe(0);
     const lines = out.text.trim().split("\n");
