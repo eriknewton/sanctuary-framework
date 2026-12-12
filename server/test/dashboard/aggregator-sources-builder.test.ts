@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * Dashboard-fold PR-1 — the ONE AggregatorSources construction site.
  *
@@ -46,8 +47,6 @@ describe("composeAggregatorSources — include-or-omit semantics", () => {
       clientManager: null,
       baseline: undefined,
       policy: null,
-      reputation: undefined,
-      l4Evidence: null,
     });
     for (const key of [
       "identityManager",

@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /** Production boot, actual served page, and a page-only fake clock. */
 import { expect, it, vi } from "vitest";
 import { boot, page, ROUND, SECOND, setDetected, observeAuditIdle, scanRecords } from "../helpers/overview-standalone.js";
@@ -6,7 +7,7 @@ import { STANDALONE_OPTIONAL_PANEL_PATHS } from "../../src/dashboard/standalone-
 import { ed25519 } from "@noble/curves/ed25519";
 import type { AuditLog } from "../../src/operational/audit-log.js";
 import { producerSigningBytes } from "../../src/castle-wall/runtime/producer-signature.js";
-it("serves no 5xx on full load and two steady rounds, renders mode absence, and refuses anonymous reads", async () => {
+it("serves no 5xx on full load and two steady rounds and refuses anonymous reads", async () => {
   const h = await boot(); const p = await page(h.base);
   await p.advance(ROUND); await p.advance(ROUND);
   expect(p.statuses.filter(row => row.status >= 500)).toEqual([]);
@@ -14,7 +15,7 @@ it("serves no 5xx on full load and two steady rounds, renders mode absence, and 
     expect(p.statuses).toContainEqual({ path, status: 200 });
     expect(p.read(`sourceNotServed(${JSON.stringify(path)})`), path).toBe(true);
   }
-  expect(p.main.innerHTML).toContain("Feed not part of this mode");
+  expect(p.main.innerHTML).not.toContain("Feed not part of this mode");
   expect(p.main.innerHTML).not.toContain("No open Sentinel findings");
   for (const path of new Set(p.calls)) {
     if (path === "/api/health") continue;

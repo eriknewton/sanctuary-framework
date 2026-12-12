@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -16,11 +17,11 @@ describe("Hermes posture complete manifest parity", () => {
   it("copies the entire tracked plugin pair and seals exactly that directory", () => {
     const files = execFileSync("git", ["ls-files", "hermes-plugin/sanctuary", "hermes-plugin/sanctuary_memory"], { cwd: resolve(".."), encoding: "utf8" }).trim().split("\n").map(path => path.replace("hermes-plugin/", ""));
     expect([...HERMES_PLUGIN_FILES].sort()).toEqual(files.sort());
-    const copy = readFileSync("scripts/copy-templates.js", "utf8");
+    const copy = readFileSync("scripts/copy-runtime-assets.mjs", "utf8");
     expect(copy).toContain('"dist", "hermes-plugin"');
     expect(copy).toContain("HERMES_PLUGIN_FILES");
     expect(SEALED_CLI_RUNTIME_DIST_ENTRIES.filter(entry => entry.path === "hermes-plugin")).toEqual([
-      { path: "hermes-plugin", kind: "dir", source: "copy-templates.js", sentinel: "sanctuary/sanctuary_client.py" },
+      { path: "hermes-plugin", kind: "dir", source: "copy-runtime-assets.mjs", sentinel: "sanctuary/sanctuary_client.py" },
     ]);
   });
   it("keeps skill and identity instructions in ordinary user language", () => {

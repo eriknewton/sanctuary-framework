@@ -8,7 +8,7 @@ import { DecisionNotAppliedError, DECISION_NOT_APPLIED_MESSAGES } from "../princ
  *
  * Auth invariant:
  * Every route runs through the existing `authMiddleware` from
- * `server/src/console/auth-middleware.ts`. No new auth path is introduced
+ * `server/src/dashboard/auth-middleware.ts`. No new auth path is introduced
  * here. Loopback auto-auth + bearer-token gating come from the same
  * implementation as the v1.0 console.
  *
@@ -26,7 +26,7 @@ import {
   authMiddleware,
   resolveAuthAdmission,
   type AuthConfig,
-} from "../console/auth-middleware.js";
+} from "../dashboard/auth-middleware.js";
 import {
   redactApprovalPendingItemsForPositionOnly,
   redactPanelPendingApprovalsForPositionOnly,
@@ -44,11 +44,6 @@ import {
   HUB_API_PREFIX,
   HUB_AGENTS_DEFAULT_LIMIT,
   HUB_AGENTS_MAX_LIMIT,
-  HUB_CHAT_MESSAGE_MAX_CHARS,
-  HUB_CHAT_THREADS_DEFAULT_LIMIT,
-  HUB_CHAT_THREADS_MAX_LIMIT,
-  HUB_CHAT_TURNS_DEFAULT_LIMIT,
-  HUB_CHAT_TURNS_MAX_LIMIT,
   HUB_FORTRESS_AGENT_ID_SENTINEL,
   HUB_INBOX_ACTIONS,
   HUB_INBOX_DEFAULT_LIMIT,
@@ -220,58 +215,6 @@ function matchAgentRoute(path: string): {
 }
 
 /**
- * Pull a non-empty chat message body out of a request body. Throws
- * HubValidationError when the body is missing, the wrong type, or
- * exceeds the per-message length cap.
- */
-function checkChatMessage(value: unknown): string {
-  if (typeof value !== "string") {
-    throw new HubValidationError("message must be a string");
-  }
-  const trimmed = value.trim();
-  if (trimmed.length === 0) {
-    throw new HubValidationError("message must not be empty");
-  }
-  if (trimmed.length > HUB_CHAT_MESSAGE_MAX_CHARS) {
-    throw new HubValidationError(
-      `message exceeds ${HUB_CHAT_MESSAGE_MAX_CHARS}-character cap`,
-    );
-  }
-  return trimmed;
-}
-
-/**
- * Match `/api/hub/chat/concierge/threads/<thread_id>` (WP-V1.3-9 Tau-1).
- * Returns null if the path does not match the expected shape, including
- * a missing or empty thread_id.
- */
-function matchConciergeThreadRoute(
-  path: string,
-): { threadId: string } | null {
-  const prefix = `${HUB_API_PREFIX}/chat/concierge/threads/`;
-  if (!path.startsWith(prefix)) return null;
-  const rest = path.slice(prefix.length);
-  if (rest.length === 0 || rest.includes("/")) return null;
-  const decoded = decodeURIComponent(rest);
-  if (decoded.length === 0) return null;
-  return { threadId: decoded };
-}
-
-/**
- * Parse the optional `?since=N` query param for the concierge memory
- * read route. Throws HubValidationError on a non-integer / negative
- * value; returns undefined when absent.
- */
-function parseSince(raw: string | null): number | undefined {
-  if (raw === null || raw === "") return undefined;
-  const parsed = Number.parseInt(raw, 10);
-  if (Number.isNaN(parsed) || parsed < 0) {
-    throw new HubValidationError("since must be a non-negative integer");
-  }
-  return parsed;
-}
-
-/**
  * Match `/api/hub/inbox/<id>/<action>` pattern.
  */
 function matchInboxRoute(path: string): {
@@ -354,9 +297,6 @@ function isHubApprovalDecisionPath(path: string): boolean {
  * can confirm it neither persists nor mutates nor leaks state.
  */
 function isHubReadStyleExemptPath(method: string, path: string): boolean {
-  if (method === "POST" && path === `${HUB_API_PREFIX}/concierge/ask`) {
-    return true;
-  }
   if (method === "POST") {
     const agentMatch = matchAgentRoute(path);
     if (agentMatch && agentMatch.remainder === "inspect/open") {
@@ -609,30 +549,6 @@ export async function handleHubRoute(
           : {}),
       });
       writeJSON(res, 201, { ok: true, data: { task } });
-      return true;
-    }
-
-    // ── POST /api/hub/concierge/ask ────────────────────────────────
-    if (method === "POST" && path === `${HUB_API_PREFIX}/concierge/ask`) {
-      const body = await readJSONBody<{
-        question?: unknown;
-        stream?: unknown;
-        includePayloads?: unknown;
-      }>(req);
-      const question = checkChatMessage(body.question);
-      const response = await deps.service.askConcierge({
-        question,
-        stream: body.stream === true,
-        includePayloads: body.includePayloads === true,
-      });
-      writeJSON(res, 200, { ok: true, data: { response } });
-      return true;
-    }
-
-    // ── GET /api/hub/concierge/status ──────────────────────────────
-    if (method === "GET" && path === `${HUB_API_PREFIX}/concierge/status`) {
-      const status = await deps.service.getConciergeStatus();
-      writeJSON(res, 200, { ok: true, data: { status } });
       return true;
     }
 
@@ -898,76 +814,6 @@ export async function handleHubRoute(
       const budgets = deps.service.listBudgetSummaries();
       writeJSON(res, 200, { ok: true, data: { budgets } });
       return true;
-    }
-
-    // ── POST /api/hub/chat/concierge ─────────────────────────────
-    if (
-      method === "POST" &&
-      path === HUB_ROUTES.CHAT_CONCIERGE_SEND
-    ) {
-      const body = await readJSONBody<{ message?: unknown }>(req);
-      const message = checkChatMessage(body.message);
-      const result = await deps.service.sendConcierge(message);
-      writeJSON(res, 200, { ok: true, data: result });
-      return true;
-    }
-
-    // ── GET /api/hub/chat/concierge/history ──────────────────────
-    if (
-      method === "GET" &&
-      path === HUB_ROUTES.CHAT_CONCIERGE_HISTORY
-    ) {
-      const messages = await deps.service.getConciergeHistory();
-      writeJSON(res, 200, { ok: true, data: { messages } });
-      return true;
-    }
-
-    // ── GET /api/hub/chat/concierge/threads ──────────────────────
-    if (
-      method === "GET" &&
-      path === HUB_ROUTES.CHAT_CONCIERGE_THREADS_LIST
-    ) {
-      const limit = parseLimit(
-        url.searchParams.get("limit"),
-        HUB_CHAT_THREADS_DEFAULT_LIMIT,
-        HUB_CHAT_THREADS_MAX_LIMIT,
-      );
-      const threads = await deps.service.listConciergeMemoryThreads({ limit });
-      writeJSON(res, 200, { ok: true, data: { threads } });
-      return true;
-    }
-
-    // ── GET / DELETE /api/hub/chat/concierge/threads/:thread_id ──
-    {
-      const threadMatch = matchConciergeThreadRoute(path);
-      if (threadMatch) {
-        if (method === "GET") {
-          const since = parseSince(url.searchParams.get("since"));
-          const limit = parseLimit(
-            url.searchParams.get("limit"),
-            HUB_CHAT_TURNS_DEFAULT_LIMIT,
-            HUB_CHAT_TURNS_MAX_LIMIT,
-          );
-          const readOpts: { sinceTurnId?: number; limit: number } = { limit };
-          if (since !== undefined) readOpts.sinceTurnId = since;
-          const turns = await deps.service.readConciergeMemoryThread(
-            threadMatch.threadId,
-            readOpts,
-          );
-          writeJSON(res, 200, { ok: true, data: { turns } });
-          return true;
-        }
-        if (method === "DELETE") {
-          const removed = await deps.service.deleteConciergeMemoryThread(
-            threadMatch.threadId,
-          );
-          writeJSON(res, removed ? 200 : 404, {
-            ok: removed,
-            data: { thread_id: threadMatch.threadId, removed },
-          });
-          return true;
-        }
-      }
     }
 
     // No hub route matched.

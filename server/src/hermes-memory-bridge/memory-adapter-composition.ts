@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 
 import type { IdentityManager } from "../cognitive/tools.js";
 import { fromBase64url } from "../core/encoding.js";
-import { KnownSignersStore } from "../reputation/known-signers-store.js";
+import { KnownSignersStore } from "../cognitive/known-signers-store.js";
 import {
   MemoryProvenanceBadSignerStore,
   type MemoryProvenanceForeignDependencyScan,

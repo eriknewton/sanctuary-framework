@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 // fail-before-exempt: the source-rewrite harness now tolerates indentation and asserts its rewrite applied; hardening of an existing guard, so it passes against pre-fix source.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -44,13 +45,8 @@ function callSites(pattern: RegExp): string[] {
 }
 
 const PRODUCTION_RESOLVER_CALLS = [
-  "src/cli/checkpoint.ts:preflightCheckpointRestore:publicKeyResolver",
-  "src/cli/checkpoint.ts:restoreCheckpoint:publicKeyResolver",
   "src/cognitive/tools.ts:.import:publicKeyResolver",
   "src/cognitive/tools.ts:assertImportVersionFloors:publicKeyResolver",
-  "src/memory-checkpoint/restore.ts:.import:deps.publicKeyResolver",
-  "src/memory-checkpoint/restore.ts:assertImportVersionFloors:deps.publicKeyResolver",
-  "src/memory-checkpoint/restore.ts:preflightCheckpointRestore:deps",
 ] as const;
 const RESOLVER_ARGUMENT_INDEX = 2;
 
@@ -163,7 +159,7 @@ function productionResolverCalls(
 function assertProductionResolverParity(files: Record<string, string>): void {
   expect(productionResolverCalls(files)).toEqual([...PRODUCTION_RESOLVER_CALLS].sort());
 
-  for (const file of ["src/cli/checkpoint.ts", "src/cognitive/tools.ts"]) {
+  for (const file of [ "src/cognitive/tools.ts"]) {
     const declarations = files[file]!.match(/\b(?:const|let|var)\s+publicKeyResolver\b/g) ?? [];
     expect(declarations, file).toHaveLength(1);
     expect(files[file]).toMatch(
@@ -179,11 +175,9 @@ describe("state import and checkpoint restore writer-key resolver parity", () =>
     );
     const stateStore = files["src/cognitive/state-store.ts"]!;
     const tools = files["src/cognitive/tools.ts"]!;
-    const checkpointCli = files["src/cli/checkpoint.ts"]!;
 
     expect(stateStore).toContain("createStateImportWriterKeyResolver");
     expect(tools).toContain("createStateImportWriterKeyResolver");
-    expect(checkpointCli).toContain("createStateImportWriterKeyResolver");
     expect(stateStore).not.toContain("normalizeImportPublicKeys");
     assertProductionResolverParity(files);
 
@@ -203,22 +197,8 @@ describe("state import and checkpoint restore writer-key resolver parity", () =>
       /createStateImportWriterKeyResolver\(/g,
     ).map((site) => site.replace(/:\d+$/, ""));
     expect(resolverFactorySites).toEqual([
-      "src/cli/checkpoint.ts",
       "src/cognitive/tools.ts",
     ]);
-  });
-
-  it("would fail if a production restore caller used a hand-written current-key resolver", () => {
-    const files = Object.fromEntries(
-      sourceFiles("src").map((file) => [file, read(file)])
-    );
-    const original = files["src/cli/checkpoint.ts"]!;
-    files["src/cli/checkpoint.ts"] = original.replace(
-      /const publicKeyResolver = createStateImportWriterKeyResolver\(\(kid\) =>\n\s+boot\.identityManager\.get\(kid\)\n\s+\);/,
-      "const publicKeyResolver = (_kid: string) => [boot.primary.publicKey];"
-    );
-
-    expect(() => assertProductionResolverParity(files)).toThrow();
   });
 
   it("would fail if a production import caller used a renamed current-key resolver", () => {
@@ -238,26 +218,6 @@ describe("state import and checkpoint restore writer-key resolver parity", () =>
             publicKeyResolverCurrentOnly,`
     );
 
-    expect(() => assertProductionResolverParity(files)).toThrow();
-  });
-
-  it("would fail if a production checkpoint caller used an inline writer-chain resolver", () => {
-    const files = Object.fromEntries(
-      sourceFiles("src").map((file) => [file, read(file)])
-    );
-    const original = files["src/cli/checkpoint.ts"]!;
-    files["src/cli/checkpoint.ts"] = original.replace(
-      /[ \t]+assessParked: async \(\) => assessHarnessParked\(await buildRestoreParkedSource\(\)\),\n[ \t]+publicKeyResolver,\n[ \t]+}\);/,
-      `      assessParked: async () => assessHarnessParked(await buildRestoreParkedSource()),
-      publicKeyResolver: (kid: string) => {
-        const held = boot.identityManager.get(kid);
-        if (!held) return null;
-        return resolveAuthenticatedIdentityWriterPublicKeys(held).map((k) => k.publicKey);
-      },
-    });`
-    );
-
-    expect(files["src/cli/checkpoint.ts"]).not.toBe(original);
     expect(() => assertProductionResolverParity(files)).toThrow();
   });
 });

@@ -14,10 +14,6 @@ import {
 } from "../../src/core/key-derivation.js";
 import { AuditLog } from "../../src/operational/audit-log.js";
 import { IdentityManager } from "../../src/cognitive/tools.js";
-import { SentinelDispatcher } from "../../src/sentinel/sentinel-dispatcher.js";
-import { SentinelFindingStore } from "../../src/sentinel/sentinel-finding-store.js";
-import { SentinelRegistry } from "../../src/sentinel/sentinel-registry.js";
-import type { SentinelFinding } from "../../src/sentinel/types.js";
 import { upsertPersistedLocalAgent } from "../../src/hub/agent-registry-persistence.js";
 import type { LocalAgentRecord } from "../../src/contracts/v1.1/local-agent-records.js";
 import { buildLocalAgentRecord, wrappedAgentId } from "../../src/wrap/cli.js";
@@ -147,7 +143,6 @@ export interface SeedDemoFortressResult {
   authTokenPath: string;
   agentIds: string[];
   pendingApprovalIds: string[];
-  findingId: string;
   seededItems: SeededDemoItem[];
   touchedPaths: string[];
   stop: () => Promise<void>;
@@ -404,12 +399,6 @@ export function seededItemsForDemo(): SeededDemoItem[] {
       status: "seeded",
     },
     {
-      item: "one Sentinel finding",
-      producedBy: "SentinelDispatcher.reportFinding",
-      readPath: "GET /api/sentinels/findings",
-      status: "seeded",
-    },
-    {
       item: "blocked egress event",
       producedBy: "No kernel-enforcer verdict is minted by this fixture",
       readPath: "GET /api/audit-log",
@@ -430,7 +419,6 @@ async function releaseResources(resources: {
   constructionWork: ConstructionWork;
   dashboard: DashboardApprovalChannel | null;
   heldCalls: Promise<GateResult>[];
-  dispatcher: SentinelDispatcher | null;
   auditLog: AuditLog | null;
   custody: Awaited<ReturnType<typeof establishMaster>> | null;
 }): Promise<void> {
@@ -444,7 +432,6 @@ async function releaseResources(resources: {
   // exactly as on a production shutdown, so wait for those writes before the final flush.
   await Promise.allSettled(resources.heldCalls);
   try {
-    await resources.dispatcher?.dispose();
   } catch (error) {
     errors.push(error);
   }
@@ -503,7 +490,6 @@ export async function seedDemoFortress(
   let auditLog: AuditLog | null = null;
   let stopped = false;
   let dashboard: DashboardApprovalChannel | null = null;
-  let dispatcher: SentinelDispatcher | null = null;
   let heldCalls: Promise<GateResult>[] = [];
 
   try {
@@ -597,37 +583,6 @@ export async function seedDemoFortress(
       });
     }
 
-    const findingStore = new SentinelFindingStore({
-      storage,
-      masterKey,
-      fortressId,
-      auditLog,
-      now,
-    });
-    dispatcher = new SentinelDispatcher({
-      registry: new SentinelRegistry(),
-      findingStore,
-      auditLog,
-      fortressId,
-      identityId: operatorIdentityId,
-      now,
-      tickIntervalMs: DEMO_SENTINEL_TICK_INTERVAL_MS,
-    });
-    const finding = await dispatcher.reportFinding("demo-sentinel", {
-      finding_id: "",
-      sentinel_id: "demo-sentinel",
-      severity: "warn",
-      agent_id: agentRecords[2]?.agent_id ?? "fortress",
-      summary: "Demo sentinel flagged a protected-agent burst.",
-      details: {
-        source: "scripts/demo/seed-fortress-lib",
-        signal: "demo_fixture",
-      },
-      observed_at: nowIso,
-      evidence_audit_ids: [],
-      fortress_id: fortressId,
-    } satisfies SentinelFinding);
-
     await auditLog.flush();
     const apiBaseUrl = `http://${HOST}:${port}`;
     let pendingApprovalIds: string[] = [];
@@ -650,7 +605,6 @@ export async function seedDemoFortress(
         identityManager,
         storage,
       });
-      dashboard.setSentinelDispatcher(dispatcher);
       dashboard.setV11Bindings(
         buildV11Bindings({
           constructionWork,
@@ -662,7 +616,6 @@ export async function seedDemoFortress(
           masterKey,
           identityManager,
           policy,
-          sentinelFindingStore: findingStore,
         }),
       );
       await dashboard.start();
@@ -700,7 +653,6 @@ export async function seedDemoFortress(
       authTokenPath,
       agentIds: agentRecords.map((record) => record.agent_id),
       pendingApprovalIds,
-      findingId: finding.finding_id,
       touchedPaths: [
         mintedHome,
         storagePath,
@@ -714,7 +666,7 @@ export async function seedDemoFortress(
         stopped = true;
         let releaseError: unknown;
         try {
-          await releaseResources({ constructionWork, dashboard, heldCalls, dispatcher, auditLog, custody });
+          await releaseResources({ constructionWork, dashboard, heldCalls, auditLog, custody });
         } catch (error) {
           releaseError = error;
         } finally {
@@ -730,7 +682,7 @@ export async function seedDemoFortress(
   } catch (error) {
     let releaseError: unknown;
     try {
-      await releaseResources({ constructionWork, dashboard, heldCalls, dispatcher, auditLog, custody });
+      await releaseResources({ constructionWork, dashboard, heldCalls, auditLog, custody });
     } catch (err) {
       releaseError = err;
     } finally {

@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * The canary monitoring-origin exclusion, driven through the real consumer
  * functions: the observe adapter and refresh, the evidence-pack inventory, the
@@ -21,7 +22,6 @@ import { StateStore } from "../../../src/cognitive/state-store.js";
 import { createIdentity } from "../../../src/core/identity.js";
 import { derivePurposeKey } from "../../../src/core/key-derivation.js";
 import { generateRandomKey } from "../../../src/core/random.js";
-import { buildInventorySnapshot } from "../../../src/evidence-pack/inventory.js";
 import { AuditLog, type AuditEntry } from "../../../src/operational/audit-log.js";
 import { buildAuditDigest, buildCastleWallPosture } from "../../../src/principal-policy/posture.js";
 import { MemoryStorage } from "../../../src/storage/memory.js";
@@ -110,33 +110,6 @@ describe("observe adapter and refresh", () => {
     expect(outcome.status).toBe("refreshed");
     const rows = [...(await store.listCandidates()).values()];
     expect(rows.map(r => r.ip)).toEqual(["192.0.2.253"]);
-  });
-});
-
-describe("evidence-pack inventory", () => {
-  const candidate = (ip: string, port: number, protocol: "tcp" | "udp", host: string | null, disposition: "denied" | "allowed" = "denied"): CandidateObservation => ({
-    agent_id: "agent-1", agent_template: "claude-code", host, ip, port, protocol, hostname_source: null,
-    first_seen: "2026-11-09T11:00:00.000Z", last_seen: "2026-11-09T11:59:00.000Z", times_seen: 3,
-    would_be_disposition: disposition, exfil_risk: false,
-  } as unknown as CandidateObservation);
-
-  it("shows no row for a stored legacy canary candidate and keeps every near miss", () => {
-    const records = [
-      candidate("192.0.2.254", 9, "tcp", null),
-      candidate("192.0.2.253", 9, "tcp", null),
-      candidate("192.0.2.254", 10, "tcp", null),
-      candidate("192.0.2.254", 9, "udp", null),
-      candidate("192.0.2.254", 9, "tcp", "canary.example"),
-    ];
-    const snapshot = buildInventorySnapshot({ observedDestinations: { ok: true, records } });
-    const outcome = snapshot.observed_destinations as unknown as { status: string; value: Array<{ host: string; port: number | null }> };
-    expect(outcome.status).toBe("populated");
-    const rows = outcome.value;
-    const labels = JSON.stringify(rows);
-    expect(rows).toHaveLength(4);
-    expect(labels).toContain("192.0.2.253");
-    expect(labels).toContain("canary.example");
-    expect(rows.filter(r => r.host === "192.0.2.254" && r.port === 9)).toHaveLength(1);
   });
 });
 

@@ -58,7 +58,6 @@ import {
 } from "../castle-wall/provision-state.js";
 import type { LocalAgentRecord } from "../contracts/v1.1/local-agent-records.js";
 import type { AgentPlatform } from "../wrap/config-reader.js";
-import type { SovereigntyTier } from "../reputation/tiers.js";
 import {
   CASTLE_WALL_AUDIT_PROVENANCE_KEY,
   CASTLE_WALL_AUDIT_PROVENANCE_VALUE,
@@ -74,7 +73,7 @@ import {
   subjectEvidenceForReverifiedEntry,
   signedCanonicalSubjectIssue,
   type VerifyProducerSignatureFn,
-} from "./producer-reverify.js";
+} from "../castle-wall/producer-reverify.js";
 import {
   exclusiveEgressCapsAggregateGreen,
   type ExclusiveEgressStatus,
@@ -2158,7 +2157,7 @@ export async function buildCustodyExitPanel(
  */
 export interface RecognitionReputationEvidence {
   attestation_count: number;
-  tier_distribution: Record<SovereigntyTier, number>;
+  tier_distribution: Record<string, number>;
   most_recent_attestation_at: string | null;
   dispute_count: number;
   /** LOCAL boolean: a publish was performed. NOT a fetched score. */

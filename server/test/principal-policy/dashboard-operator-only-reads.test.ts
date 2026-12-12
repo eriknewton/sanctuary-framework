@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * The fleet-posture reads require the operator bearer, never loopback position.
  *
@@ -38,9 +39,7 @@ const TOKEN = "operator-only-reads-token-0123456789abcdef";
 
 /** The reads this change moves off loopback admission. */
 const OPERATOR_ONLY_FLEET_READS = [
-  "/api/fleet/status",
-  "/api/fleet/capacity",
-  "/api/fleet/downgrade-log",
+  "/api/fleet/roster",
 ] as const;
 
 const STUB_POLICY = {

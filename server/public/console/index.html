@@ -7,57 +7,26 @@
   <link rel="stylesheet" href="/console/console.css" />
 </head>
 <body>
-  <!-- Persistent attestation header (always visible, top of every view) -->
+  <!-- Persistent console header (always visible, top of every view) -->
   <header id="console-header" class="console-header">
     <div class="header-left">
       <h1>Sanctuary Operator Console</h1>
     </div>
     <div class="header-badges">
-      <span id="header-global-badge" class="badge badge-offline" title="Loading...">Loading</span>
-      <span id="header-fortress-tier" class="tier-indicator">...</span>
       <span id="header-peer-count" class="peer-count">0 peers</span>
     </div>
   </header>
 
   <!-- Navigation -->
   <nav class="console-nav" id="console-nav">
-    <a class="nav-item active" href="#fortress" data-view="fortress">Fortress Mode</a>
-    <a class="nav-item" href="#agent_roster" data-view="agent_roster">Agent Roster</a>
+    <a class="nav-item active" href="#agent_roster" data-view="agent_roster">Agent Roster</a>
     <a class="nav-item" href="#policy_editor" data-view="policy_editor">Policy Editor</a>
-    <a class="nav-item" href="#chat" data-view="chat">Secure Chat</a>
-    <a class="nav-item" href="#recovery" data-view="recovery">Recovery</a>
     <a class="nav-item" href="#audit_log" data-view="audit_log">Audit Log</a>
   </nav>
 
-  <!-- View mount points (six primary views) -->
+  <!-- View mount points (three primary views) -->
   <main id="console-main">
 
-    <!-- 1. Fortress mode view -->
-    <section id="view-fortress" class="view-panel" data-view="fortress">
-      <h2>Fortress Mode</h2>
-      <div id="fortress-status" class="view-content">
-        <div class="info-grid">
-          <div class="info-item">
-            <label>Current Tier</label>
-            <span id="fortress-tier">Loading...</span>
-          </div>
-          <div class="info-item">
-            <label>Capability Bits</label>
-            <span id="fortress-capability-bits">0</span>
-          </div>
-          <div class="info-item">
-            <label>Last Transition</label>
-            <span id="fortress-last-transition">Never</span>
-          </div>
-        </div>
-        <div id="fortress-transition-actions" class="action-bar"></div>
-        <h3>Transition History</h3>
-        <table id="fortress-history" class="data-table">
-          <thead><tr><th>From</th><th>To</th><th>Reason</th><th>Time</th></tr></thead>
-          <tbody></tbody>
-        </table>
-      </div>
-    </section>
 
     <!-- 2. Agent roster view -->
     <section id="view-agent_roster" class="view-panel" data-view="agent_roster" style="display:none">
@@ -67,7 +36,7 @@
           <button id="add-agent-btn" class="btn-primary">Add Agent</button>
         </div>
         <table id="agent-table" class="data-table">
-          <thead><tr><th>Agent ID</th><th>Tier</th><th>Harness</th><th>Model</th><th>Policy</th><th>Badge</th></tr></thead>
+          <thead><tr><th>Agent ID</th><th>Tier</th><th>Harness</th><th>Model</th><th>Policy</th></tr></thead>
           <tbody></tbody>
         </table>
         <p id="agent-empty" class="empty-state" style="display:none">
@@ -96,64 +65,7 @@
       </div>
     </section>
 
-    <!-- 4. Chat view -->
-    <section id="view-chat" class="view-panel" data-view="chat" style="display:none">
-      <h2>Secure Chat</h2>
-      <div class="view-content">
-        <p class="encryption-label">AES-256-GCM per-epoch forward-secret group messaging</p>
-        <div class="chat-layout">
-          <div class="chat-sidebar">
-            <h3>Groups</h3>
-            <ul id="chat-groups" class="chat-group-list"></ul>
-            <h3>Presence</h3>
-            <ul id="chat-presence" class="presence-list"></ul>
-          </div>
-          <div class="chat-main">
-            <div id="chat-messages" class="chat-messages">
-              <p class="empty-state">Select a group to view messages.</p>
-            </div>
-            <form id="chat-send-form" class="chat-send-bar" style="display:none">
-              <input name="content" placeholder="Type a message..." required />
-              <button type="submit" class="btn-primary">Send</button>
-            </form>
-          </div>
-        </div>
-      </div>
-    </section>
 
-    <!-- 5. Recovery view -->
-    <section id="view-recovery" class="view-panel" data-view="recovery" style="display:none">
-      <h2>Recovery</h2>
-      <div class="view-content">
-        <div class="info-grid">
-          <div class="info-item">
-            <label>Guardian Threshold</label>
-            <span id="recovery-threshold">Loading...</span>
-          </div>
-          <div class="info-item">
-            <label>DMswitch Window</label>
-            <span id="recovery-dmswitch-window">Loading...</span>
-          </div>
-          <div class="info-item">
-            <label>Estate Planning</label>
-            <span id="recovery-estate-planning">Loading...</span>
-          </div>
-          <div class="info-item">
-            <label>Last Activity</label>
-            <span id="recovery-last-activity">Loading...</span>
-          </div>
-        </div>
-        <h3>Guardian Roster</h3>
-        <table id="guardian-table" class="data-table">
-          <thead><tr><th>Guardian ID</th><th>Public Key</th><th>Enrolled</th></tr></thead>
-          <tbody></tbody>
-        </table>
-        <h3>Active Cascades</h3>
-        <div id="recovery-cascades" class="cascade-list">
-          <p class="empty-state">No active recovery cascades.</p>
-        </div>
-      </div>
-    </section>
 
     <!-- 6. Audit log view -->
     <section id="view-audit_log" class="view-panel" data-view="audit_log" style="display:none">

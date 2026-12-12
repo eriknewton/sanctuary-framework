@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 // fail-before-exempt: FL-3 scopes report fault fixtures by file identity; production behavior is unchanged.
 /**
  * The Hermes owner verbs (memory-report, memory-show, memory-delete) run
@@ -26,7 +27,7 @@ import { CUSTODY_RELEASE_FAILURE_MESSAGE } from "../../src/cli/custody-release-m
 import { MEMORY_CORPUS_SCAN_CAP } from "../../src/hermes-memory-bridge/index.js";
 import { IdentityManager } from "../../src/cognitive/tools.js";
 import { AuditLog, deriveAuditStoreSplitBoundaryMacKey, writeAuditStoreSplitBoundary } from "../../src/operational/audit-log.js";
-import { KnownSignersStore } from "../../src/reputation/known-signers-store.js";
+import { KnownSignersStore } from "../../src/cognitive/known-signers-store.js";
 import {
   DEFAULT_MAX_CHUNK_CHARS, HERMES_INSERT_INTENT_KEY, HERMES_INSERT_INTENT_NAMESPACE, HERMES_SAVE_MAX_CHUNKS,
   MEMORY_BATCH_LOCK_NAMESPACE, SdwMemoryBackendAdapter, sdwMemoryCorpusBatchLockFile,
@@ -2146,7 +2147,6 @@ describe("owner start guidance requires complete evidence", () => {
     expect(run.code).toBe(mode === "empty" ? 0 : 1);
     expect(lastLine(run.err)).toContain(CLOSING);
   });
-
   it.each(VERBS)("permits %s with a complete clear view", async verb => {
     const f = await ownerFortress(stack);
     await seedPassage(f, PASSAGE, "complete fixture passage");

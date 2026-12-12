@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { agreeingHermesParity, installHermesParityHook, clearHermesParityHook } from "../helpers/hermes-parity.js";
 import { POSTURE_AUDIT_TIMESTAMP_PARSER_SOURCE } from "../../src/principal-policy/posture-home-types.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -20,7 +21,7 @@ import { readPersistedLocalAgents, writePersistedLocalAgents, localAgentsFilePat
 import { fortressIdFromStoragePath } from "../../src/dashboard/v1_1/wiring.js";
 import { MacOSFlowEventConsumer } from "../../src/castle-wall/runtime/macos-flow-events.js";
 import { frame, parseFrame } from "../../src/castle-wall/ipc/framing.js";
-import { canonicalize } from "../../src/mesh/canonical-json.js";
+import { canonicalize } from "../../src/core/canonical-json.js";
 import { producerSigningBytes, toBase64url } from "../../src/castle-wall/runtime/producer-signature.js";
 import { CASTLE_WALL_PRODUCER_SIG_KEY_ID_V1 } from "../../src/castle-wall/constants.js";
 import { agentTableRow, bootAgentPage, visibleText } from "./v1_1/fixtures/agent-page-rig.js";

@@ -1,10 +1,8 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /** Factory failure and shutdown preserve persistence and custody cleanup. */
 import { join } from "node:path";
 import { FilesystemStorage } from "../../src/storage/filesystem.js";
 import { UnifiedInboxScheduler } from "../../src/principal-policy/unified-inbox-scheduler.js";
-import { CalibrationSuggester } from "../../src/auto-trigger/calibration-suggester.js";
-import { SentinelDispatcher } from "../../src/sentinel/sentinel-dispatcher.js";
-import { AnomalyPipelineDispatcher } from "../../src/anomaly-detection/anomaly-pipeline.js";
 import { CallGovernor } from "../../src/operational/call-governor.js";
 import * as responseScreenModule from "../../src/proxy/response-screen.js";
 import { kernelBackedCrossProcessLockPlatformSupported, withExclusiveMasterRotationBarrier, type MasterWriteBarrierLease } from "../../src/storage/cross-process-lock.js";
@@ -70,21 +68,6 @@ function captureStartedProducers(): Array<() => void | Promise<void>> {
   vi.spyOn(UnifiedInboxScheduler.prototype, "start").mockImplementation(function (this: UnifiedInboxScheduler) {
     rescue.push(() => this.stop());
     inboxStart.call(this);
-  });
-  const calibrationStart = CalibrationSuggester.prototype.start;
-  vi.spyOn(CalibrationSuggester.prototype, "start").mockImplementation(function (this: CalibrationSuggester) {
-    rescue.push(() => this.stop());
-    calibrationStart.call(this);
-  });
-  const sentinelStart = SentinelDispatcher.prototype.start;
-  vi.spyOn(SentinelDispatcher.prototype, "start").mockImplementation(function (this: SentinelDispatcher) {
-    rescue.push(() => this.dispose());
-    sentinelStart.call(this);
-  });
-  const anomalyStart = AnomalyPipelineDispatcher.prototype.start;
-  vi.spyOn(AnomalyPipelineDispatcher.prototype, "start").mockImplementation(function (this: AnomalyPipelineDispatcher) {
-    rescue.push(() => this.dispose());
-    anomalyStart.call(this);
   });
   return rescue;
 }

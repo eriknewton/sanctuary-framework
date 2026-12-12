@@ -9,7 +9,6 @@ import { AuditLog } from '../../../src/operational/audit-log.js';
 import { BaselineTracker } from '../../../src/principal-policy/baseline.js';
 import { ApprovalGate } from '../../../src/principal-policy/gate.js';
 import { DEFAULT_POLICY, parsePolicy } from '../../../src/principal-policy/loader.js';
-import { OperatorAuthorizationSpentStore } from '../../../src/v1/operator-authorization-spent-store.js';
 import { getFreePort } from '../../helpers/free-port.js';
 
 /** Real channel, gate and v1.1 route composition; all storage is temporary or in memory. */
@@ -24,7 +23,6 @@ export async function approvalHoldRig(timeoutSeconds = 20, options: { port?: num
   const channel = new DashboardApprovalChannel({ port, host: '127.0.0.1', timeout_seconds: timeoutSeconds, auth_token: token, auto_open: false });
   const policy = parsePolicy(JSON.stringify({ ...DEFAULT_POLICY, memory_save_approval: "always" }));
   channel.setDependencies({ policy, baseline, auditLog });
-  await channel.setOperatorAuthorizationSpentStore(OperatorAuthorizationSpentStore.durableFromBoot(storage, masterKey));
   const bindings = await buildV11Bindings({ identityId: 'approval-test', fortressId: 'approval-fortress', storage, masterKey, auditLog, storagePath, warnProducerKeyUnavailable: () => {} });
   channel.setV11Bindings(bindings);
   const gate = new ApprovalGate(policy, baseline, channel, auditLog);

@@ -1,3 +1,5 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 // fail-before-exempt: this change adds (b3), a reverse-direction copy guard over the default Tier 3 list that holds on the base source by construction; this change's fail-before coverage lives in its dedicated approval-tier test.
 /**
  * Tool-description shape guard: the socket describes itself truthfully to an
@@ -91,11 +93,11 @@ const SENTENCE_BOUNDARY = /(?<=[.!?])\s+/;
 
 /**
  * Sanity floor for the booted registry: a count at or below it means the boot
- * path registered a fragment, not the catalog. It sits well below the 111
+ * path registered a fragment, not the catalog. It sits well below the 94
  * tools registered at the time of writing and well above any partial
  * registration; the golden fixtures own the exact set, not this guard.
  */
-const REGISTRY_SANITY_FLOOR = 100;
+const REGISTRY_SANITY_FLOOR = 83 - 1; // Wave 1B retains 83 wire tools.
 
 interface WireTool {
   name: string;

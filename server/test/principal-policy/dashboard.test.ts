@@ -1,4 +1,5 @@
-// fail-before-exempt: accommodation edit only — five setup reads that fetched /api/pending tokenless now carry the operator bearer because that route is gated in this PR; what these tests lock is unchanged, so they correctly pass against pre-fix source. The behavior change is proven by dashboard-operator-only-reads.test.ts, which does fail before.
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * Sanctuary MCP Server — Principal Dashboard Tests
  *
@@ -220,25 +221,6 @@ describe("Principal Dashboard", () => {
       expect(body.supervisor).toBe("unwired");
       // It must NOT mask the absent bridge as "n/a": absence => 503.
       expect(body.supervisor).not.toBe("n/a");
-    });
-
-    it("reports supervisor=wired once a bridge is bound via setSupervisorBridge", async () => {
-      // The readiness handler only checks the bridge for presence (truthiness);
-      // it never calls into it for the readiness value, so a bare stub is
-      // sufficient ground truth for "a bridge is bound".
-      const stubBridge = {
-        launchProtect: async () => ({ ok: false }),
-      } as unknown as Parameters<typeof dashboard.setSupervisorBridge>[0];
-      dashboard.setSupervisorBridge(stubBridge);
-      try {
-        const res = await fetch(`http://127.0.0.1:${port}/api/readiness`);
-        expect(res.status).toBe(200);
-        const body = await res.json();
-        expect(body.supervisor).toBe("wired");
-      } finally {
-        // Detach so we don't leak the stub into sibling tests.
-        dashboard.setSupervisorBridge(null);
-      }
     });
   });
 
@@ -1820,7 +1802,7 @@ describe("Overview route parity", () => {
       await auditLog.appendCritical({ layer: "l1", operation: "egress_blocked", identity_id: fortressIdFromStoragePath(temp.defaultFortressPath) + "/uid-601", result: "failure", timestamp,
         details: { [CASTLE_WALL_AUDIT_PROVENANCE_KEY]: CASTLE_WALL_AUDIT_PROVENANCE_VALUE, dest_host: "parity.example" } });
       dashboard!.setDependencies({ policy: DEFAULT_POLICY, baseline: new BaselineTracker(storage, masterKey), auditLog, identityManager,
-        sanctuaryConfig: config, storage, shrOpts: { config, identityManager, masterKey }, resolvePinnedProducerKey: () => null });
+        sanctuaryConfig: config, storage, resolvePinnedProducerKey: () => null });
       const sovereignty = await requestNoKeepAlive(`http://127.0.0.1:${port}/api/sovereignty`);
       const posture = await requestNoKeepAlive(`http://127.0.0.1:${port}/api/posture/home`);
       expect(sovereignty.status).toBe(200); expect(posture.status).toBe(200);
@@ -1836,5 +1818,4 @@ describe("Overview route parity", () => {
       await temp.cleanup();
     }
   });
-
 });

@@ -772,76 +772,6 @@ export function generateDashboardHTML(options: {
       padding: 20px;
     }
 
-    /* SHR Viewer */
-    .shr-json {
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 12px;
-      line-height: 1.6;
-      color: var(--text-secondary);
-    }
-
-    .shr-section {
-      margin-bottom: 12px;
-    }
-
-    .shr-section-header {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      cursor: pointer;
-      font-weight: 600;
-      color: var(--text-primary);
-      padding: 8px;
-      background-color: var(--bg);
-      border-radius: 4px;
-      user-select: none;
-    }
-
-    .shr-section-header:hover {
-      background-color: var(--muted);
-    }
-
-    .shr-toggle {
-      width: 16px;
-      height: 16px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 10px;
-      transition: transform 0.2s;
-    }
-
-    .shr-section.collapsed .shr-toggle {
-      transform: rotate(-90deg);
-    }
-
-    .shr-section-content {
-      padding: 8px 16px;
-      background-color: rgba(0, 0, 0, 0.2);
-      border-radius: 4px;
-      margin-top: 4px;
-    }
-
-    .shr-section.collapsed .shr-section-content {
-      display: none;
-    }
-
-    .shr-item {
-      display: flex;
-      margin-bottom: 4px;
-    }
-
-    .shr-key {
-      color: var(--blue);
-      margin-right: 8px;
-      min-width: 120px;
-    }
-
-    .shr-value {
-      color: var(--green);
-      word-break: break-all;
-    }
-
     /* Activity Feed */
     .activity-feed {
       display: flex;
@@ -1568,7 +1498,7 @@ export function generateDashboardHTML(options: {
   <!-- Standalone Mode Banner (hidden by default, shown via JS) -->
   <div id="standalone-banner" class="standalone-banner" style="display: none;">
     <span class="standalone-icon">◇</span>
-    <span>Standalone mode — identity and sovereignty data loaded from storage. Handshake history and live tool events require an active MCP server connection.</span>
+    <span>Standalone mode — identity and sovereignty data loaded from storage. Live tool events require an active MCP server connection.</span>
   </div>
 
   <!-- Main Content -->
@@ -1634,65 +1564,10 @@ export function generateDashboardHTML(options: {
           </div>
         </div>
 
-        <div class="info-card">
-          <div class="card-header">Handshakes</div>
-          <div class="card-row">
-            <span class="card-label">Total</span>
-            <span class="card-value" id="handshake-count">—</span>
-          </div>
-          <div class="card-row">
-            <span class="card-label">Latest Peer</span>
-            <span class="card-value truncated" id="handshake-latest">—</span>
-          </div>
-          <div class="card-row">
-            <span class="card-label">Trust Tier</span>
-            <span class="trust-tier-badge" id="handshake-tier">Unverified</span>
-          </div>
-          <div class="card-row">
-            <span class="card-label">Timestamp</span>
-            <span class="card-value" id="handshake-time">—</span>
-          </div>
-        </div>
-
-        <div class="info-card">
-          <div class="card-header">Reputation</div>
-          <div class="card-row">
-            <span class="card-label">Weighted Score</span>
-            <span class="card-value" id="reputation-score">—</span>
-          </div>
-          <div class="card-row">
-            <span class="card-label">Attestations</span>
-            <span class="card-value" id="reputation-attestations">—</span>
-          </div>
-          <div class="card-row">
-            <span class="card-label">Verified Sovereign</span>
-            <span class="card-value" id="reputation-verified">—</span>
-          </div>
-          <div class="card-row">
-            <span class="card-label">Verified Degraded</span>
-            <span class="card-value" id="reputation-degraded">—</span>
-          </div>
-          <div class="card-row">
-            <span class="card-label">Unverified</span>
-            <span class="card-value" id="reputation-unverified">—</span>
-          </div>
-        </div>
       </div>
 
-      <!-- Row 3: SHR & Activity -->
+      <!-- Activity -->
       <div class="main-panels">
-        <div class="panel">
-          <div class="panel-header">
-            <div class="panel-title">Sovereignty Health Report</div>
-            <button class="panel-action" id="copy-shr-btn">Copy JSON</button>
-          </div>
-          <div class="panel-content">
-            <div class="shr-json" id="shr-viewer">
-              <div class="empty-state">Loading SHR...</div>
-            </div>
-          </div>
-        </div>
-
         <div class="panel">
           <div class="panel-header">
             <div class="panel-title">Activity Feed</div>
@@ -1703,43 +1578,6 @@ export function generateDashboardHTML(options: {
             </div>
           </div>
         </div>
-      </div>
-
-      <!-- Row 4: Handshake History -->
-      <div class="handshake-table">
-        <div class="table-header">
-          <div>Counterparty</div>
-          <div>Trust Tier</div>
-          <div>Sovereignty</div>
-          <div>Verified</div>
-          <div>Completed</div>
-          <div>Expires</div>
-        </div>
-        <div class="table-rows" id="handshake-table">
-          <div class="table-empty">No handshakes completed yet</div>
-        </div>
-      </div>
-
-      <!--
-        Mesh Health panel (WP-MVP-3 Follow-up #3).
-        Subscribes to the existing /events SSE channel — no new transport.
-        Render shape: per-node row with presence + flags + rollup.
-        On open alert: list inline with operator-decision CTAs (rollback /
-        split-brain / canonical-audit promotion).
-        On post-recovery prompt: render rotation-prompt overlay with
-        broker-credential list + "rotate now" buttons (rotation flow itself
-        is the existing v0.10.x broker rotation surface).
-      -->
-      <div class="mesh-health-panel" id="mesh-health-panel">
-        <div class="panel-header">
-          <div class="panel-title">Mesh Health</div>
-          <span class="card-value" id="mesh-health-updated-at" style="font-size: 11px; color: var(--text-secondary);">—</span>
-        </div>
-        <div id="mesh-health-rows" class="mesh-health-rows">
-          <div class="empty-state">Waiting for mesh health data…</div>
-        </div>
-        <div id="mesh-health-alerts" class="mesh-health-alerts" style="margin-top: 12px;"></div>
-        <div id="mesh-post-recovery-prompt" class="mesh-post-recovery-prompt" style="margin-top: 12px; display: none;"></div>
       </div>
 
       <!-- Sovereignty Profile Panel -->
@@ -1956,8 +1794,6 @@ export function generateDashboardHTML(options: {
     let apiState = {
       sovereignty: null,
       identity: null,
-      handshakes: [],
-      shr: null,
       status: null,
       systemPrompt: null,
     };
@@ -2006,23 +1842,6 @@ export function generateDashboardHTML(options: {
       if (!str) return '—';
       if (str.length <= len) return str;
       return str.slice(0, len) + '...';
-    }
-
-    function calculateSovereigntyScore(shr) {
-      if (!shr || !shr.layers) return 0;
-      const layers = shr.layers;
-      let score = 100;
-
-      if (layers.l1?.status === 'degraded') score -= 20;
-      if (layers.l1?.status === 'inactive') score -= 35;
-      if (layers.l2?.status === 'degraded') score -= 15;
-      if (layers.l2?.status === 'inactive') score -= 25;
-      if (layers.l3?.status === 'degraded') score -= 15;
-      if (layers.l3?.status === 'inactive') score -= 25;
-      if (layers.l4?.status === 'degraded') score -= 10;
-      if (layers.l4?.status === 'inactive') score -= 20;
-
-      return Math.max(0, Math.min(100, score));
     }
 
     async function fetchAPI(endpoint) {
@@ -2243,242 +2062,6 @@ export function generateDashboardHTML(options: {
       document.getElementById('identity-count').textContent = data.count || '—';
     }
 
-    async function updateHandshakes() {
-      const data = await fetchAPI('/api/handshakes');
-      if (!data) return;
-
-      apiState.handshakes = data.handshakes || [];
-
-      document.getElementById('handshake-count').textContent = data.count || '0';
-
-      if (data.handshakes && data.handshakes.length > 0) {
-        const latest = data.handshakes[0];
-        document.getElementById('handshake-latest').textContent = truncate(latest.counterparty_id, 20);
-        document.getElementById('handshake-latest').title = latest.counterparty_id || '';
-        document.getElementById('handshake-tier').textContent = (latest.trust_tier || 'Unverified').toUpperCase();
-        document.getElementById('handshake-time').textContent = formatTime(latest.completed_at);
-      } else {
-        document.getElementById('handshake-latest').textContent = '—';
-        document.getElementById('handshake-tier').textContent = 'Unverified';
-        document.getElementById('handshake-time').textContent = '—';
-      }
-
-      updateHandshakeTable(data.handshakes || []);
-    }
-
-    function updateHandshakeTable(handshakes) {
-      const table = document.getElementById('handshake-table');
-
-      if (!handshakes || handshakes.length === 0) {
-        table.innerHTML = '<div class="table-empty">No handshakes completed yet</div>';
-        return;
-      }
-
-      table.innerHTML = handshakes
-        .map(
-          (hs) => \`
-        <div class="table-row">
-          <div class="table-cell strong">\${esc(truncate(hs.counterparty_id, 24))}</div>
-          <div class="table-cell">\${esc(hs.trust_tier || 'Unverified')}</div>
-          <div class="table-cell">\${esc(hs.sovereignty_level || '—')}</div>
-          <div class="table-cell">\${hs.verified ? 'Yes' : 'No'}</div>
-          <div class="table-cell">\${formatTime(hs.completed_at)}</div>
-          <div class="table-cell">\${formatTime(hs.expires_at)}</div>
-        </div>
-      \`
-        )
-        .join('');
-    }
-
-    async function updateSHR() {
-      const data = await fetchAPI('/api/shr');
-      if (!data) return;
-
-      apiState.shr = data;
-      renderSHRViewer(data);
-    }
-
-    function renderSHRViewer(shr) {
-      const viewer = document.getElementById('shr-viewer');
-
-      if (!shr || shr.error) {
-        viewer.innerHTML = '<div class="empty-state">No SHR available</div>';
-        return;
-      }
-
-      // SignedSHR shape: { body: { implementation, instance_id, layers, ... }, signed_by, signature }
-      const body = shr.body || shr;
-
-      let html = '';
-
-      // Implementation
-      html += \`
-        <div class="shr-section">
-          <div class="shr-section-header">
-            <div class="shr-toggle">▼</div>
-            <div>Implementation</div>
-          </div>
-          <div class="shr-section-content">
-            <div class="shr-item">
-              <div class="shr-key">sanctuary_version:</div>
-              <div class="shr-value">\${esc(body.implementation?.sanctuary_version || '—')}</div>
-            </div>
-            <div class="shr-item">
-              <div class="shr-key">node_version:</div>
-              <div class="shr-value">\${esc(body.implementation?.node_version || '—')}</div>
-            </div>
-            <div class="shr-item">
-              <div class="shr-key">generated_by:</div>
-              <div class="shr-value">\${esc(body.implementation?.generated_by || '—')}</div>
-            </div>
-          </div>
-        </div>
-      \`;
-
-      // Metadata
-      html += \`
-        <div class="shr-section">
-          <div class="shr-section-header">
-            <div class="shr-toggle">▼</div>
-            <div>Metadata</div>
-          </div>
-          <div class="shr-section-content">
-            <div class="shr-item">
-              <div class="shr-key">instance_id:</div>
-              <div class="shr-value">\${esc(truncate(body.instance_id, 20))}</div>
-            </div>
-            <div class="shr-item">
-              <div class="shr-key">generated_at:</div>
-              <div class="shr-value">\${formatTime(body.generated_at)}</div>
-            </div>
-            <div class="shr-item">
-              <div class="shr-key">expires_at:</div>
-              <div class="shr-value">\${formatTime(body.expires_at)}</div>
-            </div>
-          </div>
-        </div>
-      \`;
-
-      // Layers
-      if (body.layers) {
-        html += \`<div class="shr-section">
-          <div class="shr-section-header">
-            <div class="shr-toggle">▼</div>
-            <div>Layers</div>
-          </div>
-          <div class="shr-section-content">
-        \`;
-
-        for (const [key, layer] of Object.entries(body.layers)) {
-          html += \`
-            <div style="margin-bottom: 12px;">
-              <div style="color: var(--blue); font-weight: 600; margin-bottom: 4px;">\${esc(key)}</div>
-              <div style="padding-left: 12px;">
-          \`;
-
-          for (const [lkey, lvalue] of Object.entries(layer || {})) {
-            const displayValue =
-              typeof lvalue === 'boolean'
-                ? lvalue
-                  ? 'true'
-                  : 'false'
-                : esc(String(lvalue));
-            html += \`
-              <div class="shr-item">
-                <div class="shr-key">\${esc(lkey)}:</div>
-                <div class="shr-value">\${displayValue}</div>
-              </div>
-            \`;
-          }
-
-          html += \`
-              </div>
-            </div>
-          \`;
-        }
-
-        html += \`
-          </div>
-        </div>
-        \`;
-      }
-
-      // Capabilities
-      if (shr.capabilities) {
-        html += \`
-          <div class="shr-section">
-            <div class="shr-section-header">
-              <div class="shr-toggle">▼</div>
-              <div>Capabilities</div>
-            </div>
-            <div class="shr-section-content">
-        \`;
-
-        for (const [key, value] of Object.entries(shr.capabilities)) {
-          const displayValue = value ? 'true' : 'false';
-          html += \`
-            <div class="shr-item">
-              <div class="shr-key">\${esc(key)}:</div>
-              <div class="shr-value">\${displayValue}</div>
-            </div>
-          \`;
-        }
-
-        html += \`
-            </div>
-          </div>
-        \`;
-      }
-
-      // Signature
-      html += \`
-        <div class="shr-section">
-          <div class="shr-section-header">
-            <div class="shr-toggle">▼</div>
-            <div>Signature</div>
-          </div>
-          <div class="shr-section-content">
-            <div class="shr-item">
-              <div class="shr-key">signed_by:</div>
-              <div class="shr-value">\${esc(truncate(shr.signed_by, 20))}</div>
-            </div>
-            <div class="shr-item">
-              <div class="shr-key">signature:</div>
-              <div class="shr-value">\${esc(truncate(shr.signature, 32))}</div>
-            </div>
-          </div>
-        </div>
-      \`;
-
-      viewer.innerHTML = html;
-
-      // Add collapse functionality
-      document.querySelectorAll('.shr-section-header').forEach((header) => {
-        header.addEventListener('click', () => {
-          header.closest('.shr-section').classList.toggle('collapsed');
-        });
-      });
-    }
-
-    async function updateStatus() {
-      const data = await fetchAPI('/api/status');
-      if (!data) return;
-
-      apiState.status = data;
-
-      document.getElementById('protections-count').textContent = data.protectionsCount || '0';
-      document.getElementById('uptime-value').textContent = formatUptime(data.uptime);
-
-      const connectionStatus = document.getElementById('connection-status');
-      connectionStatus.classList.toggle('disconnected', !data.connected);
-
-      // Show standalone mode banner if applicable
-      const banner = document.getElementById('standalone-banner');
-      if (banner && data.standalone_mode) {
-        banner.style.display = 'flex';
-      }
-    }
-
     function formatUptime(seconds) {
       if (!seconds) return '—';
       const hours = Math.floor(seconds / 3600);
@@ -2518,10 +2101,6 @@ export function generateDashboardHTML(options: {
 
       eventSource.addEventListener('sovereignty-update', () => {
         updateSovereignty();
-      });
-
-      eventSource.addEventListener('handshake-update', () => {
-        updateHandshakes();
       });
 
       eventSource.addEventListener('tool-call', (e) => {
@@ -2599,97 +2178,12 @@ export function generateDashboardHTML(options: {
         loadProxyServers();
       });
 
-      // ── Mesh Health (WP-MVP-3 Follow-up #3) ─────────────────────────
-      // The federation FailureModeDetector pushes per-tick snapshots and
-      // per-detection alerts via the existing /events channel. Renders are
-      // best-effort — if the panel DOM is absent (older HTML cache), we
-      // silently skip rather than crashing.
-      eventSource.addEventListener('mesh-health', (e) => {
-        try {
-          const snap = JSON.parse(e.data);
-          renderMeshHealth(snap);
-        } catch (err) { console.error('mesh-health render failed', err); }
-      });
-      eventSource.addEventListener('mesh-failure-mode-alert', (e) => {
-        try {
-          const alert = JSON.parse(e.data);
-          appendMeshAlert(alert);
-        } catch (err) { console.error('mesh alert render failed', err); }
-      });
-      eventSource.addEventListener('mesh-post-recovery-prompt', (e) => {
-        try {
-          const prompt = JSON.parse(e.data);
-          renderMeshPostRecoveryPrompt(prompt);
-        } catch (err) { console.error('mesh post-recovery render failed', err); }
-      });
-
       eventSource.onerror = () => {
         console.error('SSE error');
         setTimeout(setupSSE, 5000);
       };
     }
 
-    // ── Mesh Health rendering (WP-MVP-3 Follow-up #3) ────────────────
-    function renderMeshHealth(snap) {
-      const updatedAt = document.getElementById('mesh-health-updated-at');
-      const rows = document.getElementById('mesh-health-rows');
-      if (!rows || !snap) return;
-      if (updatedAt) updatedAt.textContent = formatTime(snap.generated_at);
-      const nodes = Array.isArray(snap.nodes) ? snap.nodes : [];
-      if (nodes.length === 0) {
-        rows.innerHTML = '<div class="empty-state">No mesh nodes seen yet.</div>';
-        return;
-      }
-      rows.innerHTML = nodes.map((n) => {
-        const flags = (n.flags || []).map((f) => '<span class="mesh-flag">' + esc(f) + '</span>').join(' ');
-        return '<div class="mesh-row" data-rollup="' + esc(n.rollup) + '">' +
-          '<span class="mesh-node-id">' + esc(n.node_id) + '</span>' +
-          '<span class="mesh-presence">' + esc(n.presence) + '</span>' +
-          '<span class="mesh-rollup">' + esc(n.rollup) + '</span>' +
-          '<span class="mesh-flags">' + flags + '</span>' +
-        '</div>';
-      }).join('');
-      const alertsBox = document.getElementById('mesh-health-alerts');
-      if (alertsBox && Array.isArray(snap.open_alerts)) {
-        alertsBox.innerHTML = snap.open_alerts.map((a) =>
-          '<div class="mesh-alert" data-mode="' + esc(a.mode) + '">' +
-          '<div class="mesh-alert-mode">' + esc(a.mode) + ' — ' + esc(a.target_node) + '</div>' +
-          '<div class="mesh-alert-message">' + esc(a.message) + '</div>' +
-          '</div>'
-        ).join('');
-      }
-    }
-
-    function appendMeshAlert(alert) {
-      const alertsBox = document.getElementById('mesh-health-alerts');
-      if (!alertsBox || !alert) return;
-      const html = '<div class="mesh-alert" data-mode="' + esc(alert.mode) + '">' +
-        '<div class="mesh-alert-mode">' + esc(alert.mode) + ' — ' + esc(alert.target_node) + '</div>' +
-        '<div class="mesh-alert-message">' + esc(alert.message) + '</div>' +
-        '</div>';
-      alertsBox.insertAdjacentHTML('afterbegin', html);
-    }
-
-    function renderMeshPostRecoveryPrompt(prompt) {
-      const box = document.getElementById('mesh-post-recovery-prompt');
-      if (!box || !prompt) return;
-      box.style.display = 'block';
-      const creds = Array.isArray(prompt.credentials) ? prompt.credentials : [];
-      box.innerHTML = '<div class="mesh-rotation-banner">' +
-        '<strong>Post-rotation hygiene:</strong> we just rotated your fortress root key. ' +
-        'Rotate externally-scoped broker credentials that third parties may still associate with ' +
-        'the pre-rotation key material.' +
-        '</div>' +
-        '<ul class="mesh-rotation-list">' +
-        creds.map((c) => '<li>' +
-          '<span class="mesh-cred-name">' + esc(c.secret_name) + '</span>' +
-          '<button class="mesh-cred-rotate" data-secret="' + esc(c.secret_name) + '">' +
-          'rotate now</button>' +
-          '</li>').join('') +
-        '</ul>';
-    }
-
-    // Activity Feed
     function addActivityItem(item) {
       activityLog.unshift(item);
       if (activityLog.length > maxActivityItems) {
@@ -2832,24 +2326,6 @@ export function generateDashboardHTML(options: {
     // Threat Panel Toggle
     document.querySelector('.threat-header').addEventListener('click', () => {
       document.querySelector('.threat-panel').classList.toggle('collapsed');
-    });
-
-    // SHR Copy Button
-    document.getElementById('copy-shr-btn').addEventListener('click', async () => {
-      if (!apiState.shr) return;
-
-      const json = JSON.stringify(apiState.shr, null, 2);
-      try {
-        await navigator.clipboard.writeText(json);
-        const btn = document.getElementById('copy-shr-btn');
-        const original = btn.textContent;
-        btn.textContent = 'Copied!';
-        setTimeout(() => {
-          btn.textContent = original;
-        }, 2000);
-      } catch (err) {
-        console.error('Copy failed:', err);
-      }
     });
 
     // Pending Overlay Toggle
@@ -3312,8 +2788,6 @@ export function generateDashboardHTML(options: {
       await Promise.all([
         updateSovereignty(),
         updateIdentity(),
-        updateHandshakes(),
-        updateSHR(),
         updateStatus(),
         updateSovereigntyProfile(),
         loadProxyServers(),

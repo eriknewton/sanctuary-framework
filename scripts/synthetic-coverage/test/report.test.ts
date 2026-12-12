@@ -1,27 +1,30 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 import { describe, expect, it, vi } from "vitest";
 import { buildReport, renderMarkdownSummary } from "../report.js";
 import { registerFixture } from "../registry.js";
-import { EXPECTED_ASSURANCE_ROW_COUNT } from "../assurance-matrix.js";
+import { EXPECTED_ASSURANCE_ROW_COUNT, loadAssuranceMatrix } from "../assurance-matrix.js";
 
 describe.sequential("coverage report", () => {
-  it("marks every empty-registry matrix row as no_fixture when no row is not_implemented", async () => {
+  it("distinguishes retired matrix rows from implemented rows without fixtures", async () => {
     const report = await buildReport({ platform: "linux", sha: "test-sha" });
+    const retiredRows = loadAssuranceMatrix().filter((row) => row.status === "not_implemented");
+    const activeCount = EXPECTED_ASSURANCE_ROW_COUNT - retiredRows.length;
 
     expect(report.summary.total_rows).toBe(EXPECTED_ASSURANCE_ROW_COUNT);
     expect(report.summary.rows_with_fixtures).toBe(0);
-    expect(report.summary.rows_no_fixture).toBe(EXPECTED_ASSURANCE_ROW_COUNT);
-    expect(report.summary.rows_not_implemented).toBe(0);
+    expect(report.summary.rows_no_fixture).toBe(activeCount);
+    expect(report.summary.rows_not_implemented).toBe(retiredRows.length);
     expect(report.summary.rows_failing).toBe(0);
     expect(report.rows.find((row) => row.assurance_row_id === "9")?.coverage_state).toBe("no_fixture");
     expect(
       report.rows
-        .every((row) => row.coverage_state === "no_fixture"),
+        .every((row) => row.coverage_state === (row.assurance_status === "not_implemented" ? "not_implemented" : "no_fixture")),
     ).toBe(true);
 
     const markdown = renderMarkdownSummary(report);
     expect(markdown).toContain(`Total rows: ${EXPECTED_ASSURANCE_ROW_COUNT}`);
-    expect(markdown).toContain(`Rows without fixtures: ${EXPECTED_ASSURANCE_ROW_COUNT}`);
-    expect(markdown).toContain("Rows not implemented: 0");
+    expect(markdown).toContain(`Rows without fixtures: ${activeCount}`);
+    expect(markdown).toContain(`Rows not implemented: ${retiredRows.length}`);
   });
 
   it("counts fixture outcomes attached to the now-proven Linux row", async () => {

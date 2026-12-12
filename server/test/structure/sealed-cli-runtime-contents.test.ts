@@ -1,4 +1,5 @@
-// fail-before-exempt: reconciles Castle Wall packaging inputs (tsup config, copy scripts, stage/build shell scripts, release workflow, the shared sealed-runtime contract) against each other; the install.ts import of that contract is asserted textually here and behaviorally in test/cli/install.test.ts, which fails before.
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 
 /**
  * Whole-set parity for the sealed Castle Wall CLI runtime (rule 5 of the
@@ -244,26 +245,6 @@ describe("sealed Castle Wall CLI runtime: whole-set parity", () => {
     }
   });
 
-  it("parses the #1370 copy-script forms (const-bound identifier and ./dist template)", () => {
-    // The two lines from server/scripts/copy-model-manifest-v2-asset.mjs (PR #1370).
-    const fixture = [
-      'const ASSET_RELATIVE_PATH = "intelligence/model-manifest/model-manifest.v2.json";',
-      'const destinationPath = resolve(serverRoot, "dist", ASSET_RELATIVE_PATH);',
-      "if (packageJson.exports?.[exportKey] !== `./dist/${ASSET_RELATIVE_PATH}`) {",
-    ].join("\n");
-    const parsed = parseCopyScriptOutputs(fixture);
-    expect(parsed).toEqual(["intelligence/model-manifest/model-manifest.v2.json"]);
-    const pending = SEALED_CLI_RUNTIME_DIST_ENTRIES.find((entry) => entry.path === "intelligence/model-manifest");
-    // #1370 is on main, so the entry is no longer pending; a marker outliving its producer is a defect.
-    expect(pending?.landsWith).toBeUndefined();
-    expect(pending?.source).toBe("copy-model-manifest-v2-asset.mjs");
-    expect(parsed[0].startsWith(`${pending!.path}/`)).toBe(true);
-    expect(parsed[0]).toBe(`${pending!.path}/${pending!.sentinel}`);
-    // The existing forms still parse.
-    expect(parseCopyScriptOutputs('join(__dirname, "..", "dist", "templates")')).toEqual(["templates"]);
-    expect(parseCopyScriptOutputs('resolve(serverRoot, "dist/intelligence/catalog-v3")')).toEqual(["intelligence/catalog-v3"]);
-  });
-
   it("stage-cli-runtime.sh copies the whole dist tree; its excludes drop no required entry and each has a deny counterpart", () => {
     expect(stageScript).toMatch(/rsync -a --delete[\s\S]*?"\$\{CLI_RUNTIME_SRC\}\/" "\$\{CLI_RUNTIME_DEST\}\/dist\/"/);
     expect(stageScript).not.toMatch(/cp "\$\{CLI_RUNTIME_SRC\}\/cli\.js"/);
@@ -289,7 +270,7 @@ describe("sealed Castle Wall CLI runtime: whole-set parity", () => {
   it("the deny set covers the classes the runtime must never carry", () => {
     for (const denied of [
       "cli.js.map", "index.d.ts", "cli.d.cts", "x/y.d.mts", "cli.cjs", "boot-runtime/castle-wall-boot-daemon.js",
-      "storage.test.js", "a/b.spec.ts", "fixtures/manifest.json", "intelligence/fixtures/x.json",
+      "storage.test.js", "a/b.spec.ts", "fixtures/manifest.json",
       "__fixtures__/k.json", "__tests__/t.js", "__snapshots__/s.snap",
       "keys/operator.pem", "a.key", "x.p12", "y.pfx", "id_ed25519", "id_rsa.pub",
       "operator-private-key.json", "client-secret.json", "client-secret.key", "signing-secret.pem", "api.secret",
@@ -300,10 +281,9 @@ describe("sealed Castle Wall CLI runtime: whole-set parity", () => {
       expect(sealedCliRuntimeDenyMatch(denied), `${denied} should be denied`).not.toBeNull();
     }
     for (const allowed of [
-      "cli.js", "directory-capability-worker.js", "intelligence/index.js",
+      "cli.js", "directory-capability-worker.js",
       "templates/research-assistant/template.json", "reference-plugin/blocklist/governance.yaml",
       "reference-plugin/blocklist/SIGNATURE.json", "reference-plugin/blocklist/first-party-signer.json",
-      "intelligence/catalog-v3/schemas/schema-digests.json", "intelligence/catalog-v3/spdx/spdx-expression-3.0.1.abnf",
       // Legitimate code chunks whose names contain the words: the patterns are
       // anchored to key/seed FILE shapes, not bare substrings.
       "secret-classifier.js", "secret-classifier-Cd_seqRs.js", "sdw/secret-classifier.js",
@@ -428,7 +408,7 @@ describe("sealed Castle Wall CLI runtime: whole-set parity", () => {
         mkdirSync(join(dist, "fixtures"), { recursive: true });
         writeFileSync(join(dist, "fixtures", "sample.json"), "{}");
       }, /denied file: dist\/fixtures\/sample\.json/],
-      ["empty-dir", (dist) => rmSync(join(dist, "templates", "research-assistant", "template.json")), /missing: templates\/research-assistant\/template\.json/],
+      ["empty-dir", (dist) => rmSync(join(dist, "reference-plugin", "blocklist", "governance.yaml")), /missing: reference-plugin\/blocklist\/governance\.yaml/],
     ];
     for (const [name, plant, message] of cases) {
       const dist = join(root, name, "dist");

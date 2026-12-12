@@ -69,9 +69,9 @@
       "fixtures_passed": 3,
       "coverage_state": "covered",
       "passing_fixture_names": [
-        "custody key access requires active roster gate",
-        "custody key bypass without gate is denied by default",
-        "gate revocation invalidates in-flight custody access"
+        "another master cannot read local state",
+        "local state tools encrypt and read back",
+        "modified ciphertext is refused"
       ]
     },
     {
@@ -103,18 +103,10 @@
     {
       "assurance_row_id": "8",
       "label": "Health and attestation evidence-based",
-      "assurance_status": "proven",
-      "fixtures_passed": 7,
-      "coverage_state": "covered",
-      "passing_fixture_names": [
-        "attestation payload mutation invalidates verification",
-        "large attestation envelope within current verifier bounds verifies",
-        "malformed attestation envelope returns explicit verification error",
-        "sentinel-registration: register baseline sentinel",
-        "sentinel-registration: register observation sentinel auditd",
-        "sentinel-registration: register observation sentinel eBPF",
-        "well-formed attestation envelope verifies"
-      ]
+      "assurance_status": "partial",
+      "fixtures_passed": 0,
+      "coverage_state": "no_fixture",
+      "passing_fixture_names": []
     },
     {
       "assurance_row_id": "9",
@@ -162,29 +154,18 @@
     {
       "assurance_row_id": "13",
       "label": "Export / exit bundle",
-      "assurance_status": "partial",
-      "fixtures_passed": 5,
-      "coverage_state": "covered",
-      "passing_fixture_names": [
-        "exit-bundle: conflict-refusal on import into populated dir",
-        "exit-bundle: export then offline-verify happy path",
-        "exit-bundle: import to fresh fortress dir",
-        "exit-bundle: re-key after import",
-        "exit-bundle: source-key cleanup after re-key"
-      ]
+      "assurance_status": "not_implemented",
+      "fixtures_passed": 0,
+      "coverage_state": "not_implemented",
+      "passing_fixture_names": []
     },
     {
       "assurance_row_id": "14",
       "label": "Query anonymity (selective disclosure)",
-      "assurance_status": "proven",
-      "fixtures_passed": 4,
-      "coverage_state": "covered",
-      "passing_fixture_names": [
-        "query-anonymity: adapter-matrix coverage gate",
-        "query-anonymity: header-strip",
-        "query-anonymity: pii-rewrite",
-        "query-anonymity: smart-mode classification"
-      ]
+      "assurance_status": "not_implemented",
+      "fixtures_passed": 0,
+      "coverage_state": "not_implemented",
+      "passing_fixture_names": []
     },
     {
       "assurance_row_id": "15",
@@ -245,21 +226,19 @@
       "fixtures_passed": 3,
       "coverage_state": "covered",
       "passing_fixture_names": [
-        "known node certificate resolves to expected signing key",
-        "malformed certificate key field is rejected",
-        "unknown certificate lookup has no silent default key"
+        "canonical DID vector did:key:z6Mkf5rGMoatrSj1f4CyvuHBeXJELe9RPdzo2PKGNCKVtZxP",
+        "canonical DID vector did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
+        "identity creation uses canonical DID encoding"
       ]
     },
     {
       "assurance_row_id": "20",
       "label": "Identity signing authority (PR #270, raw identity_sign Tier 1)",
       "assurance_status": "proven",
-      "fixtures_passed": 7,
+      "fixtures_passed": 5,
       "coverage_state": "covered",
       "passing_fixture_names": [
         "identity tool signing verifies through registry-mediated surface",
-        "identity-signing-tool-registry-guard: AP2 mandate sign via Key 17 permitted",
-        "identity-signing-tool-registry-guard: ERC-8004 identity sign via Key 17 permitted",
         "identity-signing-tool-registry-guard: raw sign rejected",
         "identity-signing-tool-registry-guard: tool-registry sign permitted",
         "raw identity_sign is denied without approval",
@@ -269,9 +248,9 @@
     {
       "assurance_row_id": "21",
       "label": "Composition root review surface",
-      "assurance_status": "planned",
+      "assurance_status": "not_implemented",
       "fixtures_passed": 0,
-      "coverage_state": "no_fixture",
+      "coverage_state": "not_implemented",
       "passing_fixture_names": []
     },
     {
@@ -294,17 +273,10 @@
     {
       "assurance_row_id": "23",
       "label": "Verifiable transparency checkpoint format and offline verifier",
-      "assurance_status": "proven",
-      "fixtures_passed": 6,
-      "coverage_state": "covered",
-      "passing_fixture_names": [
-        "transparency: audit-head rollback detected",
-        "transparency: counter gap detected",
-        "transparency: duplicate counter (fork) detected",
-        "transparency: forged signature rejected",
-        "transparency: happy-path chain",
-        "transparency: replaced checkpoint breaks hash linkage"
-      ]
+      "assurance_status": "not_implemented",
+      "fixtures_passed": 0,
+      "coverage_state": "not_implemented",
+      "passing_fixture_names": []
     },
     {
       "assurance_row_id": "24",
@@ -317,30 +289,46 @@
     {
       "assurance_row_id": "25",
       "label": "Signed model-catalog verification (Rung 2 S1, catalog v3)",
-      "assurance_status": "partial",
+      "assurance_status": "not_implemented",
       "fixtures_passed": 0,
-      "coverage_state": "no_fixture",
+      "coverage_state": "not_implemented",
       "passing_fixture_names": []
     },
     {
       "assurance_row_id": "26",
       "label": "Fleet licensing and node-count enforcement (first paid tier)",
-      "assurance_status": "partial",
+      "assurance_status": "not_implemented",
       "fixtures_passed": 0,
-      "coverage_state": "no_fixture",
+      "coverage_state": "not_implemented",
       "passing_fixture_names": []
     },
     {
       "assurance_row_id": "27",
       "label": "Signed model manifest verified at provisioning (Rung 2 activation)",
+      "assurance_status": "not_implemented",
+      "fixtures_passed": 0,
+      "coverage_state": "not_implemented",
+      "passing_fixture_names": []
+    },
+    {
+      "assurance_row_id": "28",
+      "label": "Credential surrogacy at the egress gate (agent is never issued a bound secret)",
       "assurance_status": "partial",
       "fixtures_passed": 0,
       "coverage_state": "no_fixture",
       "passing_fixture_names": []
     },
     {
-      "assurance_row_id": "28",
-      "label": "Credential surrogacy at the egress gate (agent is never issued a bound secret)",
+      "assurance_row_id": "29",
+      "label": "No unrequested network contact (observed by packet capture)",
+      "assurance_status": "partial",
+      "fixtures_passed": 0,
+      "coverage_state": "no_fixture",
+      "passing_fixture_names": []
+    },
+    {
+      "assurance_row_id": "30",
+      "label": "Installed package matches its signed release record (`sanctuary verify-release`)",
       "assurance_status": "partial",
       "fixtures_passed": 0,
       "coverage_state": "no_fixture",

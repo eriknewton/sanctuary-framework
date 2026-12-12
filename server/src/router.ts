@@ -17,7 +17,6 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { randomBytes } from "node:crypto";
 import type { ApprovalGate } from "./principal-policy/gate.js";
-import type { ToolCallTrapRuntime } from "./honeypot/tool-call-trap-runtime.js";
 import {
   readCallScopeNote,
   runInCallScope,
@@ -103,8 +102,6 @@ const AGENT_CATALOG_HIDDEN_TOOLS = new Set([
 export interface ServerOptions {
   /** Approval gate - if provided, every tool call is evaluated before execution */
   gate?: ApprovalGate;
-  /** Pi-3 honeypot runtime for server-local fake tool catalog injection. */
-  toolCallTrapRuntime?: ToolCallTrapRuntime;
   /** Current wrapped-agent id for per-agent catalog visibility. */
   currentAgentId?: () => string | undefined;
   /** Audit log used to enforce MCP read/write behavior on broken chains. */
@@ -233,11 +230,7 @@ export function createServer(
 
   // Register tool listing
   server.setRequestHandler(ListToolsRequestSchema, async () => {
-    const honeypotTools =
-      options?.toolCallTrapRuntime?.listCatalogTools(
-        options.currentAgentId?.(),
-      ) ?? [];
-    const catalog = [...tools, ...honeypotTools].filter(
+    const catalog = tools.filter(
       (tool) => !AGENT_CATALOG_HIDDEN_TOOLS.has(tool.name)
     );
     return {
@@ -261,26 +254,6 @@ export function createServer(
     const callerIdentity = currentAgentId
       ? `agent:${currentAgentId}`
       : "agent:unknown";
-
-    const trapInvoke = await options?.toolCallTrapRuntime?.invokeIfTrap(
-      name,
-      typedArgs,
-      callerIdentity,
-    );
-    if (trapInvoke?.handled) {
-      const response = trapInvoke.response;
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text:
-              typeof response === "string"
-                ? response
-                : JSON.stringify(response, null, 2),
-          },
-        ],
-      };
-    }
 
     const tool = tools.find((t) => t.name === name);
     if (!tool) {
@@ -461,11 +434,6 @@ export function createServer(
         shouldBypassAuditIntegrity && options?.auditLog
           ? await options.auditLog.runAllowingIntegrityFindings(runHandler)
           : await runHandler();
-      options?.toolCallTrapRuntime?.recordToolCall(
-        name,
-        handlerArgs,
-        callerIdentity,
-      );
 
       stage = "state_OUTCOME";
       // Must match TOOL_OUTCOME_SHAPES in tool-outcome.ts: only the tool's own

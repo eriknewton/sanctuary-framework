@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 
-import { runJournaledMemoryProvenanceSignerPrune } from "../exit/bundle.js";
-import { canonicalizeToBytes } from "../mesh/canonical-json.js";
+import { runJournaledMemoryProvenanceSignerPrune } from "./memory-provenance-signer-prune-journal.js";
+import { canonicalizeToBytes } from "../core/canonical-json.js";
 import type { AuditLog } from "../operational/audit-log.js";
 import {
   KNOWN_SIGNERS_NAMESPACE,
   KnownSignersStore,
   knownSignerStorageKey,
-} from "../reputation/known-signers-store.js";
+} from "../cognitive/known-signers-store.js";
 import {
   SignerPruneError, initialSignerPruneOutcome, type SignerPruneOutcome,
 } from "../storage/signer-prune-outcome.js";

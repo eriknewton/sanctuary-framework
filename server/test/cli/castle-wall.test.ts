@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
@@ -2687,41 +2688,6 @@ describe("castle-wall operability fixes (drill 2026-06-13: F1/F2a/F2b/F3)", () =
   // ── FIX 3 (codex HIGH): the daemon entrypoint ROUTES opt-in Linux to the
   //    producer-signed gate, and everything else to the macOS/channel path. ──
   describe("runDaemon routing (FIX 3)", () => {
-    async function schedulerAbortHarness() {
-      const {
-        TRANSPARENCY_STOP_DRAIN_DEADLINE_MS,
-        startTransparencyScheduler,
-      } = await import("../../src/transparency/scheduler.js");
-      let state:
-        | import("../../src/transparency/scheduler.js").TransparencySchedulerAbortState
-        | undefined;
-      let releaseScheduler: (() => void) | undefined;
-      const scheduler = startTransparencyScheduler({
-        intervalMs: 1_000,
-        emit: async (abortState) => {
-          state = abortState;
-          await new Promise<void>((resolvePromise) => {
-            releaseScheduler = resolvePromise;
-          });
-        },
-        onError: () => undefined,
-      });
-      await vi.advanceTimersByTimeAsync(1_000);
-      if (state === undefined || releaseScheduler === undefined) {
-        throw new Error("scheduler did not start a transparency emission");
-      }
-      return {
-        state,
-        async abort() {
-          const stopped = scheduler.stop();
-          await vi.advanceTimersByTimeAsync(TRANSPARENCY_STOP_DRAIN_DEADLINE_MS);
-          await stopped;
-        },
-        release() {
-          releaseScheduler?.();
-        },
-      };
-    }
 
     it("the direct Linux daemon entrypoint restores the local chain anchor before activation", async () => {
       const source = await readFile(
@@ -2802,311 +2768,6 @@ describe("castle-wall operability fixes (drill 2026-06-13: F1/F2a/F2b/F3)", () =
       // It reached the real macOS daemon flow (a pin / credential failure).
       expect(err.text()).toMatch(/No pinned key found|Refusing to start/i);
     });
-
-    it("scheduled transparency emit carries the live abort state into checkpoint emission", async () => {
-      vi.useFakeTimers();
-      const abort = await schedulerAbortHarness();
-      try {
-        const { createTransparencyDaemonScheduledEmit } = await import(
-          "../../src/cli/castle-wall.js"
-        );
-        const { MemoryStorage } = await import("../../src/storage/memory.js");
-        const {
-          TRANSPARENCY_CHECKPOINT_NAMESPACE,
-          TRANSPARENCY_FLOOR_META_KEY,
-        } = await import("../../src/transparency/emitter.js");
-        const fortressPath = await mkdtemp(join(tmpdir(), "sanctuary-cw-transparency-"));
-        tempDirs.push(fortressPath);
-        const rulesDir = join(fortressPath, "policy", "egress", "rules");
-        await mkdir(rulesDir, { recursive: true });
-        await writeFile(
-          join(rulesDir, "allow-helper.json"),
-          JSON.stringify({ rule_id: "allow-helper", host: "helper.example" }),
-        );
-        const binaryPath = join(fortressPath, "daemon.js");
-        await writeFile(binaryPath, "console.log('daemon');");
-
-        const backing = new MemoryStorage();
-        const masterKey = generateRandomKey();
-        const auditLog = new AuditLog(backing, masterKey);
-        await auditLog.appendCritical({
-          layer: "l1",
-          operation: "egress_allowed",
-          identity_id: "fortress-test",
-          result: "success",
-          details: { rule_id: "allow-helper" },
-        });
-        const storage = new (class extends MemoryStorage {
-          override async read(namespace: string, key: string) {
-            const value = await backing.read(namespace, key);
-            if (namespace === "_meta" && key === TRANSPARENCY_FLOOR_META_KEY) {
-              await abort.abort();
-            }
-            return value;
-          }
-          override write(namespace: string, key: string, data: Uint8Array) {
-            return backing.write(namespace, key, data);
-          }
-          override delete(namespace: string, key: string, secureOverwrite?: boolean) {
-            return backing.delete(namespace, key, secureOverwrite);
-          }
-          override list(namespace: string, prefix?: string) {
-            return backing.list(namespace, prefix);
-          }
-        })();
-        const privateKey = generateRandomKey();
-        const publicKey = ed25519.getPublicKey(privateKey);
-        let signCalls = 0;
-        const signerClientInvoke: ShimInvoker = async (args, stdin) => {
-          if (args[0] === "get-pubkey") {
-            return { stdout: `${toBase64url(publicKey)}\n`, stderr: "", code: 0 };
-          }
-          if (args[0] === "sign-manifest" && stdin !== null) {
-            signCalls += 1;
-            return {
-              stdout: `${toBase64url(ed25519.sign(stdin, privateKey))}\n`,
-              stderr: "",
-              code: 0,
-            };
-          }
-          return { stdout: "", stderr: "unexpected signer request", code: 1 };
-        };
-        const out = new CaptureStream();
-        const err = new CaptureStream();
-        const scheduledEmit = createTransparencyDaemonScheduledEmit({
-          storage,
-          auditLog,
-          storagePath: fortressPath,
-          masterKey,
-          env: {},
-          signer: { kind: "helper", clientPath: "fixture-signer", invoke: signerClientInvoke },
-          globalPinnedPublicKeyPath: join(fortressPath, "absent-global-pin.bin"),
-          binaryPath,
-          version: "0.0.0-test",
-          out,
-          err,
-        });
-
-        const emitted = scheduledEmit(abort.state);
-        await expect(emitted).rejects.toThrow(/checkpoint signing/);
-        expect(signCalls).toBe(0);
-        expect(await backing.list(TRANSPARENCY_CHECKPOINT_NAMESPACE)).toHaveLength(0);
-        expect(await backing.read("_meta", TRANSPARENCY_FLOOR_META_KEY)).toBeNull();
-        expect(out.text()).toBe("");
-      } finally {
-        abort.release();
-        vi.useRealTimers();
-      }
-    });
-
-    it("scheduled transparency emit forwards the live abort state through every daemon checkpoint site", async () => {
-      vi.useFakeTimers();
-      const abort = await schedulerAbortHarness();
-      try {
-        const { createTransparencyDaemonScheduledEmit } = await import(
-          "../../src/cli/castle-wall.js"
-        );
-        const { MemoryStorage } = await import("../../src/storage/memory.js");
-        const { enableAnchoring } = await import(
-          "../../src/transparency/anchoring.js"
-        );
-        const { recordTransparencyAbortStateChecks } = await import(
-          "../helpers/transparency-abort-checks.js"
-        );
-        const fortressPath = await mkdtemp(join(tmpdir(), "sanctuary-cw-transparency-"));
-        tempDirs.push(fortressPath);
-        const rulesDir = join(fortressPath, "policy", "egress", "rules");
-        await mkdir(rulesDir, { recursive: true });
-        await writeFile(
-          join(rulesDir, "allow-helper.json"),
-          JSON.stringify({ rule_id: "allow-helper", host: "helper.example" }),
-        );
-        const binaryPath = join(fortressPath, "daemon.js");
-        await writeFile(binaryPath, "console.log('daemon');");
-
-        const storage = new MemoryStorage();
-        const masterKey = generateRandomKey();
-        const auditLog = new AuditLog(storage, masterKey);
-        await auditLog.appendCritical({
-          layer: "l1",
-          operation: "egress_allowed",
-          identity_id: "fortress-test",
-          result: "success",
-          details: { rule_id: "allow-helper" },
-        });
-        await enableAnchoring({
-          storage,
-          masterKey,
-          auditLog,
-          fortressId: "fortress-test",
-          abortState: abort.state,
-        });
-        const privateKey = generateRandomKey();
-        const publicKey = ed25519.getPublicKey(privateKey);
-        await writeFile(join(fortressPath, "castle-pinned-pubkey.bin"), publicKey);
-        await writeFile(
-          join(fortressPath, "castle-pinned-privkey.enc"),
-          JSON.stringify(encrypt(privateKey, masterKey)),
-        );
-        vi.stubGlobal("fetch", async () => ({
-          status: 201,
-          headers: { get: () => null },
-          text: async () =>
-            JSON.stringify({
-              "uuid-daemon": {
-                body: "ZHVtbXk=",
-                integratedTime: 1_760_000_000,
-                logID: "c0ffee".padEnd(64, "0"),
-                logIndex: 1,
-                verification: {
-                  inclusionProof: {
-                    checkpoint: "rekor.sigstore.dev - 1234\n",
-                    hashes: ["ab".repeat(32)],
-                    logIndex: 1,
-                    rootHash: "cd".repeat(32),
-                    treeSize: 2,
-                  },
-                  signedEntryTimestamp: "c2V0LXNpZw==",
-                },
-              },
-            }),
-        }));
-        const scheduledEmit = createTransparencyDaemonScheduledEmit({
-          storage,
-          auditLog,
-          storagePath: fortressPath,
-          masterKey,
-          env: {},
-          signer: { kind: "local" },
-          globalPinnedPublicKeyPath: join(fortressPath, "absent-global-pin.bin"),
-          binaryPath,
-          version: "0.0.0-test",
-          out: new CaptureStream(),
-          err: new CaptureStream(),
-        });
-
-        const checks = recordTransparencyAbortStateChecks();
-        try {
-          await scheduledEmit(abort.state);
-          for (const [phase, expectedCount] of [
-            ["transparency signer resolution", 1],
-            ["local transparency signer decrypt", 1],
-            ["counter-floor key derivation", 1],
-            ["anchoring config key derivation", 2],
-            ["anchor key derivation", 1],
-          ] as const) {
-            expect(
-              checks.calls.filter(
-                (call) =>
-                  call.state === abort.state && call.phase === phase,
-              ),
-            ).toHaveLength(expectedCount);
-          }
-        } finally {
-          checks.stop();
-        }
-      } finally {
-        vi.unstubAllGlobals();
-        abort.release();
-        vi.useRealTimers();
-      }
-    });
-
-    it.each([
-      ["spread-forged", "spread"],
-      ["cast-forged", "cast"],
-    ] as const)(
-      "scheduled transparency emit refuses a %s abort state before signer use",
-      async (_label, forgeKind) => {
-        vi.useFakeTimers();
-        const abort = await schedulerAbortHarness();
-        try {
-          const { createTransparencyDaemonScheduledEmit } = await import(
-            "../../src/cli/castle-wall.js"
-          );
-          const { MemoryStorage } = await import("../../src/storage/memory.js");
-          const {
-            TRANSPARENCY_CHECKPOINT_NAMESPACE,
-            TRANSPARENCY_FLOOR_META_KEY,
-          } = await import("../../src/transparency/emitter.js");
-          const fortressPath = await mkdtemp(join(tmpdir(), "sanctuary-cw-transparency-"));
-          tempDirs.push(fortressPath);
-          const rulesDir = join(fortressPath, "policy", "egress", "rules");
-          await mkdir(rulesDir, { recursive: true });
-          await writeFile(
-            join(rulesDir, "allow-helper.json"),
-            JSON.stringify({ rule_id: "allow-helper", host: "helper.example" }),
-          );
-          const binaryPath = join(fortressPath, "daemon.js");
-          await writeFile(binaryPath, "console.log('daemon');");
-
-          const storage = new MemoryStorage();
-          const masterKey = generateRandomKey();
-          const auditLog = new AuditLog(storage, masterKey);
-          await auditLog.appendCritical({
-            layer: "l1",
-            operation: "egress_allowed",
-            identity_id: "fortress-test",
-            result: "success",
-            details: { rule_id: "allow-helper" },
-          });
-          const privateKey = generateRandomKey();
-          const publicKey = ed25519.getPublicKey(privateKey);
-          let signCalls = 0;
-          const signerClientInvoke: ShimInvoker = async (args, stdin) => {
-            if (args[0] === "get-pubkey") {
-              return { stdout: `${toBase64url(publicKey)}\n`, stderr: "", code: 0 };
-            }
-            if (args[0] === "sign-manifest" && stdin !== null) {
-              signCalls += 1;
-              return {
-                stdout: `${toBase64url(ed25519.sign(stdin, privateKey))}\n`,
-                stderr: "",
-                code: 0,
-              };
-            }
-            return { stdout: "", stderr: "unexpected signer request", code: 1 };
-          };
-          const out = new CaptureStream();
-          const err = new CaptureStream();
-          const scheduledEmit = createTransparencyDaemonScheduledEmit({
-            storage,
-            auditLog,
-            storagePath: fortressPath,
-            masterKey,
-            env: {},
-            signer: { kind: "helper", clientPath: "fixture-signer", invoke: signerClientInvoke },
-            globalPinnedPublicKeyPath: join(fortressPath, "absent-global-pin.bin"),
-            binaryPath,
-            version: "0.0.0-test",
-            out,
-            err,
-          });
-
-          const forged =
-            forgeKind === "spread"
-              ? ({
-                  ...abort.state,
-                  assertNotAborted(): void {},
-                } as unknown as import("../../src/transparency/scheduler.js").TransparencySchedulerAbortState)
-              : ({
-                  aborted: false,
-                  assertNotAborted(): void {},
-                } as unknown as import("../../src/transparency/scheduler.js").TransparencySchedulerAbortState);
-
-          await expect(scheduledEmit(forged)).rejects.toThrow(
-            /transparency signer resolution/,
-          );
-          expect(signCalls).toBe(0);
-          expect(await storage.list(TRANSPARENCY_CHECKPOINT_NAMESPACE)).toHaveLength(0);
-          expect(await storage.read("_meta", TRANSPARENCY_FLOOR_META_KEY)).toBeNull();
-          expect(out.text()).toBe("");
-        } finally {
-          abort.release();
-          vi.useRealTimers();
-        }
-      },
-    );
   });
 
   /**
@@ -3127,13 +2788,8 @@ describe("castle-wall operability fixes (drill 2026-06-13: F1/F2a/F2b/F3)", () =
      * Runs the real `runDaemon` Linux producer-signed branch with a substituted
      * activation completeness and returns everything it printed.
      *
-     * The foreground wait is exited WITHOUT signalling the process (a synthetic
-     * SIGTERM would also fire the test runner's own handlers): the transparency
-     * cadence is deliberately unparseable, which the daemon refuses AFTER the
-     * operator copy is written. Failure mode if that ordering ever moves: the
-     * captured stdout comes back missing the verdict line entirely rather than
-     * carrying the wrong one, so these assertions fail loudly instead of
-     * silently passing on an empty stream.
+     * Invoke only this daemon's registered stop callback, so teardown exercises
+     * the foreground path without signalling the test runner's own handlers.
      */
     async function runLinuxDaemon(
       completeness: CastleWallActivationCompleteness,
@@ -3160,6 +2816,13 @@ describe("castle-wall operability fixes (drill 2026-06-13: F1/F2a/F2b/F3)", () =
       linuxActivationCompletenessOverride = completeness;
       const out = new CaptureStream();
       const err = new CaptureStream();
+      const once = process.once.bind(process);
+      const registered = vi.spyOn(process, "once").mockImplementation((event, listener) => {
+        const result = once(event, listener);
+        if (event === "SIGTERM") queueMicrotask(() => listener());
+        return result;
+      });
+      try {
       await runDaemon([], {
         out,
         err,
@@ -3168,14 +2831,13 @@ describe("castle-wall operability fixes (drill 2026-06-13: F1/F2a/F2b/F3)", () =
           SANCTUARY_PASSPHRASE: passphrase,
           SANCTUARY_CASTLE_LOCAL_SIGN: "1",
           [LINUX_PRODUCER_SIGNED_ACTIVATION_ENV]: "1",
-          // See the note above: this is the deterministic foreground exit.
-          SANCTUARY_TRANSPARENCY_INTERVAL: "not-a-cadence",
         },
         platform: "linux",
         // Non-root: keeps this on the shared audit chain, off the root
         // daemon-namespace migration, which is not what these tests pin.
         getuid: () => 501,
       });
+      } finally { registered.mockRestore(); }
       return out.text();
     }
 

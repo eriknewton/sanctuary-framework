@@ -19,7 +19,6 @@ export const STRUCTURAL_HONESTY_CLAIM_IDS = [
   "castle-wall-cli.content-filter-enabled",
   "observe.source-state",
   "observe.candidate-census",
-  "evidence-pack.inventory.empty-verified",
 ] as const;
 
 export type StructuralHonestyClaimId = typeof STRUCTURAL_HONESTY_CLAIM_IDS[number];

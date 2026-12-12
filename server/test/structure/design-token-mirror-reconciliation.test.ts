@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * Design-token mirror reconciliation guard.
  *
@@ -94,12 +95,10 @@ const MIRROR_ONLY_ALLOWED: Record<string, Record<string, string>> = {
   "server/docs/design-refs/sprint-piece-2/tokens.css": {
     "--space-7": "the design reference lays out a 48px step the shipped surfaces never use",
   },
-  "menubar/src/styles/popover.css": {},
 };
 
 const MIRRORS = [
   "server/docs/design-refs/sprint-piece-2/tokens.css",
-  "menubar/src/styles/popover.css",
 ] as const;
 
 describe("design-token mirrors reconcile with the canonical paper/ink constant", () => {

@@ -1,3 +1,5 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 import { describe, expect, it } from "vitest";
 import { runCli, CLI_SUBPROCESS_TEST_TIMEOUT_MS } from "./helpers/run-cli";
 
@@ -14,24 +16,6 @@ const cases: Array<{
     flag: "--input",
   },
   {
-    name: "anomaly subscribe",
-    args: ["anomaly", "subscribe", "--help"],
-    summary: "sanctuary anomaly subscribe.",
-    flag: "--classifier",
-  },
-  {
-    name: "exit export",
-    args: ["exit", "export", "--help"],
-    summary: "sanctuary exit export.",
-    flag: "--out",
-  },
-  {
-    name: "did-web issue",
-    args: ["did-web", "issue", "--help"],
-    summary: "sanctuary did-web issue.",
-    flag: "--authority-host",
-  },
-  {
     name: "identity show",
     args: ["identity", "show", "--help"],
     summary: "sanctuary identity show.",
@@ -42,24 +26,6 @@ const cases: Array<{
     args: ["agents", "list", "--help"],
     summary: "sanctuary agents list.",
     flag: "--json",
-  },
-  {
-    name: "policy compile",
-    args: ["policy", "compile", "--help"],
-    summary: "sanctuary policy compile.",
-    flag: "--help",
-  },
-  {
-    name: "intelligence diagnose",
-    args: ["intelligence", "diagnose", "--help"],
-    summary: "sanctuary intelligence diagnose.",
-    flag: "--fortress",
-  },
-  {
-    name: "intelligence config-reset",
-    args: ["intelligence", "config-reset", "--help"],
-    summary: "sanctuary intelligence config-reset.",
-    flag: "--fortress",
   },
 ];
 

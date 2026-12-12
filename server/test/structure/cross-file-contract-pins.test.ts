@@ -1,3 +1,5 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * Cross-file contract pin reconciliation guard.
  *
@@ -365,7 +367,7 @@ describe("frozen wire strings have exactly one declaration in server/src", () =>
       literal: "sanctuary.signature-bundle.v1",
       declaredIn: "server/src/core/crypto-suite-registry.ts",
       allowedElsewhere: {} as Record<string, string>,
-      mustReference: ["server/src/v1/federation-revocation.ts"],
+      mustReference: [],
     },
   ] as const;
 
@@ -447,24 +449,6 @@ describe("audit chain constants are shared, not mirrored", () => {
     }
   });
 
-  it("the verifier imports them from the zero-import module", () => {
-    expect(read(VERIFIER)).toContain("audit/checkpoint-shape.js");
-    // Persisted producer keys are the complete closed split parser contract, not a selected field subset.
-    const split = read("server/src/evidence-pack/split-statement-contract.ts");
-    const arrays = {
-      AUDIT_CHECKPOINT_REQUIRED_KEYS: ["schema_version", "checkpoint_kind", "checkpoint_sequence", "from_sequence", "root_hash", "previous_checkpoint_sequence", "signed_at", "signer_kid", "signature", "signature_algorithm", "payload_encoding", "unsigned"],
-      AUDIT_CHECKPOINT_OPTIONAL_KEYS: ["unsigned_reason", "public_key"],
-    };
-    for (const [name, expected] of Object.entries(arrays)) {
-      const declaration = read(SHAPE).match(new RegExp(`export const ${name} = \\[([\\s\\S]*?)\\] as const`));
-      expect([...((declaration?.[1] ?? "").matchAll(/"([^"]+)"/g))].map(match => match[1]).sort()).toEqual([...expected].sort());
-      expect(split.slice(0, split.indexOf("export { MANIFEST_DOMAIN }"))).toContain(name);
-      expect(split).not.toMatch(new RegExp(`(?:const|let) ${name}\\s*=`));
-    }
-    expect(split.replace(/\s+/g, "")).toContain("C.object(C.parseSnapshotJSON(bytes,C.MAX_JSONL_LINE_BYTES),AUDIT_CHECKPOINT_REQUIRED_KEYS,AUDIT_CHECKPOINT_OPTIONAL_KEYS)");
-
-  });
-
   it("the hand-copied canonicalJson bodies are identical", () => {
     // This one function is still duplicated: checkpointSigningBytes needs
     // core/encoding.ts and cannot move to the zero-import module, so
@@ -486,182 +470,6 @@ describe("audit chain constants are shared, not mirrored", () => {
     };
     expect(extract(read(VERIFIER))).toBe(extract(read(CHAIN)));
   });
-});
-
-describe("mirrored declarations hold equal values and name their counterpart", () => {
-  interface Pair {
-    readonly canonicalName: string;
-    readonly mirrorName: string;
-    /** Override when one side builds its value from another constant. */
-    readonly resolveCanonical?: (source: string) => string | null;
-    /** Override when the mirror side is a bare literal, not a named const. */
-    readonly resolveMirror?: (source: string) => string | null;
-  }
-
-  interface MirrorGroup {
-    readonly label: string;
-    readonly canonical: string;
-    readonly mirrors: readonly string[];
-    readonly pairs: readonly Pair[];
-  }
-
-  const literalPresence =
-    (literal: string) =>
-    (source: string): string | null =>
-      containsQuotedLiteral(source, literal) ? literal : null;
-
-  const SPKI_PREFIX = "3059301306072a8648ce3d020106082a8648ce3d030107034200";
-
-  const groups: readonly MirrorGroup[] = [
-    {
-      label: "transparency checkpoint / offline verifier",
-      canonical: "server/src/transparency/checkpoint.ts",
-      mirrors: ["server/src/transparency/verify.ts"],
-      pairs: [
-        {
-          canonicalName: "TRANSPARENCY_CHECKPOINT_SCHEMA_VERSION",
-          mirrorName: "TRANSPARENCY_CHECKPOINT_SCHEMA_VERSION",
-        },
-        {
-          canonicalName: "TRANSPARENCY_CHECKPOINT_GENESIS",
-          mirrorName: "TRANSPARENCY_CHECKPOINT_GENESIS",
-        },
-        {
-          canonicalName: "TRANSPARENCY_BUNDLE_FORMAT",
-          mirrorName: "TRANSPARENCY_BUNDLE_FORMAT",
-        },
-        {
-          // checkpoint.ts builds the prefix as `${DOMAIN}\n`; verify.ts spells
-          // the whole thing. Resolve the template to compare like with like.
-          canonicalName: "TRANSPARENCY_CHECKPOINT_DOMAIN_PREFIX",
-          mirrorName: "TRANSPARENCY_CHECKPOINT_DOMAIN_PREFIX",
-          resolveCanonical: (source) => {
-            const domain = tsConst(source, "TRANSPARENCY_CHECKPOINT_DOMAIN");
-            return domain === null ? null : `${domain}\\n`;
-          },
-        },
-      ],
-    },
-    {
-      label: "transparency anchor / offline anchor verifier",
-      canonical: "server/src/transparency/anchor.ts",
-      mirrors: ["server/src/transparency/anchor-verify.ts"],
-      pairs: [
-        {
-          canonicalName: "TRANSPARENCY_ANCHOR_SCHEMA_VERSION",
-          mirrorName: "ANCHOR_SCHEMA_VERSION",
-        },
-        {
-          canonicalName: "TRANSPARENCY_ANCHOR_COMMITMENT_DOMAIN",
-          mirrorName: "ANCHOR_COMMITMENT_DOMAIN",
-        },
-        {
-          // anchor.ts inlines the SPKI prefix inside anchorPublicKeyPem, so
-          // neither side can be read as a named const on the producer side.
-          canonicalName: "SPKI_P256_PREFIX_HEX (inline in anchorPublicKeyPem)",
-          mirrorName: "SPKI_P256_PREFIX_HEX",
-          resolveCanonical: literalPresence(SPKI_PREFIX),
-          resolveMirror: literalPresence(SPKI_PREFIX),
-        },
-      ],
-    },
-    {
-      // The build-step copy script is plain .mjs and cannot import the loader,
-      // so the asset byte pin is mirrored; the signing tool rewrites both.
-      label: "packaged model manifest asset pin / build copy script",
-      canonical: "server/src/intelligence/packaged-model-manifest.ts",
-      mirrors: ["server/scripts/copy-model-manifest-v2-asset.mjs"],
-      pairs: [
-        {
-          canonicalName: "PACKAGED_MODEL_MANIFEST_V2_ASSET_SHA256",
-          mirrorName: "EXPECTED_MODEL_MANIFEST_V2_ASSET_SHA256",
-        },
-        {
-          canonicalName: "PACKAGED_MODEL_MANIFEST_V2_ASSET_RELATIVE_PATH",
-          mirrorName: "ASSET_RELATIVE_PATH",
-        },
-      ],
-    },
-    {
-      label: "mesh v2 hybrid certificate versions",
-      canonical: "server/src/mesh/trust-root-hybrid.ts",
-      mirrors: ["server/src/mesh/types.ts"],
-      pairs: [
-        {
-          canonicalName: "FORTRESS_MASTER_KEY_VERSION_V2_HYBRID",
-          mirrorName: "(literal type)",
-          resolveMirror: literalPresence(
-            "sanctuary.fortress-master.v2.hybrid-ed25519-ml-dsa-65"
-          ),
-        },
-        {
-          canonicalName: "PRINCIPAL_CERTIFICATE_VERSION_V2_HYBRID",
-          mirrorName: "(literal type)",
-          resolveMirror: literalPresence(
-            "sanctuary.principal-cert.v2.hybrid-ed25519-ml-dsa-65"
-          ),
-        },
-        {
-          canonicalName: "NODE_IDENTITY_CERTIFICATE_VERSION_V2_HYBRID",
-          mirrorName: "(literal type)",
-          resolveMirror: literalPresence(
-            "sanctuary.node-cert.v2.hybrid-ed25519-ml-dsa-65"
-          ),
-        },
-      ],
-    },
-  ];
-
-  for (const group of groups) {
-    describe(group.label, () => {
-      it("every mirrored declaration holds the canonical value", () => {
-        const canonicalSource = read(group.canonical);
-        for (const pair of group.pairs) {
-          const expected = pair.resolveCanonical
-            ? pair.resolveCanonical(canonicalSource)
-            : tsConst(canonicalSource, pair.canonicalName);
-          expect(
-            expected,
-            `${group.canonical} does not declare ${pair.canonicalName}`
-          ).not.toBeNull();
-
-          for (const mirror of group.mirrors) {
-            const mirrorSource = read(mirror);
-            const actual = pair.resolveMirror
-              ? pair.resolveMirror(mirrorSource)
-              : tsConst(mirrorSource, pair.mirrorName);
-            expect(
-              actual,
-              `${mirror}: ${pair.mirrorName} should equal ${pair.canonicalName} in ${group.canonical}`
-            ).toBe(expected);
-          }
-        }
-      });
-
-      it("each mirror names the canonical file in a comment", () => {
-        // Pin comments spell sibling modules without the leading `server/src/`,
-        // matching the convention used throughout server/src.
-        const canonicalRef = group.canonical.replace(/^server\/src\//, "");
-        for (const mirror of group.mirrors) {
-          expect(
-            read(mirror).includes(canonicalRef),
-            `${mirror} must carry a comment naming ${canonicalRef}`
-          ).toBe(true);
-        }
-      });
-
-      it("the canonical file names its mirrors in a comment", () => {
-        const canonicalSource = read(group.canonical);
-        for (const mirror of group.mirrors) {
-          const mirrorRef = mirror.replace(/^server\/src\//, "");
-          expect(
-            canonicalSource.includes(mirrorRef),
-            `${group.canonical} must carry a comment naming ${mirrorRef}`
-          ).toBe(true);
-        }
-      });
-    });
-  }
 });
 
 describe("the account-name contract is shared, not mirrored", () => {
@@ -997,12 +805,7 @@ describe("shared encoding vocabulary is spelled uniformly", () => {
   const surfaces = [
     "server/src/audit/checkpoint-shape.ts",
     "server/src/operational/audit-log.ts",
-    "server/src/transparency/checkpoint.ts",
-    "server/src/transparency/emitter.ts",
-    "server/src/transparency/verify.ts",
     "server/src/cognitive/tools.ts",
-    "server/src/workload-lifecycle/host-attestation.ts",
-    "server/src/workload-lifecycle/undeclared-finding.ts",
   ];
 
   it("the enumerated surfaces are exactly the ones that use the name", () => {
@@ -1021,40 +824,6 @@ describe("shared encoding vocabulary is spelled uniformly", () => {
       if (file === "server/src/audit/checkpoint-shape.ts") continue;
       const ref = file.replace(/^server\/src\//, "");
       expect(shape.includes(ref), `checkpoint-shape.ts should name ${ref}`).toBe(true);
-    }
-  });
-});
-
-describe("menubar status classes: dynamic producer, static consumer", () => {
-  // Lives outside server/src, so CI's fail-before revert (which reverts only
-  // server/src) leaves these assertions passing. That is expected; the
-  // server/src groups above carry the fail-before weight.
-  const PRODUCER = "menubar/src/popover/popover.ts";
-  const CSS = "menubar/src/styles/popover.css";
-  const CLIENT = "menubar/src/api/client.ts";
-
-  it("the CSS names its runtime producer", () => {
-    const css = read(CSS);
-    expect(css).toContain("menubar/src/popover/popover.ts");
-    expect(css).toContain("menubar/src/api/client.ts");
-  });
-
-  it("the producer names the CSS it drives", () => {
-    expect(read(PRODUCER)).toContain("menubar/src/styles/popover.css");
-  });
-
-  it("every non-connected union member has a CSS rule", () => {
-    const union = /connection_status:\s*([^;]+);/.exec(read(CLIENT));
-    expect(union, "connection_status union not found in client.ts").not.toBeNull();
-    const members = [...union![1]!.matchAll(/'([a-z-]+)'/g)].map((m) => m[1]!);
-    expect(members).toContain("connected");
-    const css = read(CSS);
-    for (const member of members) {
-      if (member === "connected") continue; // base .status-dot colour IS connected
-      expect(
-        css.includes(`.status-${member} `),
-        `${CSS} has no rule for .status-${member}, which the producer can emit`
-      ).toBe(true);
     }
   });
 });

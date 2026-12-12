@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * Castle Wall audit consumer tests.
  *
@@ -568,7 +569,7 @@ describe("castle-wall/runtime/audit-consumer : ingestMetricBatch", () => {
 });
 
 import { ed25519 } from "@noble/curves/ed25519";
-import { canonicalize } from "../../../src/mesh/canonical-json.js";
+import { canonicalize } from "../../../src/core/canonical-json.js";
 import { producerSigningBytes } from "../../../src/castle-wall/runtime/producer-signature.js";
 import { CASTLE_WALL_PRODUCER_SIG_KEY_ID_V1 } from "../../../src/castle-wall/constants.js";
 const FLOW_NOW = Date.parse("2026-11-04T00:00:00Z");
@@ -1104,7 +1105,6 @@ describe("castle-wall/runtime/audit-consumer : ingestMetricBatch", () => {
     });
 });
 });
-
 // These controls begin after the same signed head has settled in both consumers.
 const windowCases = [
   ["ordered append flush and ACK", "accepted"],

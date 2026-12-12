@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 // fail-before-exempt: call sites only pass the capturedAtUnixMs argument the signer now requires; no tested behavior changed.
 /**
  * Castle Wall macOS IPC listener tests.
@@ -32,7 +33,7 @@ import { join } from "node:path";
 import { ed25519 } from "@noble/curves/ed25519";
 
 import { frame, parseFrame } from "../../../src/castle-wall/ipc/framing.js";
-import { canonicalize } from "../../../src/mesh/canonical-json.js";
+import { canonicalize } from "../../../src/core/canonical-json.js";
 import type {
   ArmLeaseNotification,
   CastleWallMessage,
@@ -1410,7 +1411,6 @@ describe("MacOSFlowIpcListener", () => {
     const h = await newHarness([SAMPLE_RULE]);
     registerHarness(h);
     const { buf } = await subscribedClient(h.socketPath);
-
     const stamp = "2026-08-01T00:00:00.000Z";
     await h.listener.broadcastArmLease({
       type: "arm_lease",

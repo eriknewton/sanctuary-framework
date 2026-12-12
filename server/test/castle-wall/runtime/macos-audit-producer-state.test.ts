@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,7 +13,7 @@ import {
 import { producerSigningBytes } from "../../../src/castle-wall/runtime/producer-signature.js";
 import type { PersistedChainAnchor } from "../../../src/castle-wall/runtime/audit-consumer.js";
 import { CASTLE_WALL_PRODUCER_SIG_KEY_ID_V1 } from "../../../src/castle-wall/constants.js";
-import { canonicalize } from "../../../src/mesh/canonical-json.js";
+import { canonicalize } from "../../../src/core/canonical-json.js";
 
 const privateKey = ed25519.utils.randomPrivateKey();
 const publicKeyB64url = toBase64url(ed25519.getPublicKey(privateKey));

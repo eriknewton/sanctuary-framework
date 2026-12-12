@@ -1,3 +1,5 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 import { createFixtureLivenessSource } from "../helpers/fixture-liveness-source.js"; import { describe, expect, it, afterEach } from "vitest";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -606,25 +608,6 @@ describe("posture route layer", () => {
     const tierB = body.query_privacy.rows.find((r: { tier: string }) => r.tier === "B");
     expect(tierB.status).not.toBe("active");
   });
-
-  it("mounts the previously-orphaned /api/query-anonymity/stats behind the posture router", async () => {
-    const base = await serve(baseDeps(newLog(), []));
-    const res = await fetch(`${base}/api/query-anonymity/stats`);
-    expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.window).toBe("24h");
-    expect(body.total_outbound_calls).toBe(0);
-    expect(body.total_headers_stripped).toBe(0);
-  });
-
-  it("fails closed with 503 on the stats endpoint when the audit log is locked (never empty-green)", async () => {
-    const base = await serve(baseDeps(null, []));
-    const res = await fetch(`${base}/api/query-anonymity/stats`);
-    expect(res.status).toBe(503);
-    const body = await res.json();
-    expect(body.error).toBe("query_privacy_unavailable");
-    expect(body.origin_machine).toBe(FORTRESS);
-  });
 });
 
 // ── Recognition + portability panel (P5): impartiality contract ──────────────
@@ -958,12 +941,11 @@ it.each(["castle-wall", "digest", "feature-health"])("direct %s derives restrict
       } else {
         expect(body.audit_integrity_ok).toBe(producer !== "unknown" && producer !== "unreadable");
         if (producer === "unknown" || producer === "unreadable") expect(body.rows.every((row: any) => row.status !== "active")).toBe(true);
-        if (broker === "unreadable") expect(body.rows.find((row: any) => row.feature_id === "secret_broker_daemon")).toMatchObject({ status: "unknown", basis: "integrity_tainted" });
+        expect(body.rows.some((row: any) => row.feature_id === "secret_broker_daemon")).toBe(false);
       }
     }
   } finally { await log.flush(); }
 });
-
 
 it("marks the roster observation unavailable when an owner lacks the all-owner reader", async () => {
   const home = await buildHome(baseDeps(newLog(), [wrappedAgent("a1", "claude_code")], { ownerIdentityId: FORTRESS }));

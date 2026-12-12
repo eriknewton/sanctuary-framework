@@ -3,7 +3,6 @@ import "../fixtures/castle-wall/boundary-admission.js";
 import "../fixtures/castle-wall/deny-by-default.js";
 import "../fixtures/castle-wall/custody-key-gate.js";
 import "../fixtures/castle-wall/identity-signing-tool-registry-guard.js";
-import "../fixtures/castle-wall/sentinel-registration.js";
 import { listClaims } from "../registry.js";
 
 const EXPECTED_FIXTURES = [
@@ -21,11 +20,6 @@ const EXPECTED_FIXTURES = [
   "custody-key-gate: gate-toggle race produces deterministic outcome",
   "identity-signing-tool-registry-guard: tool-registry sign permitted",
   "identity-signing-tool-registry-guard: raw sign rejected",
-  "identity-signing-tool-registry-guard: AP2 mandate sign via Key 17 permitted",
-  "identity-signing-tool-registry-guard: ERC-8004 identity sign via Key 17 permitted",
-  "sentinel-registration: register baseline sentinel",
-  "sentinel-registration: register observation sentinel eBPF",
-  "sentinel-registration: register observation sentinel auditd",
 ] as const;
 
 function fixtureByName(name: string) {

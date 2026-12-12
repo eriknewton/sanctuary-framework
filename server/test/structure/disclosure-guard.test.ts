@@ -1,3 +1,5 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * DISCLOSURE guard — structural cover for the non-disclosure rule.
  *
@@ -177,7 +179,7 @@ const MUST_FAIL: ReadonlyArray<{ shape: string; body: string }> = [
   },
   {
     shape: "class plus a different subsystem, no file",
-    body: "A counter under the fortress recovery flow can be replayed to roll the tip back.",
+    body: "A counter under the proxy request flow can be replayed to roll the tip back.",
   },
   {
     shape: "class plus a directory scope, no subsystem word",
@@ -185,7 +187,7 @@ const MUST_FAIL: ReadonlyArray<{ shape: string; body: string }> = [
   },
   {
     shape: "class plus scope, phrased as an omission",
-    body: "The mesh sync loop grants admission without any check on the caller.",
+    body: "The cognitive write path grants admission without any check on the caller.",
   },
   {
     shape: "runnable command in a body that also names a defect",
@@ -208,10 +210,6 @@ const MUST_FAIL: ReadonlyArray<{ shape: string; body: string }> = [
       "Reproduction: start the listener with the default profile and replay the",
       "frame. The mishandling is in server/src/router.ts:270.",
     ].join("\n"),
-  },
-  {
-    shape: "wave analogue 2: first scrub, still naming a file with defect adjacency",
-    body: "The same vulnerability remains in server/src/recovery/escrow.ts, outside this layer.",
   },
   {
     // The second scrub. Named no file, and the first version of this checker
@@ -516,7 +514,7 @@ describe("disclosure guard — checker behaviour", () => {
 
   it("refuses a residual-instance claim beside a scope, with no file named", () => {
     const run = runChecker(
-      "A further instance of the same class exists outside the mesh layer.",
+      "A further instance of the same class exists outside the cognitive layer.",
     );
     expect(run.status).toBe(1);
     expect(run.stdout).toContain("D8-LOCALIZED");
@@ -664,7 +662,6 @@ describe("disclosure guard — CI wiring", () => {
     expect(workflow).toContain("scripts/check-disclosure.sh");
     expect(workflow).toMatch(/^on:\s*\n\s+pull_request:/m);
   });
-
   it("reads the description from the environment, never from a run-step expression", () => {
     const workflow = readFileSync(WORKFLOW_PATH, "utf8");
     // A description is attacker-controlled text on a fork pull request.

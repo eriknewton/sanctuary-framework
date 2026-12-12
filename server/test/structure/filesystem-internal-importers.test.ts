@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * Import-graph pin for the two internal entries of storage/filesystem.ts.
  *
@@ -62,8 +63,6 @@ const GENERATED_PATHS = new Set(["node_modules", "dist", "dist-typecheck", "evid
  * so is every local module it imports in turn.
  */
 const REVIEWED_OUT_OF_ROOT_IMPORTS = new Set([
-  "scripts/calibrate-d5-perf.ts -> ../test/agent-contract/fixture.js",
-  "scripts/evidence-pack-drill-isolation.ts -> ../test/setup/keychain-memory-store.js",
   "scripts/gen-at-rest-fixtures.ts -> ../test/fixtures/at-rest/fixture-stores.js",
 ]);
 /**
@@ -75,7 +74,7 @@ const PACKAGE_BARREL_IMPORTS = new Set(["examples/dashboard-example.mjs -> ../di
 /** The exact top-level build configuration files in server/, which configure the build but are not shipped. */
 const BUILD_CONFIG_FILES = new Set([
   "eslint.config.js", "playwright.config.ts", "stryker.config.mjs", "tsup.boot-runtime.config.ts",
-  "tsup.config.ts", "tsup.evidence-pack.config.ts", "vitest.config.ts",
+  "tsup.config.ts", "vitest.config.ts",
 ]);
 /** Specifiers that name the Node built-in module system, whose factory can build a loader. */
 const BUILTIN_MODULE_SPECIFIERS = new Set(["module", "node:module"]);

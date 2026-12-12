@@ -124,7 +124,6 @@ ${POSTURE_AUDIT_TIMESTAMP_PARSER_SOURCE}
 const cfgEl = document.getElementById("dashboard-config");
 const config = cfgEl ? JSON.parse(cfgEl.textContent || "{}") : {};
 const HUB = config.hubApiBase || "/api/hub";
-const AUTO_TRIGGER = "/api/auto-trigger";
 const POLICY = "/api/policy";
 const INBOX_PREFS = "/api/inbox/unified/prefs";
 const STREAM = config.streamUrl || "/api/stream";
@@ -198,12 +197,8 @@ const DASHBOARD_MODE_NOT_SERVED_MESSAGE = ${JSON.stringify(DASHBOARD_CLIENT_MODE
 const sourceReads = new Map([
   INBOX_PREFS, HUB + "/agents", HUB + "/inbox", HUB + "/activity",
   "/api/posture/evidence",
-  HUB + "/policies", HUB + "/activity?category=privacy", HUB + "/activity?category=handoff",
-  HUB + "/recognition/did-web", HUB + "/intelligence/status", HUB + "/intelligence/config",
-  HUB + "/chat/concierge/history", POLICY + "/current", AUTO_TRIGGER + "/rules",
-  AUTO_TRIGGER + "/recommendations", AUTO_TRIGGER + "/details",
-  "/api/honeypot/tool-traps", "/api/honeypot/credential-traps",
-  "/api/sovereignty", "/api/posture/home", "/api/anomaly/findings", "/api/fleet/roster", "/api/sentinels/findings"
+  HUB + "/policies", HUB + "/activity?category=privacy", HUB + "/activity?category=handoff", POLICY + "/current",
+  "/api/sovereignty", "/api/posture/home", "/api/fleet/roster",
 ].map(function (path) { return [readKey(path), { state: "state_UNREAD", refreshing: false, error: null, failures: 0, nextReadAt: 0, revision: 0, lastReadAt: 0 }]; }));
 const READ_BACKOFF_MAX_MS = 60 * 1000; // At most one automatic retry per minute after repeated failures.
 function readKey(url) {
@@ -257,9 +252,6 @@ function validateReadBody(key, body) {
     [HUB + "/agents", "agents"], [HUB + "/inbox", "items"],
     [HUB + "/activity", "entries"], [HUB + "/activity?category=privacy", "entries"],
     [HUB + "/activity?category=handoff", "entries"], [HUB + "/policies", "policies"],
-    [HUB + "/chat/concierge/history", "messages"], [AUTO_TRIGGER + "/rules", "rules"],
-    [AUTO_TRIGGER + "/recommendations", "recommendations"], ["/api/anomaly/findings", "findings"],
-    ["/api/honeypot/tool-traps", "traps"], ["/api/honeypot/credential-traps", "traps"], ["/api/sentinels/findings", "findings"]
   ];
   if (key === readKey("/api/fleet/roster") && (!body || typeof body.available !== "boolean" || !Array.isArray(body.nodes) || !body.nodes.every(function (node) {
     return node && typeof node.node_id === "string" && mfpOptionalText(node.label) && mfpOptionalText(node.trust_state) &&
@@ -268,16 +260,9 @@ function validateReadBody(key, body) {
       mfpOptionalText(node.reach) && mfpOptionalText(node.last_sync_received_at) &&
       (node.policy == null || (typeof node.policy === "object" && mfpOptionalText(node.policy.drift_state)));
   }))) return false;
-  if (key === readKey("/api/sentinels/findings") && (!data || !Array.isArray(data.findings) || !data.findings.every(function (finding) {
-    return finding && typeof finding.finding_id === "string" && mfpOptionalText(finding.summary) && mfpOptionalText(finding.severity) &&
-      mfpOptionalText(finding.sentinel_id) && mfpOptionalText(finding.agent_id) && mfpOptionalText(finding.observed_at) &&
-      (finding.evidence_audit_ids == null || (Array.isArray(finding.evidence_audit_ids) && finding.evidence_audit_ids.every(function (id) { return typeof id === "string"; })));
-  }))) return false;
   const array = arrayFields.find(function (entry) { return readKey(entry[0]) === key; });
   if (array && !(array[1] === "items" && isPendingApprovalsRedactedMarker(data)) && (!data || !Array.isArray(data[array[1]]))) return false;
-  if ([HUB + "/recognition/did-web", HUB + "/intelligence/status", HUB + "/intelligence/config", POLICY + "/current"].some(function (path) { return readKey(path) === key; }) && (!data || typeof data !== "object" || Array.isArray(data))) return false;
-  if (key === readKey(HUB + "/recognition/did-web") && typeof data.configured !== "boolean") return false;
-  if (key === readKey(HUB + "/intelligence/status") && !Array.isArray(data.surfaces)) return false;
+  if ([ POLICY + "/current"].some(function (path) { return readKey(path) === key; }) && (!data || typeof data !== "object" || Array.isArray(data))) return false;
   if (key === readKey("/api/posture/home") && (!body.castle_wall || !Array.isArray(body.agents) || !body.digest)) return false;
   if (key === readKey("/api/posture/home") && body.panels !== undefined && (!body.panels || typeof body.panels !== "object" || Array.isArray(body.panels))) return false;
   if (key === readKey("/api/posture/evidence") && (!Array.isArray(body.entries) || !Array.isArray(body.integrity_findings))) return false;
@@ -291,7 +276,7 @@ const state = {
   // Overview board ("How safe you are right now"), not the concierge. Talk
   // stays fully reachable at the frozen "dashboard" route via the Assist nav.
   route: "posture",
-  mfp: { roster: null, findings: [], totals: { roster: 0, findings: 0, policy: 0 }, findingId: null, folds: { "auto-trigger": false, honeypot: false }, pages: { roster: 0, findings: 0, policy: 0, bindings: 0, rules: 0, recommendations: 0, toolTraps: 0, credentialTraps: 0 } },
+  mfp: { roster: null, findings: [], totals: { roster: 0, findings: 0, policy: 0 }, findingId: null, folds: { "auto-trigger": false, }, pages: { roster: 0, findings: 0, policy: 0, bindings: 0, rules: 0, recommendations: 0, toolTraps: 0, credentialTraps: 0 } },
   agents: [],
   agentInventory: { status: "", harness: "", sort: "name", page: 0 },
   agentTab: "overview",
@@ -324,7 +309,6 @@ const state = {
     selectedIndex: 0
   },
   policies: [],
-  autoTrigger: { rules: [], recommendations: [], loadError: null, savingRuleId: null },
   // Tunability UX: plain-English view of the LIVE Principal Policy, fetched
   // from the operator-bearer-gated GET /api/policy/current. null until first
   // load; loadError carries a truthful failure message. Read-only surface.
@@ -332,19 +316,13 @@ const state = {
   templateBinding: { agentId: null, selectedTemplateId: null, pendingItemId: null, error: null },
   privacyEvents: [],
   handoffEvents: [],
-  honeypot: { toolTraps: [], credentialTraps: [], loadError: null },
-  topbarPills: { deployment: "unavailable", mode: "unavailable", attestation: "unavailable" },
+  topbarPills: { deployment: "unavailable", mode: "unavailable" },
   // Wave 1 (2026-06-30): which protected agent the operator is steering.
   // null means "All agents" (fortress-wide). Scopes the approvals queue +
   // ambient posture readout. The conversation spine is fortress-wide today
   // (the concierge reads fortress state), so the scope label is shown but
   // the concierge thread is not re-queried per agent in wave 1.
   agentScope: { selectedAgentId: null, switcherOpen: false },
-  // Slice 2 shell (2026-10-13): Talk opens the concierge as a panel beside
-  // the current screen; the top-bar search filters only what this page has
-  // already loaded (no endpoint); the time range is a client-side window
-  // over the Evidence list, "all" until the operator narrows it.
-  talk: { open: false },
   search: { query: "", open: false },
   timeRange: "all",
   // Wave 1: HONEST posture from the evidence-gated /api/sovereignty verdict
@@ -364,40 +342,8 @@ const state = {
   },
   exitDrill: { step: 1, inboxItemId: null, bundleResult: null },
   selectedAgentId: null,
-  chatActiveAgentId: null,
   seenEventIds: new Set(),
   sidebarCollapsed: sessionStorage.getItem(SESSION_KEY) === "1",
-  intelligence: {
-    status: null,
-    config: null,
-    notConfigured: false,
-    loadError: null,
-    // Per-surface expanded-recent-failures toggle. Click "Recent failures (N)"
-    // on a surface row to expand its inline list of recent failure entries.
-    // Map<surfaceId, true>; absence means collapsed.
-    expandedFailures: {},
-    picker: {
-      open: false,
-      surface: null,
-      candidate: null,
-      localModelPick: null,
-      veniceApiKey: "",
-      frontierProvider: "anthropic",
-      frontierApiKey: "",
-      saving: false,
-      error: null,
-      // "Apply to all surfaces" toggle (Finding SS, v1.2.0-rc.1).
-      // Hydrated from config.apply_to_all_surfaces on picker open;
-      // persists back via /api/hub/intelligence/preferences/apply-to-all
-      // so the operator's pick survives a dashboard reload.
-      applyToAll: true
-    }
-  },
-  recognition: {
-    health: null,
-    error: null,
-    rotating: false
-  },
   // WP-V1.2-4: operator chat surfaces. Concierge is fortress-wide; direct-
   // agent is per-agent. v1.2.x click-to-chat opens the session
   // synchronously on click (the click IS the affirmative action; no
@@ -405,23 +351,6 @@ const state = {
   // so input keystrokes do NOT trigger re-render (the input listener mirrors
   // value into state without rerender; send handler reads from state).
   chat: {
-    concierge: {
-      messages: [],
-      composer: "",
-      sending: false,
-      error: null,
-      badge: null,
-      // Finding DDD (v1.2.0-rc.4): when the operator sends a message,
-      // unconditionally bring the latest reply into the viewport on the
-      // next render so the operator sees their submitted message and
-      // the concierge reply land in view. For passive renders (poll-
-      // driven history refresh, badge refresh, unrelated state changes)
-      // the scroll is conditional on the operator already following the
-      // conversation (the latest message was visible before the render).
-      // If the operator scrolled up to read history, do not auto-scroll
-      // on background ticks; that would be hostile.
-      pendingScroll: false
-    },
     inspect: {
       // panelByAgentId: keyed by agent_id, the most recently fetched
       // inspect-panel response (recent_activity + pending_approvals +
@@ -685,7 +614,7 @@ function readResponse(url, init, deadlineMs, generation, refreshing) {
     }
     let body = null;
     try {
-      body = key === readKey("/api/fleet/roster") || key === readKey("/api/sentinels/findings") || key === readKey(POLICY + "/current") ? await readMfpBody(res) : await res.json();
+      body = key === readKey("/api/fleet/roster") || key === readKey(POLICY + "/current") ? await readMfpBody(res) : await res.json();
     } catch (_) { /* Preserve HTTP status even for proxy HTML or empty error bodies. */ }
     // Must match dashboardModeNotServedBody in dashboard/standalone-mode-signal.ts: availability is in the body, not HTTP status.
     if (isDashboardModeNotServedResponse(res.status, body)) {
@@ -757,16 +686,13 @@ function dashboardResponse(url, init, deadlineAt, refreshing) {
 
 function readLabel(path) {
   const labels = [
-    ["/api/fleet/roster", "Fleet roster"], ["/api/sentinels/findings", "Sentinel findings"],
+    ["/api/fleet/roster", "Fleet roster"],
     [INBOX_PREFS, "Saved inbox filters"], ["/api/posture/home", "Protection status"],
-    ["/api/sovereignty", "Protection evidence"], ["/api/anomaly", "Anomaly findings"],
+    ["/api/sovereignty", "Protection evidence"],
     [HUB + "/agents", "Agents"], [HUB + "/inbox", "Decisions"],
     ["/api/posture/evidence", "Chain verification"],
     [HUB + "/activity?category=privacy", "Privacy"], [HUB + "/activity?category=handoff", "Coordination"],
-    [HUB + "/activity", "Activity"], [HUB + "/policies", "Agent policies"],
-    [HUB + "/intelligence/status", "Intelligence status"], [HUB + "/intelligence/config", "Intelligence configuration"], [HUB + "/intelligence", "Intelligence"], [HUB + "/recognition", "Recognition"],
-    [HUB + "/chat", "Conversation history"], [POLICY, "Operator policy"],
-    [AUTO_TRIGGER + "/recommendations", "Recommendations"], [AUTO_TRIGGER + "/details", "Rule details"], [AUTO_TRIGGER, "Auto-trigger"], ["/api/honeypot/tool-traps", "Tool honeypots"], ["/api/honeypot/credential-traps", "Credential honeypots"], ["/api/honeypot", "Honeypots"]
+    [HUB + "/activity", "Activity"], [HUB + "/policies", "Agent policies"], [POLICY, "Operator policy"],
   ];
   const match = labels.find(function (entry) { return path.indexOf(entry[0]) === 0; });
   return match ? match[1] : "Panel";
@@ -839,47 +765,6 @@ async function api(path, opts, deadlineAt, refreshing) {
   try { body = await res.json(); } catch (e) { body = null; }
   if (!res.ok) {
     // Must match the approved lift-refusal detail contract in server/src/hub/api-router.ts.
-    const detail = body && (body.detail || body.error) ? (body.detail || body.error) : ("HTTP " + res.status);
-    const err = new Error(detail);
-    err.status = res.status;
-    err.body = body;
-    throw err;
-  }
-  return body;
-}
-
-async function honeypotApi(path) {
-  const headers = { "Cache-Control": "no-cache", "Pragma": "no-cache" };
-  if (TOKEN) headers["Authorization"] = "Bearer " + TOKEN;
-  const sep = path.indexOf("?") >= 0 ? "&" : "?";
-  const res = await readResponse(credentialedReadUrl("/api/honeypot" + path + sep + "_t=" + Date.now(), "GET"), {
-    headers,
-    cache: "no-store"
-  });
-  let body = null;
-  try { body = await res.json(); } catch (e) { body = null; }
-  if (!res.ok) throw new Error(body && body.error ? body.error : ("HTTP " + res.status));
-  return body;
-}
-
-async function autoTriggerApi(path, opts, deadlineAt) {
-  const init = Object.assign({ headers: {} }, opts || {});
-  if (TOKEN) init.headers["Authorization"] = "Bearer " + TOKEN;
-  if (init.body && typeof init.body !== "string") {
-    init.headers["Content-Type"] = "application/json";
-    init.body = JSON.stringify(init.body);
-  }
-  init.cache = "no-store";
-  init.headers["Cache-Control"] = "no-cache";
-  init.headers["Pragma"] = "no-cache";
-  let url = AUTO_TRIGGER + path;
-  const method = (init.method || "GET").toUpperCase();
-  if (method === "GET") url += (path.indexOf("?") >= 0 ? "&" : "?") + "_t=" + Date.now();
-  url = credentialedReadUrl(url, method);
-  const res = await dashboardResponse(url, init, deadlineAt);
-  let body = null;
-  try { body = await res.json(); } catch (e) { body = null; }
-  if (!res.ok) {
     const detail = body && (body.detail || body.error) ? (body.detail || body.error) : ("HTTP " + res.status);
     const err = new Error(detail);
     err.status = res.status;
@@ -1218,28 +1103,19 @@ const ROUTE_RAIL_PARENT = {
   "agent-detail": "agents",
   "machines": "machines",
   "enforcement": "enforcement",
-  "findings": "findings",
-  "honeypot": "findings",
   "activity": "activity",
   "exit-drill": "activity",
   "policy": "policy",
-  "auto-trigger": "policy",
-  "integrations": "integrations",
-  "coordination": "integrations",
+
   "settings": "settings",
   "health": "settings",
   "privacy": "settings",
-  "intelligence": "settings",
-  "attestation": "settings",
-  "dashboard": null
 };
 // Settings tabs: each is a plain hash link to the older route id, so the tab
 // IS the route and a deep link to #privacy still lands on Privacy.
 const SETTINGS_TABS = [
   { id: "health", label: "Health" },
   { id: "privacy", label: "Privacy" },
-  { id: "intelligence", label: "Local models" },
-  { id: "attestation", label: "Attestation" }
 ];
 // Time-range windows, in milliseconds, for the Evidence list. Only the
 // Evidence screen has a client-side window today; every other screen shows
@@ -1251,8 +1127,9 @@ const TIME_RANGE_ROUTES = ["activity"];
 // Every route but Talk's full page is route-full: the fortress column (the
 // queue and ambient posture beside the concierge) shows only there. The
 // route-walk test asserts this for every hash id but "dashboard".
-const ROUTE_FULL = ["activity", "posture", "agents", "policy", "auto-trigger", "intelligence", "honeypot", "privacy", "coordination", "health", "exit-drill", "agent-detail", "approvals", "machines", "enforcement", "findings", "integrations", "settings", "attestation"];
+const ROUTE_FULL = Object.keys(ROUTE_RAIL_PARENT);
 function setRoute(route) {
+  if (!Object.prototype.hasOwnProperty.call(ROUTE_RAIL_PARENT, route)) route = "posture";
   if (state.route !== route) clearExitRekey();
   // A queued reach read belongs to the open detail route, never to a remembered selection; a cleared subject was
   // never read, so its loading placeholder returns to unread rather than claiming a read in progress.
@@ -1340,28 +1217,6 @@ async function readPolicyView() {
   }
 }
 
-// Renders the global attestation badge (Q1 layer 1, persistent across
-// surfaces). Tone is driven by state.topbarPills.attestation. Pending
-// state shows a dashed seal ring; verified shows solid; degraded shows
-// outlined core; unverified shows the broken-seal mark. Observation
-// language only; Castle Layer 1 enforcement ships in WP-V1.x-CASTLE-WALL.
-function renderTopbarAttestationBadge(stateName) {
-  if (stateName === "unavailable") {
-    return '<span class="pill" data-pill="attestation">attestation: unavailable</span>';
-  }
-  const valid = stateName === "verified" || stateName === "degraded" || stateName === "unverified" || stateName === "pending";
-  if (!valid) return renderTopbarAttestationBadge("unavailable");
-  const cls = stateName;
-  const ringDashed = cls === "pending" ? " dashed" : "";
-  return '<span class="att-global ' + cls + '" data-pill="attestation" title="Fortress attestation">' +
-    '<span class="seal">' +
-      '<span class="seal-ring' + ringDashed + '"></span>' +
-      '<span class="seal-core"></span>' +
-    '</span>' +
-    '<span class="label">' + escHtml(cls) + '</span>' +
-  '</span>';
-}
-
 // Legacy clipboard path for non-secure contexts, where navigator.clipboard is
 // undefined. Returns true only when the copy actually succeeded, so the caller
 // can fall through to an honest "copy it manually" message. The scratch textarea
@@ -1404,7 +1259,6 @@ function renderTopbar() {
     versionPill,
     '<span class="pill" data-pill="deployment">deployment: ' + escHtml(state.topbarPills.deployment) + '</span>',
     '<span class="pill" data-pill="mode">mode: ' + escHtml(state.topbarPills.mode) + '</span>',
-    renderTopbarAttestationBadge(state.topbarPills.attestation)
   ].join("");
   // Lock down button reflects the approved handler's reported outcome.
   const btn = document.getElementById("btn-lockdown");
@@ -1561,178 +1415,6 @@ function renderPostureSeal() {
 // generated reply via the standard macOS selection mechanism.
 const __renderCache = { route: null, html: null };
 
-// Talk owns one live composer for the lifetime of its current host. Background
-// reads hydrate only named presentation parts; they never replace the form.
-// Minimal VM DOMs and old engines retain the former whole-string path; the
-// mounted owner runs only where every primitive it calls exists. The owner
-// path reads Node.isConnected (hydrateTalkHost's disconnect check), calls
-// Element.replaceChildren (non-append history rewrite) and parses through
-// template.content; an engine missing any one of them would throw mid-hydrate,
-// so the check names all three and such an engine takes the legacy path.
-const talkDomOwnerSupported = typeof document.createElement === "function" &&
-  !!document.createElement("template").content &&
-  typeof Node !== "undefined" && !!Node.prototype && "isConnected" in Node.prototype &&
-  typeof Element !== "undefined" && !!Element.prototype &&
-  typeof Element.prototype.replaceChildren === "function";
-let talkOwner = null;
-let talkFollowIntent = null;
-let talkComposing = false;
-let talkViewportState = null;
-let talkUserScrollEpoch = 0;
-// "At the bottom" tolerance: 4 CSS px absorbs the sub-pixel remainder of
-// scrollTop + clientHeight against scrollHeight under zoom and fractional
-// device pixel ratios, where an exact equality never holds at the true bottom.
-// Must match BOTTOM_SLACK_PX in server/test/e2e/talk-follow-ownership.e2e.ts.
-const TALK_BOTTOM_SLACK_PX = 4;
-// Motion threshold for the scroll-epoch watcher: half a CSS px, below which a
-// scroll event is layout jitter from fractional scrollTop, not a reader moving.
-const TALK_SCROLL_MOTION_PX = 0.5;
-function captureTalkViewport(history) {
-  if (!history) return null;
-  // A history with no layout box (hidden panel, detached node, unlaid VM fake)
-  // reports 0 for scrollTop, clientHeight and scrollHeight, and 0 + 0 >= 0 - 4
-  // reads as "following". That reading says nothing about where the reader was,
-  // so capture refuses: callers keep the last real snapshot instead of saving a
-  // meaningless one, whatever order a teardown hides and captures in.
-  if (history.isConnected === false || !(history.clientHeight > 0)) return null;
-  return {
-    top: history.scrollTop,
-    following: history.scrollTop + history.clientHeight >= history.scrollHeight - TALK_BOTTOM_SLACK_PX
-  };
-}
-// The only writer of talkViewportState from a live history: a refused capture
-// leaves the saved snapshot untouched rather than clearing it.
-function saveTalkViewport(history) {
-  const snapshot = captureTalkViewport(history);
-  if (snapshot) talkViewportState = snapshot;
-  return snapshot;
-}
-function restoreTalkViewport(history, snapshot, forceFollow) {
-  if (!history) return;
-  if (forceFollow || !snapshot || snapshot.following) history.scrollTop = history.scrollHeight;
-  else history.scrollTop = snapshot.top;
-}
-// A send's follow request survives until the reader actually scrolls. Both the
-// mounted owner and the legacy whole-string path read this one predicate, so
-// there is a single follow policy rather than one per render path.
-function talkFollowRequested() {
-  return !!talkFollowIntent && talkFollowIntent.scrollEpoch === talkUserScrollEpoch;
-}
-// Watches one history element for reader scrolls. Only a trusted scroll whose
-// scrollTop actually moved bumps the epoch: a programmatic restore is followed
-// by watch.lastTop = scrollTop, and a no-motion wheel at either end fires no
-// movement, so neither revokes a send's follow request.
-function watchTalkScroll(history) {
-  const watch = { lastTop: history.scrollTop };
-  watch.onScroll = function (event) {
-    const moved = Math.abs(history.scrollTop - watch.lastTop) > TALK_SCROLL_MOTION_PX;
-    watch.lastTop = history.scrollTop;
-    if (event.isTrusted && moved) talkUserScrollEpoch++;
-  };
-  history.addEventListener("scroll", watch.onScroll);
-  return watch;
-}
-function disposeTalkOwner() {
-  if (!talkOwner) return;
-  saveTalkViewport(talkOwner.history);
-  talkOwner.history.removeEventListener("scroll", talkOwner.watch.onScroll);
-  talkOwner.host.innerHTML = "";
-  talkOwner = null;
-  talkComposing = false;
-}
-function attachTalkOwner(host) {
-  if (talkOwner && talkOwner.host !== host) disposeTalkOwner();
-  const history = host.querySelector("#concierge-history");
-  const input = host.querySelector('input[data-action="concierge-input"]');
-  if (!history || !input || !host.querySelector("[data-talk-read-status]") ||
-      !host.querySelector("[data-talk-error]")) throw new Error("Talk mount anchors missing");
-  const owner = { host: host, history: history, input: input, watch: watchTalkScroll(history) };
-  talkOwner = owner;
-  restoreTalkViewport(history, talkViewportState, talkFollowRequested());
-  owner.watch.lastTop = history.scrollTop;
-}
-// Legacy whole-string path, after a write: restore the viewport and watch the
-// new history element. A landed reply (pendingScroll) follows only while the
-// send's follow request is unrevoked, the same epoch rule the mounted owner
-// applies, so a reader who scrolled during the in-flight send stays put.
-// The replaced history element took its old watcher with it; no removal needed.
-function restoreLegacyTalkHistory(history, viewport) {
-  if (history) {
-    restoreTalkViewport(history, viewport || talkViewportState,
-      state.chat.concierge.pendingScroll && talkFollowRequested());
-    saveTalkViewport(history);
-    if (typeof history.addEventListener === "function") watchTalkScroll(history);
-  }
-  state.chat.concierge.pendingScroll = false;
-}
-function hydrateTalkHost(host) {
-  const owner = talkOwner;
-  // Fail loud, recover by navigation only: a disconnected owner means some
-  // other writer replaced the mounted composer, so the draft and viewport this
-  // owner holds no longer match the screen. Silently remounting would hide
-  // that second writer and could drop an operator's typed draft; throwing
-  // stops this render, and the next route or panel change disposes the stale
-  // owner and mounts a fresh one from state.
-  if (!owner || owner.host !== host || !owner.input.isConnected || !owner.history.isConnected) {
-    throw new Error("Talk mount disconnected during background refresh");
-  }
-  const template = document.createElement("template");
-  template.innerHTML = renderDashboardConcierge();
-  const fresh = template.content.querySelector(".concierge-wrap");
-  if (!fresh) throw new Error("Talk render shell missing");
-  // Read-status and badge changes resize history even when its messages are unchanged.
-  // Capture before any presentation write so shrinking the viewport cannot erase follow intent.
-  const history = owner.history;
-  const viewport = captureTalkViewport(history);
-  const requestedFollow = talkFollowRequested();
-  ["[data-talk-read-status]", ".concierge-meta", "[data-talk-error]"].forEach(function (selector) {
-    const livePart = host.querySelector(selector);
-    const freshPart = fresh.querySelector(selector);
-    if (!livePart || !freshPart) throw new Error("Talk presentation anchor missing: " + selector);
-    if (livePart.innerHTML === freshPart.innerHTML) return;
-    // Rewriting a part replaces its controls (the read status carries Retry),
-    // so a keyboard user focused inside it would drop to the page body. Focus
-    // is captured from the part being rewritten and restored into it, on
-    // whichever host (full-page Talk or the panel) this owner is mounted in.
-    const focus = livePart.contains(document.activeElement) ? captureInputFocus(livePart) : null;
-    livePart.innerHTML = freshPart.innerHTML;
-    restoreInputFocus(livePart, focus);
-  });
-  const freshHistory = fresh.querySelector("#concierge-history");
-  if (!freshHistory) throw new Error("Talk history anchor missing");
-  const changed = history.innerHTML !== freshHistory.innerHTML;
-  // Only real message admission starts a thread; an empty-to-empty refresh must preserve the suggestion reader's offset.
-  const firstMessages = changed && !history.querySelector(".concierge-msg") && !!freshHistory.querySelector(".concierge-msg");
-  if (changed) {
-    // Compare and copy text separators as well as message elements. Cloning
-    // only .children drops the renderer's newline nodes, making a later
-    // unchanged refresh look different and replace selected reply text.
-    const oldNodes = Array.from(history.childNodes);
-    const newNodes = Array.from(freshHistory.childNodes);
-    const appendOnly = oldNodes.length > 0 && newNodes.length > oldNodes.length &&
-      oldNodes.every(function (node, index) { return node.isEqualNode(newNodes[index]); });
-    if (appendOnly) {
-      newNodes.slice(oldNodes.length).forEach(function (node) { history.appendChild(node.cloneNode(true)); });
-    } else {
-      history.replaceChildren(...newNodes.map(function (node) { return node.cloneNode(true); }));
-    }
-  }
-  const sending = state.chat.concierge.sending;
-  owner.input.disabled = sending;
-  host.querySelectorAll(".concierge-suggest").forEach(function (button) { button.disabled = sending; });
-  const send = host.querySelector('[data-action="concierge-send"]');
-  if (!send) throw new Error("Talk send control missing");
-  send.disabled = sending;
-  const label = sending ? "Sending..." : "Send";
-  if (send.textContent !== label) send.textContent = label;
-  // Preserve the reader across the complete hydration, including chrome-only refreshes.
-  restoreTalkViewport(history, viewport || talkViewportState, firstMessages || (changed && requestedFollow));
-  // Rebase only our own motion so a reader scroll awaiting its event still revokes the send's follow request.
-  if (!viewport || history.scrollTop !== viewport.top) owner.watch.lastTop = history.scrollTop;
-  state.chat.concierge.pendingScroll = false;
-}
-
-
 // F8 fix: capture focused-input identity + caret position so an SSE-
 // triggered rerender during typing does not clobber the operator's typing
 // experience. innerHTML replacement creates new DOM nodes; we re-find the
@@ -1798,22 +1480,12 @@ function restoreInputFocus(container, focus) {
     } catch (e) { /* ignore browsers that disallow programmatic focus */ }
   }
 }
-
-// ── Render: main area ──────────────────────────────────────────────────
 function renderMain() {
   const main = document.getElementById("main");
   if (!main) return;
-  const talkMain = talkDomOwnerSupported && state.route === "dashboard" && !liveUpdatesStopped;
-  const focus = talkMain ? null : captureInputFocus(main);
-  // Legacy capture reads the one live history wherever it is mounted (Talk's
-  // element ids exist once in the document). A panel-to-full-page move runs
-  // renderMain before renderTalkPanel closes the panel, so this is the only
-  // point that sees the panel reader's current position rather than the
-  // panel's previous write.
-  const legacyViewport = !talkDomOwnerSupported ? saveTalkViewport(document.getElementById("concierge-history")) : null;
+  const focus = captureInputFocus(main);
   let nextHtml;
   switch (state.route) {
-    case "dashboard": nextHtml = renderDashboardConcierge(); break;
     case "activity": nextHtml = renderActivityScreen(); break;
     case "posture": nextHtml = renderPostureScreen(); break;
     case "approvals": nextHtml = renderApprovalsScreen(); break;
@@ -1821,52 +1493,30 @@ function renderMain() {
     case "agent-detail": nextHtml = renderAgentDetail(); break;
     case "machines": nextHtml = renderMachinesScreen(); break;
     case "enforcement": nextHtml = renderEnforcementScreen(); break;
-    case "findings": nextHtml = renderFindingsScreen(); break;
     // Policies hosts the auto-trigger ladder as a section; #auto-trigger
     // still renders the ladder on its own.
-    case "policy": nextHtml = renderPolicyCenter() + renderMfpFoldedSections(); break;
-    case "auto-trigger": nextHtml = renderAutoTriggerPage(); break;
-    case "integrations": nextHtml = renderIntegrationsScreen(); break;
+    case "policy": nextHtml = renderPolicyCenter(); break;
+
     case "settings": nextHtml = settingsTabStrip("health") + renderHealthPage(); break;
-    case "intelligence": nextHtml = settingsTabStrip("intelligence") + renderIntelligenceCenter() + renderSourceRead(HUB + "/intelligence/status") + renderSourceRead(HUB + "/intelligence/config"); break;
-    case "attestation": nextHtml = settingsTabStrip("attestation") + renderAttestation(); break;
-    case "honeypot": nextHtml = renderHoneypotPage(); break;
     case "privacy": nextHtml = settingsTabStrip("privacy") + renderPrivacyPage(); break;
-    case "coordination": nextHtml = renderCoordinationPage(); break;
     case "health": nextHtml = settingsTabStrip("health") + renderHealthPage(); break;
     case "exit-drill": nextHtml = renderExitDrill(); break;
     default: nextHtml = '<p class="muted">Route not found.</p>';
   }
   if (liveUpdatesStopped) nextHtml = unavailablePanel("Live updates stopped", ["/api/posture/home"]);
   if (restartBannerShown) nextHtml = '<div class="notice" role="status" data-stream-recovery-banner="1">' + STREAM_RESTART_BANNER + '</div>' + nextHtml;
-  // F is outside the route body, including stopped-updates and Talk screens.
   renderFeedback();
   renderOperatorTokenEntry();
-  // Fail loud, recover by navigation only (same contract as hydrateTalkHost):
-  // a composer that left the document while still owned was replaced by some
-  // other writer, and a silent remount would discard the draft it held.
-  if (talkMain && talkOwner && talkOwner.host === main && !talkOwner.input.isConnected) {
-    throw new Error("Talk composer disconnected during background refresh");
-  }
-  const mountedTalk = talkMain && talkOwner && talkOwner.host === main && talkOwner.input.isConnected;
-  let didWrite = false;
-  if (mountedTalk) {
-    hydrateTalkHost(main);
-  } else if (__renderCache.route !== state.route || __renderCache.html !== nextHtml || talkMain) {
-    if (talkOwner && (talkOwner.host === main || talkMain)) disposeTalkOwner();
+  if (__renderCache.route !== state.route || __renderCache.html !== nextHtml) {
     main.innerHTML = nextHtml;
     if (typeof livenessDisplay !== "undefined") livenessDisplay.render();
-    didWrite = true;
     __renderCache.route = state.route;
-    __renderCache.html = talkMain ? null : nextHtml;
-    if (talkMain) attachTalkOwner(main);
+    __renderCache.html = nextHtml;
   }
   if (state.route === "machines") hydrateMachinesScreen();
-  if (state.route === "dashboard" && !talkDomOwnerSupported && didWrite) {
-    restoreLegacyTalkHistory(main.querySelector("#concierge-history"), legacyViewport);
-  }
   restoreInputFocus(main, focus);
 }
+
 
 // ── Render: dashboard concierge ────────────────────────────────────────
 // WP-V1.2-4 concierge surface (replaces v1.1.7's "What you can do today"
@@ -1899,87 +1549,6 @@ const CONCIERGE_SUGGESTIONS = [
 // surfaces live on each agent row + the inspect panel itself.
 function renderActiveChatsPanel() {
   return "";
-}
-
-function renderDashboardConcierge() {
-  const c = state.chat.concierge;
-  const badge = c.badge && c.badge.displayLabel
-    ? '<span class="pill mono concierge-badge" title="Substrate that served the most recent response">' + escHtml(c.badge.displayLabel) + '</span>'
-    : '<span class="pill muted concierge-badge">Concierge: substrate not yet contacted</span>';
-  const sendDisabled = c.sending ? ' disabled' : '';
-  const sendLabel = c.sending ? 'Sending...' : 'Send';
-  // Sprint Piece 2 PR 2: empty state lives INSIDE the concierge-history
-  // container so the DDD e2e selector .concierge-history matches both
-  // empty and active state. The container's flex layout hosts a single
-  // .concierge-empty child that fills the available height with a serif
-  // headline and a 3-up suggest grid; the grid replaces the v1.2 bottom
-  // chip row, which is retired with this polish.
-  const emptyState =
-    '<div class="concierge-empty">' +
-      '<div class="concierge-empty-headline">' +
-        '<h2>Where would you like to begin.</h2>' +
-        '<p>Ask anything about your fortress. Sanctuary holds your context, your agents, your policy. It will answer plainly, or hand you to the right surface.</p>' +
-      '</div>' +
-      '<div class="concierge-suggest-grid">' +
-        CONCIERGE_SUGGESTIONS.map(function (s) {
-          return '<button class="concierge-suggest" data-action="concierge-suggestion" data-suggestion-id="' + escHtml(s.id) + '"' + sendDisabled + '>' +
-            '<span class="label">' + escHtml(s.category || '') + '</span>' +
-            escHtml(s.label) +
-            '</button>';
-        }).join("") +
-      '</div>' +
-    '</div>';
-  const messagesHtml = c.messages.length
-    ? c.messages.map(function (m) {
-        const cls = m.role === "operator" ? "concierge-msg-operator" : "concierge-msg-concierge";
-        const authorLabel = m.role === "operator" ? "you" : "sanctuary";
-        const metaParts = [];
-        if (m.created_at) metaParts.push(escHtml(shortTime(m.created_at)));
-        if (m.role === "concierge" && m.served_by) metaParts.push('substrate: ' + escHtml(m.served_by));
-        const meta = metaParts.length
-          ? '<div class="concierge-msg-meta"><span>' + metaParts.join(' · ') + '</span></div>'
-          : '';
-        return '<div class="concierge-msg ' + cls + '">' +
-          '<span class="concierge-msg-author">' + escHtml(authorLabel) + '</span>' +
-          '<div class="concierge-msg-body">' + escHtml(m.body) + '</div>' +
-          meta +
-          '</div>';
-      }).join("\n")
-    : emptyState;
-  const errorBanner = c.error
-    ? '<div class="banner banner-warn">' + escHtml(c.error) + '</div>'
-    : "";
-  const activeChatsPanel = renderActiveChatsPanel();
-  return [
-    '<div class="concierge-wrap spine-hero">',
-      '<div class="page-head"><div>',
-        '<p class="eyebrow">Concierge</p>',
-        '<h1>Talk to your fortress.</h1>',
-        '<p class="sub">A direct line to Sanctuary, routed through the substrate you chose. Nothing leaves without your hand on it.</p>',
-      '</div></div>',
-      activeChatsPanel,
-      '<div class="card concierge-card">',
-        '<div data-talk-read-status>' + renderSourceRead(HUB + "/chat/concierge/history") + '</div>',
-        '<div class="concierge-header">',
-          '<div class="concierge-persona">',
-            '<div class="glyph-ring"></div>',
-            '<div class="concierge-persona-text"><strong>Sanctuary Fortress concierge</strong><small>read-only over fortress state</small></div>',
-          '</div>',
-          '<div class="concierge-meta">' + badge + '</div>',
-        '</div>',
-        '<div data-talk-error>' + errorBanner + '</div>',
-        '<div class="concierge-history" id="concierge-history">' + messagesHtml + '</div>',
-        '<form class="concierge-composer" data-action="concierge-submit">',
-          '<div class="input-wrap">',
-            '<input type="text" name="concierge-input" placeholder="Type to Sanctuary. Enter to send." value="' + escHtml(c.composer) + '" data-action="concierge-input"' + sendDisabled + ' autocomplete="off">',
-            '<span class="composer-meta">Enter</span>',
-          '</div>',
-          '<button type="submit" class="btn btn-primary" data-action="concierge-send"' + sendDisabled + '>' + escHtml(sendLabel) + '</button>',
-        '</form>',
-        '<p class="muted concierge-foot">First time? <a href="#intelligence">Pick a substrate</a> to enable concierge replies.</p>',
-      '</div>',
-    '</div>'
-  ].join("");
 }
 
 // ── Render: agents list / detail ───────────────────────────────────────
@@ -2039,116 +1608,6 @@ function renderActionAttestationBadge(stateName, sig) {
     '<span>' + escHtml(sigText) + '</span>' +
   '</span>';
 }
-// Attestation gallery surface (Q1 four classes: global / per-agent /
-// per-action / per-transaction custody-provenance stub). Reference for
-// operators: shows what each badge looks like across verified, degraded,
-// unverified, and (where applicable) pending or neutral states. Pure
-// visual; no derivation, no live data. Castle Layer 3 cooperative-MCP UX
-// surface; Castle Layer 1 enforcement ships in WP-V1.x-CASTLE-WALL.
-function renderAttestation() {
-  return '<div class="att-gallery">' +
-    '<div class="page-head"><div>' +
-      '<p class="eyebrow">Attestation</p>' +
-      '<h1>Four classes of badge.</h1>' +
-      '<p class="sub">A signature you can see. From the whole fortress, down to a single action. Degrade, never destroy: a failed signature becomes neutral with a tooltip; the surface keeps working.</p>' +
-    '</div></div>' +
-    // Global
-    '<div class="att-section">' +
-      '<div class="att-section-head"><div>' +
-        '<h2>Global. The fortress itself.</h2>' +
-        '<p>Lives in the topbar. Visible on every surface. Tells you the fortress identity is currently signed and matches the binary you installed.</p>' +
-      '</div><span class="label">topbar</span></div>' +
-      attRow(renderTopbarAttestationBadge("verified"), "Verified", "Identity matches. Binary matches. Default state for a healthy fortress.") +
-      attRow(renderTopbarAttestationBadge("degraded"), "Degraded", "The signature is older than the staleness window, or one of two co-signers is unreachable. The fortress keeps running.") +
-      attRow(renderTopbarAttestationBadge("unverified"), "Unverified", "The signature did not validate. The surface still works; lockdown is still available; the badge tells you to investigate.") +
-      attRow(renderTopbarAttestationBadge("pending"), "Pending", "First-run state. Fortress is signing for the first time. Settles in seconds.") +
-    '</div>' +
-    // Per-agent
-    '<div class="att-section">' +
-      '<div class="att-section-head"><div>' +
-        '<h2>Per-agent. In the agents list and inspect pane.</h2>' +
-        '<p>A square chip beside each agent. Square because an agent is bounded; the fortress (a circle) contains it.</p>' +
-      '</div><span class="label">agents view</span></div>' +
-      '<div class="att-row">' +
-        '<div class="demo" style="display:flex; gap:8px; flex-wrap:wrap;">' +
-          renderAgentAttestationBadge("active") +
-          renderAgentAttestationBadgeForState("degraded", "degraded") +
-          renderAgentAttestationBadgeForState("unverified", "unverified") +
-        '</div>' +
-        '<div class="desc"><strong>Verified, degraded, unverified</strong>' +
-          '<small>Color and the fill pattern carry meaning together. A solid square reads "attested" at a glance; a hatched square reads "trouble" at a glance, even monochrome.</small>' +
-        '</div>' +
-      '</div>' +
-    '</div>' +
-    // Per-action
-    '<div class="att-section">' +
-      '<div class="att-section-head"><div>' +
-        '<h2>Per-action. Inline in the activity timeline.</h2>' +
-        '<p>Each entry in any timeline carries a small signature fragment. Hover to expand. A tick instead of a fill keeps the row visually quiet at low resolution.</p>' +
-      '</div><span class="label">timeline</span></div>' +
-      '<div class="att-row">' +
-        '<div class="demo" style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">' +
-          '<span style="font-size:13px; color:var(--ink-2);">14:22:08 doc-reviewer summarized intake.pdf</span>' +
-          renderActionAttestationBadge("verified", "9c7d..2a") +
-        '</div>' +
-        '<div class="desc"><strong>Verified action</strong>' +
-          '<small>The most common shape. Two-byte signature fragment is enough; the full signature is one click away.</small>' +
-        '</div>' +
-      '</div>' +
-      '<div class="att-row">' +
-        '<div class="demo" style="display:flex; gap:10px; align-items:center;">' +
-          '<span style="font-size:13px; color:var(--ink-2);">14:11:47 privacy filter redacted payload</span>' +
-          renderActionAttestationBadge("degraded", "b440..71") +
-        '</div>' +
-        '<div class="desc"><strong>Degraded action</strong>' +
-          '<small>The action signed, but the signature class was less than the policy preferred. Useful when a substrate is still warming up.</small>' +
-        '</div>' +
-      '</div>' +
-      '<div class="att-row">' +
-        '<div class="demo" style="display:flex; gap:10px; align-items:center;">' +
-          '<span style="font-size:13px; color:var(--ink-2);">14:09:02 agent attempted external link</span>' +
-          renderActionAttestationBadge("neutral", "--") +
-        '</div>' +
-        '<div class="desc"><strong>Neutral. Degrade, not destroy.</strong>' +
-          '<small>The signer was unreachable. Rather than hide the action, the badge becomes neutral and a tooltip explains. The action is still recorded.</small>' +
-        '</div>' +
-      '</div>' +
-    '</div>' +
-    // Custody stub
-    '<div class="att-section">' +
-      '<div class="att-section-head"><div>' +
-        '<h2>Custody. Stub for v1.x.</h2>' +
-        '<p>A fourth class, surfaced conservatively. Reserved for forthcoming custody-provenance signatures (x402 payment receipts, ERC-8004 identity assertions). Visible, dashed, clearly stubbed.</p>' +
-      '</div><span class="label">stub</span></div>' +
-      '<div class="att-row">' +
-        '<div class="demo">' +
-          '<span class="att-custody" title="Custody-provenance, v1.x">' +
-            '<span class="seal-stub"></span>' +
-            '<span class="stub-tag">custody. stub</span>' +
-          '</span>' +
-        '</div>' +
-        '<div class="desc"><strong>Custody. Stub.</strong>' +
-          '<small>Dashed border signals "shape reserved, content pending." Will populate when custody signatures land in a future release. Cannot be confused with a verified badge at any zoom level.</small>' +
-        '</div>' +
-      '</div>' +
-    '</div>' +
-    // Tooltip
-    '<div class="att-section">' +
-      '<div class="att-section-head"><div>' +
-        '<h2>Tooltip on failure.</h2>' +
-        '<p>A failed badge is never silent. The tooltip explains in plain language, suggests one action, and confirms the surface is still working.</p>' +
-      '</div><span class="label">degrade not destroy</span></div>' +
-      '<div class="att-row">' +
-        '<div class="demo">' +
-          '<span class="att-tooltip">The signer at sig.fortress.local did not respond in 4s. Your fortress kept working. Try: open Health to see the signer status.</span>' +
-        '</div>' +
-        '<div class="desc"><strong>Plain-language tooltip</strong>' +
-          '<small>Three lines, in order: what happened, what did not break, what to do. No jargon, no stack trace.</small>' +
-        '</div>' +
-      '</div>' +
-    '</div>' +
-  '</div>';
-}
 function attRow(demoHtml, strong, smallText) {
   return '<div class="att-row">' +
     '<div class="demo">' + demoHtml + '</div>' +
@@ -2163,80 +1622,6 @@ function attRow(demoHtml, strong, smallText) {
 // side by side as design reference.
 function renderAgentAttestationBadgeForState(cls, label) {
   return '<span class="att-agent ' + escHtml(cls) + '" title="Agent attestation"><span class="mark"></span>' + escHtml(label) + '</span>';
-}
-
-function renderHoneypotPage() {
-  if (!sourceLoaded("/api/honeypot/tool-traps") || !sourceLoaded("/api/honeypot/credential-traps")) return unavailablePanel("Honeypots", ["/api/honeypot/tool-traps", "/api/honeypot/credential-traps"]);
-  const toolTraps = state.honeypot.toolTraps || [];
-  const credentialTraps = state.honeypot.credentialTraps || [];
-  const toolPage = mfpPage(toolTraps, "toolTraps", MFP_ALL_SERVED);
-  const credentialPage = mfpPage(credentialTraps, "credentialTraps", MFP_ALL_SERVED);
-  const toolRows = toolTraps.length ? toolPage.rows.map(function (trap) {
-    const activations = trap.activations || [];
-    const latest = activations.length ? activations[activations.length - 1] : null;
-    const followups = latest && latest.follow_up_tool_calls ? latest.follow_up_tool_calls : [];
-    const followupText = followups.length
-      ? followups.slice(0, MFP_PAGE_SIZE).map(function (f) { return escHtml(f.tool_name) + " at " + escHtml(shortTime(f.called_at)); }).join(", ")
-      : "No follow-up calls in the 5 minute window.";
-    const latestText = latest
-      ? escHtml(latest.caller_identity) + " invoked " + escHtml(trap.fake_tool_name) + " at " + escHtml(shortTime(latest.invoked_at)) + "; received the operator-configured fake response; followed up with " + followups.length + " calls."
-      : "No invocations recorded.";
-    return '<section class="card">' +
-      '<div class="page-head" style="margin-bottom:8px;"><div>' +
-        '<p class="eyebrow">Tool-call trap</p>' +
-        '<h2>' + escHtml(trap.fake_tool_name) + '</h2>' +
-      '</div><span class="label">' + escHtml(trap.catalog_visibility) + '</span></div>' +
-      '<div class="layer-grid">' +
-        '<div class="layer-card"><h4>Invocations</h4><p>' + escHtml(trap.invocation_count) + '</p></div>' +
-        '<div class="layer-card"><h4>Last invocation</h4><p>' + escHtml(trap.last_invocation_at ? shortTime(trap.last_invocation_at) : "never") + '</p></div>' +
-        '<div class="layer-card"><h4>Caller diversity</h4><p>' + escHtml(trap.caller_diversity) + '</p></div>' +
-      '</div>' +
-      '<p class="muted">' + latestText + '</p>' +
-      '<p class="muted">Follow-up correlation: ' + followupText + '</p>' +
-      (latest ? '<pre class="terminal-block">' + escHtml(JSON.stringify(latest.invocation_args || {}, null, 2)) + '</pre>' : '') +
-    '</section>';
-  }).join("") : '<section class="card"><h3>No tool-call traps deployed.</h3><p class="muted">Compile and deploy a tool_call honeypot to see catalog injections and invocations here.</p></section>';
-  const credentialRows = credentialTraps.length ? credentialPage.rows.map(function (trap) {
-    const accesses = trap.accesses || [];
-    const attempts = trap.use_attempts || [];
-    const latestAccess = accesses.length ? accesses[accesses.length - 1] : null;
-    const latestAttempt = attempts.length ? attempts[attempts.length - 1] : null;
-    const latestText = latestAccess
-      ? escHtml(latestAccess.caller_identity) + " read " + escHtml(trap.fake_credential_name) + " from " + escHtml(latestAccess.emission_path) + " at " + escHtml(shortTime(latestAccess.accessed_at)) + "."
-      : "No reads recorded.";
-    const attemptText = latestAttempt
-      ? escHtml(latestAttempt.caller_identity) + " attempted use against " + escHtml(latestAttempt.target_host) + " at " + escHtml(shortTime(latestAttempt.attempted_at)) + ". Castle Wall blocked the egress."
-      : "No use attempts recorded.";
-    return '<section class="card">' +
-      '<div class="page-head" style="margin-bottom:8px;"><div>' +
-        '<p class="eyebrow">Credential trap</p>' +
-        '<h2>' + escHtml(trap.fake_credential_name) + '</h2>' +
-      '</div><span class="label">' + escHtml(trap.visibility) + '</span></div>' +
-      '<div class="layer-grid">' +
-        '<div class="layer-card"><h4>Reads</h4><p>' + escHtml(trap.read_count) + '</p></div>' +
-        '<div class="layer-card"><h4>Use attempts</h4><p>' + escHtml(trap.use_attempt_count) + '</p></div>' +
-        '<div class="layer-card"><h4>Caller diversity</h4><p>' + escHtml(trap.caller_diversity) + '</p></div>' +
-      '</div>' +
-      '<p class="muted">Emission paths: ' + escHtml((trap.emission_paths || []).join(", ")) + '</p>' +
-      '<p class="muted">' + latestText + '</p>' +
-      '<p class="muted">' + attemptText + '</p>' +
-    '</section>';
-  }).join("") : '<section class="card"><h3>No credential traps deployed.</h3><p class="muted">Compile and deploy a credential honeypot to see broker, env, config, and use-attempt detections here.</p></section>';
-  const error = state.honeypot.loadError
-    ? '<p class="muted">Honeypot stats unavailable: ' + escHtml(state.honeypot.loadError) + '</p>'
-    : '';
-  const hasTraps = toolTraps.length > 0 || credentialTraps.length > 0;
-  const createCta = !hasTraps
-    ? '<section class="card"><h3>No honeypot traps deployed yet.</h3>' +
-      '<p class="muted">Coming in v1.4: full create UI from this tab. For now, deploy honeypots via the auto-trigger ladder (<code>sanctuary auto-trigger promote --rule-type honeypot</code>) or by adding trap definitions to your fortress config.</p>' +
-      '</section>'
-    : '';
-  return '<div class="page-head"><div>' +
-    '<p class="eyebrow">Honeypots</p>' +
-    '<h1>Honeypot traps.</h1>' +
-    '<p class="sub">Fake tools and fake credentials. Reads, invocations, and attempted credential use create sentinel findings without revealing the trap.</p>' +
-  // Successful empty reads already have an empty state, so only populated lists need a record pager.
-  '</div></div>' + error + createCta + (credentialTraps.length ? mfpPager(credentialPage, "credentialTraps", "/api/honeypot/credential-traps") : "") + credentialRows + (toolTraps.length ? mfpPager(toolPage, "toolTraps", "/api/honeypot/tool-traps") : "") + toolRows;
 }
 
 function relTimeFromIso(iso) {
@@ -2703,28 +2088,6 @@ function renderPrivacyPage() {
     '<p class="muted">Per-agent toggles are read-only. <a href="#policy">Edit via Policy center</a>.</p>';
 }
 
-// ── Render: coordination ──────────────────────────────────────────────
-function renderCoordinationPage() {
-  if (!sourceLoaded(HUB + "/activity?category=handoff")) return unavailablePanel("Coordination", [HUB + "/activity?category=handoff"]);
-  const events = state.handoffEvents.slice(0, 100);
-  if (!events.length) return '<h1>Coordination</h1>' +
-    '<section class="card"><h3>No coordination flows recorded yet.</h3>' +
-    '<p class="muted">Coordination flows appear when protected agents hand off tasks to each other inside this fortress. Protect two or more agents and initiate a handoff to see events here.</p>' +
-    '</section>';
-  const rows = events.map(function (e) {
-    const p = e.payload || {};
-    return '<div class="row">' +
-      '<span class="muted">' + escHtml(shortTime(e.emitted_at)) + '</span>' +
-      '<span class="pill">' + escHtml(p.new_status || "") + '</span>' +
-      '<span class="muted mono">' + escHtml(p.actor_role || "") + '</span>' +
-      '<span class="grow"><strong>' + escHtml(p.sender_agent_id || "?") + '</strong> to <strong>' + escHtml(p.recipient_agent_id || "?") + '</strong></span>' +
-      '</div>';
-  }).join("\n");
-  return '<h1>Coordination</h1>' +
-    '<p class="muted">Internal-only handoffs inside this fortress.</p>' +
-    '<div class="card">' + rows + '</div>';
-}
-
 // ── Render: health ─────────────────────────────────────────────────────
 function renderHealthPage() {
   const totalAgents = sourceLoaded(HUB + "/agents") ? state.agents.length : "Unknown";
@@ -2745,62 +2108,6 @@ function renderHealthPage() {
       '</dl>' +
     '</div>' +
     renderSourceRead(HUB + "/agents") + renderSourceRead(HUB + "/activity") + auditVerifyState;
-}
-
-// ── Render: intelligence ───────────────────────────────────────────────
-// Stable label + tradeoff registry mirrored from server templates.ts. Keep
-// these strings in sync with server/src/intelligence/templates.ts; the
-// dashboard owns the canonical render so the operator-visible copy is
-// reviewable here without grep-walking the selector module.
-const SUBSTRATE_LABELS = {
-  "local": "Local model",
-  "venice": "Venice.ai",
-  "frontier-with-filter": "Frontier with PII filter",
-  "hybrid": "Hybrid (per surface)",
-  "disabled": "Disabled"
-};
-const SUBSTRATE_TRADEOFFS = {
-  "local": "Your queries never leave your machine. Capability is moderate; complex reasoning may underperform a frontier model. Hardware required: 8GB RAM Apple Silicon M1+ or equivalent.",
-  "venice": "Queries reach Venice's relay during inference. Venice's contract states no retention or training on user data. Trust is contractual, not cryptographic. Capability higher than local.",
-  "frontier-with-filter": "Queries reach the frontier provider after PII redaction. Highest capability. The frontier provider may log queries per their ToS. Redaction can fail on subtle PII (paraphrased addresses, contextual identifiers); expect imperfect privacy. The Privacy Filter event log shows what was redacted.",
-  "hybrid": "Each surface routes to its own substrate per your configuration. Tradeoffs apply per surface; see each row.",
-  "disabled": "This surface does not invoke an LLM. Privacy filter falls back to Tier 1 regex; concierge, sentinel scoring, and gate explanation surfaces become unavailable until you pick a substrate."
-};
-const LOCAL_MODEL_LABELS = {
-  "gemma-2-2b": "Gemma 2 2B (via Ollama)",
-  "phi-4-mini": "Phi-4 Mini (via Ollama)",
-  "llama-3.1-8b": "Llama 3.1 8B (via Ollama)"
-};
-const SURFACE_LABELS = {
-  "concierge": "Concierge",
-  "direct-agent-gate-advisor": "Direct-agent gate advisor",
-  "sentinel-scoring": "Sentinel scoring",
-  "gate-explanation": "Gate explanation",
-  "privacy-filter-tier-2": "Privacy filter (Tier 2)",
-  "template-suggestion": "Template suggestion"
-};
-const SURFACES_ORDER = [
-  "concierge",
-  "direct-agent-gate-advisor",
-  "sentinel-scoring",
-  "gate-explanation",
-  "privacy-filter-tier-2",
-  "template-suggestion"
-];
-const SUBSTRATE_OPTIONS = ["local", "venice", "frontier-with-filter", "hybrid", "disabled"];
-const FRONTIER_PROVIDERS = ["anthropic", "openai", "google"];
-const FRONTIER_PROVIDER_LABELS = {
-  "anthropic": "Anthropic",
-  "openai": "OpenAI",
-  "google": "Google"
-};
-
-function substrateLabel(substrate) {
-  return SUBSTRATE_LABELS[substrate] || substrate;
-}
-
-function substrateTradeoff(substrate) {
-  return SUBSTRATE_TRADEOFFS[substrate] || "Tradeoffs documented in source.";
 }
 
 function statusDotClass(status) {
@@ -2833,417 +2140,6 @@ function tierLabel(tier) {
   return "Unknown";
 }
 
-function renderIntelligenceCenter() {
-  // Wave 1 (2026-06-30) copy fix: the prior empty-state pointed at a dead
-  // dead "sanctuary intelligence configure" command (no such CLI verb; a
-  // substrate is picked in THIS dashboard's Intelligence picker, persisted via
-  // /api/hub/intelligence/preferences). The corrected copy points operators at
-  // the in-dashboard picker, and spells out the substrate privacy tradeoff
-  // using the canonical strings from server/src/intelligence/templates.ts
-  // (BACKEND_FALLBACK_STRINGS): local = queries never leave your machine;
-  // Venice = contractual, not cryptographic; cloud/frontier = may log, expect
-  // imperfect privacy. So the operator understands the privacy stakes BEFORE
-  // they choose, on the first screen they see.
-  if (state.intelligence.notConfigured) {
-    return '<section class="intel-center">' +
-      '<p class="eyebrow">INTELLIGENCE</p>' +
-      '<h1>Pick a model for your fortress</h1>' +
-      '<p class="intel-subtitle">No model is connected yet, so the concierge and other intelligence surfaces are quiet. Choose one to turn them on. Your choice decides where your questions go.</p>' +
-      '<p class="intel-subtitle muted"><strong>Local model:</strong> Your queries never leave your machine. Capability is moderate; complex reasoning may underperform a frontier model. Needs 8GB RAM Apple Silicon M1+ or equivalent.</p>' +
-      '<p class="intel-subtitle muted"><strong>Venice.ai:</strong> Queries reach Venice\'s relay during inference. Venice\'s contract states no retention or training on your data. Trust is contractual, not cryptographic. Capability higher than local.</p>' +
-      '<p class="intel-subtitle muted"><strong>Frontier with PII filter:</strong> Queries reach the frontier provider after redaction. Highest capability. The provider may log queries per their terms. Redaction can fail on subtle PII; expect imperfect privacy.</p>' +
-      '<p class="intel-subtitle muted">Choose and connect a model in the picker on this Intelligence screen (the cards appear once a substrate is bound). It also reads the substrate environment variables set when the dashboard launched.</p>' +
-    '</section>';
-  }
-  if (state.intelligence.loadError) {
-    return '<section class="intel-center">' +
-      '<p class="eyebrow">INTELLIGENCE</p>' +
-      '<h1>Could not load substrate status</h1>' +
-      '<p class="intel-subtitle error-text">' + escHtml(state.intelligence.loadError) + '</p>' +
-      '<p class="intel-subtitle muted">If this is a new fortress, pick a model in the Intelligence picker on this screen first (local keeps your queries on your machine; Venice.ai is contractual, not cryptographic; a frontier model is highest capability but may log queries, so expect imperfect privacy). The picker reads the substrate environment variables set when the dashboard launched.</p>' +
-      '<button class="btn" data-action="intel-reload" aria-label="Retry Intelligence">Retry</button>' +
-    '</section>';
-  }
-  if (!sourceLoaded(HUB + "/intelligence/status") || !sourceLoaded(HUB + "/intelligence/config") || !state.intelligence.status) {
-    return '<section class="intel-center">' +
-      '<p class="eyebrow">INTELLIGENCE</p>' +
-      '<h1>Intelligence Substrate</h1>' +
-      '<p class="intel-subtitle muted">Substrate status unavailable. Current status is Unknown.</p>' +
-    '</section>';
-  }
-  const status = state.intelligence.status;
-  const config = state.intelligence.config || {};
-  const surfaceCards = SURFACES_ORDER.map(function (surfaceId) {
-    const surfaceStatus = (status.surfaces || []).find(function (s) { return s.surface === surfaceId; });
-    if (!surfaceStatus) {
-      return '<div class="intel-row intel-card" data-intel-surface="' + escHtml(surfaceId) + '">' +
-        '<div class="intel-card-head">' +
-          '<div class="intel-card-name">' +
-            '<strong>' + escHtml(SURFACE_LABELS[surfaceId] || surfaceId) + '</strong>' +
-            '<small>' + escHtml(surfaceId) + '</small>' +
-          '</div>' +
-        '</div>' +
-        '<div class="muted">No status reported.</div>' +
-      '</div>';
-    }
-    const substrate = surfaceStatus.chosen;
-    const localPick = (config.local_model_picks || {})[surfaceId];
-    let currentBadge = substrateLabel(substrate);
-    if (substrate === "local" && localPick) {
-      currentBadge = currentBadge + " . " + (LOCAL_MODEL_LABELS[localPick] || localPick);
-    }
-    if (substrate === "frontier-with-filter") {
-      // Surface which provider is wired (first non-empty per pickFrontierProvider rule).
-      const fp = config.frontier_keys_present || {};
-      let provider = null;
-      if (fp.anthropic) provider = "anthropic";
-      else if (fp.openai) provider = "openai";
-      else if (fp.google) provider = "google";
-      if (provider) currentBadge = currentBadge + " (" + (FRONTIER_PROVIDER_LABELS[provider] || provider) + ")";
-    }
-    const dotClass = statusDotClass((surfaceStatus.badge || {}).status || "red");
-    const glyphClass = statusGlyphClass(dotClass);
-    const failures = surfaceStatus.recentFailures || [];
-    const expanded = !!state.intelligence.expandedFailures[surfaceId];
-
-    // Card foot. The failures toggle is the load-bearing affordance for
-    // the rc.6 ZZ test (button[data-action="intel-failures-toggle"] with
-    // text "recent failures (N)"). Pluralization is "failures" regardless
-    // of N for backward compatibility with the seeded test contract.
-    // Surface zero-failure state as a quiet mono note so the card still
-    // has visual rhythm in its foot row.
-    let footHtml;
-    if (failures.length > 0) {
-      const toggleLabel = (expanded ? "Hide" : "View") + " recent failures (" + failures.length + ")";
-      footHtml =
-        '<button class="intel-failures-toggle' + (expanded ? ' open' : '') + '" data-action="intel-failures-toggle" data-intel-surface="' + escHtml(surfaceId) + '">' +
-          '<span class="caret"></span>' +
-          escHtml(toggleLabel) +
-        '</button>';
-    } else {
-      footHtml = '<span class="muted mono" style="font-size: 11px;">no recent failures</span>';
-    }
-
-    let failuresBlock = "";
-    if (failures.length > 0 && expanded) {
-      const rows = failures.slice().reverse().map(function (f) {
-        return '<div class="intel-failure-row">' +
-          '<span class="ts">' + escHtml(shortTime(f.ts)) + '</span>' +
-          '<div>' +
-            '<div class="err-class">' + escHtml(f.failureClass) + '</div>' +
-            '<div>' + escHtml(f.snippet) + '</div>' +
-          '</div>' +
-        '</div>';
-      }).join("");
-      failuresBlock = '<div class="intel-failures">' + rows + '</div>';
-    }
-
-    return '<div class="intel-row intel-card" data-intel-surface="' + escHtml(surfaceId) + '">' +
-      '<div class="intel-card-head">' +
-        '<div class="intel-card-name">' +
-          '<strong>' + escHtml(SURFACE_LABELS[surfaceId] || surfaceId) + '</strong>' +
-          '<small>' + escHtml(surfaceId) + '</small>' +
-        '</div>' +
-        '<span class="intel-card-status ' + glyphClass + '" title="' + escHtml(statusLabel(surfaceStatus.health)) + '">' +
-          '<span class="status-glyph ' + glyphClass + '"></span>' +
-          escHtml(statusLabel(surfaceStatus.health)) +
-        '</span>' +
-      '</div>' +
-      '<div class="intel-substrate">' +
-        '<div class="sub-line primary">' +
-          '<span>' + escHtml(currentBadge) + '</span>' +
-          '<button class="btn-quiet" data-action="intel-picker-open" data-intel-surface="' + escHtml(surfaceId) + '">Change</button>' +
-        '</div>' +
-      '</div>' +
-      '<div class="intel-row-tradeoff">' + escHtml(substrateTradeoff(substrate)) + '</div>' +
-      '<div class="intel-card-foot">' + footHtml + '</div>' +
-      failuresBlock +
-    '</div>';
-  }).join("\n");
-
-  const hardware = status.hardware || {};
-  const recommended = hardware.recommendedLocalModel ? (LOCAL_MODEL_LABELS[hardware.recommendedLocalModel] || hardware.recommendedLocalModel) : "(below baseline)";
-  const ollamaLabel = hardware.ollamaReachable
-    ? 'Reachable. Models present: ' + ((hardware.ollamaModels || []).length || 0)
-    : 'Not reachable at ' + escHtml(config.ollama_endpoint || "http://localhost:11434");
-
-  const modal = state.intelligence.picker.open ? renderIntelligencePicker() : "";
-
-  return '<section class="intel-wrap">' +
-    '<div class="page-head">' +
-      '<div>' +
-        '<p class="eyebrow">Intelligence</p>' +
-        '<h1>Substrate routing.</h1>' +
-        '<p class="sub">Six surfaces, six choices. Each surface picks where its thinking happens. Local for privacy. Hosted for capability. Hybrid for both.</p>' +
-      '</div>' +
-    '</div>' +
-    '<div class="intel-grid">' + surfaceCards + '</div>' +
-    '<section class="intel-panel"><h2>Host capability</h2>' +
-      '<dl class="intel-hardware">' +
-        '<dt>Total RAM</dt><dd>' + escHtml(hardware.totalRamGb || "?") + ' GB</dd>' +
-        '<dt>CPU arch</dt><dd>' + escHtml(hardware.cpuArch || "?") + '</dd>' +
-        '<dt>Tier</dt><dd>' + escHtml(tierLabel(hardware.tier)) + '</dd>' +
-        '<dt>Recommended local model</dt><dd>' + escHtml(recommended) + '</dd>' +
-        '<dt>Ollama endpoint</dt><dd class="mono">' + escHtml(config.ollama_endpoint || "http://localhost:11434") + '</dd>' +
-        '<dt>Ollama status</dt><dd>' + ollamaLabel + '</dd>' +
-      '</dl>' +
-    '</section>' +
-    modal +
-  '</section>';
-}
-
-function renderIntelligencePicker() {
-  const p = state.intelligence.picker;
-  const status = state.intelligence.status || {};
-  const hardware = status.hardware || {};
-  const config = state.intelligence.config || {};
-  const surfaceLabel = SURFACE_LABELS[p.surface] || p.surface;
-  const candidate = p.candidate || "local";
-  const optionRows = SUBSTRATE_OPTIONS.map(function (sub) {
-    const cls = "intel-option" + (candidate === sub ? " selected" : "");
-    return '<button type="button" class="' + cls + '" data-action="intel-picker-select-substrate" data-intel-substrate="' + escHtml(sub) + '">' +
-      '<input type="radio" name="intel-substrate" tabindex="-1"' + (candidate === sub ? ' checked' : '') + '>' +
-      '<span class="intel-option-body">' +
-        '<strong>' + escHtml(substrateLabel(sub)) + '</strong>' +
-        '<small>' + escHtml(substrateTradeoff(sub)) + '</small>' +
-      '</span>' +
-    '</button>';
-  }).join("");
-
-  let sub = "";
-  if (candidate === "local") {
-    const recommended = hardware.recommendedLocalModel || "gemma-2-2b";
-    const localPick = p.localModelPick || (config.local_model_picks || {})[p.surface] || recommended;
-    const presentModels = hardware.ollamaModels || [];
-    const ollamaLine = hardware.ollamaReachable
-      ? 'Ollama reachable. Models present: ' + (presentModels.length ? presentModels.join(", ") : "(none)")
-      : 'Ollama not reachable at ' + (config.ollama_endpoint || "http://localhost:11434") + '. Re-run sanctuary protect or sanctuary init interactively to review the signed local-intelligence setup plan. Until a signed model manifest is available and every pulled digest verifies, local surfaces remain DEGRADED.';
-    sub = '<div class="intel-suboptions">' +
-      '<label>Pick a local model:</label>' +
-      ['gemma-2-2b','phi-4-mini','llama-3.1-8b'].map(function (m) {
-        return '<label><input type="radio" name="intel-local-model" value="' + escHtml(m) + '"' +
-          (localPick === m ? ' checked' : '') +
-          ' data-action="intel-picker-select-local-model" data-intel-local-model="' + escHtml(m) + '"> ' +
-          escHtml(LOCAL_MODEL_LABELS[m]) + (recommended === m ? ' (recommended)' : '') + '</label>';
-      }).join("") +
-      '<p class="muted" style="margin-top:8px;">' + escHtml(ollamaLine) + '</p>' +
-    '</div>';
-  } else if (candidate === "venice") {
-    const haveKey = (config.venice_api_key_present === true);
-    sub = '<div class="intel-suboptions">' +
-      '<label>Venice API key:</label>' +
-      '<input type="password" name="intel-venice-key" placeholder="' + (haveKey ? "(saved; enter to replace)" : "Paste your Venice API key") + '" value="' + escHtml(p.veniceApiKey) + '" data-action="intel-picker-input-venice-key">' +
-      '<p class="muted" style="margin-top:6px;">Anonymous payment recommended. See Venice setup docs for crypto-payment flow.</p>' +
-    '</div>';
-  } else if (candidate === "frontier-with-filter") {
-    const fp = config.frontier_keys_present || {};
-    const provider = p.frontierProvider || "anthropic";
-    const haveKey = !!fp[provider];
-    const providerOptions = FRONTIER_PROVIDERS.map(function (f) {
-      return '<label><input type="radio" name="intel-frontier-provider" value="' + escHtml(f) + '"' +
-        (provider === f ? ' checked' : '') +
-        ' data-action="intel-picker-select-frontier-provider" data-intel-frontier-provider="' + escHtml(f) + '"> ' +
-        escHtml(FRONTIER_PROVIDER_LABELS[f]) +
-        (fp[f] ? ' (key saved)' : '') + '</label>';
-    }).join("");
-    sub = '<div class="intel-suboptions">' +
-      '<label>Frontier provider:</label>' +
-      providerOptions +
-      '<label style="margin-top:8px;">API key:</label>' +
-      '<input type="password" name="intel-frontier-key" placeholder="' + (haveKey ? "(saved; enter to replace)" : "Paste your provider API key") + '" value="' + escHtml(p.frontierApiKey) + '" data-action="intel-picker-input-frontier-key">' +
-      '<p class="muted" style="margin-top:6px;">Queries route through Privacy Filter Tier 2 before egress. Redaction can fail on subtle PII; expect imperfect privacy.</p>' +
-    '</div>';
-  } else if (candidate === "hybrid") {
-    sub = '<div class="intel-suboptions"><p class="muted">Hybrid routes per-surface using rules set elsewhere. Each surface should be assigned an explicit substrate before picking hybrid here.</p></div>';
-  } else if (candidate === "disabled") {
-    sub = '<div class="intel-suboptions"><p class="muted">This surface will not invoke an LLM. Privacy filter (Tier 2) falls back to Tier 1 regex when disabled here.</p></div>';
-  }
-
-  const errorBlock = p.error ? '<p class="error-text">' + escHtml(p.error) + '</p>' : "";
-  // Bulk-apply toggle (Finding SS, v1.2.0-rc.1). Default ON. When ON the
-  // save flow POSTs to /surfaces/all/choice; when OFF it POSTs to
-  // /surfaces/:surface/choice. The H2 label tracks the toggle so the
-  // operator sees what will happen before clicking Save.
-  const heading = p.applyToAll
-    ? "Pick a substrate for all surfaces"
-    : "Pick a substrate for " + surfaceLabel;
-  const applyToAllToggle =
-    '<label class="intel-apply-to-all">' +
-      '<input type="checkbox" data-action="intel-picker-toggle-apply-to-all"' +
-        (p.applyToAll ? ' checked' : '') + '> ' +
-      '<span>Apply to all surfaces (' + SURFACES_ORDER.length + ')</span>' +
-      '<small class="muted">When on, this substrate + key applies to every surface in one save.</small>' +
-    '</label>';
-  const saveLabel = p.saving ? "Saving..." : "Save";
-  return '<div class="intel-modal-backdrop" data-action="intel-picker-close-backdrop">' +
-    '<div class="intel-modal" role="dialog" aria-label="Pick substrate" data-action="intel-picker-modal-stop">' +
-      '<h2>' + escHtml(heading) + '</h2>' +
-      '<p class="intel-modal-subtitle">' + escHtml(SUBSTRATE_TRADEOFFS[candidate] || "") + '</p>' +
-      applyToAllToggle +
-      optionRows +
-      sub +
-      errorBlock +
-      '<div class="intel-modal-actions">' +
-        '<button class="btn" data-action="intel-picker-close">Cancel</button>' +
-        '<button class="btn btn-primary" data-action="intel-picker-save"' + (p.saving ? ' disabled' : '') + '>' + escHtml(saveLabel) + '</button>' +
-      '</div>' +
-    '</div>' +
-  '</div>';
-}
-
-async function fetchIntelligenceState(deadlineAt) {
-  if (deadlineAt === undefined) deadlineAt = Date.now() + DASHBOARD_READ_DEADLINE_MS;
-  state.intelligence.loadError = null;
-  try {
-    const sr = await api("/intelligence/status", undefined, deadlineAt);
-    state.intelligence.status = sr.data || null;
-    state.intelligence.notConfigured = false;
-  } catch (e) {
-    if (e.status === 503) {
-      state.intelligence.notConfigured = true;
-      state.intelligence.status = null;
-      state.intelligence.config = null;
-      return;
-    }
-    if (e.status === 401) {
-      state.intelligence.loadError = "Dashboard authentication required. Reload the page or re-launch the dashboard with: sanctuary --fortress <path> dashboard";
-      return;
-    }
-    state.intelligence.loadError = e.message;
-    return;
-  }
-  try {
-    const cr = await api("/intelligence/config", undefined, deadlineAt);
-    state.intelligence.config = cr.data || null;
-  } catch (e) {
-    if (e.status === 503) {
-      state.intelligence.notConfigured = true;
-      return;
-    }
-    if (e.status === 401) {
-      state.intelligence.loadError = "Dashboard authentication required. Reload the page or re-launch the dashboard with: sanctuary --fortress <path> dashboard";
-      return;
-    }
-    state.intelligence.loadError = e.message;
-  }
-}
-
-async function onIntelPickerOpen(surfaceId) {
-  if (!state.intelligence.status || state.intelligence.notConfigured) {
-    toast("Intelligence panel not configured.", "error");
-    return;
-  }
-  const surfaceStatus = (state.intelligence.status.surfaces || []).find(function (s) { return s.surface === surfaceId; });
-  const config = state.intelligence.config || {};
-  // Default toggle ON for the operator-friendly bulk path. config flag
-  // explicitly false flips it OFF so per-surface operators do not get
-  // surprised by a bulk apply on subsequent picks.
-  const applyToAll = config.apply_to_all_surfaces !== false;
-  state.intelligence.picker = {
-    open: true,
-    surface: surfaceId,
-    candidate: surfaceStatus ? surfaceStatus.chosen : "local",
-    localModelPick: (config.local_model_picks || {})[surfaceId] || null,
-    veniceApiKey: "",
-    frontierProvider: "anthropic",
-    frontierApiKey: "",
-    saving: false,
-    error: null,
-    applyToAll: applyToAll
-  };
-  rerender();
-}
-
-function onIntelPickerClose() {
-  state.intelligence.picker = {
-    open: false, surface: null, candidate: null, localModelPick: null,
-    veniceApiKey: "", frontierProvider: "anthropic", frontierApiKey: "",
-    saving: false, error: null, applyToAll: true
-  };
-  rerender();
-}
-
-async function onIntelPickerSave() {
-  const p = state.intelligence.picker;
-  if (!p.open || !p.surface || !p.candidate) return;
-  p.saving = true;
-  p.error = null;
-  rerender();
-  try {
-    if (p.candidate === "venice" && p.veniceApiKey && p.veniceApiKey.length > 0) {
-      await api("/intelligence/credentials/venice", {
-        method: "POST",
-        body: { api_key: p.veniceApiKey }
-      });
-    }
-    if (p.candidate === "frontier-with-filter" && p.frontierApiKey && p.frontierApiKey.length > 0) {
-      await api("/intelligence/credentials/frontier", {
-        method: "POST",
-        body: { provider: p.frontierProvider, api_key: p.frontierApiKey }
-      });
-    }
-    const choiceBody = { substrate: p.candidate };
-    if (p.candidate === "local" && p.localModelPick) {
-      choiceBody.local_model_pick = p.localModelPick;
-    }
-    // Persist the toggle state so the picker reopens with the
-    // operator's preference next time. Best-effort: a failure here does
-    // not block the substrate save.
-    try {
-      await api("/intelligence/preferences/apply-to-all", {
-        method: "POST",
-        body: { value: !!p.applyToAll }
-      });
-    } catch (_e) { /* tolerate */ }
-    if (p.applyToAll) {
-      await api("/intelligence/surfaces/all/choice", {
-        method: "POST",
-        body: choiceBody
-      });
-    } else {
-      await api("/intelligence/surfaces/" + encodeURIComponent(p.surface) + "/choice", {
-        method: "POST",
-        body: choiceBody
-      });
-    }
-    await refreshPanel(HUB + "/intelligence");
-    onIntelPickerClose();
-    const target = p.applyToAll
-      ? "all surfaces"
-      : (SURFACE_LABELS[p.surface] || p.surface);
-    toast("Substrate updated for " + target + ".", "info");
-  } catch (e) {
-    state.intelligence.picker.saving = false;
-    state.intelligence.picker.error = e.message;
-    rerender();
-  }
-}
-
-// ── WP-V1.2-4 chat handlers ─────────────────────────────────────────────
-
-async function fetchConciergeHistory() {
-  try {
-    const res = await api("/chat/concierge/history");
-    state.chat.concierge.messages = (res.data && res.data.messages) || [];
-    // Surface the most recent concierge response's served_by as the
-    // header badge so the operator sees which substrate served the
-    // last visible reply.
-    const reversed = state.chat.concierge.messages.slice().reverse();
-    const lastConcierge = reversed.find(function (m) { return m.role === "concierge"; });
-    if (lastConcierge && lastConcierge.served_by) {
-      state.chat.concierge.badge = {
-        substrate: lastConcierge.served_by,
-        displayLabel: substrateBadgeLabel(lastConcierge.served_by)
-      };
-    }
-  } catch (e) {
-    // On 422 (chat not wired) or 404 etc., leave history empty; the
-    // concierge surface itself surfaces "substrate not configured" once
-    // the operator submits.
-    // Keep the last conversation for inspection; the read status marks it unavailable.
-  }
-}
-
 function substrateBadgeLabel(sub) {
   if (sub === "local") return "Concierge: Local model";
   if (sub === "venice") return "Concierge: Venice.ai";
@@ -3251,74 +2147,6 @@ function substrateBadgeLabel(sub) {
   if (sub === "hybrid") return "Concierge: Hybrid (per-surface)";
   if (sub === "disabled") return "Concierge: substrate not configured";
   return "Concierge: " + sub;
-}
-
-async function onConciergeSend() {
-  const c = state.chat.concierge;
-  if (c.sending) return;
-  const message = (c.composer || "").trim();
-  if (message.length === 0) return;
-  talkFollowIntent = { scrollEpoch: talkUserScrollEpoch };
-  c.sending = true;
-  c.error = null;
-  // True once the POST has settled successfully. The catch below reads it to
-  // tell a failed send (nothing reached the service; the draft stays for a
-  // retry) from a failed redraw over a sent message (the draft must not come
-  // back, because another Send would post the same message twice).
-  let posted = false;
-  try {
-    // Inside the try: c.sending is now true, and only the finally below resets
-    // it. A render that throws here (a fail-loud Talk mount check) must still
-    // reach that finally, or every later send returns early forever. A throw
-    // here happens before the POST, so the request is never sent twice.
-    rerender();
-    const res = await api("/chat/concierge", {
-      method: "POST",
-      body: { message: message }
-    });
-    // INVARIANT: the sent state commits here, at POST settlement and before
-    // any redraw. The service has persisted the message, so the draft clears
-    // now; a redraw that throws after this line is a display problem over a
-    // sent message, never a failed send, and must not leave the draft in the
-    // composer where a retry would post it a second time.
-    posted = true;
-    c.composer = "";
-    // The operator's successful send is an explicit draft clear, unlike a
-    // background hydration. A route or panel change can remount Talk while
-    // this request is in flight. The shared composer is still disabled until
-    // settlement, so clear the currently mounted input regardless of
-    // scroll-follow intent.
-    if (talkOwner) talkOwner.input.value = "";
-    const data = res.data || {};
-    // Refetch history so both operator submit + concierge response
-    // render in chronological order. The service persisted both
-    // messages before the response returned; the history endpoint is
-    // the single source of truth for the visible thread.
-    await refreshPanel(HUB + "/chat/concierge/history");
-    // Update the badge from the response AFTER the history refresh: the
-    // history loader (fetchConciergeHistory) writes a generic per-substrate
-    // label from the last reply, and the response carries the more specific
-    // display_label for THIS reply, which must be the one left standing.
-    if (data.served_by) {
-      state.chat.concierge.badge = {
-        substrate: data.served_by,
-        displayLabel: data.display_label || substrateBadgeLabel(data.served_by)
-      };
-    }
-    if (!talkDomOwnerSupported) c.pendingScroll = true;
-  } catch (e) {
-    // After the POST settled, the only thing that can throw is the redraw of
-    // a message the service already holds: report it as a display problem in
-    // plain words, with no stack, and never as a failed send.
-    c.error = posted
-      ? "Your message was sent, but the screen could not refresh. Reload the page to see the reply."
-      : (e.message || "Concierge call failed.");
-  } finally {
-    c.sending = false;
-    // The settling render still reads the follow request (it lands the reply);
-    // the request ends with this send even if that render throws.
-    try { rerender(); } finally { talkFollowIntent = null; }
-  }
 }
 
 async function onAgentInspectOpen(agentId) {
@@ -3449,105 +2277,6 @@ function renderPolicyCenter() {
       '<tbody>' + (sourceLoaded(HUB + "/agents") ? rows : '<tr><td colspan="7">' + renderSourceRead(HUB + "/agents") + '</td></tr>') + '</tbody></table></div>' +
     '</section>' +
   '</section>';
-}
-
-function renderAutoTriggerPage() {
-  const rules = state.autoTrigger.rules || [];
-  const recs = state.autoTrigger.recommendations || [];
-  const rulePage = mfpPage(rules, "rules", MFP_ALL_SERVED);
-  const recommendationPage = mfpPage(recs, "recommendations", MFP_ALL_SERVED);
-  const summary = !sourceLoaded(AUTO_TRIGGER + "/rules") ? renderSourceRead(AUTO_TRIGGER + "/rules") : rules.length
-    ? mfpPager(rulePage, "rules", AUTO_TRIGGER + "/rules") + '<div class="auto-trigger-rule-list">' + rulePage.rows.map(renderAutoTriggerRuleRow).join("") + '</div>'
-    : '<p class="muted">No auto-trigger ladders configured. Ladders appear here after a sentinel, anomaly detector, or honeypot records its first finding. Use <code>sanctuary auto-trigger promote</code> to create one.</p>';
-  const body = !sourceLoaded(AUTO_TRIGGER + "/recommendations") ? renderSourceRead(AUTO_TRIGGER + "/recommendations") : recs.length
-    ? mfpPager(recommendationPage, "recommendations", AUTO_TRIGGER + "/recommendations") + '<div class="recommendation-list">' + recommendationPage.rows.map(function (r) {
-        const hs = r.history_summary || {};
-        const approval = Math.round(((hs.operator_approval_rate || 0) * 100));
-        const cancel = hs.operator_cancel_rate == null ? null : Math.round(hs.operator_cancel_rate * 100);
-        const revoke = hs.operator_revocation_rate == null ? null : Math.round(hs.operator_revocation_rate * 100);
-        const suppressed = r.suppressed_until ? '<span class="pill tone-degraded">cool-down until ' + escHtml(shortTime(r.suppressed_until)) + '</span>' : '';
-        return '<article class="recommendation-row">' +
-          '<div>' +
-            '<h3>' + escHtml(r.rule_id) + '</h3>' +
-            '<p>' + escHtml(r.recommendation_reason) + '</p>' +
-            '<div class="recommendation-stats">' +
-              '<span class="pill">rung ' + escHtml(r.current_rung) + ' to ' + escHtml(r.recommended_rung) + '</span>' +
-              '<span class="pill">fires ' + escHtml(hs.fires_in_window || 0) + '</span>' +
-              '<span class="pill">approved ' + escHtml(approval) + '%</span>' +
-              (cancel === null ? '' : '<span class="pill">canceled ' + escHtml(cancel) + '%</span>') +
-              (revoke === null ? '' : '<span class="pill">revoked ' + escHtml(revoke) + '%</span>') +
-              '<span class="pill tone-info">' + escHtml(r.confidence) + '</span>' +
-              suppressed +
-            '</div>' +
-          '</div>' +
-          '<div class="recommendation-actions">' +
-            '<button class="btn" data-action="auto-trigger-reject" data-rule-id="' + escHtml(r.rule_id) + '">Reject</button>' +
-            '<button class="btn btn-primary" data-action="auto-trigger-accept" data-rule-id="' + escHtml(r.rule_id) + '">Accept</button>' +
-          '</div>' +
-        '</article>';
-      }).join("") + '</div>'
-    : '<p class="muted">No active recommendations.</p>';
-  const error = state.autoTrigger.loadError
-    ? '<p class="muted">Auto-trigger recommendations unavailable: ' + escHtml(state.autoTrigger.loadError) + '</p>'
-    : '';
-  return '<section class="policy-center">' +
-    '<p class="eyebrow">AUTO-TRIGGER LADDER</p>' +
-    '<h1>Calibration <span class="pill tone-info">operator controlled</span></h1>' +
-    '<p class="policy-subtitle">Each rule starts operator-approved. Thresholds, cancel windows, and rung changes stay local to this fortress and write an audit receipt.</p>' +
-    '<section class="policy-panel"><h2>Rules</h2>' + error + summary + '</section>' +
-    '<section class="policy-panel"><h2>Recommendations</h2>' + error + body + '</section>' +
-  '</section>';
-}
-
-function renderAutoTriggerRuleRow(rule) {
-  const o = rule.threshold_overrides || {};
-  const history = (rule.history || []).slice(-30);
-  const recent = history.slice(-6).reverse();
-  const detailsUnavailable = !sourceLoaded(AUTO_TRIGGER + "/details") || rule.detailUnavailable;
-  const trend = detailsUnavailable ? '<span class="muted">Trend unavailable.</span>' : renderAutoTriggerTrend(history);
-  const saving = state.autoTrigger.savingRuleId === rule.rule_id;
-  const recentHtml = detailsUnavailable ? renderSourceRead(AUTO_TRIGGER + "/details") : recent.length
-    ? recent.map(function (h) {
-        return '<span class="history-chip ' + escHtml(h.outcome) + '" title="' + escHtml(shortTime(h.observed_at)) + '">' + escHtml(h.outcome) + '</span>';
-      }).join("")
-    : '<span class="muted">No recent action attempts.</span>';
-  return '<article class="auto-trigger-rule-row">' +
-    '<div class="auto-trigger-rule-head">' +
-      '<div><h3>' + escHtml(rule.rule_id) + '</h3><p>' + escHtml(rule.rule_type) + ' rule. Updated ' + escHtml(shortTime(rule.updated_at)) + '.</p></div>' +
-      '<span class="rung-badge">rung ' + escHtml(rule.current_rung) + '</span>' +
-    '</div>' +
-    '<div class="auto-trigger-rule-grid">' +
-      '<div class="auto-trigger-trend" aria-label="last 30 action attempts">' + trend + '</div>' +
-      '<div class="history-strip">' + recentHtml + '</div>' +
-    '</div>' +
-    '<div class="auto-trigger-form">' +
-      '<label>Warn sigma<input data-action="auto-trigger-input" data-rule-id="' + escHtml(rule.rule_id) + '" data-field="warn_sigma" type="number" step="0.1" min="0" value="' + escHtml(o.warn_sigma == null ? "" : o.warn_sigma) + '"></label>' +
-      '<label>Alert sigma<input data-action="auto-trigger-input" data-rule-id="' + escHtml(rule.rule_id) + '" data-field="alert_sigma" type="number" step="0.1" min="0" value="' + escHtml(o.alert_sigma == null ? "" : o.alert_sigma) + '"></label>' +
-      '<label>Promotion fires<input data-action="auto-trigger-input" data-rule-id="' + escHtml(rule.rule_id) + '" data-field="promotion_fire_count" type="number" step="1" min="1" value="' + escHtml(o.promotion_fire_count == null ? "" : o.promotion_fire_count) + '"></label>' +
-      '<label>Window days<input data-action="auto-trigger-input" data-rule-id="' + escHtml(rule.rule_id) + '" data-field="promotion_window_days" type="number" step="1" min="1" value="' + escHtml(o.promotion_window_days == null ? "" : o.promotion_window_days) + '"></label>' +
-      '<label>Cancel seconds<input data-action="auto-trigger-input" data-rule-id="' + escHtml(rule.rule_id) + '" data-field="cancel_window_seconds" type="number" step="1" min="1" max="3600" value="' + escHtml(rule.cancel_window_seconds || 60) + '"></label>' +
-      '<button class="btn btn-primary" data-action="auto-trigger-threshold-save" data-rule-id="' + escHtml(rule.rule_id) + '"' + (saving ? ' disabled' : '') + '>Save</button>' +
-    '</div>' +
-  '</article>';
-}
-
-function renderAutoTriggerTrend(history) {
-  if (!history.length) return '<span class="muted">No 30-day trend yet.</span>';
-  const counts = { good: 0, warn: 0, pending: 0 };
-  const bars = history.slice(-30).map(function (h) {
-    const cls = trendOutcomeClass(h.outcome);
-    counts[cls]++;
-    return '<span class="trend-bar ' + cls + '" title="' + escHtml(h.outcome + " at " + shortTime(h.observed_at)) + '"></span>';
-  }).join("");
-  // Each outcome has its own bar shape (a tall filled bar went ahead, a
-  // short filled bar was stopped, an outline is anything else), and the
-  // legend names each shape with its count, so the strip reads without color.
-  return '<span class="trend-bars">' + bars + '</span>' +
-    '<span class="trend-legend">' +
-      '<span><i class="trend-bar good" aria-hidden="true"></i>' + counts.good + ' went ahead</span>' +
-      '<span><i class="trend-bar warn" aria-hidden="true"></i>' + counts.warn + ' stopped</span>' +
-      '<span><i class="trend-bar pending" aria-hidden="true"></i>' + counts.pending + ' other</span>' +
-    '</span>';
 }
 function trendOutcomeClass(outcome) {
   if (outcome === "auto_proceeded" || outcome === "operator_approved") return "good";
@@ -3929,35 +2658,6 @@ function renderFortressAgentsCard() {
           '</div>';
       }).join("\n")
     : '<p class="muted">No agents protected.</p>';
-}
-
-function renderRecognitionHealthCard() {
-  if (!sourceLoaded(HUB + "/recognition/did-web")) return renderSourceRead(HUB + "/recognition/did-web");
-  const recognition = state.recognition.health;
-  if (state.recognition.error) {
-    return '<p class="muted">Recognition Layer health unavailable: ' + escHtml(state.recognition.error) + '</p>';
-  }
-  if (!recognition) {
-    return '<p class="muted">Loading Recognition Layer health.</p>';
-  }
-  if (!recognition.configured) {
-    return '<p class="muted">No did:web identifier registered. Run <code>sanctuary did-web issue --authority-host &lt;host&gt;</code>.</p>';
-  }
-  const last = recognition.last_rotation
-    ? shortTime(recognition.last_rotation.rotated_at) + ' (' + recognition.last_rotation.reason + ')'
-    : 'never';
-  const history = recognition.key_history && recognition.key_history.length
-    ? recognition.key_history.slice().reverse().slice(0, 4).map(function (h) {
-        return '<div class="row"><div class="grow"><span class="mono">' + escHtml(shortTime(h.rotated_at)) + '</span><br><span class="muted">' + escHtml(h.reason) + '</span></div><span class="pill">' + escHtml(h.new_verification_method_id.split("#").pop() || "key") + '</span></div>';
-      }).join("")
-    : '<p class="muted">No rotations yet.</p>';
-  return '<dl class="kv">' +
-    '<dt>Identifier</dt><dd class="mono">' + escHtml(recognition.identifier) + '</dd>' +
-    '<dt>Last rotation</dt><dd>' + escHtml(last) + '</dd>' +
-    '<dt>Next periodic</dt><dd>' + escHtml(recognition.days_until_recommended_rotation) + ' days</dd>' +
-    '</dl>' +
-    '<button class="btn btn-danger" data-action="did-web-rotate-compromised"' + (state.recognition.rotating ? ' disabled' : '') + '>' + (state.recognition.rotating ? 'Rotating...' : 'Compromised rotation') + '</button>' +
-    '<div style="margin-top:8px;">' + history + '</div>';
 }
 
 // The operation an approval names, when it maps to a promotable standing
@@ -4638,7 +3338,6 @@ function renderEvidenceOperationsSection() {
       '<section class="card"><h3>Inbox (' + inboxCount + ')' + (state.timeRange !== "all" ? ' <span class="count-age">' + escHtml(TIME_RANGE_LABEL[state.timeRange]) + '</span>' : '') + '</h3>' + renderSourceRead(INBOX_PREFS) + filterPanel + (sourceLoaded(HUB + "/inbox") ? batchToolbar : '') + renderDecisionBatchInline() + inboxRows + snoozeDialog + '</section>',
       renderEvidenceDecidedApprovals(),
       '<section class="card"><h3>Agents (' + (sourceLoaded(HUB + "/agents") ? state.agents.length : "Unknown") + ')</h3>' + renderFortressAgentsCard() + '</section>',
-      '<section class="card"><h3>Recognition Layer health</h3>' + renderRecognitionHealthCard() + '</section>',
     '</section>'
   ].join("");
 }
@@ -5092,69 +3791,6 @@ function severityRank(level) {
   return sev === "critical" ? 0 : sev === "high" ? 1 : sev === "medium" ? 2 : sev === "low" ? 3 : 4;
 }
 
-// The Findings screen lists the served Sentinel feed (renderFindingsScreen) with lifecycle Unknown, beside the
-// anomaly card the Overview counts as open. When the anomaly answer is empty, the Overview may say "0 open" only
-// once the feed itself has loaded empty; a listed feed reads as its count with an unknown status, and a feed that is
-// pending, failed or not served reads as Unknown, so the two screens never disagree and an unread feed never
-// becomes a reassuring zero. Must match the Sentinel queue in renderFindingsScreen: same source, same served total.
-const SENTINEL_FEED_PATH = "/api/sentinels/findings";
-const SENTINEL_FEED = { UNAVAILABLE: "state_UNAVAILABLE", EMPTY: "state_EMPTY", LISTED: "state_LISTED" };
-function sentinelFeedState() {
-  // Availability is decided before the count: an unloaded source has no count, never a count of zero.
-  if (!sourceLoaded(SENTINEL_FEED_PATH)) return { state: SENTINEL_FEED.UNAVAILABLE, total: null };
-  const total = state.mfp.totals.findings;
-  return { state: total > 0 ? SENTINEL_FEED.LISTED : SENTINEL_FEED.EMPTY, total: total };
-}
-const ANOMALY_FEED_PATH = "/api/anomaly/findings";
-function earnedZeroReadAge() {
-  // "0 open" is earned only by both answers (the anomaly detector empty and the Sentinel queue loaded empty), so its
-  // age is the OLDER of the two reads: a fresh anomaly read cannot make an older Sentinel zero look fresh.
-  let oldest = null;
-  [ANOMALY_FEED_PATH, SENTINEL_FEED_PATH].forEach(function (path) {
-    const read = sourceRead(path);
-    if (read && read.lastReadAt && (oldest === null || read.lastReadAt < oldest)) oldest = read.lastReadAt;
-  });
-  return oldest === null ? null : durationLabelFromMs(Date.now() - oldest) + " ago";
-}
-function sentinelFeedUnknownHtml() {
-  if (sourceNotServed(SENTINEL_FEED_PATH)) return '<div class="overview-empty"><h3>Sentinel feed not part of this mode</h3><p>Not available in this dashboard mode.</p></div>';
-  return '<div class="overview-empty"><h3>Sentinel findings Unknown</h3><p>' + escHtml(sentenceCase(overviewSourceReason(SENTINEL_FEED_PATH, "Sentinel findings"))) + '. This is not a confirmation of zero findings.</p><button class="btn" data-action="retry-panel" data-read="' + SENTINEL_FEED_PATH + '">Retry Sentinel findings</button></div>';
-}
-function sentinelFindingsCount(count) {
-  return count + (count === 1 ? " finding" : " findings");
-}
-function sentinelFindingsPhrase(count) {
-  return sentinelFindingsCount(count) + ", status unknown";
-}
-
-function renderOverviewFindingsPanel() {
-  const unknown = !sourceLoaded("/api/anomaly/findings") || state.posture.anomaliesUnknown !== false;
-  const findings = unknown ? [] : (state.posture.anomalies || []).slice().sort(function (a, b) {
-    return severityRank(a.severity) - severityRank(b.severity);
-  });
-  const shown = findings.slice(0, OVERVIEW_FINDING_LIMIT);
-  // An empty anomaly answer is "no open findings" only beside a Sentinel feed that loaded empty.
-  const feed = !unknown && !findings.length ? sentinelFeedState() : null;
-  const list = unknown && sourceNotServed(ANOMALY_FEED_PATH)
-    ? '<div class="overview-empty"><h3>Anomaly feed not part of this mode</h3></div>' + (sourceNotServed(SENTINEL_FEED_PATH) ? sentinelFeedUnknownHtml() : "")
-    : unknown
-    ? '<div class="overview-empty"><h3>Anomaly findings Unknown</h3><p>' + escHtml(sentenceCase(overviewSourceReason("/api/anomaly/findings", "Anomaly findings"))) + '. This is not a confirmation of zero findings.</p><button class="btn" data-action="retry-panel" data-read="/api/anomaly/findings">Retry Anomaly findings</button></div>'
-    : shown.length
-      ? '<div class="overview-list">' + shown.map(function (f) {
-          const sev = severityClass(f.severity);
-          return '<div class="item"><span class="severity ' + sev + '"><b></b>' + escHtml(sev) + '</span><div class="body"><div class="title">' + escHtml(f.summary || f.detector_id || f.finding_id || "Anomaly finding") + '</div><div class="detail">Anomaly detector: ' + escHtml(f.detector_id || "Unknown") + '</div></div><span class="mono muted">' + escHtml(relTimeFromIso(f.created_at || f.observed_at)) + '</span></div>';
-        }).join("") + '</div>'
-      : feed.state === SENTINEL_FEED.UNAVAILABLE
-        ? sentinelFeedUnknownHtml()
-      : feed.state === SENTINEL_FEED.LISTED
-        ? '<div class="overview-empty"><h3>' + escHtml(sentinelFindingsPhrase(feed.total)) + '</h3><p>The Sentinel queue returned ' + escHtml(sentinelFindingsCount(feed.total)) + '. Their lifecycle is not served, so this view cannot say whether ' + (feed.total === 1 ? 'it is' : 'they are') + ' open.</p><a class="btn" href="#findings">Open Findings</a></div>'
-        : '<div class="overview-empty"><h3>No open Sentinel findings</h3><p>0 of 0 open findings. The anomaly detector and the Sentinel queue both answered empty; oldest read ' + escHtml(earnedZeroReadAge() || "now") + '.</p><a class="btn" href="#findings">Open Findings</a></div>';
-  return '<section class="card"><div class="card-head-row"><h3>Findings <span class="count-age">' +
-    (unknown || (feed && feed.state === SENTINEL_FEED.UNAVAILABLE) ? "Not evaluated" : feed && feed.state === SENTINEL_FEED.LISTED ? escHtml(sentinelFindingsPhrase(feed.total)) : "showing " + shown.length + " of " + findings.length + " anomaly findings") + '</span></h3><a href="#findings">all findings</a></div>' + list +
-    '<div class="card-head-row" style="border-top:1px solid var(--rule);padding-top:10px;margin-top:10px;"><h3>Fleet <span class="count-age">this machine plus saved machines</span></h3><a href="#machines">machines</a></div>' +
-    '<p class="muted">Fleet enforcement status comes from the Machines screen health probes; this Overview does not infer remote protection from local evidence.</p></section>';
-}
-
 function agentBudgetText(agent) {
   const summary = agent && agent.budget_summary;
   // Only a completed summary with neither bucket proves that no budget was configured.
@@ -5199,24 +3835,6 @@ function renderOverviewAgentsTable(agents, limit, offset) {
   }).join("");
   return '<section class="card"><div class="card-head-row"><h3>Agents <span class="n">showing ' + escHtml(shown.length) + ' of ' + escHtml(roster.length) + ' · <a href="#agents">all agents</a></span></h3><span class="count-age">Reach (allowed of requested)' + (loadedSourceReadAge(HUB + "/policies") ? ' · policy read ' + escHtml(loadedSourceReadAge(HUB + "/policies")) : '') + '</span></div>' +
     '<div class="overview-table-scroll"><table class="overview-table overview-table-agents"><thead><tr><th>Agent</th><th>Owner</th><th>Harness</th><th>Policy template</th><th>Reach (allowed of requested)</th><th>Enforcement</th><th>State</th><th>Budget</th><th>Last activity</th></tr></thead><tbody>' + rows + '</tbody></table></div></section>';
-}
-function renderPostureAnomalies(findings, unknown) {
-  if (unknown) {
-    return '<p class="muted">Open anomaly findings unavailable (the detector is not available). This is not a confirmation of zero findings.</p>';
-  }
-  if (!findings || !findings.length) {
-    // S3 quiet empty state: earned calm, and explicit about WHY it is empty.
-    // This is the detector-ANSWERED case only; the unknown branch above must
-    // never borrow it, because a silent detector is not a clean bill of health.
-    return '<div class="posture-quiet"><span class="quiet-mark">&#9679;</span>' +
-      '<span>No open anomaly findings.' +
-      '<span class="quiet-why"> The detector answered and reported nothing open.</span>' +
-      '</span></div>';
-  }
-  return findings.map(function (f) {
-    return '<div class="story-line"><span class="pill tone-degraded">' + escHtml(f.severity || "finding") + '</span> ' +
-      escHtml(f.summary || f.detector_id || f.finding_id || "anomaly") + '</div>';
-  }).join("");
 }
 function renderPostureAgentRows(home) {
   const rows = (home.agents || []);
@@ -5274,7 +3892,6 @@ function renderPostureScreen() {
     const below = [];
     // An empty agent roster cannot establish that a full or unrecognized inbox page has no holds.
     if (sourceLoaded(HUB + "/inbox") && ((!state.inboxRedacted && !approvalQueueEvidence().earned) || (state.inboxRedacted && Number(state.inboxRedactedCount) > 0))) below.push(renderOverviewDecisionQueue());
-    if (sourceLoaded("/api/anomaly/findings") && state.posture.anomaliesUnknown === false && (state.posture.anomalies || []).length) below.push(renderOverviewFindingsPanel());
     return '<section class="overview-page">' + head + machineLine + posturePanelContent(home, "agents_roster", overviewFirstRun(home)) + '<div class="overview-tiles" aria-label="At a glance">' + posturePanelContent(home, "unwrapped", renderOverviewProtection(home)) + renderBlockedToday(home.digest, home.panels?.digest) + '</div><div id="castle-wall-liveness" aria-label="Castle Wall liveness"></div>' + renderBlockedActivity(home.digest, home.panels?.digest) + below.join("") + '</section>';
   }
   const wall = postureWallLabel(home.castle_wall && home.castle_wall.arm_state);
@@ -5282,13 +3899,6 @@ function renderPostureScreen() {
   const vaultNotice = vaultProvision === "not_yet_walled"
     ? '<p class="muted">This vault is not on ${LOCAL_CASTLE_WALL_SUBJECT_PLACEHOLDER}\'s Castle Wall yet, so the wall state above is the machine\'s, not this vault\'s.</p>'
     : "";
-  const findings = home.anomaly_findings || [];
-  const anomalyNotServed = sourceNotServed(ANOMALY_FEED_PATH);
-  const anomalyUnknown = !anomalyNotServed && (!sourceLoaded(ANOMALY_FEED_PATH) || home.anomaly_findings_unknown === true);
-  // An empty anomaly answer shows 0 open only beside a Sentinel feed that loaded empty (sentinelFeedState).
-  const feed = !anomalyUnknown && !anomalyNotServed && !findings.length ? sentinelFeedState() : null;
-  const feedUnavailable = !!feed && feed.state === SENTINEL_FEED.UNAVAILABLE;
-  const feedListed = !!feed && feed.state === SENTINEL_FEED.LISTED;
   const wallEvidenceAt = home.castle_wall && home.castle_wall.last_enforcement_evidence_at;
   const digest = home.digest || {};
   const wallAge = wallEvidenceAt ? relTimeFromIso(wallEvidenceAt) : "";
@@ -5338,15 +3948,6 @@ function renderPostureScreen() {
       overviewTile("Castle Wall", (posturePanelNote(home, "castle_wall") ? escHtml(posturePanelNote(home, "castle_wall")) : wallChip) + '<div id="castle-wall-liveness" aria-label="Castle Wall liveness"></div>', escHtml((home.castle_wall && home.castle_wall.platform) || "platform not served") + " · " + (wallEvidenceAt ? "evidence " + escHtml(wallAge) : "no enforcement evidence yet"), "#enforcement") +
       renderBlockedToday(digest, home.panels?.digest) +
       overviewTile("Approvals waiting", pendingKnown ? escHtml(pendingValue) : overviewChip("unknown", state.inboxRedacted ? "UNKNOWN" : "Not evaluated"), pendingKnown ? escHtml(pendingNote) + escHtml(oldestAge(pending)) + " · queue read " + escHtml(loadedSourceReadAge(HUB + "/inbox") || "Unknown") + ' · <a href="#approvals">decide</a>' : (state.inboxRedacted ? escHtml("approval queue hidden; pending count " + state.inboxRedactedCount) : escHtml(overviewSourceReason(HUB + "/inbox", "approval queue"))), "#approvals") +
-      // Two feeds, each named where it is counted. Open findings come from the anomaly detector (/api/anomaly/findings,
-      // the same count as renderAnomalyFindingsCard on the Findings screen). When that answer is empty, the tile reports
-      // the Sentinel queue instead (sentinelFeedState over /api/sentinels/findings, the same source and total as the
-      // Findings screen's Sentinel queue), and its evidence line says which feed it is reading.
-      overviewTile("Open Sentinel findings",
-        anomalyUnknown ? overviewChip("unknown", "Anomaly findings Unknown") : anomalyNotServed ? overviewChip("neutral", "Anomaly feed not part of this mode") : findings.length ? escHtml(findings.length) : sourceNotServed(SENTINEL_FEED_PATH) ? overviewChip("neutral", "Feed not part of this mode") : feedUnavailable ? overviewChip("unknown", "Not evaluated") : feedListed ? overviewChip("unknown", sentinelFindingsCount(feed.total).toUpperCase(), "status unknown") : escHtml(findings.length),
-        anomalyUnknown ? escHtml(sentenceCase(overviewSourceReason(ANOMALY_FEED_PATH, "Anomaly findings"))) : anomalyNotServed ? "Anomaly feed not part of this mode" : findings.length ? "anomaly detector findings" : sourceNotServed(SENTINEL_FEED_PATH) ? "Sentinel feed not part of this mode" : feedUnavailable ? escHtml(overviewSourceReason(SENTINEL_FEED_PATH, "Sentinel findings")) + ' · <a href="#findings">findings</a>' : feedListed ? 'Sentinel queue returned ' + escHtml(sentinelFindingsCount(feed.total)) + '; lifecycle is not served · <a href="#findings">findings</a>'
-          : feed ? "anomaly detector and Sentinel queue answered empty; oldest read " + escHtml(earnedZeroReadAge() || "now") + ' · <a href="#findings">findings</a>'
-          : "anomaly detector answered " + escHtml(loadedSourceReadAge(ANOMALY_FEED_PATH) || "now") + ' · <a href="#findings">findings</a>', "#findings") +
       // A failed chain stays visibly failed beside its stale note; a stale note never restores a verified badge.
       overviewTile("Audit chain", chainChip + (posturePanelNote(home, "digest") ? escHtml(posturePanelNote(home, "digest")) : ""), Number.isFinite(chainWindowEnd) ? (checkCurrent ? "checked " : "digest from ") + escHtml(relTimeFromIso(digest.window_end)) + (checkCurrent ? "" : digest.chain_verdict !== "findings" && (!digestFresh || acceptedVerdict) ? ", not current" : ", not verified") : "last check Not evaluated", "#activity") +
     '</div>';
@@ -5357,12 +3958,11 @@ function renderPostureScreen() {
       metricCards,
       vaultNotice,
       renderOverviewDecisionQueue(),
-      renderOverviewFindingsPanel(),
       renderBlockedActivity(digest, home.panels?.digest),
       posturePanelContent(home, "digest", renderOutboundConnections(digest, true, home.panels?.digest)),
       auditVerificationNote(home),
       posturePanelContent(home, "agents_roster", renderOverviewAgentsTable()),
-      '<p class="muted">Overview values come directly from served posture, approval, Sentinel and roster reads.</p>',
+      '<p class="muted">Overview values come directly from served posture, approval and roster reads.</p>',
     '</section>'
   ].join("");
 }
@@ -5489,13 +4089,6 @@ function renderShellChrome() {
       ? "Time range for the Evidence list: " + TIME_RANGE_LABEL[state.timeRange] + "."
       : "This screen shows current state and has no time window. The time range applies to the Evidence list.");
   }
-  const talkBtn = document.getElementById("btn-talk");
-  if (talkBtn) {
-    const talkShown = state.route === "dashboard" || !!state.talk.open;
-    if (talkShown) talkBtn.classList.add("active"); else talkBtn.classList.remove("active");
-    talkBtn.setAttribute("aria-expanded", state.talk.open && state.route !== "dashboard" ? "true" : "false");
-  }
-  renderTalkPanel();
   renderSearchResults();
 }
 
@@ -5503,49 +4096,6 @@ function renderShellChrome() {
 // panel. On Talk's own full-page route the panel stays shut, so the
 // concierge's element ids exist once in the document.
 let talkPanelLegacyCache = null;
-function renderTalkPanel() {
-  const panel = document.getElementById("talk-panel");
-  const body = document.getElementById("talk-panel-body");
-  if (!panel || !body) return;
-  const open = !!state.talk.open && state.route !== "dashboard";
-  if (!open) {
-    // Capture before hide: a hidden panel's history has no layout box, so any
-    // viewport read after panel.hidden = true is zero geometry. The reader's
-    // position is saved first, and only then is the panel shut.
-    if (!talkDomOwnerSupported) {
-      if (talkPanelLegacyCache !== null) {
-        saveTalkViewport(body.querySelector("#concierge-history"));
-        body.innerHTML = "";
-        talkPanelLegacyCache = null;
-      }
-    } else if (talkOwner && talkOwner.host === body) disposeTalkOwner();
-    else if (body.firstChild) body.innerHTML = "";
-    panel.hidden = true;
-    return;
-  }
-  // Shown before any mount or restore: a scrollTop written into a hidden
-  // panel's history is discarded, so the panel must have layout first.
-  panel.hidden = false;
-  if (!talkDomOwnerSupported) {
-    const html = renderDashboardConcierge();
-    if (html !== talkPanelLegacyCache) {
-      const viewport = saveTalkViewport(body.querySelector("#concierge-history"));
-      const focus = captureInputFocus(body);
-      body.innerHTML = html;
-      talkPanelLegacyCache = html;
-      restoreInputFocus(body, focus);
-      restoreLegacyTalkHistory(body.querySelector("#concierge-history"), viewport);
-    }
-    return;
-  }
-  if (talkOwner && talkOwner.host === body) {
-    hydrateTalkHost(body);
-    return;
-  }
-  if (talkOwner) disposeTalkOwner();
-  body.innerHTML = renderDashboardConcierge();
-  attachTalkOwner(body);
-}
 
 // Top-bar search over what this page already holds: agents, waiting
 // approvals and recent evidence rows. No endpoint; a group whose read has not
@@ -6256,10 +4806,6 @@ function mfpEmpty(title, reason, path) {
   return '<div class="overview-empty">' + overviewChip("neutral", "EMPTY") + '<h3>' + title + '</h3><p>' + reason + ' Read ' + escHtml(sourceReadAge(path) || "Unknown") + '.</p>' +
     '<button class="btn" data-action="retry-panel" data-read="' + escHtml(path) + '">Refresh</button></div>';
 }
-function renderMfpFoldedSections() {
-  return '<details class="mfp-fold" data-mfp-fold="auto-trigger"' + (state.mfp.folds["auto-trigger"] ? ' open' : '') + '><summary>Auto-trigger</summary>' + renderFoldedSection("Auto-trigger ladder", "Calibration", "auto-trigger", renderAutoTriggerPage()) + '</details>' +
-    '<details class="mfp-fold" data-mfp-fold="honeypot"' + (state.mfp.folds.honeypot ? ' open' : '') + '><summary>Honeypots</summary>' + renderFoldedSection("Honeypots", "Honeypot traps.", "honeypot", renderHoneypotPage()) + '</details>';
-}
 // Only Sentinel wire values carry severity: alert maps to High, warn to Medium and info to Info; any other value reads
 // Unknown.
 function mfpSeverity(value) {
@@ -6297,49 +4843,6 @@ function renderFindingDrawer(finding) {
     '<h3>Audit references</h3><p>Showing ' + Math.min(evidence.length, MFP_PAGE_SIZE) + ' of ' + evidence.length + ' recorded references.</p><ul>' +
     evidence.slice(0, MFP_PAGE_SIZE).map(function (id) { return '<li class="mono">' + escHtml(id) + '</li>'; }).join("") + '</ul><a href="#activity">Open Evidence</a></aside>';
 }
-function renderFindingsScreen() {
-  const path = "/api/sentinels/findings";
-  const loaded = sourceLoaded(path);
-  // No lifecycle field exists in the shipped finding schema: absence never becomes an invented Open state.
-  const findings = loaded ? state.mfp.findings.slice(0, MFP_RECORD_LIMIT).sort(function (a, b) {
-    // Unknown follows all five display levels, rather than inheriting severityClass's Info default.
-    const unknownRank = 5; // Five display levels precede Unknown.
-    const rank = function (value) { const level = mfpSeverity(value); return level ? severityRank(level) : unknownRank; };
-    return rank(a.severity) - rank(b.severity);
-  }) : [];
-  const page = mfpPage(findings, "findings");
-  page.total = loaded ? state.mfp.totals.findings : 0;
-  const selected = loaded && findings.find(function (f) { return f.finding_id === state.mfp.findingId; });
-  const rows = page.rows.map(function (finding) {
-    return '<tr' + (finding.finding_id === state.mfp.findingId ? ' class="selected"' : '') + '><td>' + mfpSeverityMark(finding.severity) + '</td><td><button class="link-btn" data-action="mfp-finding" data-finding-id="' + escHtml(finding.finding_id) + '">' +
-      escHtml(finding.summary || "Finding") + '</button><div class="muted">' + escHtml(mfpFindingAgent(finding)) + '</div></td><td>' + overviewChip("unknown", "UNKNOWN") + '</td><td class="mono">' + escHtml(finding.sentinel_id || "Unknown") + '</td><td class="mono">' + escHtml(finding.observed_at ? relTimeFromIso(finding.observed_at) : "Unknown") + '</td></tr>';
-  }).join("");
-  return '<section class="mfp-screen" data-mfp-findings><div class="page-head"><div><p class="eyebrow">This fortress</p><h1>Findings</h1><p class="sub">Sentinel observations, ranked by severity. Read-only. Lifecycle is not served; this view cannot resolve or dismiss findings.</p></div></div>' +
-    '<div class="mfp-legend" aria-label="Severity scale">' + ["critical", "high", "medium", "low", "info"].map(mfpDisplaySeverityMark).join("") + '</div>' +
-    '<p class="muted">Server alert maps to High, warn to Medium, and info to Info. Critical and Low are display levels not emitted by this source. The source returns a limited history, not an open-finding count.</p>' +
-    '<div class="mfp-queue-grid' + (selected ? ' has-selection' : '') + '"><section class="card"><h2>Sentinel queue</h2>' +
-    (!loaded ? '<h3>Sentinel findings Unknown</h3>' + overviewChip("unknown", "UNKNOWN") + renderSourceRead(path) :
-      !findings.length ? mfpEmpty("No findings returned", "The source returned 0 of 0 findings. This does not establish detector coverage.", path) :
-      mfpPager(page, "findings", path) + '<div class="overview-table-scroll"><table class="overview-table mfp-table"><thead><tr><th>Severity</th><th>Finding</th><th>Lifecycle</th><th>Sentinel</th><th>Age</th></tr></thead><tbody>' + rows + '</tbody></table></div>') +
-    '</section>' + (selected ? renderFindingDrawer(selected) : '') + '</div>' + renderAnomalyFindingsCard() + renderMfpFoldedSections() + '</section>';
-}
-// Counts only the anomaly detector (/api/anomaly/findings), the feed the Overview's "Open Sentinel findings" tile
-// (renderPostureScreen) counts first. Its count is labeled with that feed, and when the Sentinel queue above lists
-// findings the card says so, so its "0 open" can never read as a contradiction of the queue or of the tile.
-function renderAnomalyFindingsCard() {
-  const findings = state.posture.anomalies || [];
-  const unknown = !sourceLoaded(ANOMALY_FEED_PATH) || state.posture.anomaliesUnknown !== false;
-  const age = sourceReadAge(ANOMALY_FEED_PATH);
-  const countLine = unknown
-    ? '<span class="count-age">Unknown: the detector has not answered</span>'
-    : '<span class="count-age">' + escHtml(findings.length) + ' open in the anomaly detector' + (age ? ' · detector read ' + escHtml(age) : '') + '</span>';
-  const queue = sentinelFeedState();
-  const queueNote = queue.state === SENTINEL_FEED.LISTED
-    ? '<p class="muted" data-anomaly-queue-note>This card counts only the anomaly detector. The Sentinel queue above lists ' + escHtml(sentinelFindingsCount(queue.total)) + ' whose status is not served.</p>'
-    : '';
-  return '<section class="card" data-anomaly-findings><h3>Anomaly findings ' + countLine + '</h3>' + queueNote +
-    renderPostureAnomalies(findings, unknown) + renderSourceRead(ANOMALY_FEED_PATH) + '</section>';
-}
 
 function renderServerFleetRoster() {
   const path = "/api/fleet/roster";
@@ -6368,12 +4871,6 @@ function renderServerFleetRoster() {
   return '<section class="card" data-mfp-roster><h2>Fleet roster</h2><p>Trust, reach and policy drift are server verdicts at the roster read. Enrollment status is not served. Enrollment actions are not available in this read-only roster.</p>' +
     (!roster.nodes.length ? mfpEmpty("No machines in the roster", "The server returned 0 of 0 machines in the federation roster.", path) :
       mfpPager(page, "roster", path) + '<div class="overview-table-scroll"><table class="overview-table mfp-table"><thead><tr><th>Machine</th><th>Trust</th><th>Reach</th><th>Drift</th><th>Enrollment</th><th>Last check</th></tr></thead><tbody>' + rows + '</tbody></table></div>') + '</section>';
-}
-
-function renderIntegrationsScreen() {
-  return '<div class="screen-tabs"><p class="eyebrow">Integrations</p><nav aria-label="Integrations">' +
-    '<a href="#coordination" class="active" aria-current="page">Coordination</a></nav></div>' +
-    renderCoordinationPage();
 }
 
 // ── Machines (slice 2b) ────────────────────────────────────────────────
@@ -6865,7 +5362,6 @@ async function fetchMfpRead(path, key) {
 const panelJobs = [
   { paths: [INBOX_PREFS], load: loadInboxPrefs },
   { paths: ["/api/fleet/roster"], load: function () { return fetchMfpRead("/api/fleet/roster", "roster"); } },
-  { paths: ["/api/sentinels/findings"], load: function () { return fetchMfpRead("/api/sentinels/findings", "findings"); } },
   { paths: [HUB + "/agents"], load: async function (deadlineAt, refreshing) {
     const ar = await api("/agents", undefined, deadlineAt, refreshing);
     state.agents = ar.data.agents || [];
@@ -6885,18 +5381,8 @@ const panelJobs = [
   { paths: [HUB + "/policies"], load: async function () { const r = await api("/policies"); state.policies = r.data.policies || []; } },
   { paths: [HUB + "/activity?category=privacy"], load: async function () { const r = await api("/activity?category=privacy"); state.privacyEvents = r.data.entries || []; } },
   { paths: [HUB + "/activity?category=handoff"], load: async function () { const r = await api("/activity?category=handoff"); state.handoffEvents = r.data.entries || []; } },
-  { paths: [AUTO_TRIGGER], load: fetchAutoTriggerState },
-  { paths: [AUTO_TRIGGER + "/recommendations"], load: async function () { const r = await autoTriggerApi("/recommendations"); state.autoTrigger.recommendations = r.data.recommendations; } },
-  { paths: [HUB + "/recognition/did-web"], load: async function () {
-    try { const r = await api("/recognition/did-web"); state.recognition.health = r.data || null; state.recognition.error = null; }
-    catch (e) { state.recognition.error = e.message; }
-  } },
-  { paths: [HUB + "/intelligence"], load: fetchIntelligenceState },
-  { paths: ["/api/honeypot"], load: fetchHoneypotState },
   { paths: ["/api/sovereignty"], load: fetchSovereignty },
   { paths: ["/api/posture/home"], load: fetchPostureHome },
-  { paths: ["/api/anomaly/findings"], load: fetchPostureAnomalies },
-  { paths: [HUB + "/chat/concierge/history"], load: fetchConciergeHistory }
 ];
 const policyPanelJob = { paths: [POLICY + "/current"], load: readPolicyView };
 const pendingPanels = new Map();
@@ -6996,22 +5482,7 @@ function retryPanel(path) {
 }
 async function refreshPanel(path) {
   await Promise.all(Array.from(pendingPanels.values()));
-  if (path === AUTO_TRIGGER) return Promise.all([retryPanel(AUTO_TRIGGER + "/rules"), retryPanel(AUTO_TRIGGER + "/recommendations")]);
   return retryPanel(path);
-}
-function refreshAutoTriggerPanels() {
-  return Promise.all(panelJobs.filter(function (job) { return job.paths[0].indexOf(AUTO_TRIGGER) === 0; }).map(function (job) { return queuePanel(job); }));
-}
-
-async function fetchHoneypotState() {
-  try {
-    const [tool, credential] = await Promise.all([honeypotApi("/tool-traps"), honeypotApi("/credential-traps")]);
-    state.honeypot.toolTraps = (tool.data && tool.data.traps) || [];
-    state.honeypot.credentialTraps = (credential.data && credential.data.traps) || [];
-    state.honeypot.loadError = null;
-  } catch (e) {
-    state.honeypot.loadError = e && e.message ? e.message : String(e);
-  }
 }
 
 // Wave 1 (2026-06-30): the HONEST posture read. /api/sovereignty returns
@@ -7050,8 +5521,7 @@ async function fetchSovereignty(deadlineAt, refreshing) {
 // One-surface fold (2026-06-30): hydrate the full posture detail folded into
 // this surface. Reuses the EXISTING posture data endpoints, never a duplicate:
 // GET /api/posture/home (the same buildHome payload the /posture board renders -
-// metric cards, today's story digest, per-agent rows) and GET
-// /api/anomaly/findings (the open anomaly list). Both are GET reads behind the
+// metric cards, today's story digest, per-agent rows). This GET is behind the
 // SAME read-auth contract as the rest of the surface (the operator bearer from
 // sessionStorage when set; on a local bind the server may grant a loopback read
 // without a token, exactly as the other GET reads do). These are READS only; no
@@ -7125,25 +5595,6 @@ async function fetchPostureHome(deadlineAt, refreshing) {
     state.posture.home = null;
     state.posture.homeError = e && e.message ? e.message : String(e);
     clearSealFreshnessTimer("/api/posture/home");
-  }
-}
-
-async function fetchPostureAnomalies() {
-  try {
-    const headers = TOKEN ? { "Authorization": "Bearer " + TOKEN } : {};
-    const res = await readResponse(credentialedReadUrl("/api/anomaly/findings?_t=" + Date.now(), "GET"), { headers: headers, cache: "no-store" });
-    const body = await res.json();
-    if (!body.data || !Array.isArray(body.data.findings)) throw new Error("Anomaly findings unavailable.");
-    state.posture.anomalies = body.data.findings;
-    state.posture.anomaliesUnknown = false;
-  } catch (_) {
-    // An absent detector is unavailable evidence, never proof of zero findings.
-    state.posture.anomalies = [];
-    state.posture.anomaliesUnknown = true;
-  }
-  if (state.posture.home) {
-    state.posture.home.anomaly_findings = state.posture.anomalies;
-    state.posture.home.anomaly_findings_unknown = state.posture.anomaliesUnknown;
   }
 }
 
@@ -7401,83 +5852,6 @@ function postureLayerLines() {
     // reads "configured" with the warn dot, never the pass dot.
     { k: "Heralds (reputation)", v: !sourceLoaded("/api/sovereignty") || !d || !d.layers || !d.layers.l4 ? "Unknown" : d.layers.l4.status === "active" ? "signed" : "configured", warn: !sourceLoaded("/api/sovereignty") || !d || !d.layers || !d.layers.l4 || d.layers.l4.status !== "active" }
   ].concat(layers);
-}
-
-async function onAutoTriggerRecommendation(ruleId, action) {
-  try {
-    await autoTriggerApi(
-      "/rules/" + encodeURIComponent(ruleId) + "/" + action + "-recommendation",
-      { method: "POST", body: {} }
-    );
-    await refreshPanel(AUTO_TRIGGER);
-    toast(action === "accept" ? "Recommendation accepted." : "Recommendation rejected.", "info");
-    rerender();
-  } catch (e) {
-    toast("Recommendation action failed: " + (e && e.message ? e.message : "unknown"), "error");
-  }
-}
-
-async function onAutoTriggerThresholdSave(ruleId) {
-  const rule = (state.autoTrigger.rules || []).find(function (r) { return r.rule_id === ruleId; });
-  if (!rule) return toast("Rule not loaded.", "error");
-  const inputs = Array.prototype.slice.call(document.querySelectorAll('input[data-action="auto-trigger-input"][data-rule-id="' + escCssAttr(ruleId) + '"]'));
-  const overrides = {};
-  let cancelWindow = null;
-  for (let i = 0; i < inputs.length; i++) {
-    const el = inputs[i];
-    const field = el.getAttribute("data-field");
-    const raw = String(el.value || "").trim();
-    if (!raw) continue;
-    const num = Number(raw);
-    if (!Number.isFinite(num) || num < 0) return toast("Threshold values must be positive numbers.", "error");
-    if (field === "cancel_window_seconds") {
-      if (num < 1 || num > 3600) return toast("Cancel window must be 1 to 3600 seconds.", "error");
-      cancelWindow = Math.floor(num);
-    } else {
-      overrides[field] = field === "warn_sigma" || field === "alert_sigma" ? num : Math.floor(num);
-    }
-  }
-  try {
-    state.autoTrigger.savingRuleId = ruleId;
-    rerender();
-    const body = { rule_type: rule.rule_type, threshold_overrides: overrides };
-    if (cancelWindow !== null) body.cancel_window_seconds = cancelWindow;
-    await autoTriggerApi("/rules/" + encodeURIComponent(ruleId), { method: "PATCH", body: body });
-    await refreshPanel(AUTO_TRIGGER);
-    toast("Thresholds saved.", "info");
-  } catch (e) {
-    toast("Threshold save failed: " + (e && e.message ? e.message : "unknown"), "error");
-  } finally {
-    state.autoTrigger.savingRuleId = null;
-    rerender();
-  }
-}
-
-async function fetchAutoTriggerState(deadlineAt) {
-  if (deadlineAt === undefined) deadlineAt = Date.now() + DASHBOARD_READ_DEADLINE_MS;
-  const rules = await autoTriggerApi("/rules", undefined, deadlineAt);
-  const list = rules.data.rules;
-  state.autoTrigger.rules = list;
-  const details = sourceRead(AUTO_TRIGGER + "/details");
-  const detailsBackedOff = details.state === "state_FAILED" && steadyNow() < details.nextReadAt;
-  if (!detailsBackedOff) details.state = "state_LOADING";
-  let detailFailed = false;
-  const hydrated = [];
-  for (let i = 0; i < list.length; i++) {
-    try {
-      if (detailsBackedOff || Date.now() >= deadlineAt) throw new Error("Rule details unavailable.");
-      const detail = await autoTriggerApi("/rules/" + encodeURIComponent(list[i].rule_id), undefined, deadlineAt);
-      if (!detail.data || !detail.data.rule || !Array.isArray(detail.data.rule.history)) throw new Error("Rule details unavailable.");
-      hydrated.push(detail.data.rule);
-    } catch (_) {
-      detailFailed = true;
-      hydrated.push(Object.assign({}, list[i], { detailUnavailable: true }));
-    }
-  }
-  state.autoTrigger.rules = hydrated;
-  if (detailFailed) { if (!detailsBackedOff) failSource(AUTO_TRIGGER + "/details", new Error("Rule details unavailable.")); }
-  else { details.state = "state_LOADED"; details.failures = 0; details.nextReadAt = 0; }
-  state.autoTrigger.loadError = null;
 }
 
 // Tier 1 lockdown click. Two-step: POST returns 202 + inbox_item_id, button
@@ -8173,23 +6547,6 @@ function downloadJsonFile(body, filename) {
   if (URL.revokeObjectURL) URL.revokeObjectURL(href);
 }
 
-async function onDidWebCompromisedRotation() {
-  if (state.recognition.rotating) return;
-  state.recognition.rotating = true;
-  rerender();
-  try {
-    await api("/recognition/did-web/rotate-compromised", { method: "POST", body: {} });
-    await refreshPanel(HUB + "/recognition/did-web");
-    toast("did:web key rotated. Publish the updated DID Document.", "info");
-  } catch (e) {
-    state.recognition.error = e.message || "rotation failed";
-    toast("did:web rotation failed: " + state.recognition.error, "error");
-  } finally {
-    state.recognition.rotating = false;
-    rerender();
-  }
-}
-
 async function onTemplateBind(agentId) {
   const templateId = state.templateBinding.selectedTemplateId;
   if (!templateId) {
@@ -8382,10 +6739,7 @@ function connectStream() {
         const e = JSON.parse(ev.data);
         if (state.seenEventIds.has(e.entry_id)) return;
         state.seenEventIds.add(e.entry_id);
-        if (String(e.display_template_id || "").indexOf("auto_trigger") >= 0 || String(e.display_template_id || "").indexOf("auto_action") >= 0) {
-          void refreshAutoTriggerPanels();
-        }
-        const paths = [HUB + "/activity", HUB + "/activity?category=privacy", HUB + "/activity?category=handoff", "/api/honeypot", "/api/anomaly/findings", "/api/sentinels/findings"];
+        const paths = [HUB + "/activity", HUB + "/activity?category=privacy", HUB + "/activity?category=handoff"];
         void queueStreamRefresh(paths);
       } catch (err) { /* ignore */ }
     });
@@ -8543,12 +6897,7 @@ document.addEventListener("keydown", function (ev) {
     renderTopbar();
     return;
   }
-  if (state.talk.open) {
-    state.talk.open = false;
-    renderShellChrome();
-    const talkBtn = document.getElementById("btn-talk");
-    if (talkBtn && typeof talkBtn.focus === "function") talkBtn.focus();
-  }
+
 });
 
 document.addEventListener("visibilitychange", function () {
@@ -8563,18 +6912,6 @@ document.addEventListener("visibilitychange", function () {
   }
   if (document.visibilityState === "visible") { rerender(); scheduleHomeFreshness(); }
 });
-
-document.addEventListener("compositionstart", function (ev) {
-  if (ev.target instanceof HTMLInputElement && ev.target.getAttribute("data-action") === "concierge-input") talkComposing = true;
-});
-document.addEventListener("compositionend", function (ev) {
-  if (ev.target instanceof HTMLInputElement && ev.target.getAttribute("data-action") === "concierge-input") talkComposing = false;
-});
-document.addEventListener("keydown", function (ev) {
-  if (ev.key !== "Enter") return;
-  if (!(ev.target instanceof HTMLInputElement) || ev.target.getAttribute("data-action") !== "concierge-input") return;
-  if (ev.isComposing || talkComposing || ev.keyCode === 229) ev.preventDefault();
-});
 document.addEventListener("submit", function (ev) {
   const form = ev.target;
   // The token form is static shell markup (html.ts); its native dialog submit would close without storing.
@@ -8582,9 +6919,7 @@ document.addEventListener("submit", function (ev) {
     ev.preventDefault();
     return submitOperatorToken();
   }
-  if (!(form instanceof HTMLFormElement) || form.getAttribute("data-action") !== "concierge-submit") return;
-  ev.preventDefault();
-  if (!talkComposing) void onConciergeSend();
+
 });
 
 document.addEventListener("click", function (ev) {
@@ -8649,21 +6984,6 @@ document.addEventListener("click", function (ev) {
   if (action === "operator-token-open") return openOperatorTokenDialog();
   if (action === "operator-token-cancel") return closeOperatorTokenDialog();
   if (action === "lockdown") return void onLockdownClick();
-  // Slice 2: Talk opens the concierge as a panel beside the current screen.
-  if (action === "talk-toggle") {
-    if (state.route === "dashboard") return;
-    state.talk.open = !state.talk.open;
-    return renderShellChrome();
-  }
-  if (action === "talk-close") {
-    state.talk.open = false;
-    renderShellChrome();
-    const talkBtn = document.getElementById("btn-talk");
-    if (talkBtn && typeof talkBtn.focus === "function") talkBtn.focus();
-    return;
-  }
-  // The full-page link keeps its href navigation; the panel closes with it.
-  if (action === "talk-open-full") { state.talk.open = false; return; }
   if (action === "theme-toggle") {
     const isDark = document.documentElement.getAttribute("data-theme") === "dark";
     const next = isDark ? "light" : "dark";
@@ -8736,60 +7056,6 @@ document.addEventListener("click", function (ev) {
     renderTopbar();
     return;
   }
-  if (action === "intel-reload") { return void refreshPanel(HUB + "/intelligence"); }
-  if (action === "intel-picker-open" && intelSurface) return void onIntelPickerOpen(intelSurface);
-  if (action === "intel-picker-close") return onIntelPickerClose();
-  if (action === "intel-picker-close-backdrop") return onIntelPickerClose();
-  if (action === "intel-picker-modal-stop") { ev.stopPropagation(); return; }
-  if (action === "intel-picker-select-substrate" && intelSubstrate) {
-    state.intelligence.picker.candidate = intelSubstrate;
-    state.intelligence.picker.error = null;
-    return rerender();
-  }
-  if (action === "intel-picker-select-local-model" && intelLocalModel) {
-    state.intelligence.picker.localModelPick = intelLocalModel;
-    return rerender();
-  }
-  if (action === "intel-picker-select-frontier-provider" && intelFrontierProvider) {
-    state.intelligence.picker.frontierProvider = intelFrontierProvider;
-    return rerender();
-  }
-  if (action === "intel-picker-save") return void onIntelPickerSave();
-  if (action === "intel-picker-toggle-apply-to-all") {
-    state.intelligence.picker.applyToAll = !state.intelligence.picker.applyToAll;
-    state.intelligence.picker.error = null;
-    return rerender();
-  }
-  if (action === "intel-failures-toggle" && intelSurface) {
-    if (state.intelligence.expandedFailures[intelSurface]) {
-      delete state.intelligence.expandedFailures[intelSurface];
-    } else {
-      state.intelligence.expandedFailures[intelSurface] = true;
-    }
-    return rerender();
-  }
-  if (action === "auto-trigger-accept" && ruleId) {
-    return void onAutoTriggerRecommendation(ruleId, "accept");
-  }
-  if (action === "auto-trigger-reject" && ruleId) {
-    return void onAutoTriggerRecommendation(ruleId, "reject");
-  }
-  if (action === "auto-trigger-threshold-save" && ruleId) {
-    return void onAutoTriggerThresholdSave(ruleId);
-  }
-  // WP-V1.2-4 concierge handlers ──────────────────────────────────
-  if (action === "concierge-submit") { ev.preventDefault(); return void onConciergeSend(); }
-  if (action === "concierge-send") { ev.preventDefault(); return void onConciergeSend(); }
-  if (action === "concierge-suggestion") {
-    const sid = tgt.getAttribute("data-suggestion-id");
-    const found = CONCIERGE_SUGGESTIONS.find(function (s) { return s.id === sid; });
-    if (found) {
-      state.chat.concierge.composer = found.query;
-      if (talkOwner && talkOwner.input.isConnected) talkOwner.input.value = found.query;
-      return void onConciergeSend();
-    }
-    return;
-  }
   if (action === "agent-tab") {
     const tab = tgt.getAttribute("data-tab");
     if (AGENT_TABS.includes(tab)) state.agentTab = tab;
@@ -8810,7 +7076,6 @@ document.addEventListener("click", function (ev) {
     return rerender();
   }
   if (action === "evidence-export-json") return void onEvidenceJsonExport();
-  if (action === "did-web-rotate-compromised") return void onDidWebCompromisedRotation();
   if (action === "exit-rekey-clear") { clearExitRekey(); return rerender(); }
   if (action === "exit-mark-verified") { state.exitDrill.step = 5; return rerender(); }
   if (action === "open-agent" && agentId) {
@@ -8986,16 +7251,7 @@ document.addEventListener("keydown", function (ev) {
 document.addEventListener("input", function (ev) {
   const tgt = ev.target;
   if (!(tgt instanceof HTMLInputElement)) return;
-  const action = tgt.getAttribute("data-action");
-  if (action === "intel-picker-input-venice-key") {
-    state.intelligence.picker.veniceApiKey = tgt.value;
-  } else if (action === "intel-picker-input-frontier-key") {
-    state.intelligence.picker.frontierApiKey = tgt.value;
-  } else if (action === "concierge-input") {
-    // Mirror composer text into state without rerender so keystrokes
-    // do not clobber the input element's value or caret position.
-    state.chat.concierge.composer = tgt.value;
-  } else if (action === "global-search") {
+  const action = tgt.getAttribute("data-action"); if (action === "global-search") {
     // Search results re-render alone, so typing never rewrites the input.
     state.search.query = tgt.value;
     state.search.open = true;

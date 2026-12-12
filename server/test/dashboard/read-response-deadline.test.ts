@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * Dashboard read routes return explicit unavailable responses under stalled reads.
  *
@@ -205,11 +206,6 @@ async function startDashboardWithStalledReads(options: {
     baseline: { load: async () => undefined, save: async () => undefined } as never,
     auditLog: (options.auditLocked === true ? null : auditLog) as never,
     identityManager: identityManager as never,
-    shrOpts: {
-      config: defaultConfig(),
-      identityManager: identityManager as never,
-      masterKey,
-    },
     resolveEnforcementAvailability: enforcementRead, // A stalled cold load has no prior configured-key observation.
   });
 
@@ -423,34 +419,19 @@ describe("dashboard bounded read responses", () => {
     }
   });
 
-  it("GET /api/sovereignty returns unavailable within the server budget and caps retry waves", async () => {
-    const rig = await startDashboardWithStalledReads({
-      stallExclusiveEgress: true,
-    });
+  it("GET /api/sovereignty bounds stalled producers across repeated reads", async () => {
+    const rig = await startDashboardWithStalledReads({ stallExclusiveEgress: true });
     try {
-      const first = await readJson("/api/sovereignty", rig.baseUrl);
-      expect(first.status).toBe(503);
-      expect(first.body).toMatchObject({
-        ok: false,
-        error: "dashboard_read_unavailable",
-        route: "sovereignty",
-        reason: "deadline_exceeded",
-      });
-      expect(first.elapsedMs).toBeLessThan(DASHBOARD_READ_RESPONSE_DEADLINE_MS + DEADLINE_SLACK_MS);
-      expect(getDashboardReadInFlightCount("sovereignty", rig.readFlightMap)).toBe(1);
-
-      const retryStarted = Date.now();
-      const retryA = await readJson("/api/sovereignty", rig.baseUrl);
-      const retryB = await readJson("/api/sovereignty", rig.baseUrl);
-      expect(Date.now() - retryStarted).toBeLessThan(FAST_REFUSAL_HALF_SECOND_MS);
-      expect(retryA.status).toBe(503);
-      expect(retryB.status).toBe(503);
-      expect(retryA.body.reason).toBe("in_flight_limit");
-      expect(retryB.body.reason).toBe("in_flight_limit");
+      // Three read waves share one pending producer; none may fabricate an armed wall.
+      for (let wave = 0; wave < 3; wave++) {
+        const response = await readJson("/api/sovereignty", rig.baseUrl);
+        expect(response.status).toBe(200);
+        expect(["unknown", "degraded"]).toContain((response.body.live_enforcement as { castle_wall_arm_state: string }).castle_wall_arm_state);
+        expect(response.elapsedMs).toBeLessThan(DASHBOARD_READ_RESPONSE_DEADLINE_MS);
+      }
+      expect(getDashboardReadInFlightCount("sovereignty", rig.readFlightMap)).toBe(0);
       expect(rig.exclusiveEgressRead).toHaveBeenCalledTimes(1);
-    } finally {
-      await rig.stop();
-    }
+    } finally { await rig.stop(); }
   }, TEST_HARNESS_TIMEOUT_MS);
 
   it("shares one healthy producer result across concurrent callers", async () => {

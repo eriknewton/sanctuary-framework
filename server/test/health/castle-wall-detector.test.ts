@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * The production Castle Wall evidence source, and its WIRED-CONSUMER proof.
  *
@@ -439,7 +440,6 @@ describe("castle-wall detector: the evidence source never throws into a health t
 describe("castle-wall detector: production call sites are WIRED, not merely available", () => {
   const CALL_SITES = [
     { file: "src/index.ts", label: "exec_attest + monitor_health" },
-    { file: "src/reputation/tools.ts", label: "SHR publish payload" },
   ];
 
   it("every buildHealthEvidenceReport call site passes a castleWall snapshot", async () => {

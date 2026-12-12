@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /** Dashboard reads settle independently and missing evidence stays unknown. */
 // fail-before-exempt: adapts three existing refresh and queue-visibility witnesses that drove a decision on a request the loaded queue did not hold; the client now refuses such a decision locally and sends nothing, so the trailing-read witness drives the post-decision refresh directly and the queue-visibility witnesses decide on a request the loaded queue holds; asserts nothing new. Fail-before coverage for admission lives in approval-decision-result.test.ts.
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -91,12 +92,6 @@ describe("dashboard bounded independent hydration", () => {
     vi.useFakeTimers(); const h = harness({ "/api/posture/home": () => Promise.resolve({ ok: true, status: 200, json: pending }) });
     await vi.advanceTimersByTimeAsync(DEADLINE_MS); expect(h.main.innerHTML).toContain("Protection status unavailable");
   });
-  it("publishes home without waiting for anomaly findings", async () => {
-    vi.useFakeTimers(); const h = harness({ "/api/anomaly/findings": pending }); await settle();
-    expect(h.main.innerHTML).toContain("fixture-mac"); expect(h.main.innerHTML).toContain("not a confirmation of zero findings");
-    // Retarget reason: this pins the failed findings read, not a later checked-empty detector state.
-    await vi.advanceTimersByTimeAsync(DEADLINE_MS); expect(h.main.innerHTML).toContain("Retry Anomaly findings</button>");
-  });
   it.each([401, 403, 500])("shows an honest HTTP %s failure", async (status) => {
     vi.useFakeTimers(); const h = harness({ "/api/posture/home": () => Promise.resolve(response({ error: "no" }, status)) }); await settle();
     expect(h.main.innerHTML).toContain("Protection status unavailable"); expect(h.main.innerHTML).toContain("HTTP " + status);
@@ -168,16 +163,6 @@ describe("dashboard bounded independent hydration", () => {
       expect.soft(h.main.innerHTML, timestamp).not.toMatch(/state-chip good|state-dot live|att-agent verified|tone-verified/i);
     }
   });
-  it("shares one panel deadline across dependent intelligence reads", async () => {
-    vi.useFakeTimers(); const h = harness({
-      "/api/hub/intelligence/status": () => new Promise(resolve => setTimeout(() => resolve(response({ data: { surfaces: [] } })), DEADLINE_MS - 1000)),
-      "/api/hub/intelligence/config": pending,
-    });
-    await vi.advanceTimersByTimeAsync(DEADLINE_MS);
-    expect(h.calls).toContain("/api/hub/intelligence/config");
-    runInContext('state.route = "intelligence"; rerender()', h.context);
-    expect(h.main.innerHTML).toContain("Read timed out");
-  });
   it("does not overwrite a newly edited filter when preferences arrive late", async () => {
     vi.useFakeTimers(); let release!: (value: unknown) => void;
     const h = harness({ "/api/inbox/unified/prefs": () => new Promise(resolve => { release = resolve; }) });
@@ -195,7 +180,7 @@ describe("dashboard bounded independent hydration", () => {
     expect(h.fortress.innerHTML).not.toContain("Nothing waiting on you");
     // Pins the Approvals waiting tile, not a later queue empty state.
     expect(h.main.innerHTML).toMatch(/Approvals waiting<\/a><span class="ot-value"><span class="state-chip unknown overview-chip"[\s\S]*?Not evaluated/);
-    expect(runInContext("sourceReads.size", h.context)).toBe(23); // Main's twenty-one, which include the Evidence verification read, plus the fleet roster and Sentinel findings; dynamic failures add none.
+    expect(runInContext("sourceReads.size", h.context)).toBe(12); // Twelve retained fixed read sources; dynamic failures add none.
   });
 
   it("shows unavailable rather than an empty agent list after timeout", async () => {
@@ -226,38 +211,16 @@ describe("dashboard bounded independent hydration", () => {
     expect(runInContext('postureLayerLines().find(function (l) { return l.k === "Heralds (reputation)"; }).v', h.context)).toBe("Unknown");
     expect(h.fortress.innerHTML).not.toContain('>Off</span>'); expect(h.fortress.innerHTML).not.toContain("Sentinels still watch");
   });
-  it.each(["/api/hub/intelligence/status", "/api/hub/recognition/did-web", "/api/hub/agents"])("settled malformed %s gets unavailable and Retry", async path => {
+  it.each(["/api/hub/agents"])("settled malformed %s gets unavailable and Retry", async path => {
     vi.useFakeTimers(); const h = harness({ [path]: () => response({}) }); await settle();
     runInContext('state.route = "' + (path.includes("intelligence") ? "intelligence" : path.includes("recognition") ? "policy" : "agents") + '"; rerender()', h.context);
     const html = path.includes("recognition") ? runInContext('renderRecognitionHealthCard()', h.context) : h.main.innerHTML;
     expect(html).toContain("Retry"); expect(html).not.toMatch(/Loading (substrate|Recognition)/);
     expect(html).toContain("unavailable");
   });
-  it("cache busts each anomaly fetch", async () => {
+  it("cache busts each posture fetch", async () => {
     vi.useFakeTimers(); const h = harness(); await settle();
-    expect(h.urls.find(url => url.includes("/api/anomaly/findings"))).toMatch(/[?&]_t=/);
-  });
-  it.each([503, 401])("Intelligence HTTP %s stays local and preserves guidance", async status => {
-    vi.useFakeTimers(); const h = harness({ "/api/hub/intelligence/status": () => ({ ok: false, status, json: async () => { throw new Error("proxy html"); } }) }); await settle();
-    expect(h.main.innerHTML).not.toContain("Intelligence:");
-    runInContext('state.route = "intelligence"; rerender()', h.context);
-    expect(h.main.innerHTML).toMatch(status === 503 ? /Pick a model/i : /authentication required/i);
-    expect(h.main.innerHTML).not.toContain("proxy html"); expect(h.main.innerHTML).toContain("Retry Intelligence");
-  });
-  it.each([404, 422])("chat HTTP %s keeps history and errors inside the chat panel", async status => {
-    vi.useFakeTimers(); let failed = false;
-    const h = harness({ "/api/hub/chat/concierge/history": () => response(failed ? {} : { data: { messages: [{ role: "operator", content: "keep this" }] } }, failed ? status : 200) }); await settle(); failed = true;
-    await runInContext('fetchAll()', h.context);
-    expect(runInContext('state.chat.concierge.messages.length', h.context)).toBe(1);
-    expect(h.main.innerHTML).not.toContain("Conversation history");
-    runInContext('state.route = "dashboard"; rerender()', h.context);
-    expect(h.main.innerHTML).toContain("Retry Conversation history");
-  });
-  it("recommendations failure preserves independently loaded rules", async () => {
-    vi.useFakeTimers(); const h = harness({ "/api/auto-trigger/rules": () => response({ data: { rules: [{ rule_id: "fixture-rule" }] } }), "/api/auto-trigger/recommendations": () => response({}, 503), "/api/auto-trigger/rules/fixture-rule": pending }); await vi.advanceTimersByTimeAsync(DEADLINE_MS);
-    runInContext('state.route = "auto-trigger"; rerender()', h.context);
-    expect(h.main.innerHTML).toContain("fixture-rule"); expect(h.main.innerHTML).toContain("Retry Recommendations");
-    expect(h.main.innerHTML).not.toContain("No recent action attempts");
+    expect(h.urls.find(url => url.includes("/api/posture/home"))).toMatch(/[?&]_t=/);
   });
   it.each([401,403,503])("policy HTTP %s preserves panel explanation", async status => {
     vi.useFakeTimers(); const h = harness({ "/api/policy/current": () => response({}, status) }); await settle();
@@ -524,13 +487,6 @@ describe("dashboard bounded independent hydration", () => {
     expect(html).not.toMatch(/state-chip good|tone-verified|>PROTECTED</);
     expect(html).toContain("NOT CONFIRMED");
   });
-  it("anomaly 503 stays local and cannot render a checked empty detector", async () => {
-    vi.useFakeTimers(); const h = harness({ "/api/anomaly/findings": () => response({}, 503) }); await settle();
-    expect(h.main.innerHTML).toContain("fixture-mac"); expect(h.main.innerHTML).not.toContain("detector answered");
-    // Retarget reason: this proves the failed-read branch, not the checked-empty Sentinel copy.
-    expect(h.main.innerHTML).toContain("Retry Anomaly findings");
-    runInContext('state.route = "agents"; rerender()', h.context); expect(h.main.innerHTML).not.toContain("Anomaly findings");
-  });
   it("a hung stream session exchange retries through stream backoff at its deadline", async () => {
     vi.useFakeTimers(); const h = harness({ "/auth/session": pending }); await settle();
     const before = h.calls.filter(path => path === "/api/posture/home").length;
@@ -540,43 +496,17 @@ describe("dashboard bounded independent hydration", () => {
     expect(runInContext("pollingStarted", h.context)).toBe(false);
     expect(h.calls.filter(path => path === "/auth/session")).toHaveLength(2);
   });
-  it("stream-triggered rule failure is contained by the panel loader", async () => {
-    vi.useFakeTimers(); const h = harness(); await settle();
-    runInContext('fetch = async function () { throw new Error("offline"); }', h.context);
-    h.streams.at(-1)!.listeners.activity({ data: JSON.stringify({ entry_id: "rule-event", display_template_id: "auto_trigger.changed" }) });
-    await settle();
-    runInContext('state.route = "auto-trigger"; rerender()', h.context);
-    expect(h.main.innerHTML).toContain("Retry Auto-trigger");
-  });
-  it("generic activity events reread privacy, handoff, honeypot, and anomaly panels", async () => {
-    vi.useFakeTimers(); let anomalyReads = 0;
-    const h = harness({ "/api/anomaly/findings": () => ++anomalyReads === 1 ? response({ data: { findings: [] } }) : pending() }); await settle();
-    // Retarget reason: this is the checked-empty Sentinel branch before the reread starts.
-    expect(h.main.innerHTML).toContain("No open Sentinel findings");
+  it("generic activity events reread privacy and handoff audit panels", async () => {
+    vi.useFakeTimers();
+    const h = harness(); await settle();
     const before = h.calls.length;
     h.streams.at(-1)!.listeners.activity({ data: JSON.stringify({ entry_id: "generic-audit", category: "other", display_template_id: "audit.other" }) });
     await settle();
     expect(h.calls.slice(before)).toEqual(expect.arrayContaining([
-      "/api/hub/activity",
-      "/api/hub/activity?category=privacy",
-      "/api/hub/activity?category=handoff",
-      "/api/honeypot/tool-traps",
-      "/api/honeypot/credential-traps",
-      "/api/anomaly/findings",
+      "/api/hub/activity", "/api/hub/activity?category=privacy", "/api/hub/activity?category=handoff",
     ]));
-    expect(runInContext('sourceRead("/api/anomaly/findings").state', h.context)).toBe("state_LOADING");
-    // fail-before-exempt: checked-empty render plant recorded in the slice 3b evidence.
-    // The loading Overview must not retain its current checked-empty Sentinel copy.
-    expect(h.main.innerHTML).not.toContain("No open Sentinel findings");
   });
-  it("keeps later rule details unavailable when the shared deadline runs out", async () => {
-    vi.useFakeTimers(); const h = harness({ "/api/auto-trigger/rules": () => response({ data: { rules: [{ rule_id: "first" }, { rule_id: "later" }] } }), "/api/auto-trigger/rules/first": pending });
-    await vi.advanceTimersByTimeAsync(DEADLINE_MS);
-    runInContext('state.route = "auto-trigger"; rerender()', h.context);
-    expect(h.calls).not.toContain("/api/auto-trigger/rules/later");
-    expect(h.main.innerHTML).toContain("later"); expect(h.main.innerHTML).not.toContain("No recent action attempts");
-    expect(h.main.innerHTML).toContain("Retry Rule details");
-  });
+
   it("starts home and sovereignty before optional panel reads", async () => {
     vi.useFakeTimers(); const h = harness(); await settle();
     expect(h.calls.indexOf("/api/posture/home")).toBeLessThan(h.calls.indexOf("/api/hub/agents"));
@@ -594,16 +524,6 @@ describe("dashboard bounded independent hydration", () => {
     release(response({ data: { view: { lines: [], policy_version: 1 } } })); await settle();
     // The bounded view retains the real policy version, not a synthetic marker field.
     expect(runInContext('state.policyView.view.policy_version', h.context)).toBe(2); expect(reads).toBe(2);
-  });
-  it("recognition mutation cannot be overwritten by a pre-mutation health read", async () => {
-    vi.useFakeTimers(); let release!: (value: unknown) => void; let reads = 0;
-    const h = harness({
-      "/api/hub/recognition/did-web": () => ++reads === 1 ? new Promise(resolve => { release = resolve; }) : response({ data: { configured: false, marker: "new" } }),
-      "/api/hub/recognition/did-web/rotate-compromised": () => response({ data: { health: { configured: false, marker: "new" } } }),
-    }); await settle();
-    runInContext('void onDidWebCompromisedRotation()', h.context); await settle();
-    release(response({ data: { configured: false, marker: "old" } })); await settle();
-    expect(runInContext('state.recognition.health.marker', h.context)).toBe("new"); expect(reads).toBe(2);
   });
 
   it("a settled sovereignty timeout has an unavailable popover with Retry", async () => {

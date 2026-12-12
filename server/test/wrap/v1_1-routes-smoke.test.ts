@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 import { buildV11Bindings } from "../dashboard/construction-work-fixture.js";
 // fail-before-exempt: wrap-auto smoke harness adapts v1.1 bindings and DID-web route expectations, not stop-button enforcement; real coverage is in agent-stop, egress, and controller tests.
 /**
@@ -166,8 +167,8 @@ describe("wrap-auto dashboard exposes v1.1 surfaces (Finding V)", () => {
     expect(await aliasRes.json()).toEqual(await directRes.json());
   });
 
-  it("GET / with a short-lived session URL serves the v1.1 concierge (default surface)", async () => {
-    // Default-flip (2026-06-30): `/` serves the v1.1 concierge as the single
+  it("GET / with a short-lived session URL serves the v1.1 overview (default surface)", async () => {
+    // Default-flip (2026-06-30): `/` serves the v1.1 overview as the single
     // default surface, even in the wrap-auto path. The posture board is folded
     // into the concierge (a Posture entry in the Verify group; the seal expands
     // to full detail) and preserved standalone at /posture (asserted below).
@@ -181,7 +182,7 @@ describe("wrap-auto dashboard exposes v1.1 surfaces (Finding V)", () => {
     expect(html).toContain('data-route="posture"');
   });
 
-  it("GET / serves the concierge; GET /posture serves the posture board (distinct surfaces)", async () => {
+  it("GET / serves the overview; GET /posture serves the posture board (distinct surfaces)", async () => {
     const [rootRes, postureRes] = await Promise.all([
       fetch(`${rig.baseUrl}/`),
       fetch(`${rig.baseUrl}/posture`),
@@ -228,38 +229,6 @@ describe("wrap-auto dashboard exposes v1.1 surfaces (Finding V)", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as { origin_machine: string };
     expect(typeof body.origin_machine).toBe("string");
-  });
-
-  it("did:web compromised rotation requires bearer despite loopback auto-auth", async () => {
-    const tokenless = await fetch(
-      `${rig.baseUrl}/api/hub/recognition/did-web/rotate-compromised`,
-      { method: "POST" },
-    );
-    expect(tokenless.status).toBe(401);
-
-    const sessionOnly = await fetch(
-      `${rig.baseUrl}/api/hub/recognition/did-web/rotate-compromised?session=short-lived`,
-      {
-        method: "POST",
-        headers: { Cookie: "sanctuary_session=short-lived" },
-      },
-    );
-    expect(sessionOnly.status).toBe(401);
-
-    const bearer = await fetch(
-      `${rig.baseUrl}/api/hub/recognition/did-web/rotate-compromised`,
-      {
-        method: "POST",
-        headers: { Authorization: `Bearer ${rig.authToken}` },
-      },
-    );
-    expect(bearer.status).toBe(404);
-    const body = (await bearer.json()) as {
-      ok: boolean;
-      error: string;
-    };
-    expect(body.ok).toBe(false);
-    expect(body.error).toBe("did_web_not_configured");
   });
 
   it("setV11Bindings(null) detaches the v1.1 routes; /v1.1 falls through legacy gate", async () => {

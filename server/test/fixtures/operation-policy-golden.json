@@ -1,8 +1,6 @@
 {
-  "_comment": "tier1_always_approve must match DEFAULT_POLICY in src/principal-policy/loader.ts and the control subset HUB_TIER_1_AGENT_CONTROL_ACTIONS in src/hub/constants.ts.",
   "tier1_always_approve": [
     "audit_export_siem",
-    "bootstrap_provide_guarantee",
     "castle_wall_observe_promote",
     "compliance_generate_eu_ai_act_bundle",
     "context_gate_apply_template",
@@ -34,9 +32,6 @@
     "policy_change",
     "principal_baseline_view",
     "principal_policy_view",
-    "reputation_export",
-    "reputation_import",
-    "reputation_publish",
     "sanctuary_audit_search_widen",
     "sanctuary_bootstrap",
     "sanctuary_compound_execute",
@@ -57,15 +52,14 @@
     "unwrap"
   ],
   "tier2_anomaly": {
-    "bulk_read_threshold": 20,
-    "first_session_policy": "approve",
+    "new_namespace_access": "approve",
+    "new_counterparty": "approve",
     "frequency_spike_multiplier": 5,
     "max_signs_per_minute": 10,
-    "new_counterparty": "approve",
-    "new_namespace_access": "approve"
+    "bulk_read_threshold": 20,
+    "first_session_policy": "approve"
   },
   "tier3_always_allow": [
-    "bootstrap_create_escrow",
     "bridge_attest",
     "bridge_commit",
     "bridge_verify",
@@ -83,8 +77,6 @@
     "federation_peers",
     "federation_status",
     "federation_trust_evaluate",
-    "file_grant_list",
-    "file_grant_revoke",
     "governor_status",
     "handshake_abort",
     "handshake_complete",
@@ -108,9 +100,6 @@
     "monitor_health",
     "proof_commitment",
     "proof_reveal",
-    "reputation_query",
-    "reputation_query_weighted",
-    "reputation_record",
     "sanctuary_active_protections",
     "sanctuary_audit_search",
     "sanctuary_capabilities",
@@ -124,9 +113,6 @@
     "sanctuary_recall",
     "sanctuary_remember",
     "sanctuary_who_am_i",
-    "shr_gateway_export",
-    "shr_generate",
-    "shr_verify",
     "sovereignty_audit",
     "sovereignty_profile_generate_prompt",
     "sovereignty_profile_get",

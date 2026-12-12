@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { ed25519 } from "@noble/curves/ed25519";
 import { describe, expect, it } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -10,7 +11,7 @@ import {
   KNOWN_SIGNERS_NAMESPACE,
   KnownSignersStore,
   knownSignerStorageKey,
-} from "../../src/reputation/known-signers-store.js";
+} from "../../src/cognitive/known-signers-store.js";
 import { SdwMemoryBackendAdapter } from "../../src/sdw/adapters/sdw-memory-backend.js";
 import {
   documentKey,

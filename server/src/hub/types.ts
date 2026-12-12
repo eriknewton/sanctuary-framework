@@ -32,9 +32,11 @@ import type {
   LocalAgentRegistryFilter,
   LocalHarnessKind,
 } from "../contracts/v1.1/local-agent-records.js";
-import type { ChannelTemplateId } from "../policy-engine/constants.js";
-import type { OperatorChatService } from "../chat/operator-chat-service.js";
-import type { ConciergeService } from "../concierge/index.js";
+/** Persisted channel selections shared by hub and dashboard consumers. */
+export const CHANNEL_TEMPLATE_IDS = [
+  "request-approve-act", "read-then-report", "scheduled-digest", "plan-draft-only", "fortress-relay",
+] as const;
+export type ChannelTemplateId = (typeof CHANNEL_TEMPLATE_IDS)[number];
 
 /** Minimal invalidation header; consumers refetch the admission-filtered inbox. */
 export interface HubInboxStreamFrame {
@@ -481,19 +483,6 @@ export interface HubServiceDeps {
    * Defaults to `() => new Date()` when omitted.
    */
   now?: () => Date;
-  /**
-   * Optional operator-chat service. When supplied, the hub exposes the
-   * concierge chat endpoints; when omitted, those routes return
-   * HubCapabilityError. Construction-time injection lets the dashboard
-   * wiring layer build the chat service against the same audit log +
-   * master key + storage backend as the rest of the v1.1 hub without
-   * forcing the chat-service constructor through a circular import.
-   * The direct-agent chat surface was removed in the v1.2 reshape
-   * (2026-04-30); the field name is retained for source compatibility.
-   */
-  operatorChat?: OperatorChatService;
-  /** Optional operator-only concierge service. This is hub/CLI only, never MCP-exposed. */
-  concierge?: ConciergeService;
 }
 
 /**

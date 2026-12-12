@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { spawn, fork, execFile, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -15,7 +16,7 @@ import { CrossProcessLockError } from "../../src/storage/cross-process-lock.js";
 import { ROTATION_JOURNAL_KEY, withCustodyWriteLock } from "../../src/core/master-custody.js";
 import { isWellFormedExitImportJournalRecord, hasOversizedSnapshotsArray, MAX_EXIT_IMPORT_JOURNAL_LOCATIONS } from "../../src/storage/exit-import-journal-record.js";
 import { STATE_ENVELOPE_PUBLIC_KEYS_KEY, STATE_ENVELOPE_VERSION_ANCHORS_KEY, isReservedNamespace } from "../../src/cognitive/state-store.js";
-import { KNOWN_SIGNERS_NAMESPACE } from "../../src/reputation/known-signers-store.js";
+import { KNOWN_SIGNERS_NAMESPACE } from "../../src/cognitive/known-signers-store.js";
 import { MemoryStorage } from "../../src/storage/memory.js";
 
 

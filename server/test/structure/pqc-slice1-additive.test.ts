@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -74,11 +75,6 @@ describe("PQC additive guard", () => {
     // registry module, directly or transitively.
     const legacyFrozenFiles = [
       "server/src/core/encryption.ts",
-      "server/src/mesh/trust-root.ts",
-      "server/src/mesh/envelope.ts",
-      "server/src/mesh/audit-batch.ts",
-      "server/src/transparency/checkpoint.ts",
-      "server/src/v1/operator-signed.ts",
     ];
     const suiteRegistry = join(SERVER_SRC, "core", "crypto-suite-registry.ts");
 
@@ -86,16 +82,16 @@ describe("PQC additive guard", () => {
     // negatives. If the registry target path were ever mistyped (or the graph
     // went vacuously empty), transitivelyImports would return false for every
     // root and the six checks below would pass silently; a known genuine
-    // importer (v1/federation.ts value-imports key-length constants from the
+    // importer (castle-wall/producer-reverify.ts value-imports key-length constants from the
     // registry) must be reported as reaching it.
     expect(existsSync(suiteRegistry), "registry target must exist").toBe(true);
     expect(
       transitivelyImports(
-        join(SERVER_SRC, "v1", "federation.ts"),
+        join(SERVER_SRC, "castle-wall", "producer-reverify.ts"),
         suiteRegistry,
         SERVER_SRC,
       ),
-      "positive control: v1/federation.ts is a known registry importer",
+      "positive control: castle-wall/producer-reverify.ts is a known registry importer",
     ).toBe(true);
 
     for (const file of legacyFrozenFiles) {

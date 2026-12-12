@@ -2305,7 +2305,6 @@ export const RAIL_PRIMARY: readonly NavItem[] = [
   // Machines: the fleet inside the shell, from the Fleet Switcher's reads.
   { id: "machines", label: "Machines" },
   { id: "enforcement", label: "Enforcement" },
-  { id: "findings", label: "Findings" },
   // Evidence: the activity and audit feed (frozen id "activity").
   { id: "activity", label: "Evidence" },
   // Policies: the policy center (frozen id "policy"), auto-trigger folded in.
@@ -2313,7 +2312,6 @@ export const RAIL_PRIMARY: readonly NavItem[] = [
 ];
 
 export const RAIL_CONFIGURE: readonly NavItem[] = [
-  { id: "integrations", label: "Integrations" },
   { id: "settings", label: "Settings" },
 ];
 
@@ -2345,8 +2343,6 @@ const ICON_MACHINE = RAIL_SVG_OPEN + '<rect x="3" y="4" width="18" height="12" r
 const ICON_CARET = RAIL_SVG_OPEN + '<path d="M6 9l6 6 6-6"/></svg>';
 const ICON_SEARCH = RAIL_SVG_OPEN + '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>';
 const ICON_BELL = RAIL_SVG_OPEN + '<path d="M6 16V11a6 6 0 0112 0v5l2 2H4z"/><path d="M10 21h4"/></svg>';
-const ICON_TALK = RAIL_SVG_OPEN + '<path d="M4 5h16v11h-9l-4 4v-4H4z"/></svg>';
-const ICON_CLOSE = RAIL_SVG_OPEN + '<path d="M6 6l12 12M18 6L6 18"/></svg>';
 
 const SVG_OPEN = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
 
@@ -2487,7 +2483,6 @@ export function renderDashboardV11Html(
         <option value="7d">7 days</option>
         <option value="30d">30 days</option>
       </select>
-      <button type="button" class="btn btn-talk" id="btn-talk" data-action="talk-toggle" aria-expanded="false" aria-controls="talk-panel" aria-label="Talk to your fortress" title="Talk to your fortress">${ICON_TALK}<span class="btn-label">Talk</span></button>
       <button type="button" class="btn btn-lockdown" id="btn-lockdown" data-action="lockdown" title="Revoke network access for every confined agent. Requires your approval before it takes effect.">Lock down</button>
       <div class="posture-seal-wrap" id="posture-seal-wrap" data-seal>
         <button type="button" class="posture-seal" id="posture-seal" data-action="posture-seal-toggle" aria-haspopup="true" aria-expanded="false" title="Current protection evidence">
@@ -2519,7 +2514,6 @@ export function renderDashboardV11Html(
           <span class="pill" data-pill="version">v${escHtml(sanctuaryVersion)}</span>
           <span class="pill" data-pill="deployment">deployment: unavailable</span>
           <span class="pill" data-pill="mode">mode: unavailable</span>
-          <span class="pill" data-pill="attestation">attestation: unavailable</span>
         </div>
       </div>
     </aside>
@@ -2552,10 +2546,6 @@ export function renderDashboardV11Html(
       </div>
     </form>
   </dialog>
-  <aside class="talk-panel" id="talk-panel" aria-label="Talk to your fortress" hidden>
-    <div class="talk-panel-head"><strong>Talk</strong><a href="#dashboard" data-action="talk-open-full">Open as a full page</a><button type="button" class="iconbtn" data-action="talk-close" aria-label="Close the Talk panel" title="Close">${ICON_CLOSE}</button></div>
-    <div class="talk-panel-body" id="talk-panel-body"></div>
-  </aside>
   <script id="dashboard-config" type="application/json">${config}</script>
   ${clientBlock}
 </body>

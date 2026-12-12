@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -193,13 +194,6 @@ const HERMES_LITERAL_CLASSIFICATIONS: readonly HermesLiteralClassification[] = [
     snippet: "): 'sudo sanctuary protect --hermes' ",
     expectedCount: 1,
     reason: "run-state recovery advice is intentionally scoped to protect --hermes recovery paths",
-  },
-  {
-    file: "server/src/templates/cli.ts",
-    scope: "cmdInit",
-    snippet: "--openclaw, --hermes, --cursor",
-    expectedCount: 1,
-    reason: "template help lists --hermes as one possible wrap flag, not as recovery advice",
   },
   {
     file: "server/src/wrap/auto-provision.ts",

@@ -47,7 +47,7 @@ import { randomBytes } from "node:crypto";
 
 import { CASTLE_WALL_IPC_NAMESPACE } from "../constants.js";
 import { frame, parseFrame } from "../ipc/framing.js";
-import { canonicalize } from "../../mesh/canonical-json.js";
+import { canonicalize } from "../../core/canonical-json.js";
 import { withAuditWriteSettlement } from "../../operational/audit-log.js";
 import type {
   AuditEmitNotification,

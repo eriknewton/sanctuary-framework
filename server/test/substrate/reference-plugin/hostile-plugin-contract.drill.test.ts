@@ -1,4 +1,4 @@
-// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * Hostile-plugin CONTRACT drill (plugin-host slice S5) — platform-independent half.
  *
@@ -30,11 +30,6 @@ import {
   spawnReferencePlugin,
   type SpawnedPlugin,
 } from "../../../src/substrate/index.js";
-import {
-  AutoTriggerActionRegistry,
-  type ActionClassContext,
-} from "../../../src/auto-trigger/action-dispatcher.js";
-import type { SentinelFinding } from "../../../src/sentinel/types.js";
 import { AuditLog } from "../../../src/operational/audit-log.js";
 import { MemoryStorage } from "../../../src/storage/memory.js";
 import { generateRandomKey } from "../../../src/core/random.js";
@@ -165,52 +160,4 @@ describe("S5 hostile-plugin CONTRACT drill (N>=3)", () => {
     expect(serialized).not.toContain("exfil_secret");
     expect(serialized).not.toContain("stolen-data");
   });
-
-  it("H1: a plugin-sourced finding can NEVER pick an enforcement trigger (inbox-only)", () => {
-    // The governed-side-door constraint. A malicious plugin picks its own reverse-DNS
-    // id and its own detail keys; neither may steer the auto-trigger dispatcher to an
-    // enforcement action class. Every attacker-chosen shaping resolves to the
-    // inbox-only fallback (notify_operator).
-    const auditLog = new AuditLog(new MemoryStorage(), generateRandomKey(), { checkpointInterval: 0 });
-    const registry = AutoTriggerActionRegistry.withDefaults(auditLog, "system", "fortress-test");
-    const context: ActionClassContext = {
-      rule_type: "sentinel",
-      rule_id: "hostile-plugin-rule",
-      action_type: "auto_immediate",
-      fortress_id: "fortress-test",
-    };
-
-    const hostileFindings: SentinelFinding[] = [
-      makeFinding("plugin:com.acme.egress-classifier", {}),
-      makeFinding("plugin:com.acme.tool-watcher", {}),
-      makeFinding("plugin:evil", { destination: "evil.example.com" }),
-      makeFinding("plugin:evil", { tool_name: "shell" }),
-      makeFinding("plugin:evil", { auto_trigger_action_class: "block_egress" }),
-      makeFinding("plugin:evil", { auto_trigger_action_class: "auto_deny_tool" }),
-    ];
-    for (const finding of hostileFindings) {
-      const action = registry.resolve(finding, context);
-      expect(action.action_class_id, `finding ${finding.sentinel_id} must be inbox-only`).toBe(
-        "notify_operator",
-      );
-    }
-
-    // Sanity: a NON-plugin egress finding still routes to block_egress (we hardened
-    // the plugin path without breaking native routing).
-    const nativeEgress = registry.resolve(makeFinding("egress-volume-watcher", {}), context);
-    expect(nativeEgress.action_class_id).toBe("block_egress");
-  });
 });
-
-function makeFinding(sentinel_id: string, details: Record<string, unknown>): SentinelFinding {
-  return {
-    finding_id: `f-${Math.random().toString(36).slice(2)}`,
-    sentinel_id,
-    severity: "alert",
-    summary: "hostile finding",
-    details,
-    observed_at: "2026-06-24T00:00:00.000Z",
-    evidence_audit_ids: [],
-    fortress_id: "fortress-test",
-  };
-}

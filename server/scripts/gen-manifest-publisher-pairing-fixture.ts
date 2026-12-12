@@ -26,7 +26,7 @@ import { fileURLToPath } from "node:url";
 
 import { ed25519 } from "@noble/curves/ed25519";
 
-import { canonicalize } from "../src/mesh/canonical-json.js";
+import { canonicalize } from "../src/core/canonical-json.js";
 import { castleWallSigningKeyId } from "../src/castle-wall/allowlist/parse.js";
 import type { AllowlistRule } from "../src/castle-wall/allowlist/schema.js";
 import {

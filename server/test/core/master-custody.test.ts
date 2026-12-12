@@ -1,4 +1,4 @@
-// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
+// fail-before-exempt: simplification: Wave 1A+1B feature museum excision
 /**
  * Master-custody envelope tests (sovereign-custody build, 2026-06-12).
  *
@@ -753,23 +753,6 @@ describe("two-factor custody floor", () => {
     await expect(
       establishMaster({ storage, passphrase: "legacy-pass" })
     ).rejects.toThrow(CustodyEnvelopeIntegrityError);
-  });
-
-  it("ReputationStore.importBundle enforces the floor in the core", async () => {
-    const storage = new MemoryStorage();
-    const master = await envelopeWith(storage, "interactive", 1);
-
-    const { ReputationStore } = await import(
-      "../../src/reputation/reputation-store.js"
-    );
-    const store = new ReputationStore(storage, master);
-    await expect(
-      store.importBundle(
-        { version: "1.0", exported_at: "", subject_did: "did:x", attestations: [] } as never,
-        false,
-        new Map()
-      )
-    ).rejects.toThrow(CustodyFloorError);
   });
 });
 

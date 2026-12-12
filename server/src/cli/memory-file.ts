@@ -16,7 +16,7 @@ import { unlockLocalFortress } from "./local-fortress-unlock.js";
 import {
   createLocalHumanApprovalInteraction,
   type MemoryArchiveDialogRunner,
-} from "./memory-archive.js";
+} from "./local-human-approval.js";
 import { fortressIdFromStoragePath } from "../dashboard/v1_1/wiring.js";
 import { AuditLog } from "../operational/audit-log.js";
 import { BaselineTracker } from "../principal-policy/baseline.js";

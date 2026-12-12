@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * Sanctuary MCP Server - Standalone Dashboard Tests
  *
@@ -782,34 +783,11 @@ describe("Standalone Dashboard", () => {
       expect(res.status, `${init.method ?? "GET"} ${path}`).not.toBe(503);
     }
   });
-
-  it("serves optional panel routes normally when hosted route runtimes are mounted", async () => {
-    const hosted = await startHostedOptionalPanelDashboard();
-    dashboard = hosted.dashboard;
-
-    const headers = { Authorization: `Bearer ${hosted.authToken}` };
-    for (const path of STANDALONE_OPTIONAL_PANEL_PATHS) {
-      const res = await fetch(`${hosted.baseUrl}${path}`, { headers });
-      expect(res.status, path).not.toBe(503);
-      expect(res.status, path).not.toBe(404);
-      expect(res.status, path).toBe(200);
-    }
-  });
 });
 
 import { AuditLog } from "../src/operational/audit-log.js";
 import { generateRandomKey } from "../src/core/random.js";
 import { MemoryStorage } from "../src/storage/memory.js";
-import {
-  ActionDispatcher,
-  NotifyOperatorAction,
-} from "../src/auto-trigger/action-dispatcher.js";
-import { CalibrationSuggester } from "../src/auto-trigger/calibration-suggester.js";
-import { ThresholdConfigStore } from "../src/auto-trigger/threshold-config-store.js";
-import { TrapRegistry } from "../src/honeypot/trap-registry.js";
-import { ToolCallTrapRuntime } from "../src/honeypot/tool-call-trap-runtime.js";
-import { CredentialTrapRuntime } from "../src/honeypot/credential-trap-runtime.js";
-import { SentinelFindingStore } from "../src/sentinel/sentinel-finding-store.js";
 import { UnifiedInboxBridge } from "../src/principal-policy/unified-inbox-bridge.js";
 import { UnifiedInboxStore } from "../src/principal-policy/unified-inbox-store.js";
 import { UnifiedInboxPrefsStore } from "../src/principal-policy/unified-inbox-prefs-store.js";
@@ -817,117 +795,6 @@ import {
   STANDALONE_OPTIONAL_PANEL_PATHS,
   dashboardModeNotServedBody,
 } from "../src/dashboard/standalone-mode-signal.js";
-
-async function startHostedOptionalPanelDashboard(): Promise<{
-  dashboard: DashboardApprovalChannel;
-  authToken: string;
-  baseUrl: string;
-}> {
-  const authToken = "hosted-optional-panel-token";
-  const storage = new MemoryStorage();
-  const masterKey = generateRandomKey();
-  const auditLog = new AuditLog(storage, masterKey);
-  const fortressId = "hosted_optional_panel_fortress";
-  const identityId = "hosted_optional_panel_operator";
-  const port = EPHEMERAL_PORT;
-  const dashboard = new DashboardApprovalChannel({
-    port,
-    host: "127.0.0.1",
-    timeout_seconds: 30,
-    auth_token: authToken,
-    auto_open: false,
-  });
-
-  const autoTriggerStore = new ThresholdConfigStore({
-    storage,
-    masterKey,
-    fortressId,
-  });
-  const autoTriggerDispatcher = new ActionDispatcher({
-    store: autoTriggerStore,
-    action: new NotifyOperatorAction(auditLog, identityId, fortressId),
-    auditLog,
-    fortressId,
-    identityId,
-  });
-  const autoTriggerSuggester = new CalibrationSuggester({
-    store: autoTriggerStore,
-    dispatcher: autoTriggerDispatcher,
-    auditLog,
-    fortressId,
-    identityId,
-    tickIntervalMs: 0,
-  });
-  dashboard.setAutoTrigger({
-    store: autoTriggerStore,
-    dispatcher: autoTriggerDispatcher,
-    suggester: autoTriggerSuggester,
-  });
-
-  const inboxStore = new UnifiedInboxStore({
-    storage,
-    masterKey,
-    fortressId,
-  });
-  dashboard.setUnifiedInbox({
-    bridge: new UnifiedInboxBridge({
-      auditLog,
-      identityId,
-      fortressId,
-      store: inboxStore,
-    }),
-    prefsStore: new UnifiedInboxPrefsStore({
-      storage,
-      masterKey,
-      fortressId,
-      operatorId: identityId,
-    }),
-    fortressId,
-    identityId,
-  });
-
-  const findingStore = new SentinelFindingStore({
-    storage,
-    masterKey,
-    fortressId,
-  });
-  dashboard.setSentinelDispatcher(new SentinelDispatcher({ registry: new SentinelRegistry(), findingStore,
-    auditLog, fortressId, identityId, tickIntervalMs: 0 }));
-  const trapRegistry = new TrapRegistry();
-  dashboard.setHoneypotRegistry({
-    registry: trapRegistry,
-    findingStore,
-    auditLog,
-    operatorId: identityId,
-    fortressId,
-    toolCallRuntime: new ToolCallTrapRuntime({
-      registry: trapRegistry,
-      findingStore,
-      auditLog,
-      operatorId: identityId,
-      fortressId,
-    }),
-    credentialRuntime: new CredentialTrapRuntime({
-      registry: trapRegistry,
-      findingStore,
-      auditLog,
-      operatorId: identityId,
-      fortressId,
-    }),
-  });
-
-  await dashboard.start();
-  return {
-    dashboard,
-    authToken,
-    baseUrl: `http://127.0.0.1:${((dashboard as unknown as { httpServer: import("node:net").Server }).httpServer.address() as import("node:net").AddressInfo).port}`,
-  };
-}
-
-// Keep resource ownership in the test: refused starts never return a channel.
-// Helpers live here to preserve the existing diagnostic baseline's line anchors.
-import { SentinelDispatcher } from "../src/sentinel/sentinel-dispatcher.js";
-import { SentinelRegistry } from "../src/sentinel/sentinel-registry.js";
 import { DistressListener } from "../src/distress/listener.js";
 
 let capturedChannels: DashboardApprovalChannel[] = [];

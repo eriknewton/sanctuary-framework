@@ -63,7 +63,7 @@ import { fortressIdFromStoragePath } from "../dashboard/v1_1/wiring.js";
 // every signature ever produced over it; version bumps instead"), which is the
 // property the evidence commitment needs: the same chain must digest the same
 // way across releases.
-import { canonicalize } from "../mesh/canonical-json.js";
+import { canonicalize } from "../core/canonical-json.js";
 import {
   AuditLog,
   foldAuditChainVerdict,

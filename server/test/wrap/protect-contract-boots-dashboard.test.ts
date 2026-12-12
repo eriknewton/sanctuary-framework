@@ -1,4 +1,4 @@
-// fail-before-exempt: fixture-only edit for this approval-readiness change. The InstallProbeResult literal gains tier1Approval="available" so this unchanged protect-contract test reaches its existing assertion; the new approval behavior fails before in test/cli/install.test.ts.
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * Capability under test (AGENTS.md rule 4, wired consumer): the credential
  * `sanctuary init` enrols is the credential every stage of the install
@@ -289,18 +289,10 @@ describe("the install-emitted protect argv boots the real dashboard", () => {
         fortress,
         noPin: true,
         noIdentity: true,
-        // Answered up front so the local-intelligence step never reaches its
-        // TTY prompt; this test is about custody, not model provisioning.
-        provisionLocalIntelligence: false,
         recoveryOut: join(home, "recovery-key.txt"),
       },
       {
         provisionPin: vi.fn(async () => 0),
-        // Local intelligence is out of scope here and would otherwise reach a
-        // real Ollama runtime and a TTY prompt.
-        runLocalIntelligenceSetup: vi.fn(async () => ({
-          kind: "not-requested" as const,
-        })),
         // Drives the attended re-entry step without a terminal; init still
         // takes the INTERACTIVE branch, which is the one that enrolls the
         // OS-keyring custody factor. The PROMPT is stubbed, the CHECK is not:
@@ -363,11 +355,6 @@ describe("the install-emitted protect argv boots the real dashboard", () => {
         return { url: `http://127.0.0.1:${port}`, port };
       },
       openBrowser: async () => {},
-      // Same reason as init's seam: local intelligence would reach a real
-      // model runtime and a TTY prompt, and it is not what this file proves.
-      runLocalIntelligenceSetup: (async () => ({
-        kind: "not-requested" as const,
-      })) as never,
       installClaudeCodeAllowlist: async () => ({
         installedAt: join(home, ".claude", "settings.json"),
         alreadyPresent: true,

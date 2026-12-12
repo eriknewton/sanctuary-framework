@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 // fail-before-exempt: the sealed-runtime contents gate added to build-castle-wall-runtime-manifest.mjs and the shared sealed-cli-runtime-entries.mjs contract live outside server/src; the src-side edge (install.ts requiring the shared entries) fails before in test/cli/install.test.ts.
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -430,7 +431,7 @@ describe("Castle Wall CLI-runtime Mach-O scanner", () => {
     const cases: Array<{ absent?: string; denied?: string; expectMessage: string }> = [
       { absent: "directory-capability-worker.js", expectMessage: "missing dist entries: directory-capability-worker.js" },
       // A directory present but missing its sentinel is reported as the sentinel.
-      { absent: "templates", expectMessage: "missing dist entries: templates/research-assistant/template.json" },
+      { absent: "reference-plugin", expectMessage: "missing dist entries: reference-plugin/blocklist/governance.yaml" },
       // The deny set is the runtime's ceiling: test material must refuse the manifest.
       { denied: "intelligence/fixtures/sample.json", expectMessage: "carries denied files" },
       { denied: "storage.test.js", expectMessage: "carries denied files" },
@@ -450,10 +451,10 @@ describe("Castle Wall CLI-runtime Mach-O scanner", () => {
       writeFileSync(join(contents, "Resources/cli-runtime/package.json"), JSON.stringify({ name: "cli", version: "1" }));
       writeFileSync(join(contents, "Resources/cli-runtime/node_modules/a/addon.bin"), "native");
       const dist = join(contents, "Resources/cli-runtime/dist");
-      if (absent === "templates") {
+      if (absent === "reference-plugin") {
         // Directory present, sentinel absent: the shape `test -d` used to accept.
         writeSealedDistEntries(dist, [absent]);
-        mkdirSync(join(dist, "templates", "research-assistant"), { recursive: true });
+        mkdirSync(join(dist, "reference-plugin", "blocklist"), { recursive: true });
       } else {
         writeSealedDistEntries(dist, absent ? [absent] : []);
       }

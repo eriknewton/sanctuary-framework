@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * Sanctuary v1.1 Dashboard. Wave 1 approvals-queue token-gate test.
  *
@@ -53,7 +54,7 @@ import type {
   HubInboxItem,
 } from "../../../src/contracts/v1.1/hub-events.js";
 import type { LocalAgentRecord } from "../../../src/contracts/v1.1/local-agent-records.js";
-import type { AuthConfig } from "../../../src/console/auth-middleware.js";
+import type { AuthConfig } from "../../../src/dashboard/auth-middleware.js";
 
 const IDENTITY_ID = "operator-token-gate";
 const FORTRESS_ID = "fortress-token-gate";

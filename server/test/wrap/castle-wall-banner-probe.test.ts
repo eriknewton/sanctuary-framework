@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 // fail-before-exempt: A1a root_daemon fixture identity only; existing assertions remain unchanged while readers use the operator uid.
 /**
  * Castle Wall wrap-banner enforcement probes (fix-round MED-4c for PR #843,
@@ -49,7 +50,7 @@ import type { FlowDecisionRecordedNotification } from "../../src/castle-wall/ipc
 import { MacOSFlowEventConsumer } from "../../src/castle-wall/runtime/macos-flow-events.js";
 import type { ResolvedEnforcementAvailability } from "../../src/castle-wall/runtime/enforcement-availability.js";
 import { producerSigningBytes } from "../../src/castle-wall/runtime/producer-signature.js";
-import { canonicalize } from "../../src/mesh/canonical-json.js";
+import { canonicalize } from "../../src/core/canonical-json.js";
 import {
   CASTLE_WALL_AUDIT_PROVENANCE_KEY,
   CASTLE_WALL_AUDIT_PROVENANCE_VALUE,
@@ -1527,7 +1528,6 @@ describe("Castle Wall wrap-banner evidence probes", () => {
   });
 
 });
-
 // Scope simulated authority to root-writer fixture work, then restore reader identity.
 async function withRootDaemonWriter<T>(operation: () => Promise<T>): Promise<T> {
   __testSetAuditWriterUidForRole("root_daemon", 0);

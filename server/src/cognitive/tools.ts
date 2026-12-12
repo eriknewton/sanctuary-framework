@@ -22,7 +22,7 @@ import {
   discloseUnattributedState,
   UNATTRIBUTED_DISCLOSURE_OPERATION,
 } from "./unattributed-disclosure.js";
-import type { OriginActor } from "../exit/memory-class.js";
+import type { OriginActor } from "../cognitive/memory-class.js";
 import {
   createIdentity,
   rotateKeys,

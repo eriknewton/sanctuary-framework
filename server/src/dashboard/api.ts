@@ -17,7 +17,7 @@ import { OperatorCredential, type OperatorCredentialInput } from "../http/operat
 
 import { observeInjectedProducerKey } from "../principal-policy/posture-routes.js";
 import type { PosturePanelStore } from "../principal-policy/panel-producer.js";
-import { randomBytes } from "node:crypto";
+
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type {
   AggregatorSources,
@@ -35,10 +35,6 @@ import {
   pendingApprovalsRedactedMarker,
 } from "./pending-redaction.js";
 import { renderDashboardHTML } from "./html.js";
-import { listTemplates, getTemplateEntry, getTemplate } from "../templates/registry.js";
-import { initTemplate } from "../templates/init.js";
-import type { TemplateName } from "../templates/registry.js";
-import { findTenant } from "../cli/agents/discovery.js";
 import { dispatchV11Request } from "./v1_1/dispatch.js";
 import type { V11Bindings } from "./v1_1/wiring.js";
 
@@ -61,7 +57,6 @@ import {
 } from "../principal-policy/posture-routes.js";
 import { absentFleetRoster } from "../principal-policy/fleet-roster.js";
 import type { FleetRoster } from "../principal-policy/fleet-roster.js";
-import { ASCII_LABEL_RE } from "../core/token-grammar.js";
 import type { DashboardReadFlightMap } from "./read-response.js";
 import { surfaceSourceFor, type LivenessSurfaceSource } from "../castle-wall/liveness/surface-reader.js";
 import { productionHostClock, livenessFortressId } from "../cli/castle-wall-liveness-status.js";
@@ -294,28 +289,6 @@ function writeJSON(res: ServerResponse, status: number, payload: unknown): void 
     "Cache-Control": "no-store",
   });
   res.end(JSON.stringify(payload));
-}
-
-async function readJSONBody(req: IncomingMessage): Promise<Record<string, unknown>> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  const MAX = 256 * 1024;
-  for await (const chunk of req) {
-    size += (chunk as Buffer).length;
-    if (size > MAX) throw new Error("request body too large");
-    chunks.push(chunk as Buffer);
-  }
-  const body = Buffer.concat(chunks).toString("utf-8");
-  if (!body) return {};
-  return JSON.parse(body) as Record<string, unknown>;
-}
-
-/**
- * Generate an ephemeral 32-byte key for dashboard-initiated signing
- * when no persistent node key is configured.
- */
-function generateEphemeralKey(): Uint8Array {
-  return new Uint8Array(randomBytes(32));
 }
 
 function writeText(
@@ -710,144 +683,6 @@ export async function handleRequest(
   }
 
   // ── Template registry (read-only) ─────────────────────────────────
-  if (method === "GET" && path === "/api/templates") {
-    try {
-      const templates = listTemplates();
-      writeJSON(res, 200, { templates });
-    } catch (err) {
-      logCaughtError(
-        err,
-        { route: "/api/templates", operation: "list_templates" },
-        { status: 500 },
-      );
-      writeJSON(res, 500, { error: "template_load_failed" });
-    }
-    return true;
-  }
-
-  const templateMatch = /^\/api\/templates\/([^/]+)$/.exec(path);
-  if (method === "GET" && templateMatch) {
-    const name = decodeURIComponent(templateMatch[1]!);
-    try {
-      const entry = getTemplateEntry(name);
-      if (!entry) {
-        writeJSON(res, 404, { error: "template_not_found", name });
-        return true;
-      }
-      writeJSON(res, 200, entry);
-    } catch (err) {
-      logCaughtError(
-        err,
-        { route: "/api/templates/:name", operation: "get_template" },
-        { status: 500 },
-      );
-      writeJSON(res, 500, { error: "template_load_failed" });
-    }
-    return true;
-  }
-
-  // ── Template init (POST) ───────────────────────────────────────────
-  // SECURITY (templates-init-operator-bearer): template init AUTHORS and
-  // Ed25519-SIGNS a governance policy event for an agent, a custody-class
-  // mutation, the same trust level as an approval decision. It MUST require
-  // the operator bearer token (fail-closed: no token configured => reject),
-  // matching the `/api/approvals/:id/:action` gate above. The shared
-  // `isAuthorized` gate at the top of this handler fail-OPENS when no token
-  // is configured and honors loopback auto-auth, neither of which is
-  // acceptable for a mutation: a co-resident wrapped agent shares loopback
-  // with the operator, so loopback origin is NOT operator identity.
-  const initMatch = /^\/api\/templates\/([^/]+)\/init$/.exec(path);
-  if (method === "POST" && initMatch) {
-    if (!isAuthorizedWithBearerToken(deps, req, url)) {
-      writeJSON(res, 401, { error: "unauthorized" });
-      return true;
-    }
-    const name = decodeURIComponent(initMatch[1]!);
-    try {
-      // Validate template exists
-      const bundle = getTemplate(name);
-      if (!bundle) {
-        writeJSON(res, 404, { error: "template_not_found", name });
-        return true;
-      }
-
-      // Read request body
-      const body = await readJSONBody(req);
-
-      // Validate required fields
-      if (!body.agent_name || typeof body.agent_name !== "string") {
-        writeJSON(res, 400, {
-          error: "validation_error",
-          message: "agent_name is required and must be a string",
-        });
-        return true;
-      }
-
-      // Validate agent_name format (alphanumeric, hyphens, underscores)
-      if (!ASCII_LABEL_RE.test(body.agent_name)) {
-        writeJSON(res, 400, {
-          error: "validation_error",
-          message: "agent_name must contain only alphanumeric characters, hyphens, and underscores",
-        });
-        return true;
-      }
-
-      // Orphan-reject: a channel-shape template binds to an already-wrapped
-      // harness. A template init against an agent_id with no fortress behind
-      // it would author a policy artifact bound to nothing, which is the
-      // runtime-drift surface the v1.0.0-rc.2 back-out closed. Sanctuary
-      // ships channel-shape governance templates, not named-agent runtimes.
-      const isAgentWrapped =
-        deps.isAgentWrapped ?? (async (agentId: string) => {
-          const tenant = await findTenant(agentId);
-          if (!tenant) return false;
-          return tenant.initialized || tenant.has_profile;
-        });
-      if (!(await isAgentWrapped(body.agent_name))) {
-        writeJSON(res, 400, {
-          error: "orphan_agent_id",
-          message:
-            `No wrapped harness found for agent_id "${body.agent_name}". ` +
-            `Run \`sanctuary wrap\` to wrap the harness first, then retry template init.`,
-        });
-        return true;
-      }
-
-      // Build init params, routing through the same code path as CLI
-      const nodeId = deps.nodeId ?? "dashboard-node";
-      const nodePrivateKey = deps.nodePrivateKey ?? generateEphemeralKey();
-      const principalId = deps.principalId ?? "dashboard-principal";
-      const fortressId = deps.fortressId ?? "default";
-
-      const result = initTemplate({
-        template_name: name as TemplateName,
-        agent_id: body.agent_name,
-        fortress_id: fortressId,
-        counterparty: "*",
-        policy_version: 1,
-        emitter_node: nodeId,
-        emitter_principal: principalId,
-        monotonic_seq: 1,
-        node_private_key: nodePrivateKey,
-      });
-
-      writeJSON(res, 200, {
-        agent_id: body.agent_name,
-        signed_event_id: result.signed_event.event_id,
-        policy_version: result.compiled.policy_version,
-        template_name: name,
-        attestation_panel_url: `/console#agent_roster`,
-      });
-    } catch (err) {
-      logCaughtError(
-        err,
-        { route: "/api/templates/:name/init", operation: "init_template" },
-        { status: 500 },
-      );
-      writeJSON(res, 500, { error: "template_init_failed" });
-    }
-    return true;
-  }
 
   return false;
 }

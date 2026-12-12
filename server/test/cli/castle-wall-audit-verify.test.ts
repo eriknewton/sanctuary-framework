@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * Castle Wall `audit-verify` CLI verb tests (Slice M / Slice R reader leg).
  *
@@ -53,7 +54,7 @@ import {
   producerSigningBytes,
   resolveProducerPubKeyPath,
 } from "../../src/castle-wall/runtime/producer-signature.js";
-import { canonicalize } from "../../src/mesh/canonical-json.js";
+import { canonicalize } from "../../src/core/canonical-json.js";
 import {
   CASTLE_WALL_PRODUCER_SIG_KEY_ID_V1,
   CASTLE_WALL_PRODUCER_SIG_DETAIL_KEY,

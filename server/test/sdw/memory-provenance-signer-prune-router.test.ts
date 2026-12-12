@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { ed25519 } from "@noble/curves/ed25519";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -11,7 +12,7 @@ import { DEFAULT_POLICY } from "../../src/principal-policy/loader.js";
 import { fingerprintIdentityId } from "../../src/agent-native/safety-base.js";
 import { DenialLedger } from "../../src/agent-native/denial-ledger.js";
 import type { MultiAgentIsolationGuard } from "../../src/sdw/memory-isolation.js";
-import { KNOWN_SIGNERS_NAMESPACE, KnownSignersStore, knownSignerStorageKey } from "../../src/reputation/known-signers-store.js";
+import { KNOWN_SIGNERS_NAMESPACE, KnownSignersStore, knownSignerStorageKey } from "../../src/cognitive/known-signers-store.js";
 import { createServer } from "../../src/router.js";
 import { MemoryProvenanceSignerPruner, MEMORY_PROVENANCE_SIGNER_PRUNE_OPERATION as OPERATION,
   MEMORY_PROVENANCE_SIGNER_PRUNE_PLAN_AUDIT as PLAN,
@@ -19,7 +20,7 @@ import { MemoryProvenanceSignerPruner, MEMORY_PROVENANCE_SIGNER_PRUNE_OPERATION 
 import { createMemoryProvenanceSignerPruneTool } from "../../src/sdw/memory-provenance-signer-prune-tools.js";
 import { SDW_DOCUMENT_CORPUS_NAMESPACE } from "../../src/sdw/records.js";
 import { EXIT_IMPORT_JOURNAL_NAMESPACE, EXIT_IMPORT_JOURNAL_POSTIMAGE_NAMESPACE } from "../../src/storage/exit-import-journal.js";
-import { runJournaledMemoryProvenanceSignerPrune } from "../../src/exit/bundle.js";
+import { runJournaledMemoryProvenanceSignerPrune } from "../../src/sdw/memory-provenance-signer-prune-journal.js";
 import { EXIT_IMPORT_NAMESPACE, MAX_EXIT_IMPORT_JOURNAL_LOCATIONS } from "../../src/storage/exit-import-journal-record.js";
 import type { CrossProcessLockLease, CrossProcessLockOptions } from "../../src/storage/cross-process-lock.js";
 import { SignerPruneError } from "../../src/storage/signer-prune-outcome.js";
@@ -589,7 +590,6 @@ describe("signer prune outcome ownership", () => {
       error: "lock finalization unavailable", committed: false, audited: true,
     });
   });
-
   it.each(["resolve", "reject"] as const)("owns delayed completion %s across repeated admissions", async settlement => {
     const f = await fixture();
     f.audit.holdOperation = COMPLETE;

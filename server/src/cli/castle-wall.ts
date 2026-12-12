@@ -46,7 +46,6 @@ import {
   readPersistedCastleWallProvision,
 } from "../castle-wall/provision-state.js";
 import { resolveStoragePath } from "../paths.js";
-import { getSanctuaryVersion } from "../version.js";
 import {
   getOrCreatePassphrase,
   observeStoredPassphrase,
@@ -58,7 +57,6 @@ import {
   type ResolvedCustodyCredential,
 } from "../wrap/custody-credential.js";
 import { FilesystemStorage } from "../storage/filesystem.js";
-import type { StorageBackend } from "../storage/interface.js";
 import { readFileCustody, writeFileCustody } from "../storage/custody-fs.js";
 import {
   AuditLog,
@@ -84,7 +82,6 @@ import {
 } from "../castle-wall/audit/per-rule-report.js";
 import { frame, parseFrame } from "../castle-wall/ipc/framing.js";
 import { resolveCastleWallSocketPath } from "../castle-wall/runtime/socket-path.js";
-import { TransparencySchedulerAbortState } from "../transparency/scheduler.js";
 // Type-only: the runtime module itself stays behind the dynamic import below
 // so the Linux activation path is not pulled into every CLI invocation.
 import type { CastleWallActivationCompleteness } from "../castle-wall/runtime/linux-activation-gate.js";
@@ -122,7 +119,7 @@ import {
   signedCanonicalOperation,
   producerSignedDedupKey,
   type EntryReverifyBasis,
-} from "../principal-policy/producer-reverify.js";
+} from "../castle-wall/producer-reverify.js";
 import {
   CASTLE_WALL_BOOT_LABEL,
   CASTLE_WALL_BOOT_PLIST_PATH,
@@ -802,137 +799,6 @@ const EXIT_SYSEXT_DISABLED = 4;
 
 function write(stream: Writable, text: string): void {
   stream.write(text);
-}
-
-export interface TransparencyDaemonScheduledEmitInput {
-  storage: StorageBackend;
-  auditLog: AuditLog;
-  storagePath: string;
-  masterKey: Uint8Array;
-  env: NodeJS.ProcessEnv;
-  // This descriptor must match ResolveTransparencySignerInput in server/src/transparency/signer.ts.
-  signer: { kind: "local" } | { kind: "helper"; clientPath: string; invoke?: ShimInvoker } | { kind: "linux-environment" };
-  globalPinnedPublicKeyPath?: string;
-  binaryPath: string;
-  version: string;
-  out: Writable;
-  err: Writable;
-}
-
-/**
- * Builds the exact transparency-emission callback the daemon scheduler runs.
- * Keeping this as one factory gives tests a wired consumer of the daemon path
- * without sending process signals through the test runner.
- */
-export function createTransparencyDaemonScheduledEmit(
-  input: TransparencyDaemonScheduledEmitInput
-) {
-  return async function state_SCHEDULED_TRANSPARENCY_EMIT(
-    abortState: TransparencySchedulerAbortState
-  ): Promise<void> {
-    const { emitEnforcementCheckpoint } = await import(
-      "../transparency/emitter.js"
-    );
-    const { resolveTransparencySigner } = await import(
-      "../transparency/signer.js"
-    );
-    const { anchorCheckpoint, readAnchorConfig } = await import(
-      "../transparency/anchoring.js"
-    );
-
-    // INVARIANT (shutdown/key custody): no await may separate this abort
-    // check from entering signer resolution with the daemon master key.
-    TransparencySchedulerAbortState.assertNotAborted(
-      abortState,
-      "transparency signer resolution"
-    );
-    const signer = await resolveTransparencySigner({
-      fortressPath: input.storagePath,
-      masterKey: input.masterKey,
-      env: input.env,
-      ...(input.signer.kind === "local" ? { mode: "local" as const } : {}),
-      ...(input.signer.kind === "helper" ? {
-        mode: "helper" as const,
-        signerClientPath: input.signer.clientPath,
-        ...(input.signer.invoke ? { signerClientInvoke: input.signer.invoke } : {}),
-      } : {}),
-      ...(input.globalPinnedPublicKeyPath
-        ? { globalPinnedPublicKeyPath: input.globalPinnedPublicKeyPath }
-        : {}),
-      abortState,
-    });
-    const record = await emitEnforcementCheckpoint({
-      storage: input.storage,
-      auditLog: input.auditLog,
-      fortressId: fortressIdFromStoragePath(input.storagePath),
-      fortressPath: input.storagePath,
-      masterKey: input.masterKey,
-      signer,
-      binaryPath: input.binaryPath,
-      version: input.version,
-      abortState,
-    });
-    try {
-      await input.auditLog.appendCritical({
-        layer: "l2",
-        operation: "transparency_checkpoint_emitted",
-        identity_id: record.fortress_id,
-        result: "success",
-        details: {
-          counter: record.counter,
-          merkle_root: record.audit.merkle_root,
-          highest_sequence: record.audit.highest_sequence,
-          signer_kid: record.signer_kid,
-        },
-      });
-    } catch (auditError) {
-      write(
-        input.err,
-        `[transparency] checkpoint ${record.counter} emitted and floor recorded, but the audit entry was refused: ${auditError instanceof Error ? auditError.message : String(auditError)}\n`,
-      );
-      return;
-    }
-    write(
-      input.out,
-      `[transparency] enforcement checkpoint ${record.counter} emitted (audit head seq ${record.audit.highest_sequence}).\n`,
-    );
-    // Opt-in external anchoring (PR-2). OFF by default: with no consent record
-    // nothing is transmitted. FAIL LOUD, never blocking: an anchor failure (or
-    // a tampered anchoring config) is reported on the console and in the audit
-    // log, but the emitted checkpoint above stands and enforcement continues.
-    try {
-      const anchorState = await readAnchorConfig({
-        storage: input.storage,
-        masterKey: input.masterKey,
-        abortState,
-      });
-      if (anchorState.status === "enabled") {
-        const outcome = await anchorCheckpoint({
-          storage: input.storage,
-          masterKey: input.masterKey,
-          auditLog: input.auditLog,
-          record,
-          abortState,
-        });
-        if (outcome.status === "anchored") {
-          write(
-            input.out,
-            `[transparency] checkpoint ${record.counter} anchored to ${anchorState.config.rekor_url} (Rekor index ${outcome.receipt.rekor.log_index}).\n`,
-          );
-        } else if (outcome.status === "failed") {
-          write(
-            input.err,
-            `[transparency] checkpoint ${record.counter} ANCHORING FAILED (emission stands; recorded in the audit log): ${outcome.error}. Retry with: sanctuary transparency anchor now\n`,
-          );
-        }
-      }
-    } catch (anchorError) {
-      write(
-        input.err,
-        `[transparency] checkpoint ${record.counter} ANCHORING REFUSED (emission stands): ${anchorError instanceof Error ? anchorError.message : String(anchorError)}\n`,
-      );
-    }
-  };
 }
 
 /**
@@ -2712,14 +2578,7 @@ export async function runDaemon(
       return false;
     }
   };
-  let transparencyScheduler: { stop(): Promise<void> } | undefined;
   let daemon: { socketPath: string; stop: () => Promise<void> } | undefined;
-  const stopTransparencySchedulerOnce = async (): Promise<void> => {
-    if (stopLapsed) return;
-    const current = transparencyScheduler;
-    transparencyScheduler = undefined;
-    await current?.stop().catch(() => undefined);
-  };
   const stopDaemonOnce = async (): Promise<void> => {
     if (stopLapsed) return;
     const current = daemon;
@@ -2806,9 +2665,6 @@ export async function runDaemon(
   // from the activation's own evidence rather than from the fact that a start
   // did not throw. `undefined` means the Linux path was not taken at all.
   let linuxActivationCompleteness: CastleWallActivationCompleteness | undefined;
-  let checkpointSigner: TransparencyDaemonScheduledEmitInput["signer"] = localSign
-    ? { kind: "local" }
-    : { kind: "linux-environment" };
 
   if (linuxProducerSigned) {
     // FIX 3: opt-in Linux producer-signed close. Route through the fail-closed
@@ -2873,28 +2729,6 @@ export async function runDaemon(
     const resolvedSignerClient = localSign
       ? undefined
       : await resolveSignerClientPath(env, platform, ctx);
-    if (resolvedSignerClient) {
-      // Both consumers must share one resolution so scheduled signing uses the enforcement signer.
-      checkpointSigner = { kind: "helper", clientPath: resolvedSignerClient };
-    }
-    if (platform === "darwin") {
-      const { parseTransparencyInterval, TRANSPARENCY_INTERVAL_ENV } = await import("../transparency/scheduler.js");
-      let schedulingEnabled: boolean;
-      try {
-        schedulingEnabled = parseTransparencyInterval(env[TRANSPARENCY_INTERVAL_ENV]) !== null;
-      } catch (error) {
-        write(err, `${(error as Error).message}\n`);
-        await releaseDaemonMasterSession();
-        return 1; // Ordinary daemon startup refusal.
-      }
-      // The startup refusal makes a scheduled callback with the environment-deferred kind unreachable on macOS.
-      // Scheduled signing must have a concrete signer before enforcement reaches readiness.
-      if (schedulingEnabled && checkpointSigner.kind === "linux-environment") {
-        write(err, "Refusing to start: scheduled checkpoint signer unavailable; install or approve the Castle Wall host app.\n");
-        await releaseDaemonMasterSession();
-        return 1; // Ordinary daemon startup refusal.
-      }
-    }
 
     // Slice M: resolve the macOS audit-producer public-key path the daemon
     // pins flow verdicts against. ctx (tests) → env override → daemon default
@@ -3008,70 +2842,6 @@ export async function runDaemon(
   }
   write(out, "Daemon running in the foreground. Ctrl-C (SIGINT) or SIGTERM to stop.\n");
 
-  // Periodic verifiable-transparency checkpoints. Default cadence 6h;
-  // SANCTUARY_TRANSPARENCY_INTERVAL accepts "off", ms, or <n>s|m|h|d. A
-  // misconfigured cadence refuses to start the daemon (no silent fallback);
-  // a failed emission tick is loud on stderr but never crashes enforcement
-  // and never signs or persists without the authenticated floor path.
-  {
-    const {
-      parseTransparencyInterval,
-      startTransparencyScheduler,
-      TRANSPARENCY_INTERVAL_ENV,
-    } = await import("../transparency/scheduler.js");
-    let intervalMs: number | null;
-    try {
-      intervalMs = parseTransparencyInterval(env[TRANSPARENCY_INTERVAL_ENV]);
-    } catch (error) {
-      write(err, `${(error as Error).message}\n`);
-      await stopDaemonOnce();
-      await stopTransparencySchedulerOnce();
-      await releaseDaemonMasterSession();
-      return 1;
-    }
-    if (intervalMs !== null) {
-      const { realpathSync } = await import("node:fs");
-      // Canonical version source. A bare require("../../package.json") resolves
-      // to the repo-root package.json (no `version`) once bundled to
-      // server/dist/, which corrupts the persisted checkpoint chain; the helper
-      // reads server/package.json from both src/ and dist/.
-      const pkgVersion = getSanctuaryVersion();
-      const scheduledEmit = createTransparencyDaemonScheduledEmit({
-        storage,
-        auditLog,
-        storagePath,
-        masterKey: derived.key,
-        env,
-        // The required descriptor preserves the signer selected before enforcement startup.
-        signer: checkpointSigner,
-        ...(platform === "darwin" && ctx.globalPinnedPublicKeyPath ? { globalPinnedPublicKeyPath: ctx.globalPinnedPublicKeyPath } : {}),
-        binaryPath: realpathSync(process.argv[1] ?? ""),
-        version: pkgVersion,
-        out,
-        err,
-      });
-      transparencyScheduler = startTransparencyScheduler({
-        intervalMs,
-        emit: scheduledEmit,
-        onError: (error) => {
-          write(
-            err,
-            `[transparency] checkpoint emission FAILED before a complete checkpoint-and-floor update was recorded: ${error instanceof Error ? error.message : String(error)}\n`,
-          );
-        },
-      });
-      if (platform === "darwin") {
-        write(out, checkpointSigner.kind === "helper"
-          ? `[transparency] checkpoint signer: helper ${checkpointSigner.clientPath}\n`
-          : "[transparency] checkpoint signer: local key\n");
-      }
-      write(
-        out,
-        `[transparency] periodic enforcement checkpoints every ${Math.round(intervalMs / 60_000)}m (set ${TRANSPARENCY_INTERVAL_ENV}=off to disable).\n`,
-      );
-    }
-  }
-
   await new Promise<void>((resolveWait) => {
     resolveSignalWait = resolveWait;
     let stopping = false;
@@ -3081,7 +2851,6 @@ export async function runDaemon(
       armStopFence();
       write(err, "\nStopping Castle Wall daemon...\n");
       void (async () => {
-        await stopTransparencySchedulerOnce();
         await stopDaemonOnce();
         resolveWait();
       })();
@@ -3107,7 +2876,6 @@ export async function runDaemon(
     // returns or throws must stop daemon work and drain checkpoint work before
     // dropping the reader.
     try {
-      await stopTransparencySchedulerOnce();
       await stopDaemonOnce();
       await releaseDaemonMasterSession();
     } finally {

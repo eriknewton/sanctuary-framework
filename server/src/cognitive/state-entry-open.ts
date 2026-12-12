@@ -14,7 +14,7 @@ import { hashToString } from "../core/hashing.js";
 import { verify } from "../core/identity.js";
 import { STATE_ENVELOPE_SIGNING_DOMAIN_PREFIX } from "../core/signing-domains.js";
 import { describeUntrusted } from "../errors/untrusted-diagnostic.js";
-import type { ProvenanceStamp } from "../exit/memory-class.js";
+import type { ProvenanceStamp } from "../cognitive/memory-class.js";
 
 export const LEGACY_STATE_ENVELOPE_SCHEMA_VERSION = 2;
 export const STATE_ENVELOPE_SCHEMA_VERSION = 3;

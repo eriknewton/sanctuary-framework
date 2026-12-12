@@ -3,7 +3,7 @@
 //
 // The signed launcher execs `dist/cli.js`, and that bundle reaches its siblings
 // by path at run time: `fork()` of `dist/directory-capability-worker.js` on
-// every fortress creation, `dist/templates/` for agent templates,
+// every fortress creation,
 // `dist/reference-plugin/` for the first-party plugins, and the catalog schema
 // assets under `dist/intelligence/`. A runtime that ships `cli.js` alone boots an
 // existing fortress and fails to create a new one, so the shipped set is a
@@ -34,45 +34,27 @@ import { fileURLToPath } from "node:url";
 /**
  * Paths relative to `dist/`. A `kind: "file"` entry must be a regular file. A
  * `kind: "dir"` entry must be a directory that contains its `sentinel` file
- * (directory presence alone is not content presence: an empty `templates/`
+ * (directory presence alone is not content presence: an empty `reference-plugin/`
  * would otherwise pass). `landsWith` marks an entry whose producer script is
  * merging in a named PR; see isPendingSealedCliRuntimeEntry.
  */
 export const SEALED_CLI_RUNTIME_DIST_ENTRIES = Object.freeze([
-  // Must match the hermes-plugin output in copy-templates.js.
-  Object.freeze({ path: "hermes-plugin", kind: "dir", source: "copy-templates.js", sentinel: "sanctuary/sanctuary_client.py" }),
+  // Must match the hermes-plugin output in copy-runtime-assets.mjs.
+  Object.freeze({ path: "hermes-plugin", kind: "dir", source: "copy-runtime-assets.mjs", sentinel: "sanctuary/sanctuary_client.py" }),
   // tsup entries (server/tsup.config.ts `entry`): the ESM output of each.
   Object.freeze({ path: "cli.js", kind: "file", source: "tsup" }),
   Object.freeze({ path: "directory-capability-worker.js", kind: "file", source: "tsup" }),
   Object.freeze({ path: "response-worker.js", kind: "file", source: "tsup" }),
   Object.freeze({ path: "index.js", kind: "file", source: "tsup" }),
-  Object.freeze({ path: "local-recompile-worker.js", kind: "file", source: "tsup" }),
-  Object.freeze({ path: "intelligence/index.js", kind: "file", source: "tsup" }),
   Object.freeze({ path: "linux-policy-sign.js", kind: "file", source: "tsup" }),
-  Object.freeze({ path: "verify-transparency.js", kind: "file", source: "tsup" }),
   // Non-TS assets placed under dist/ by the post-build copy scripts. Each
   // sentinel is a file the runtime actually reads from that directory.
   Object.freeze({
-    path: "templates",
-    kind: "dir",
-    source: "copy-templates.js",
-    // TEMPLATE_NAMES[0] in src/templates/registry.ts; template.json is the
-    // metadata file loadTemplateBundle reads first.
-    sentinel: "research-assistant/template.json",
-  }),
-  Object.freeze({
     path: "reference-plugin",
     kind: "dir",
-    source: "copy-templates.js",
+    source: "copy-runtime-assets.mjs",
     // governance.yaml is the marker bundledPluginDir requires to accept a bundle.
     sentinel: "blocklist/governance.yaml",
-  }),
-  Object.freeze({
-    path: "intelligence/catalog-v3",
-    kind: "dir",
-    source: "copy-catalog-v3-assets.mjs",
-    // The digest manifest every schema in the directory is checked against.
-    sentinel: "schemas/schema-digests.json",
   }),
   // The committed Sigstore trusted root `verify-release` loads relative to
   // dist/cli.js (src/verify-release/trust-root.ts).
@@ -81,18 +63,6 @@ export const SEALED_CLI_RUNTIME_DIST_ENTRIES = Object.freeze([
     kind: "dir",
     source: "copy-verify-release-trusted-root.mjs",
     sentinel: "trusted_root.json",
-  }),
-  // Lands with PR #1370 (packaged signed model manifest, resolved relative to
-  // the module dir by src/intelligence/packaged-model-manifest.ts). Until that
-  // PR's copy script exists beside this file the entry is PENDING: the build
-  // gates skip it, the installer does not require it, and the parity test
-  // excludes it. Remove `landsWith` once both PRs are on main; the parity test
-  // fails while the marker outlives the script.
-  Object.freeze({
-    path: "intelligence/model-manifest",
-    kind: "dir",
-    source: "copy-model-manifest-v2-asset.mjs",
-    sentinel: "model-manifest.v2.json",
   }),
 ]);
 

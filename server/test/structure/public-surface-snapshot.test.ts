@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * Public-surface snapshot (l1-l4 rename PR-0 safety net).
  *
@@ -45,11 +46,9 @@ import { createTempHome } from "../helpers/temp-fortress.js";
 
 import {
   extractToolSurface,
-  extractShrShape,
   extractSovereigntyAuditShape,
   extractExportedNames,
   type ToolSurfaceEntry,
-  type ShrShape,
   type SovereigntyAuditShape,
 } from "./public-surface-extract.js";
 
@@ -120,19 +119,6 @@ describe("public-surface snapshot: MCP tool catalog", () => {
     const names = (await extractToolSurface()).map((t) => t.name);
     const dupes = names.filter((n, i) => names.indexOf(n) !== i);
     expect(dupes, `duplicate tool names: ${dupes.join(", ")}`).toEqual([]);
-  });
-});
-
-describe("public-surface snapshot: SHR JSON shape", () => {
-  it("the signed-SHR body layer/degradation shape matches the committed golden", () => {
-    const golden = readFixture<ShrShape>("shr-shape.json");
-    const current = extractShrShape();
-    expect(
-      current,
-      `SHR body shape (layers.* keys/fields or degradations[].layer values) ` +
-        `drifted from the committed golden. A layer rename must not change the ` +
-        `l1..l4 SHR surface a counterparty parses. ${REGEN}`,
-    ).toEqual(golden);
   });
 });
 

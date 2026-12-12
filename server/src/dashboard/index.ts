@@ -29,9 +29,7 @@ import type { PrincipalPolicy } from "../principal-policy/types.js";
 import type {
   ActivityEntry,
   PendingApproval,
-  ReputationLookup,
 } from "./aggregator.js";
-import type { ReputationEvidence } from "../shr/generator.js";
 import {
   startDashboardServer,
   type DashboardHandle,
@@ -85,20 +83,12 @@ export interface StartDashboardOptions {
   clientManager?: ClientManager;
   baseline?: BaselineTracker;
   policy?: PrincipalPolicy;
-  reputation?: ReputationLookup;
   teeAvailable?: boolean;
   approvals?: ApprovalHandlers;
   /** Seed activity entries (most recent first). Runtime entries arrive via publishActivity. */
   initialActivity?: ActivityEntry[];
   /** Seed pending approvals. Runtime approvals arrive via publishApproval. */
   initialPendingApprovals?: PendingApproval[];
-  /**
-   * Pre-computed L4 reputation evidence. When provided the dashboard
-   * renders the L4 evidence widget (attestation count, tier distribution,
-   * disputes, freshness, active degradations). Typically supplied by the
-   * server after L4 tools are constructed.
-   */
-  l4Evidence?: ReputationEvidence;
   /**
    * HIGH never-overclaim fix (honesty/dashboard-rollup seam #2): the reader's
    * pinned producer public key (base64url-no-pad), resolved lazily so a
@@ -178,9 +168,7 @@ export async function startDashboard(
     clientManager: options.clientManager,
     baseline: options.baseline,
     policy: options.policy,
-    reputation: options.reputation,
     teeAvailable: options.teeAvailable,
-    l4Evidence: options.l4Evidence,
     resolvePinnedProducerKey: options.resolvePinnedProducerKey,
     producerKeyExpectedButUnavailable: options.producerKeyExpectedButUnavailable,
     resolveBrokerPinnedProducerKey: options.resolveBrokerPinnedProducerKey,

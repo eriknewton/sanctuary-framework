@@ -3,7 +3,7 @@ import { constants, closeSync, fstatSync, openSync, readSync, writeFileSync, fsy
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { ed25519 } from "@noble/curves/ed25519";
-import { canonicalize } from "../mesh/canonical-json.js";
+import { canonicalize } from "../core/canonical-json.js";
 import { castleWallSigningKeyId, verifyManifestSignature } from "../castle-wall/allowlist/parse.js";
 import { validateAgentOrigin } from "../castle-wall/allowlist/agent-origin.js";
 import { validateLinuxInstallAgentIdScopes } from "../castle-wall/allowlist/confined-agent-id.js";

@@ -490,7 +490,7 @@ const NAMESPACE_RECIPES: Record<string, NamespaceRecipe> = {
   // Must match LOCAL_RESULTS_PURPOSE in src/local-recompile/store-keys.ts.
   _local_results: { kind: "purpose-encrypted", infos: ["local-results-v1"] },
   // HIGH-2 (independent gate on #1303, 2026-08-23): Exit V2 drill F2 added
-  // `_known_signers` (reputation/known-signers-store.ts) with no rotation
+  // `_known_signers` (cognitive/known-signers-store.ts) with no rotation
   // recipe, so rotation preflight refused ("unsupported") on any fortress
   // that had ever imported foreign reputation - a namespace-recipe registry
   // gap, not a security defect, but a fortress-bricking one.

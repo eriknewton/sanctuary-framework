@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { ed25519 } from "@noble/curves/ed25519";
@@ -11,7 +12,7 @@ import {
   toBase64url,
 } from "../../src/core/encoding.js";
 import { hash } from "../../src/core/hashing.js";
-import { canonicalizeToBytes } from "../../src/mesh/canonical-json.js";
+import { canonicalizeToBytes } from "../../src/core/canonical-json.js";
 import {
   MAX_MEMORY_PROVENANCE_COMPANION_BYTES,
   DISCLOSURE_CAPSULE_RETURN_AUTHOR_AGENT_ID,
@@ -942,7 +943,6 @@ describe("C1 memory-provenance verification and signer resolution", () => {
       "object_expected",
     );
   });
-
   it("self-verifies narrow signing handles and refuses invalid signer output", () => {
     const badLength = { ...originSigner, sign: () => new Uint8Array(63) };
     expectFailure(

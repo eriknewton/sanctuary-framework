@@ -1,29 +1,17 @@
-/**
- * Slice 2 shell: every hash route still reaches a screen.
- *
- * The rail folded fourteen destinations into eight plus a Configure group.
- * The thirteen older hash ids are frozen surfaces (bookmarks, deep links,
- * links inside other screens), so each must still render its own screen when
- * navigated directly, and the six new ids (five from slice 2, Machines from
- * slice 2b) must render theirs. This walks
- * every id through the client's real route switch (renderMain, run in a
- * minimal DOM) and fails on the switch's "Route not found." fallback. It also
- * pins the rail: exactly eight destinations in the buyer's words, in order,
- * then Integrations and Settings under Configure, and nothing else.
- */
+// fail-before-exempt: simplification: Wave 1A feature museum excision
+/** Every retained dashboard route renders and maps to a visible rail destination. */
 import { describe, expect, it } from "vitest";
 import { createContext, runInContext } from "node:vm";
 import { getClientScript } from "../../../src/dashboard/v1_1/client.js";
 import { renderDashboardV11Html } from "../../../src/dashboard/v1_1/html.js";
 
 // The thirteen route ids that shipped before the slice 2 rail.
-const FROZEN_ROUTE_IDS = [
-  "posture", "agents", "policy", "activity", "dashboard", "attestation", "health",
-  "auto-trigger", "intelligence", "privacy", "honeypot", "coordination", "exit-drill",
+const RETAINED_ROUTE_IDS = [
+  "posture", "agents", "policy", "activity", "health", "privacy", "exit-drill",
 ];
 // The hash ids the slice 2 rail adds, and Machines (slice 2b), which moved
 // from the /fleet page link to a shell screen.
-const NEW_ROUTE_IDS = ["approvals", "machines", "enforcement", "findings", "integrations", "settings"];
+const RAIL_ROUTE_IDS = ["approvals", "machines", "enforcement", "settings"];
 // Reached by clicking an agent, never from the rail; walked so it cannot rot.
 const INTERNAL_ROUTE_IDS = ["agent-detail"];
 
@@ -54,7 +42,7 @@ function clientInMinimalDom() {
 }
 
 describe("slice 2 shell route walk", () => {
-  it.each([...FROZEN_ROUTE_IDS, ...NEW_ROUTE_IDS, ...INTERNAL_ROUTE_IDS])(
+  it.each([...RETAINED_ROUTE_IDS, ...RAIL_ROUTE_IDS, ...INTERNAL_ROUTE_IDS])(
     "#%s resolves to a renderer in the client's route switch",
     (id) => {
       const { main, context } = clientInMinimalDom();
@@ -67,20 +55,20 @@ describe("slice 2 shell route walk", () => {
   // The fortress column (the queue and ambient posture beside the concierge)
   // shows only beside Talk's full page; every other route is route-full, so
   // sibling screens (the Settings tabs among them) never re-open it.
-  it.each([...FROZEN_ROUTE_IDS, ...NEW_ROUTE_IDS, ...INTERNAL_ROUTE_IDS])(
-    "#%s is route-full unless it is Talk's full page",
+  it.each([...RETAINED_ROUTE_IDS, ...RAIL_ROUTE_IDS, ...INTERNAL_ROUTE_IDS])(
+    "#%s uses the full route width",
     (id) => {
       const { context, appClasses } = clientInMinimalDom();
       runInContext(`setRoute(${JSON.stringify(id)});`, context);
-      expect(appClasses.has("route-full")).toBe(id !== "dashboard");
+      expect(appClasses.has("route-full")).toBe(true);
     },
   );
 
   // Retargeted (slice 2b): six new ids, Machines among them.
-  it("walks all thirteen frozen ids and the six new ones", () => {
-    expect(FROZEN_ROUTE_IDS).toHaveLength(13);
-    expect(NEW_ROUTE_IDS).toHaveLength(6);
-    expect(new Set([...FROZEN_ROUTE_IDS, ...NEW_ROUTE_IDS]).size).toBe(19);
+  it("walks every retained route exactly once", () => {
+    expect(RETAINED_ROUTE_IDS).toHaveLength(7);
+    expect(RAIL_ROUTE_IDS).toHaveLength(4);
+    expect(new Set([...RETAINED_ROUTE_IDS, ...RAIL_ROUTE_IDS]).size).toBe(11);
   });
 
   it("every folded route lights a rail item that the rendered rail carries", () => {
@@ -89,16 +77,14 @@ describe("slice 2 shell route walk", () => {
     const railIds = [...nav.matchAll(/data-route="([^"]+)"/g)].map((m) => m[1]);
     const { context } = clientInMinimalDom();
     const parents = runInContext("ROUTE_RAIL_PARENT", context) as Record<string, string | null>;
-    for (const id of [...FROZEN_ROUTE_IDS, ...NEW_ROUTE_IDS, ...INTERNAL_ROUTE_IDS]) {
+    for (const id of [...RETAINED_ROUTE_IDS, ...RAIL_ROUTE_IDS, ...INTERNAL_ROUTE_IDS]) {
       expect(Object.prototype.hasOwnProperty.call(parents, id), id).toBe(true);
       const parent = parents[id];
-      // Talk is a top-bar button, so it lights no rail item.
-      if (id === "dashboard") expect(parent).toBeNull();
-      else expect(railIds, id).toContain(parent);
+      expect(railIds, id).toContain(parent);
     }
   });
 
-  it("the rail is exactly eight destinations, then Integrations and Settings under Configure", () => {
+  it("the rail contains the retained destinations and Settings under Configure", () => {
     const html = renderDashboardV11Html({ embedClient: false });
     const nav = html.match(/<nav id="sidebar-nav"[^>]*>([\s\S]*?)<\/nav>/)![1]!;
     const entries = [...nav.matchAll(/<a href="([^"]+)"[^>]*>[\s\S]*?<span class="rail-label">([^<]+)<\/span>|<div class="nav-group-label">([^<]+)<\/div>/g)]
@@ -110,14 +96,12 @@ describe("slice 2 shell route walk", () => {
       // Retargeted (slice 2b): Machines is a shell screen, not the /fleet link.
       "Machines #machines",
       "Enforcement #enforcement",
-      "Findings #findings",
       "Evidence #activity",
       "Policies #policy",
       "group:Configure",
-      "Integrations #integrations",
       "Settings #settings",
     ]);
-    // Nothing else is a rail destination: every link in the nav is one of the ten.
-    expect([...nav.matchAll(/<a /g)]).toHaveLength(10);
+    // Nothing else is a rail destination: every link in the nav is one of the eight.
+    expect([...nav.matchAll(/<a /g)]).toHaveLength(8);
   });
 });

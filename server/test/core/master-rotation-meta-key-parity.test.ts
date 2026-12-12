@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * Master rotation classifies every `_meta` record the product writes.
  *
@@ -71,18 +72,7 @@ import {
   STATE_ENVELOPE_PUBLIC_KEYS_KEY,
   STATE_ENVELOPE_VERSION_ANCHORS_KEY,
 } from "../../src/cognitive/state-store.js";
-import { TRANSPARENCY_FLOOR_META_KEY } from "../../src/transparency/emitter.js";
-import { TRANSPARENCY_ANCHOR_CONFIG_META_KEY } from "../../src/transparency/anchoring.js";
-import {
-  FEDERATION_GUARDIAN_ANTIROLLBACK_ANCHOR_KEY,
-  FEDERATION_GUARDIAN_REQUIREMENT_ESTABLISHED_KEY,
-} from "../../src/v1/federation-sync-state-store.js";
 import { CASTLE_WALL_PROVISION_META_KEY } from "../../src/castle-wall/provision-state.js";
-import { FLEET_ACTIVATION_META_KEY } from "../../src/entitlement/activation.js";
-import { DOWNGRADE_LOG_META_KEY } from "../../src/entitlement/downgrade-log.js";
-import { REVOCATION_LIST_META_KEY } from "../../src/entitlement/revocation-list.js";
-import { REVOCATION_VERSION_ANCHOR_META_KEY } from "../../src/entitlement/revocation-antirollback.js";
-import { LEDGER_GENERATION_ANCHOR_META_KEY } from "../../src/entitlement/ledger-antirollback.js";
 
 const HERE = fileURLToPath(import.meta.url);
 const SERVER_SRC = join(HERE, "..", "..", "..", "src");
@@ -138,21 +128,9 @@ const ROTATION_RECOGNIZED_META_KEYS: readonly MetaKeyWriteSite[] = [
     key: "primary_identity_id",
     writer: "cognitive/tools.ts + audit/checkpoint-identity.ts",
   },
-  // Transparency anchors.
-  { key: TRANSPARENCY_ANCHOR_CONFIG_META_KEY, writer: "transparency/anchoring.ts" },
-  { key: TRANSPARENCY_FLOOR_META_KEY, writer: "transparency/emitter.ts" },
   // Anti-rollback witness + freeze marker.
   { key: EPOCH_WITNESS_META_KEY, writer: "core/anti-rollback.ts" },
   { key: ROLLBACK_FREEZE_META_KEY, writer: "core/anti-rollback.ts" },
-  // Federation guardian records.
-  {
-    key: FEDERATION_GUARDIAN_ANTIROLLBACK_ANCHOR_KEY,
-    writer: "v1/federation-sync-state-store.ts",
-  },
-  {
-    key: FEDERATION_GUARDIAN_REQUIREMENT_ESTABLISHED_KEY,
-    writer: "v1/federation-sync-state-store.ts",
-  },
   // Config-security baseline, written on every MCP-server boot (step "5rc").
   { key: CONFIG_BASELINE_META_KEY, writer: "core/config-baseline.ts" },
   // The fortress's own Castle Wall provisioning claim (plaintext
@@ -176,18 +154,6 @@ const ROTATION_RECOGNIZED_META_KEYS: readonly MetaKeyWriteSite[] = [
  * ROTATION_RECOGNIZED_META_KEYS in the same change, or the pin below fails.
  */
 const ROTATION_DEFERRED_META_KEYS: readonly MetaKeyWriteSite[] = [
-  // Fleet control-plane records (all master-MAC'd {marker,data,mac} envelopes).
-  { key: FLEET_ACTIVATION_META_KEY, writer: "entitlement/activation.ts" },
-  { key: DOWNGRADE_LOG_META_KEY, writer: "entitlement/downgrade-log.ts" },
-  { key: REVOCATION_LIST_META_KEY, writer: "entitlement/revocation-list.ts" },
-  {
-    key: REVOCATION_VERSION_ANCHOR_META_KEY,
-    writer: "entitlement/revocation-antirollback.ts",
-  },
-  {
-    key: LEDGER_GENERATION_ANCHOR_META_KEY,
-    writer: "entitlement/ledger-antirollback.ts",
-  },
   // Post-split suffix marker (plaintext "1"), written only on a fortress that
   // also carries the split-established marker, which rotation refuses by name.
   {

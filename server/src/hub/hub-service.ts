@@ -33,9 +33,8 @@ import type {
   LocalAgentRegistryFilter,
 } from "../contracts/v1.1/local-agent-records.js";
 import { effectiveLivenessStatus } from "../contracts/v1.1/liveness.js";
-import type { ChannelTemplateId } from "../policy-engine/constants.js";
-import { CHANNEL_TEMPLATE_IDS } from "../policy-engine/constants.js";
-import { applyChannelTemplate } from "../policy-engine/channel-templates.js";
+import type { ChannelTemplateId } from "./types.js";
+import { CHANNEL_TEMPLATE_IDS } from "./types.js";
 
 import {
   CHARTER_DECIDED_HISTORY_LIMIT,
@@ -79,22 +78,6 @@ import type {
   HubTier1FortressApprovalEnqueuedResult,
   HubTemplateBindingApprovalEnqueuedResult,
 } from "./types.js";
-import type {
-  ConciergeResponse,
-  OperatorChatMessage,
-} from "../chat/operator-chat-types.js";
-import type {
-  ConciergeAskRequest,
-  ConciergeAskResponse,
-  ConciergeService,
-  ConciergeStatus,
-} from "../concierge/index.js";
-import type {
-  ConciergeThreadSummary,
-  ConciergeTurn,
-  ListThreadsOptions,
-  ReadThreadOptions,
-} from "../chat/concierge-memory-store.js";
 import {
   TaskNotFoundError,
   TaskService,
@@ -439,7 +422,6 @@ export class HubService {
   // At most one claim per admitted agent; completion or failure removes it without retaining card history.
   private readonly lockdownLiftsInFlight = new Set<string>();
   private taskService?: TaskService;
-  private concierge?: ConciergeService;
   private charterApprovals: CharterApprovalBridge | null = null;
   /**
    * Charter holds this hub decided, newest first, so the Approvals "Decided"
@@ -453,7 +435,6 @@ export class HubService {
     this.deps = deps;
     this.inboxStore = new HubInboxStore();
     this.taskService = deps.taskService;
-    this.concierge = deps.concierge;
     // Startup seeds through the shared refresh before the stream observer attaches: records already enrolled at boot are
     // the baseline, not changes, so they must not be announced as new agent_status frames. Must match startup
     // initialization in dashboard/v1_1/wiring.ts, which starts the registry empty, relies on this seed, and refreshes the
@@ -1372,26 +1353,6 @@ export class HubService {
     }
   }
 
-  // ── Concierge ─────────────────────────────────────────────────────
-
-  setConciergeService(concierge: ConciergeService): void {
-    this.concierge = concierge;
-  }
-
-  async askConcierge(input: ConciergeAskRequest): Promise<ConciergeAskResponse> {
-    if (!this.concierge) {
-      throw new HubCapabilityError("concierge_service_not_configured");
-    }
-    return this.concierge.ask(input);
-  }
-
-  async getConciergeStatus(): Promise<ConciergeStatus> {
-    if (!this.concierge) {
-      throw new HubCapabilityError("concierge_service_not_configured");
-    }
-    return this.concierge.status();
-  }
-
   // ── Agents ──────────────────────────────────────────────────────────
 
   /** Must match enforcementRoster in principal-policy/posture.ts: all owners contribute only to account counts. */
@@ -1966,13 +1927,7 @@ export class HubService {
       (CHANNEL_TEMPLATE_IDS as readonly string[]).includes(record.channel_template_id)
         ? (record.channel_template_id as ChannelTemplateId)
         : undefined;
-    const compiled = applyChannelTemplate(templateId, {
-      agent_id: record.agent_id,
-      counterparty: this.deps.identityId,
-      fortress_id: this.deps.fortressId,
-      policy_version: Date.now(),
-    });
-    const compiledPolicyId = `${record.agent_id}:${templateId}:v${compiled.policy_version}`;
+    const compiledPolicyId = `${record.agent_id}:${templateId}:v${Date.now()}`;
     const itemId = `tier1.policy_change.template.${record.agent_id}.${randomUUID()}`;
     const item: HubApprovalPendingItem = {
       version: "1.1",
@@ -2338,73 +2293,6 @@ export class HubService {
    */
   inboxStoreSize(): number {
     return this.inboxStore.size();
-  }
-
-  // ── Operator chat (WP-V1.2-4) ──────────────────────────────────────
-
-  private requireOperatorChat(): NonNullable<HubServiceDeps["operatorChat"]> {
-    if (!this.deps.operatorChat) {
-      throw new HubCapabilityError("operator_chat_not_wired");
-    }
-    return this.deps.operatorChat;
-  }
-
-  /**
-   * Operator submit on the concierge chat surface. Pass-through to the
-   * operator-chat-service which owns substrate-selector routing, PII
-   * filtering, persistence, and audit emission.
-   */
-  async sendConcierge(query: string): Promise<ConciergeResponse> {
-    const chat = this.requireOperatorChat();
-    return chat.sendConcierge(query);
-  }
-
-  /**
-   * Read the persisted concierge thread.
-   */
-  async getConciergeHistory(): Promise<OperatorChatMessage[]> {
-    const chat = this.requireOperatorChat();
-    return chat.getConciergeHistory();
-  }
-
-  // ── Concierge memory threads (WP-V1.3-9 Tau-1) ─────────────────────
-
-  /**
-   * Whether the operator-chat service has the WP-V1.3-9 memory store
-   * wired. Routes use this to 503 cleanly when the foundation memory
-   * surface is unavailable on a given fortress.
-   */
-  hasConciergeMemory(): boolean {
-    return Boolean(this.deps.operatorChat?.hasConciergeMemory());
-  }
-
-  async listConciergeMemoryThreads(
-    opts?: ListThreadsOptions,
-  ): Promise<ConciergeThreadSummary[]> {
-    const chat = this.requireOperatorChat();
-    if (!chat.hasConciergeMemory()) {
-      throw new HubCapabilityError("concierge_memory_not_wired");
-    }
-    return chat.listConciergeMemoryThreads(opts);
-  }
-
-  async readConciergeMemoryThread(
-    threadId: string,
-    opts?: ReadThreadOptions,
-  ): Promise<ConciergeTurn[]> {
-    const chat = this.requireOperatorChat();
-    if (!chat.hasConciergeMemory()) {
-      throw new HubCapabilityError("concierge_memory_not_wired");
-    }
-    return chat.readConciergeMemoryThread(threadId, opts);
-  }
-
-  async deleteConciergeMemoryThread(threadId: string): Promise<boolean> {
-    const chat = this.requireOperatorChat();
-    if (!chat.hasConciergeMemory()) {
-      throw new HubCapabilityError("concierge_memory_not_wired");
-    }
-    return chat.deleteConciergeMemoryThread(threadId);
   }
 
   /**

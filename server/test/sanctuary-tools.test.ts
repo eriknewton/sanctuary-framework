@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * Sanctuary Meta-Tools Tests
  *
@@ -91,7 +92,7 @@ describe("sanctuary meta-tools", () => {
   });
 
   describe("sanctuary_bootstrap", () => {
-    it("creates an identity, generates SHR, and attempts to publish", async () => {
+    it("creates a local identity without publishing", async () => {
       const { allTools } = setup();
 
       const result = await callTool(allTools, "sanctuary_bootstrap", {
@@ -101,12 +102,8 @@ describe("sanctuary meta-tools", () => {
       expect(result.did).toBeDefined();
       expect((result.did as string).startsWith("did:key:z")).toBe(true);
       expect(result.identity_id).toBeDefined();
-      expect(result.profileUrl).toBeDefined();
-      expect((result.profileUrl as string)).toContain("/agent/");
-      expect(result.tier).toBe("self-attested");
-      expect(fetchSpy).toHaveBeenCalled();
-      const call = fetchSpy.mock.calls[0]!;
-      expect(call[0]).toContain("/api/publish");
+      expect(result.published).toBe(false);
+      expect(fetchSpy).not.toHaveBeenCalled();
     });
 
     it("returns identity without publishing when publish=false", async () => {
@@ -141,16 +138,6 @@ describe("sanctuary meta-tools", () => {
       expect(await storage.list("_identities")).toEqual([]);
       expect(fetchSpy).not.toHaveBeenCalled();
     });
-
-    it("rejects non-HTTPS verascore URLs", async () => {
-      const { allTools } = setup();
-      const result = await callTool(allTools, "sanctuary_bootstrap", {
-        label: "bad-url",
-        verascore_url: "http://evil.example.com",
-      });
-      expect(result.error).toBeDefined();
-      expect((result.error as string)).toMatch(/HTTPS|verascore/i);
-    });
   });
 
   describe("sanctuary_policy_status", () => {
@@ -164,7 +151,7 @@ describe("sanctuary meta-tools", () => {
       expect((result.tier1 as string[])).toContain("sanctuary_bootstrap");
       expect((result.tier1 as string[])).toContain("sanctuary_policy_status");
       expect((result.tier3 as string[])).toContain("state_read");
-      expect((result.tier1 as string[])).toContain("reputation_publish");
+      expect((result.tier1 as string[])).not.toContain("reputation_publish");
       expect((result.tier3 as string[])).not.toContain("reputation_publish");
       expect((result.tier3 as string[])).not.toContain("sanctuary_policy_status");
       const counts = result.counts as { tier1: number; tier3: number };
@@ -201,7 +188,7 @@ describe("sanctuary meta-tools", () => {
       expect(bundle.format).toBe("SANCTUARY_IDENTITY_BUNDLE_V1");
       expect(bundle.publicKey).toBeDefined();
       expect(bundle.did).toBeDefined();
-      expect(bundle.shr).toBeDefined();
+      expect(bundle).not.toHaveProperty("shr");
     });
 
     it("bundle signature verifies against the included public key", async () => {

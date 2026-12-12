@@ -1,4 +1,4 @@
-// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
+// fail-before-exempt: simplification: Wave 1A+1B feature museum excision
 /**
  * Auto-provision Step 2 (Build 1): `sanctuary protect`-level wiring tests.
  *
@@ -49,22 +49,6 @@ import {
   installHermesParityHook,
   clearHermesParityHook,
 } from "../helpers/hermes-parity.js";
-
-// TEST ISOLATION (AGENTS.md: the operator's machine is not a fixture). `runWrap`
-// runs the local-intelligence ceremony, which probes the HOST's Ollama runtime.
-// On a machine where Ollama is reachable but has no models for the signed
-// catalog, that ceremony correctly reaches an interactive consent prompt, and no
-// test here can answer it. These tests are about the wrap gating around it, so
-// the ceremony is stubbed out rather than read from the host.
-vi.mock("../../src/wrap/local-intelligence.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../src/wrap/local-intelligence.js")>()),
-  runLocalIntelligenceSetup: async () => ({
-    kind: "already-provisioned" as const,
-    surfaces: [],
-    models: [],
-    provenanceProjection: "projected" as const,
-  }),
-}));
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const fixturesDir = join(__dirname, "..", "harness", "fixtures");

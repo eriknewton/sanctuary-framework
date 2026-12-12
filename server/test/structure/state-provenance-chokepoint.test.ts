@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -20,52 +21,16 @@ interface AuditedDynamicWrite {
 
 const AUDITED_DYNAMIC_WRITES: AuditedDynamicWrite[] = [
   {
-    path: "server/src/exit/bundle.ts",
-    callArgs: "namespace, key, jsonBytes(value)",
-    reason: "exit import stages only internal _exit_* artifact namespaces",
-  },
-  {
-    path: "server/src/exit/bundle.ts",
+    path: "server/src/sdw/memory-provenance-signer-prune-journal.ts",
     callArgs: "snapshot.namespace, snapshot.key, snapshot.data",
     reason:
       "exit activation rollback (restoreStorageSnapshots) restores byte-identical pre-activation snapshots that already carry their original Slice-2 provenance; routing through StateStore.write would re-mint and corrupt the byte-for-byte rollback the atomicity guarantee requires. HIGH-1 (Codex gate, 2026-08-22): the write is now reached only after a post-image-confirmed divergence check (classifyRestoreSafety), not unconditionally.",
-  },
-  {
-    path: "server/src/transparency/anchoring.ts",
-    callArgs: "namespace, key, bytes",
-    reason: "transparency checkpoint helper uses frozen internal namespaces",
-  },
-  {
-    path: "server/src/transparency/emitter.ts",
-    callArgs: "namespace, key, bytes",
-    reason: "transparency emitter helper uses frozen internal namespaces",
-  },
-  {
-    path: "server/src/mesh/lifecycle/durable-spent-set-store.ts",
-    callArgs:
-      "this.namespace, this.recordKey, stringToBytes(JSON.stringify(encrypted))",
-    reason:
-      "federation single-use NONCE replay-protection metadata (the spent set), written to the frozen internal _federation namespace under its own AES-GCM purpose key; not export-eligible user state, so it must not route through StateStore (mirrors federation-trust-root-store)",
-  },
-  {
-    path: "server/src/mesh/lifecycle/durable-claim-set-store.ts",
-    callArgs:
-      "this.namespace, this.recordKey, stringToBytes(JSON.stringify(encrypted))",
-    reason:
-      "operator-cloud provision-claim single-use replay-protection metadata (the claim set), written to the frozen internal _federation namespace under its own AES-GCM purpose key; not export-eligible user state, so it must not route through StateStore (mirrors federation-trust-root-store)",
   },
   {
     path: "server/src/storage/directory-capability-worker.ts",
     callArgs: "namespace, String(args[0]), bytes(args[1])",
     reason:
       "the directory-capability worker is a narrow cwd-bound transport for an already-authorized FilesystemStorage.write call; export-eligible StateStore provenance is minted by the parent before bytes reach this backend, and the worker preserves the selected namespace/key rather than creating a second state-write API",
-  },
-  {
-    path: "server/src/v1/federation-sync-state-store.ts",
-    callArgs:
-      "this.namespace, this.recordKey, stringToBytes(JSON.stringify(encrypted))",
-    reason:
-      "federation peer-sync security state (Federation 3/3b P0): per-sender accepted high-water + outbound high-water + folded revocation projection, written to the frozen internal _federation namespace under its own AES-GCM purpose key; derived anti-replay/revocation metadata, not export-eligible user state, so it must not route through StateStore (mirrors federation-trust-root-store)",
   },
   // StateStore.write is the provenance chokepoint; this backend write happens only after the namespace/key are sealed into the signed state envelope.
   {
@@ -213,13 +178,13 @@ describe("state provenance write chokepoint", () => {
   it("ties audited dynamic write allowances to the matching call", () => {
     const fixture = `
       async function writeAllowed(storage, namespace, key, bytes) {
-        await storage.write(namespace, key, bytes);
+        await storage.write(snapshot.namespace, snapshot.key, snapshot.data);
         await storage.write(userNamespace, key, bytes);
       }
     `;
 
     const unsafe = storageWriteCallsFromSource(
-      "server/src/transparency/anchoring.ts",
+      "server/src/sdw/memory-provenance-signer-prune-journal.ts",
       fixture,
     ).filter((call) => {
       if (isReservedLiteral(call.firstArg)) return false;

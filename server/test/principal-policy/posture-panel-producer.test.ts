@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /** Posture panels preserve independent freshness, bounded admission, and honest historical values. */
 import { createFixtureLivenessSource } from "../helpers/fixture-liveness-source.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -384,11 +385,11 @@ it("shares an unchanged-sequence home body and privately caps every audit reader
   const newer = reconcilePostureHomeJoiner(home, 1, 2);
   expect(newer).not.toBe(home);
   expect(newer.panels).not.toBe(home.panels);
-  for (const id of ["castle_wall", "digest", "feature_health", "query_privacy", "custody_exit", "federation"] as const) {
+  for (const id of ["castle_wall", "digest", "feature_health", "custody_exit", "federation"] as const) {
     expect(newer[id]).not.toBe(home[id]);
     expect(newer.panels[id]).toEqual({ ...home.panels[id], state: "stale", reason: home.panels[id].reason ?? "observation_superseded" });
   }
-  expect(home.query_privacy.tier_a_strip_observed).toBe(true);
+  expect(home.query_privacy.tier_a_strip_observed).toBe(false);
   expect(newer.query_privacy.tier_a_strip_observed).toBe(false);
   expect(home.custody_exit.audit_integrity_ok).toBe(true);
   expect(newer.custody_exit.audit_integrity_ok).toBe(false);

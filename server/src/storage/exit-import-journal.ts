@@ -94,8 +94,8 @@ export class InterruptedExitImportPendingError extends Error {
         // same file) AND the exact "--fortress <fortress path>" form -
         // recover takes no ambient path (exit/cli.ts's
         // ExitRecoverFortressPathRequiredError).
-        `recovery. Run \`sanctuary exit ${EXIT_RECOVERY_VERB} --fortress ` +
-        "<fortress path>` to recover, then retry."
+        "recovery. Run `sanctuary hermes recover-save --apply --fortress " +
+        "<fortress path>` (or restart Sanctuary) to recover, then retry."
     );
     this.name = "InterruptedExitImportPendingError";
   }
@@ -237,7 +237,7 @@ async function runAdmission<T>(storage: StorageBackend, owner: ExitAdmissionOwne
       throw new ExitAdmissionLockError(
         `refusing to proceed (${owner}): another exit-import, master-rotation, or memory-migration ` +
           "operation holds the admission lock for this fortress, or a prior " +
-          `holder crashed while holding it. Run \`sanctuary exit ${EXIT_RECOVERY_VERB} ` +
+          "holder crashed while holding it. Run `sanctuary hermes recover-save --apply " +
           "--fortress <fortress path>` to recover, then retry. If no other " +
           "Sanctuary operation is actually running against this fortress, " +
           "inspect the lock directly under <fortress state path>/" +

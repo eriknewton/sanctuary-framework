@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { access, cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,7 +10,7 @@ import type { AuditLog } from "../../src/operational/audit-log.js";
 import type { DistressListener } from "../../src/distress/listener.js";
 
 const os = vi.hoisted(() => ({
-  pin: vi.fn(), daemon: vi.fn(), provision: vi.fn(), intelligence: vi.fn(),
+  pin: vi.fn(), daemon: vi.fn(), provision: vi.fn(),
 }));
 vi.mock("../../src/cli/castle-wall.js", async (original) => ({
   ...await original<typeof import("../../src/cli/castle-wall.js")>(),
@@ -22,10 +23,6 @@ vi.mock("../../src/castle-wall/runtime/index.js", () => ({
 vi.mock("../../src/wrap/auto-provision.js", async (original) => ({
   ...await original<typeof import("../../src/wrap/auto-provision.js")>(),
   runAutoProvisionForWrap: os.provision,
-}));
-vi.mock("../../src/wrap/local-intelligence.js", async (original) => ({
-  ...await original<typeof import("../../src/wrap/local-intelligence.js")>(),
-  runLocalIntelligenceSetup: os.intelligence,
 }));
 
 const EPHEMERAL_PORT = 0;
@@ -225,7 +222,6 @@ describe("protect owns its dashboard lifecycle", () => {
     os.pin.mockResolvedValue(0); // Successful OS provisioning command.
     daemonStop = vi.fn(async () => { events.push("daemon"); });
     os.daemon.mockImplementation(async (options: { auditLog: AuditLog }) => { wrapAudit = options.auditLog; return { stop: daemonStop }; });
-    os.intelligence.mockResolvedValue({ kind: "not-requested" });
     os.provision.mockResolvedValue({ ran: false });
   });
 
@@ -322,42 +318,6 @@ describe("protect owns its dashboard lifecycle", () => {
     expect(events.indexOf(outcomeLine)).toBeLessThan(events.indexOf("release"));
   });
 
-  it.each(["refusal", "preselected refusal", "unexpected Error", "unexpected undefined", "unexpected custody cleanup"])("joins stop before %s leaves the CLI", async (kind) => {
-    const entered = gate(); const finish = gate();
-    const operation = kind === "unexpected undefined" ? undefined
-      : kind === "unexpected custody cleanup" ? new custody.MasterEstablishmentReleaseError([], "local setup sentinel")
-      : new Error("local setup sentinel");
-    os.intelligence.mockImplementation(async () => {
-      entered.resolve(); await finish.promise;
-      if (kind.startsWith("unexpected")) throw operation;
-      if (kind === "preselected refusal") process.exitCode = REFUSAL_STATUS;
-      return { kind: "refused", reason: "non_tty" };
-    });
-    const pending = launch(["--provision-local-intelligence"]);
-    await reached(entered.promise);
-    const held = holdRelease();
-    if (kind === "preselected refusal") {
-      const release = held.spy.getMockImplementation()!;
-      held.spy.mockImplementation(async () => { await release(); process.exitCode = ERROR_STATUS; });
-    }
-    finish.resolve();
-    await reached(held.entered.promise);
-    expect(exits).toEqual([]);
-    held.finish.resolve(); await exited.promise; await pending;
-    await released();
-    expect(exits).toEqual([kind === "preselected refusal" ? REFUSAL_STATUS : ERROR_STATUS]);
-    expect(text().slice(text().indexOf("Wrapped"))).toContain("Dashboard unavailable in this run.");
-    if (kind.startsWith("unexpected")) {
-      const diagnostic = kind === "unexpected custody cleanup" ? CUSTODY_FAILURE_DIAGNOSTIC : START_FAILURE_DIAGNOSTIC;
-      const diagnostics = vi.mocked(console.error).mock.calls.filter(([message]) =>
-        message === CUSTODY_FAILURE_DIAGNOSTIC || message === START_FAILURE_DIAGNOSTIC);
-      expect(diagnostics).toEqual([[diagnostic, operation]]);
-    } else {
-      expect(text()).toContain("Sanctuary protect refused: --provision-local-intelligence was explicitly requested");
-      expect(text()).not.toContain("Sanctuary MCP Server failed to start:");
-    }
-  });
-
   it.each(["save", "flush", "release", "all"] as const)("preserves the wrap error while reporting dashboard %s failure", async (phase) => {
     const entered = gate(); const finish = gate();
     os.provision.mockImplementation(async () => { entered.resolve(); await finish.promise; return { ran: false }; });
@@ -421,17 +381,6 @@ describe("protect owns its dashboard lifecycle", () => {
     const state = await import("../../src/cognitive/state-store.js");
     const runtime = await import("../../src/cli/agents/runtime.js");
     const filesystem = await import("../../src/storage/filesystem.js");
-    const { AgentContextCache } = await import("../../src/chat/agent-context-cache.js");
-    const { ConciergeMemoryStore } = await import("../../src/chat/concierge-memory-store.js");
-    // Join construction-time background work even when the unfixed boot runs after finalization.
-    const refresh = AgentContextCache.prototype.refresh;
-    vi.spyOn(AgentContextCache.prototype, "refresh").mockImplementation(function (this: InstanceType<typeof AgentContextCache>) {
-      const pending = refresh.call(this); bootTasks.push(pending); return pending;
-    });
-    const prune = ConciergeMemoryStore.prototype.pruneExpired;
-    vi.spyOn(ConciergeMemoryStore.prototype, "pruneExpired").mockImplementation(function (this: InstanceType<typeof ConciergeMemoryStore>) {
-      const pending = prune.call(this); bootTasks.push(pending); return pending;
-    });
     const dashboardStorage = vi.mocked(custody.establishMaster).mock.calls.at(-1)![0].storage;
     const identitySave = vi.spyOn(identity.IdentityManager.prototype, "save");
     const stateWrite = vi.spyOn(state.StateStore.prototype, "write");
@@ -474,52 +423,10 @@ describe("protect owns its dashboard lifecycle", () => {
     await expect.soft(access(join(fortress, runtime.RUNTIME_FILE_NAME))).rejects.toMatchObject({ code: "ENOENT" });
     expect.soft(channels).toHaveLength(0);
     expect.soft(distress).toEqual([]);
-    expect.soft(os.intelligence).not.toHaveBeenCalled();
     expect.soft(os.provision).not.toHaveBeenCalled();
     await Promise.allSettled(bootTasks);
     held.finish.resolve(); await exited.promise;
     expect(completed).toBe(false);
     await released(); expect(exits).toEqual([SIGTERM_STATUS]);
   });
-
-  it.each(["refusal", "preselected refusal", "unexpected Error", "unexpected undefined", "unexpected custody cleanup"])(
-    "prints %s before waiting on a dashboard stop that never settles", async (kind) => {
-      const entered = gate(); const finish = gate(); const stopping = gate();
-      const operation = kind === "unexpected undefined" ? undefined
-        : kind === "unexpected custody cleanup" ? new custody.MasterEstablishmentReleaseError([], "local setup sentinel")
-        : new Error("local setup sentinel");
-      os.intelligence.mockImplementation(async () => {
-        entered.resolve(); await finish.promise;
-        if (kind.startsWith("unexpected")) throw operation;
-        if (kind === "preselected refusal") process.exitCode = REFUSAL_STATUS;
-        return { kind: "refused", reason: "non_tty" };
-      });
-      // This invocation deliberately never settles; the pending promise owns no handles.
-      interruptedBoot = true;
-      void launch(["--provision-local-intelligence"]);
-      await reached(entered.promise);
-      const stop = vi.spyOn(dashboard(), "stop").mockImplementation(() => {
-        stopping.resolve();
-        return new Promise<void>(() => undefined);
-      });
-      try {
-        finish.resolve();
-        await reached(stopping.promise);
-        expect(exits).toEqual([]);
-        if (kind.startsWith("unexpected")) {
-          const diagnostic = kind === "unexpected custody cleanup" ? CUSTODY_FAILURE_DIAGNOSTIC : START_FAILURE_DIAGNOSTIC;
-          expect(vi.mocked(console.error).mock.calls.filter(([message]) =>
-            message === CUSTODY_FAILURE_DIAGNOSTIC || message === START_FAILURE_DIAGNOSTIC))
-            .toEqual([[diagnostic, operation]]);
-        } else {
-          expect(text()).toContain("Sanctuary protect refused: --provision-local-intelligence was explicitly requested");
-          expect(text()).not.toContain("Sanctuary MCP Server failed to start:");
-          if (kind === "preselected refusal") expect(process.exitCode).toBe(REFUSAL_STATUS);
-        }
-      } finally {
-        // Teardown calls the real stop to reap listeners and the acquired lease.
-        stop.mockRestore();
-      }
-    },
-  );
 });
