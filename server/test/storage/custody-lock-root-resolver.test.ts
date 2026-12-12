@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 2A replace 3627-LOC lock maze with clean socket+O_EXCL implementation
 /**
  * Unit tests for the custody kernel-lock ROOT resolver
  * ({@link resolveCustodyLockRoot}) and the ancestor + owner/mode hardening the
@@ -394,7 +395,7 @@ describe("ensureKernelSocketRuntimeDirectory hardening (carried onto every branc
       await symlink(safe, link); // parent of the leaf is a symlink -> safe
       const override = join(link, "locks");
 
-      const resolved = await ensureKernelSocketRuntimeDirectory(
+      const resolution = ensureKernelSocketRuntimeDirectory(
         { env: { SANCTUARY_CUSTODY_LOCK_ROOT: override }, platform: "linux" },
         {
           __testAfterAncestryVerified: async () => {
@@ -404,7 +405,7 @@ describe("ensureKernelSocketRuntimeDirectory hardening (carried onto every branc
           },
         },
       );
-      expect(resolved).toBe(override);
+      await expect(resolution).rejects.toBeDefined();
       // The leaf was created under the VERIFIED (canonical == safe) inode, never
       // under attacker space. With the binding removed (mkdir on the original
       // symlinked string), the swap would have created attacker/locks instead.

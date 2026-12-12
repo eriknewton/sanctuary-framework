@@ -1,3 +1,4 @@
+import { activeConfigMissing, publishActiveConfigHeartbeat } from "./active-config-heartbeat.js";
 import { CASTLE_WALL_STOP_DEADLINE_MS, FLOW_STOP_FINAL_RECORD_RESERVE_MS } from "../constants.js";
 import { execFile } from "node:child_process";
 import { resolveFortressCreateOwner } from "./fortress-create-owner.js";
@@ -1879,12 +1880,9 @@ export async function startMacOSCastleWallDaemon(
       }, agentEgressProbeIntervalSeconds * 1000);
       agentEgressProbeTimer.unref();
     }
-    // Renew the discovery file for the daemon's whole life (see
-    // CASTLE_WALL_DEFAULT_ACTIVE_CONFIG_REFRESH_INTERVAL_SECONDS). Started as the
-    // last step of a successful start, so a failed start never has a renewal
-    // running and its cleanup never waits on one. A tick never
-    // overlaps the previous one, never runs once shutdown has begun, and never
-    // crashes the daemon: a missed renewal is retried on the next tick.
+    // Check for deletion on each heartbeat; renew existing records only at the configured slower cadence.
+    // Start last, skip overlapping ticks, and fence publication before shutdown cleanup.
+    let lastConfigRefresh = Date.now();
     let refreshFailureReported = false;
     let foreignRecordReported = false;
     const refreshFenced = (): boolean => activeConfigRefreshFenced || daemonStopping;
@@ -1895,11 +1893,14 @@ export async function startMacOSCastleWallDaemon(
       activeConfigRefreshRunning = true;
       activeConfigRefreshInFlight = (async () => {
         try {
+          if (Date.now() - lastConfigRefresh < activeConfigRefreshIntervalMs && !await activeConfigMissing(writtenActiveConfigPath)) return;
+          if (!await socketHasLiveListener(socketPath)) return;
           const outcome = await (input.activeConfigRefreshForTest ?? refreshActiveConfig)(
             writtenActiveConfigPath,
             activeConfig,
             refreshFenced,
           );
+          lastConfigRefresh = Date.now();
           refreshFailureReported = false;
           if (outcome === "left_foreign_record" && !foreignRecordReported) {
             foreignRecordReported = true;
@@ -1922,7 +1923,7 @@ export async function startMacOSCastleWallDaemon(
           activeConfigRefreshRunning = false;
         }
       })();
-    }, activeConfigRefreshIntervalMs);
+    }, Math.min(activeConfigRefreshIntervalMs, heartbeatIntervalSeconds * 1000));
     activeConfigRefreshTimer.unref();
   } catch (err) {
     // The renewal timer starts only after every step that can throw, so none is
@@ -3225,11 +3226,7 @@ export async function refreshActiveConfig(
   }
   // Checked again after the read: shutdown may have begun while it was pending.
   if (fenced()) return "fenced";
-  // Never create the root-owned custody directory operator-owned (F-A2-1);
-  // must match the same rule in writeActiveConfig.
-  const createDir = dirname(configPath) !== CASTLE_GLOBAL_PINNED_PUBKEY_DIR;
-  await writeActiveConfigAt(configPath, config, createDir);
-  return "rewritten";
+  return publishActiveConfigHeartbeat(configPath, config, fenced);
 }
 
 async function removeActiveConfigIfCurrent(
