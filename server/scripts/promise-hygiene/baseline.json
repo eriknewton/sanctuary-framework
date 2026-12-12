@@ -1,6 +1,6 @@
 {
   "compilerDigest": "9e0411682f1ade1dad504e01c538bed57ffd59beed610af55d880045b9a6dacc",
-  "driftDigest": "7de1f820f6d73a96cd94c0d8b4053d1fea84e2ffaa0b2a9b3939c1c3c40b85c9",
+  "driftDigest": "4ef150b0354183326db06e697f35462e02236fb468f5d8d9ea97db30c40a2db9",
   "sources": [
     "server/src/agent-contract/adapters/claude-code.ts",
     "server/src/agent-contract/adapters/cline.ts",
