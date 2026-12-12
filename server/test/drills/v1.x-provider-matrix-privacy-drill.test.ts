@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * Provider-Matrix Privacy Drill
  *
@@ -588,6 +589,9 @@ describe("v1.x provider-matrix privacy drill", () => {
 
         expect(decision.status).toBe("denied");
         expect(decision.payload).toBeUndefined();
+        if (!("denial_reason_class" in decision.audit_payload)) {
+          throw new Error("Denied decision is missing its denial audit payload");
+        }
         expect(decision.audit_payload.denial_reason_class).toBe(
           "fail_closed_no_policy",
         );
@@ -644,6 +648,9 @@ describe("v1.x provider-matrix privacy drill", () => {
 
       expect(decision.status).toBe("denied");
       expect(decision.payload).toBeUndefined();
+      if (!("denial_reason_class" in decision.audit_payload)) {
+        throw new Error("Denied decision is missing its denial audit payload");
+      }
       expect(decision.audit_payload.denial_reason_class).toBe(
         "fail_closed_no_policy",
       );

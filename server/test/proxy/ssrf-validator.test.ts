@@ -1,15 +1,15 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { lookup } from "node:dns/promises";
+import type { LookupAddress, LookupAllOptions } from "node:dns";
 import {
   SsrfRejectionReason,
   validateUpstreamSseUrl,
 } from "../../src/proxy/ssrf-validator.js";
 
-vi.mock("node:dns/promises", () => ({
-  lookup: vi.fn(),
+const { mockLookup } = vi.hoisted(() => ({
+  mockLookup: vi.fn<(hostname: string, options: LookupAllOptions) => Promise<LookupAddress[]>>(),
 }));
-
-const mockLookup = vi.mocked(lookup);
+vi.mock("node:dns/promises", () => ({ lookup: mockLookup }));
 
 describe("validateUpstreamSseUrl", () => {
   beforeEach(() => {

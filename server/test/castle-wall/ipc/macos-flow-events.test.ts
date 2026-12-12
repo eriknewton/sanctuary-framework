@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * Castle Wall macOS flow event consumer tests.
  *
@@ -1134,7 +1135,7 @@ describe("MacOSFlowEventConsumer : extension diagnostics", () => {
         };
       },
       async getAuditChainVerdict() {
-        return { status: "verified" as const };
+        return { status: "verified" as const, routine_finding_count: 0, sealed_region: { status: "not_present" as const } };
       },
     })();
     expect(anchor).toBeNull();

@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * Registration-time regression tests for wiring the SDW sovereign-memory
  * substrate into the live MCP catalog (company-brain phase 1, 2026-06-18).
@@ -20,8 +21,8 @@ import { ApprovalGate } from "../../src/principal-policy/gate.js";
 import { BaselineTracker } from "../../src/principal-policy/baseline.js";
 import {
   CallbackApprovalChannel,
-  type ApprovalRequest,
 } from "../../src/principal-policy/approval-channel.js";
+import type { ApprovalRequest } from "../../src/principal-policy/types.js";
 import { AuditLog } from "../../src/operational/audit-log.js";
 import { MemoryStorage } from "../../src/storage/memory.js";
 import { generateRandomKey } from "../../src/core/random.js";
@@ -220,7 +221,7 @@ describe("company-brain wiring: memory_insert body is redacted from the approval
     // Mirror src/router.ts: approvalTargetArgs runs first, then the gate sees
     // ONLY the projected args.
     const handlerArgs = { text: SECRET_BODY, taint: "user_content", tags: ["meeting"] };
-    const gateArgs = insert.approvalTargetArgs!(handlerArgs);
+    const gateArgs = await insert.approvalTargetArgs!(handlerArgs);
     // The router supplies the original validated text only through its separate operator-preview input.
     expect(JSON.stringify(gateArgs)).not.toContain(SECRET_BODY);
 

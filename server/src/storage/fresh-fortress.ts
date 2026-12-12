@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { lstat, open, readdir, rm, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { isBenignDirectoryFsyncError } from "./directory-fsync.js";
-import { classifyCustodyLockScaffold } from "./custody-lock-scaffold.js";
+import { classifyCustodyLockScaffold } from "./lock-contract.js";
 // One source for the recovery-file body text. This module deletes a crash
 // residue only after recognizing the file byte-for-byte, so a hand-mirrored
 // copy of that paragraph here would make any wording change leave every

@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 import { unitResponseScreen } from "../helpers/response-screen.js";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, afterEach } from "vitest";
@@ -430,8 +431,10 @@ async function forwardedCallCount(harness: ConformanceHarness): Promise<number> 
 }
 
 function textJson(result: CallResult): Record<string, unknown> {
-  const first = result.content[0];
-  if (!first || first.type !== "text") {
+  if (!Array.isArray(result.content)) throw new Error("Expected content array");
+  const first: unknown = result.content[0];
+  if (!first || typeof first !== "object" || !("type" in first) || first.type !== "text" ||
+      !("text" in first) || typeof first.text !== "string") {
     throw new Error(`expected text result, got ${JSON.stringify(result.content)}`);
   }
   return JSON.parse(first.text) as Record<string, unknown>;

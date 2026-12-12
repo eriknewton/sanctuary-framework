@@ -1,6 +1,6 @@
 {
   "maxNewFileLoc": 600,
-  "maxImportCycles": 10,
+  "maxImportCycles": 6,
   "legacyFileCeilings": {
     "agent-contract/adapters/tier-b-sdk.ts": 608,
     "agent-contract/schema.ts": 928,

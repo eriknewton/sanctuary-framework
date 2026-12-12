@@ -232,24 +232,16 @@ export interface FilesystemStorageCapabilities {
  * which must match the import-graph pin in filesystem-internal-importers.test.ts.
  */
 export type NamespaceLockOptions = {
-  [K in keyof import("./cross-process-lock.js").CrossProcessLockOptions as K extends `__test${string}` ? never : K]:
-    import("./cross-process-lock.js").CrossProcessLockOptions[K];
+  [K in keyof import("./lock-contract.js").BaseCrossProcessLockOptions as K extends `__test${string}` | "monotonicNow" ? never : K]:
+    import("./lock-contract.js").BaseCrossProcessLockOptions[K];
 };
 
 export interface NamespaceLockStorageCapabilities {
-  // These two `import("./cross-process-lock.js")` references are the ONLY edge
-  // from interface.ts to cross-process-lock.ts, and cross-process-lock.ts imports
-  // StorageBackend/NamespaceLockStorageCapabilities back from here: a cycle. It is
-  // a TYPE-ONLY cycle (both edges erase at compile time), so it carries none of
-  // the import-time init-order hazard the import-cycle guard exists to catch, and
-  // is recorded as intentional in test/fixtures/import-cycle-baseline.txt. Kept
-  // here rather than broken by extracting the lock types, because the concrete
-  // options type depends on the runtime `CrossProcessLockError` class that lives
-  // (and is thrown/instanceof-checked by 18 consumers) in cross-process-lock.ts.
+  // Must match CrossProcessLockLease and CrossProcessLockOptions in lock-contract.ts.
   withNamespaceLock<T>(
     namespace: string,
     lockFileName: string,
-    operation: (lease: import("./cross-process-lock.js").CrossProcessLockLease) => Promise<T>,
+    operation: (lease: import("./lock-contract.js").CrossProcessLockLease) => Promise<T>,
     options?: NamespaceLockOptions,
   ): Promise<T>;
 }
@@ -267,7 +259,7 @@ export interface StrictDurabilityStorageCapabilities {
   withStrictNamespaceLock<T>(
     namespace: string,
     lockFileName: string,
-    operation: (lease: import("./cross-process-lock.js").CrossProcessLockLease) => Promise<T>,
+    operation: (lease: import("./lock-contract.js").CrossProcessLockLease) => Promise<T>,
     options?: NamespaceLockOptions,
   ): Promise<T>;
   /** Resolve only after file, directory and close barriers; rejection can follow visible publication. */

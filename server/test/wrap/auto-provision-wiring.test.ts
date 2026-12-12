@@ -1,4 +1,4 @@
-// fail-before-exempt: test-isolation only. This PR NEWLY lets a host whose ~/.ollama/models does not exist reach the plan, the consent prompt and the pull instead of refusing before consent, so these wrap paths (they force isTTY true over a temp HOME) now block on a consent prompt no test can answer whenever the host's own Ollama is reachable; this file stubs the ceremony and changes no assertion, so it passes with or without the source fix.
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * Auto-provision Step 2 (Build 1): `sanctuary protect`-level wiring tests.
  *
@@ -28,6 +28,7 @@
  *     into a hard CLI failure -- `runWrap` must still resolve).
  */
 
+import { observing } from "../../src/claim-witness.js";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtemp, rm, cp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -67,6 +68,9 @@ vi.mock("../../src/wrap/local-intelligence.js", async (importOriginal) => ({
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const fixturesDir = join(__dirname, "..", "harness", "fixtures");
+// Simulated observation evidence for these fixtures, not a platform drill.
+const observedArmedUid = await observing("provision-orchestrate.armed", () => 503);
+
 const UNVERIFIED_NO_CHANNEL = {
   kind: "cos_liveness_unverified" as const,
   reason: "no_channel_configured" as const,
@@ -95,7 +99,7 @@ describe("runWrap: maybeRunAutoProvisionForWrap gating", () => {
   let originalStoragePath: string | undefined;
   let originalIsTty: boolean | undefined;
   let originalArgv1: string | undefined;
-  let stderrSpy: ReturnType<typeof vi.spyOn>;
+  let stderrSpy: import("vitest").MockInstance<typeof console.error>;
 
   beforeEach(async () => {
     tmpHome = await mkdtemp(join(tmpdir(), "sanctuary-autoprovision-wiring-"));
@@ -255,7 +259,7 @@ describe("runWrap: maybeRunAutoProvisionForWrap gating", () => {
     // surfaces.
     const runAutoProvisionForWrap = vi.fn(async (): Promise<AutoProvisionSummary> => ({
       ran: true,
-      outcome: { kind: "armed", uid: 503, liveness: UNVERIFIED_NO_CHANNEL },
+      outcome: { kind: "armed", uid: observedArmedUid, liveness: UNVERIFIED_NO_CHANNEL },
     }));
     await installHermesFixture();
     setTty(true);

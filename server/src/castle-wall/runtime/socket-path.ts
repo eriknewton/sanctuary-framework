@@ -45,9 +45,9 @@ export const CASTLE_WALL_ACTIVE_CONFIG_PATH =
   "/Library/Application Support/Sanctuary/castle-active.json";
 
 /**
- * Legacy `/tmp` location, kept ONLY as a read-fallback so a half-migrated box
- * (a daemon from before the relocation still has its discovery file there) still
- * resolves. Nothing writes here anymore.
+ * Operator-writable discovery fallback when the protected location is unavailable.
+ * The daemon renews its startup record here while its listener is live; Swift
+ * SocketPath.swift must retain the same read fallback.
  */
 export const CASTLE_WALL_ACTIVE_CONFIG_LEGACY_PATH =
   "/tmp/sanctuary-castle-active.json";

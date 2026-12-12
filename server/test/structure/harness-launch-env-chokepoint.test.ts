@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * FIX F-HARNESSENV (HIGH, Mini1 confined-Hermes re-drill 2026-07-26): the
  * harness environment must be structurally inseparable from the harness argv.
@@ -123,7 +124,7 @@ function calleeName(node: ts.CallExpression): string | undefined {
  */
 function splitEntryPointBindings(source: ts.SourceFile): { name: string; node: ts.Node }[] {
   const found: { name: string; node: ts.Node }[] = [];
-  const record = (imported: ts.Identifier | undefined, node: ts.Node): void => {
+  const record = (imported: ts.ModuleExportName | undefined, node: ts.Node): void => {
     if (imported === undefined) return;
     if ((SPLIT_ARGV_ENV_ENTRY_POINTS as readonly string[]).includes(imported.text)) {
       found.push({ name: imported.text, node });

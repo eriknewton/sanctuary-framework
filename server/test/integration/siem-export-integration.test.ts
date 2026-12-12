@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * SIEM Export Integration Test
  *
@@ -93,7 +94,7 @@ describe("SIEM Export Integration", () => {
 
       expect(result.content).toHaveLength(2);
       const metadata = JSON.parse(result.content[0].text);
-      const cefOutput = result.content[1].text;
+      const cefOutput: string = result.content[1].text;
 
       expect(metadata.format).toBe("cef");
       expect(metadata.count).toBeGreaterThan(0);
@@ -102,7 +103,7 @@ describe("SIEM Export Integration", () => {
 
     it("should produce newline-delimited CEF events", async () => {
       const result = await tool.handler({ format: "cef" });
-      const cefOutput = result.content[1].text;
+      const cefOutput: string = result.content[1].text;
 
       const lines = cefOutput.trim().split("\n");
       lines.forEach((line) => {
@@ -112,7 +113,7 @@ describe("SIEM Export Integration", () => {
 
     it("should include agent-safe coarse decisions in CEF output", async () => {
       const result = await tool.handler({ format: "cef" });
-      const cefOutput = result.content[1].text;
+      const cefOutput: string = result.content[1].text;
 
       // Coarse, agent-safe outcomes (allow / auto-allow / deny) — derived from
       // the allowlisted `decision` value and result, NOT the raw gate decision.
@@ -122,7 +123,7 @@ describe("SIEM Export Integration", () => {
 
     it("never leaks agent DID, tier, or session id in CEF output (allowlist)", async () => {
       const result = await tool.handler({ format: "cef" });
-      const cefOutput = result.content[1].text;
+      const cefOutput: string = result.content[1].text;
 
       // Policy/identity attribution must NOT ride out through a SIEM record.
       expect(cefOutput).not.toContain("src=did:key:");
@@ -137,7 +138,7 @@ describe("SIEM Export Integration", () => {
         format: "cef",
         filter_decision: "deny",
       });
-      const cefOutput = result.content[1].text;
+      const cefOutput: string = result.content[1].text;
 
       expect(cefOutput).toMatch(/\|8\|/);
     });

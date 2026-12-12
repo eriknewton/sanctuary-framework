@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 import { describe, expect, it, vi } from "vitest";
 
 import { CASTLE_WALL_SCHEMA_VERSION_V1 } from "../../src/castle-wall/constants.js";
@@ -138,7 +139,7 @@ describe("plugin-host S4 supervisor and egress consultation", () => {
       rationale: "ok",
     }));
     const supervisor = await supervisorWithClient(client, { nonceSource: () => "replayed-nonce" });
-    const options = {
+    const options: Parameters<typeof decideEgressProxyConnect>[1] = {
       rules: [allowHost("api.example.com")],
       resolver: resolverReturning(["93.184.216.34"]),
       pluginConsultant: { consultEgress: (request) => supervisor.consultEgress(request) },
@@ -230,7 +231,7 @@ describe("plugin-host S4 supervisor and egress consultation", () => {
       client,
       { auditSink, denyFlood: { minEvaluations: 3, windowSize: 3, denyRate: 1 } },
     );
-    const options = {
+    const options: Parameters<typeof decideEgressProxyConnect>[1] = {
       rules: [allowHost("api.example.com")],
       resolver: resolverReturning(["93.184.216.34"]),
       pluginConsultant: { consultEgress: (request) => supervisor.consultEgress(request) },

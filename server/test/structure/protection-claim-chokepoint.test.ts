@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -400,7 +401,9 @@ function extractProtectionStateAdvicePhrases(sourceText: string): {
     ["EGRESS_GATE_STAND_DOWN_EFFECT", EGRESS_GATE_STAND_DOWN_EFFECT],
     ["GENERIC_UID_CONFINEMENT_REMEDY", GENERIC_UID_CONFINEMENT_REMEDY],
   ]);
-  for (const statement of advice.body!.statements) {
+  const body = advice.body;
+  if (body === undefined) throw new Error("Protection advice function has no body");
+  for (const statement of body.statements) {
     if (!ts.isVariableStatement(statement)) continue;
     for (const declaration of statement.declarationList.declarations) {
       if (!ts.isIdentifier(declaration.name) || declaration.initializer === undefined) {
@@ -453,7 +456,7 @@ function extractProtectionStateAdvicePhrases(sourceText: string): {
     }
     ts.forEachChild(node, visit);
   };
-  visit(advice.body);
+  visit(body);
 
   return {
     phrases: [...phrases].sort(),

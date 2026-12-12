@@ -1,6 +1,14 @@
 import type { SdwRecord } from "./records.js";
 import { SdwValidationError } from "./errors.js";
-import type { Taint } from "./write-gate.js";
+/** Source classifications carried into the SDW persistence boundary. */
+export type Taint =
+  | "user_content"
+  | "agent_derived_clean"
+  | "system_generated"
+  | "policy"
+  | "secret"
+  | "identity_key"
+  | "unknown";
 
 const TAINTED_BRAND: unique symbol = Symbol("sanctuary.sdw.tainted");
 const taintedValues = new WeakSet<object>();

@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * Round-2 chokepoint (fix round-5 R2-2/R2-3): the CLI render of a
  * ProvisionFlowOutcome was previously an unexported, console-only function
@@ -8,6 +9,7 @@
  * decision is driven directly here.
  */
 
+import { observing } from "../../src/claim-witness.js";
 import { describe, it, expect, vi } from "vitest";
 import { agentGuidedAutoProvisionExitCode,
   autoProvisionCeilingFromSummary,
@@ -41,6 +43,12 @@ function lines(summary: AutoProvisionSummary): string[] {
   return renderAutoProvisionOutcomeLines(summary);
 }
 
+// Simulated observation evidence for these fixtures, not a platform drill.
+const observedArmedUid = await observing("provision-orchestrate.armed", () => 502);
+const observedCoarseRestored = await observing(
+  "provision-exclusive-arm.coarse-composition-restored", () => true,
+);
+
 const UNVERIFIED_NO_CHANNEL = {
   kind: "cos_liveness_unverified" as const,
   reason: "no_channel_configured" as const,
@@ -69,7 +77,7 @@ describe("wrap/cli renderAutoProvisionOutcomeLines", () => {
   });
 
   it("armed -> a single quiet confirmation with the uid", () => {
-    const out = lines({ ran: true, outcome: { kind: "armed", uid: 502, liveness: UNVERIFIED_NO_CHANNEL } });
+    const out = lines({ ran: true, outcome: { kind: "armed", uid: observedArmedUid, liveness: UNVERIFIED_NO_CHANNEL } });
     expect(out).toHaveLength(2);
     expect(out[0]).toMatch(/armed \(uid 502\)/);
     expect(out[1]).toMatch(/CoS liveness unverified \(no_channel_configured\)/);
@@ -107,7 +115,7 @@ describe("wrap/cli renderAutoProvisionOutcomeLines", () => {
       ran: true,
       outcome: {
         kind: "armed",
-        uid: 502,
+        uid: observedArmedUid,
         liveness,
       },
     });
@@ -122,7 +130,7 @@ describe("wrap/cli renderAutoProvisionOutcomeLines", () => {
       ran: true,
       outcome: {
         kind: "armed",
-        uid: 502,
+        uid: observedArmedUid,
         liveness: {
           kind: "cos_liveness_verified",
           evidence: {
@@ -146,7 +154,7 @@ describe("wrap/cli renderAutoProvisionOutcomeLines", () => {
       ran: true,
       outcome: {
         kind: "armed",
-        uid: 502,
+        uid: observedArmedUid,
         liveness: {
           kind: "cos_liveness_verified",
           evidence: {
@@ -229,7 +237,7 @@ describe("wrap/cli renderAutoProvisionOutcomeLines", () => {
   it("armed-then-rolled-back copy is HONEST -- no 'allow-list' (R2 / N5)", () => {
     const out = lines({
       ran: true,
-      outcome: { kind: "armed-then-rolled-back", uid: 502, reason: "post-arm connectivity re-check failed for: LLM (Venice)" },
+      outcome: { kind: "armed-then-rolled-back", uid: 502, disarmOutcome: "corroborated_off", reason: "post-arm connectivity re-check failed for: LLM (Venice)" },
     });
     expect(out[0]).not.toMatch(/allow-list/);
     expect(out[0]).toMatch(/connectivity re-check passes/);
@@ -240,6 +248,7 @@ describe("wrap/cli renderAutoProvisionOutcomeLines", () => {
       ran: true,
       outcome: {
         kind: "egress-unprovisioned-rolled-back",
+        disarmOutcome: "corroborated_off",
         uid: 503,
         reason: "post-arm as-uid egress verification failed for: LLM (Venice). Fast-disarmed rather than leave a bricked-or-unconfined agent.",
         egressRestoredToPreRunState: true,
@@ -261,6 +270,7 @@ describe("wrap/cli renderAutoProvisionOutcomeLines", () => {
       ran: true,
       outcome: {
         kind: "egress-unprovisioned-rolled-back",
+        disarmOutcome: "corroborated_off",
         uid: 503,
         reason: "post-arm as-uid egress verification failed for: negative control.",
         egressRestoredToPreRunState: false,
@@ -618,7 +628,7 @@ describe("wrap/cli: the degrade line never asserts a run state it did not observ
         reason:
           "release barrier parked at stage reassert-parked: the parked state was not asserted: " +
           "a settled launchd read still reports a pid (9001) for the harness job",
-        coarseCompositionRestored: true,
+        coarseCompositionRestored: observedCoarseRestored,
         harness,
         cleanupErrors: [],
       },
@@ -757,7 +767,7 @@ describe("agent-guided auto-provision exit code", () => {
   }
 
   it("returns nonzero for every non-terminal-success agent-guided provision outcome", () => {
-    expect(exitCode({ ran: true, outcome: { kind: "armed", uid: 502, liveness: UNVERIFIED_NO_CHANNEL } })).toBeUndefined();
+    expect(exitCode({ ran: true, outcome: { kind: "armed", uid: observedArmedUid, liveness: UNVERIFIED_NO_CHANNEL } })).toBeUndefined();
     expect(exitCode({ ran: true, outcome: { kind: "armed-exclusive", uid: 502, generationId: "generation-1", liveness: UNVERIFIED_NO_CHANNEL } })).toBeUndefined();
     expect(exitCode({ ran: true, outcome: { kind: "armed-rollback-failed", uid: 502, reason: "post-arm failure", disarmError: "disable exited 1" } })).toBe(2);
     expect(exitCode({ ran: true, outcome: { kind: "aborted", stage: "operator-twin-stand-down", reason: "twin remained live", rolledBack: false } })).toBe(2);

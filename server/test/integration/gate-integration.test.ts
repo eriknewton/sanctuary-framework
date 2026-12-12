@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * Gate Integration Test — Prompt Injection Defense
  *
@@ -46,7 +47,7 @@ describe("Gate Integration — Prompt Injection Defense", () => {
       const response: ApprovalResponse = {
         decision: "deny",
         decided_at: new Date().toISOString(),
-        decided_by: "auto-deny",
+        decided_by: "auto",
       };
       approvalDecisions.push({ request, response });
       return response;

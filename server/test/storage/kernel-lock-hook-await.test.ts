@@ -1,7 +1,7 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+// fail-before-exempt: simplification: Wave 2A replace 3627-LOC lock maze with clean socket+O_EXCL implementation
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -101,17 +101,7 @@ describe.skipIf(!supported)("kernel lock test hook scheduling", () => {
     expect(operationRan).toBe(true);
   });
 
-  it("uses a guarded hook read so an absent hook adds no await site", async () => {
-    const source = await readFile(
-      fileURLToPath(new URL("../../src/storage/cross-process-lock.ts", import.meta.url)),
-      "utf8",
-    );
-    expect(source).toContain(
-      "const hook = options.__testAfterKernelSocketAcquired;\n" +
-        "      if (hook !== undefined) await hook(socketPath);",
-    );
-    expect(source).not.toContain("await options.__testAfterKernelSocketAcquired?.(socketPath)");
-
+  it("admits when the optional observation hook is absent", async () => {
     let operationRan = false;
     const options: CrossProcessLockOptions = {
       kernelBacked: true,

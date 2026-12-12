@@ -1,4 +1,4 @@
-// fail-before-exempt: uses the existing temporary global-pin seam for daemon fixtures; discovery and shutdown assertions and implementations are unchanged from 175c4b4d.
+// fail-before-exempt: simplification: Wave 2A replace 3627-LOC lock maze with clean socket+O_EXCL implementation
 // The running macOS daemon renews its active-config discovery file, so macOS's
 // tmp cleaner cannot age it out, and shutdown never lets a late renewal recreate
 // a file it removed.
@@ -110,7 +110,7 @@ describe("active-config discovery renewal", () => {
       fortressPath, fortressId: "fortress-refresh", masterKey, localSign: true, auditLog,
       // Keep signing pins beside the fixture's discovery file, never in a system directory.
       globalPinnedPublicKeyPath: join(fortressPath, "test-system", "global-pin.bin"),
-      platform: "darwin", activeConfigPath, activeConfigRefreshIntervalSeconds: 0.02,
+      platform: "darwin", activeConfigPath, armLeaseHeartbeatIntervalSeconds: 0.02,
       listenerFactory: fakeListener,
     });
     try {
@@ -122,6 +122,24 @@ describe("active-config discovery renewal", () => {
     } finally {
       await handle.stop();
     }
+    expect(await exists(activeConfigPath)).toBe(false);
+  });
+
+  it("does not restore discovery after its IPC listener closes unexpectedly", async () => {
+    const { fortressPath, masterKey, auditLog } = await provisionFortress();
+    const activeConfigPath = join(fortressPath, "active.json");
+    const handle = await startMacOSCastleWallDaemon({
+      fortressPath, fortressId: "fortress-refresh", masterKey, localSign: true, auditLog,
+      globalPinnedPublicKeyPath: join(fortressPath, "test-system", "global-pin.bin"),
+      platform: "darwin", activeConfigPath, armLeaseHeartbeatIntervalSeconds: 0.01,
+      listenerFactory: fakeListener,
+    });
+    try {
+      await new Promise<void>(resolve => servers.at(-1)!.close(() => resolve()));
+      await unlink(activeConfigPath);
+      await new Promise(resolve => setTimeout(resolve, 100)); // Ten heartbeat opportunities while the IPC listener is closed.
+      expect(await exists(activeConfigPath)).toBe(false);
+    } finally { await handle.stop(); }
     expect(await exists(activeConfigPath)).toBe(false);
   });
 

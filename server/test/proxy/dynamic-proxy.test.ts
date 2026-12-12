@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 import { describe, expect, it, vi } from "vitest";
 
 import { DynamicProxyToolRegistry } from "../../src/proxy/dynamic-proxy.js";
@@ -13,7 +14,7 @@ function makeTool(
     description: `${name} description`,
     inputSchema,
     tool_class: "read",
-    handler: vi.fn(async () => ({ content: [{ type: "text", text: "ok" }] })),
+    handler: vi.fn<ToolDefinition["handler"]>(async () => ({ content: [{ type: "text", text: "ok" }] })),
   };
 }
 

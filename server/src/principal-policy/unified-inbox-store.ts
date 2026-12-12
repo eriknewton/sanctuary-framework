@@ -1,4 +1,4 @@
-import { DEFAULT_UNIFIED_INBOX_RETENTION_DAYS, parseBlockedEgressAdmissionRecord } from "./blocked-egress-projection.js";
+import { DEFAULT_UNIFIED_INBOX_RETENTION_DAYS, parseBlockedEgressAdmissionRecord } from "./unified-inbox-shared.js";
 import { HUB_BLOCKED_EGRESS_FORTRESS_MAX } from "../hub/constants.js";
 import { parseBlockedEgressMetadata } from "../contracts/v1.1/index.js";
 
@@ -27,12 +27,12 @@ import { stringToBytes, bytesToString } from "../core/encoding.js";
 import type {
   UnifiedInboxEntry,
   UnifiedInboxSourceClass,
-} from "./unified-inbox-bridge.js";
+} from "./unified-inbox-shared.js";
 
 export const UNIFIED_INBOX_NAMESPACE = "_unified_inbox";
 export const UNIFIED_INBOX_KEY_PREFIX = "entry.";
 // Must match DEFAULT_UNIFIED_INBOX_RETENTION_DAYS in blocked-egress-projection.ts; the public store export retains its value.
-export { DEFAULT_UNIFIED_INBOX_RETENTION_DAYS } from "./blocked-egress-projection.js";
+export { DEFAULT_UNIFIED_INBOX_RETENTION_DAYS } from "./unified-inbox-shared.js";
 
 const HKDF_INFO = "principal-policy-unified-inbox-v1";
 const MAX_ENTRY_BYTES = 256 * 1024;

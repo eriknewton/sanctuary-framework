@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * Pi-hole / hosts-format parse test for the SECOND bundled reference plugin
  * (ai.sanctuary.hosts-blocklist, slice S5).
@@ -20,7 +21,8 @@ import path from "node:path";
 
 import { BUNDLED_PLUGINS, bundledPluginDir } from "../../../src/substrate/index.js";
 // The plugin binary is contract-only ESM; importing it runs no wire loop (guarded).
-import { parseHostsBlocklist } from "../../../src/substrate/reference-plugin/hosts-blocklist/bin/hosts-blocklist.mjs";
+const { parseHostsBlocklist }: { parseHostsBlocklist(text: string): Set<string> } =
+  await import(new URL("../../../src/substrate/reference-plugin/hosts-blocklist/bin/hosts-blocklist.mjs", import.meta.url).href);
 
 function hostsBundleDir(): string {
   const spec = BUNDLED_PLUGINS.find((p) => p.plugin_id === "ai.sanctuary.hosts-blocklist");

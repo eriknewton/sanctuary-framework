@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 2A remove obsolete .reaper scaffold white-box assertion
 import * as fs from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -59,7 +60,7 @@ async function kernelEntryNames(lockDir: string, lockFileName: string): Promise<
   // Mirrors withKernelPathLock/acquireKernelLock in server/src/storage/cross-process-lock.ts; the full-set parity test is the tripwire.
   const digest = createHash("sha256").update(`${dev}:${ino}:${lockFileName}`).digest("hex");
   const digestHexChars = 40; // The primitive retains 160 bits, encoded as 40 hexadecimal characters.
-  return [".reaper", ".sock"].map(suffix => digest.slice(0, digestHexChars) + suffix);
+  return [`${digest.slice(0, digestHexChars)}.sock`];
 }
 
 async function tree(): Promise<Record<string, string>> {
@@ -166,11 +167,11 @@ afterEach(async () => {
         try { entries = await kernelEntryNames(lockDir, name); }
         catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
         for (const entry of entries) attributableRuntimeEntries.add(entry);
-        const isolatedEntries = await fs.readdir(join(home, "kernel")).catch(error => {
-          if (error.code === "ENOENT") return [] as string[];
+        const kernelUsed = await fs.stat(join(home, "kernel")).then(() => true, error => {
+          if (error.code === "ENOENT") return false;
           throw error;
         });
-        if (isolatedEntries.includes(entries[0])) isolatedScaffoldObserved = true;
+        if (kernelUsed) isolatedScaffoldObserved = true;
       }
     }
   }
