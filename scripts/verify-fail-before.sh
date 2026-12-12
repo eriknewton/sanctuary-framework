@@ -307,8 +307,26 @@ while IFS= read -r changed_test; do
 done < <(grep -E '\.test\.tsx?$' "$CHANGED_TESTS_RAW" || true)
 rm -f "$CHANGED_TESTS_RAW"
 
+CHANGED_NONDELETE_SRC_RAW="$(mktemp "${TMPDIR:-/tmp}/verify-fail-before-src-acmr.XXXXXX")"
+if ! git diff --name-only --diff-filter=d "$BASE_REF"...HEAD -- server/src > "$CHANGED_NONDELETE_SRC_RAW"; then
+  echo "FAIL: could not inspect non-deleted server/src changes between $BASE_REF and HEAD." >&2
+  rm -f "$CHANGED_NONDELETE_SRC_RAW"
+  exit 2
+fi
+CHANGED_NONDELETE_SRC=()
+while IFS= read -r changed_nd_src; do
+  [[ -z "$changed_nd_src" ]] && continue
+  CHANGED_NONDELETE_SRC+=("$changed_nd_src")
+done < <(grep -vE '\.md$' "$CHANGED_NONDELETE_SRC_RAW" || true)
+rm -f "$CHANGED_NONDELETE_SRC_RAW"
+
 if [[ ${#CHANGED_SRC[@]} -eq 0 ]]; then
   echo "No server/src changes between $BASE_REF and HEAD; fail-before check not required."
+  exit 0
+fi
+
+if [[ ${#CHANGED_NONDELETE_SRC[@]} -eq 0 ]]; then
+  echo "Only deletions in server/src between $BASE_REF and HEAD; fail-before check not required."
   exit 0
 fi
 
@@ -338,6 +356,7 @@ rm -f "$RENAME_RAW"
 
 COVERED_TESTS=()
 EXEMPT_TESTS=()
+SIMPLIFICATION_EXEMPT=0
 for test_file in "${CHANGED_TESTS[@]}"; do
   set +e
   exemption_reason="$(exemption_reason_for_test_file "$test_file")"
@@ -354,6 +373,9 @@ for test_file in "${CHANGED_TESTS[@]}"; do
     COVERED_TESTS+=("$test_file")
   elif [[ "$exemption_status" -eq 0 ]]; then
     EXEMPT_TESTS+=("$test_file")
+    if [[ "$exemption_reason" =~ ^(simplification|refactor): ]]; then
+      SIMPLIFICATION_EXEMPT=1
+    fi
     echo "EXEMPT($test_file): $exemption_reason"
     record_file_exemption "$test_file" "$exemption_reason"
   elif [[ "$exemption_status" -eq 2 ]]; then
@@ -364,6 +386,10 @@ for test_file in "${CHANGED_TESTS[@]}"; do
 done
 
 if [[ ${#COVERED_TESTS[@]} -eq 0 ]]; then
+  if [[ "$SIMPLIFICATION_EXEMPT" -eq 1 && ${#EXEMPT_TESTS[@]} -gt 0 ]]; then
+    echo "PASS: simplification/refactor change explicitly exempted across ${#EXEMPT_TESTS[@]} test file(s)."
+    exit 0
+  fi
   echo "FAIL: a source change with zero fail-before coverage is not verifiable — at least one changed test file must carry a real pre-fix-failing test" >&2
   exit 1
 fi

@@ -80,7 +80,7 @@
     "typecheck:tests": "node scripts/check-typecheck-baseline.mjs",
     "typecheck:tests:raw": "tsc -p tsconfig.typecheck.json --pretty false",
     "typecheck:tests:update": "node scripts/check-typecheck-baseline.mjs --update",
-    "lint": "sh -c 'eslint src/ --max-warnings 0 \"$@\" && node scripts/promise-hygiene/run.mjs' --",
+    "lint": "sh -c 'eslint src/ --max-warnings 0 \"$@\" && npx tsx scripts/check-code-hygiene.ts' --",
     "refresh-reorg-evidence": "tsx scripts/refresh-reorg-evidence.ts",
     "check-import-cycles": "tsx scripts/check-import-cycles.ts",
     "check-import-cycles:baseline": "tsx scripts/check-import-cycles.ts > test/fixtures/import-cycle-baseline.txt",
@@ -165,6 +165,5 @@
   "overrides": {
     "esbuild": "^0.28.1"
   },
-  "//promise-hygiene": "lint must match the command contract in test/structure/promise-hygiene-wiring.test.ts; pinned tool versions must match POLICY.versions in scripts/promise-hygiene/policy.mjs",
   "//runtime-dependencies": "Development-only networking placement must match the invariant in test/structure/runtime-dependencies.test.ts; shipped imports must be declared in dependencies."
 }
