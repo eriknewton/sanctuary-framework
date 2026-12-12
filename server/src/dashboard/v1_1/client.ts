@@ -26,8 +26,8 @@
  * commas, colons, or parentheses.
  * UBAI-retirement rule: no Universal-Basic-AI surfaces.
  */
-import { LIVENESS_BADGE_FN_SOURCE } from "../../principal-policy/posture.js";
-import { LIVENESS_SCHEDULE_FN_SOURCE } from "../../principal-policy/posture-html-shared.js";
+import { DEFAULT_ENFORCEMENT_FRESHNESS_MS, LIVENESS_BADGE_FN_SOURCE, type AgentEnforcementReason } from "../../principal-policy/posture.js";
+import { AGENT_CLOCK_FN_SOURCE, LIVENESS_SCHEDULE_FN_SOURCE } from "../../principal-policy/posture-html-shared.js";
 
 
 import { MEMORY_SAVE_AUDIT_OPERATIONS, MEMORY_SAVE_INTENT_OPERATIONS } from "../../principal-policy/types.js";
@@ -80,6 +80,33 @@ const EVIDENCE_CHAIN_VERDICTS = {
   key_unavailable: { kind: "unknown", word: "NOT VERIFIED", summary: "The audit key is not available, so the chain was not verified." },
 } satisfies Record<AuditChainVerdictStatus, { kind: string; word: string; summary: string }>;
 
+const MS_PER_MINUTE = 60 * 1000;
+
+// The operator's words for every reason the server can give for one agent's protection.
+// Must match AGENT_ENFORCEMENT_REASONS in principal-policy/posture.ts; the type below refuses a missing or an extra key,
+// and the wired test compares the whole served set. No row here is green: the "confirmed" row is what an expired
+// confirmation says, because only agentVerdictNow may say PROTECTED, and only after it has checked the server's clock.
+const AGENT_ENFORCEMENT_WORDS = {
+  confirmed: { word: "NOT CONFIRMED", sentence: "The last proof has expired. Waiting for a new one." },
+  wall_not_enforcing: { word: "NOT PROTECTED", sentence: "The Castle Wall reports that it is not enforcing." },
+  not_supported_on_platform: { word: "NOT CONFIRMED", sentence: "Per-agent proof is only available on a Mac." },
+  agent_not_bound: { word: "NOT CONFIRMED", sentence: "This agent is not linked to the account the wall protects." },
+  other_account: { word: "NOT CONFIRMED", sentence: "This agent runs under a different account from the one the wall protects." },
+  shared_account: { word: "NOT CONFIRMED", sentence: "More than one agent shares this account, so the proof cannot be tied to this one." },
+  owner_mismatch: { word: "NOT CONFIRMED", sentence: "This agent is enrolled under a different owner." },
+  agent_state: { word: "NOT CONFIRMED", sentence: "This agent is paused, locked down, being removed or in an error state." },
+  egress_not_confirmed: { word: "NOT CONFIRMED", sentence: "The agent's own network rules could not be confirmed." },
+  observation_not_current: { word: "NOT CONFIRMED", sentence: "The last check is out of date." },
+  live_report_future: { word: "NOT CONFIRMED", sentence: "The wall's report has a time in the future. Check this Mac's clock." },
+  live_report_stale: { word: "NOT CONFIRMED", sentence: "The wall's last report is too old." },
+  live_report_missing: { word: "NOT CONFIRMED", sentence: "The wall has not sent a signed report." },
+  audit_not_verified: { word: "NOT CONFIRMED", sentence: "The record of what happened could not be verified." },
+  evidence_not_signed: { word: "NOT CONFIRMED", sentence: "This agent's proof has no signature that could be checked." },
+  // The window is the server's own evidence window, so the sentence cannot name a different one.
+  no_recent_evidence: { word: "NOT CONFIRMED", sentence: `No signed proof for this agent in the last ${DEFAULT_ENFORCEMENT_FRESHNESS_MS / MS_PER_MINUTE} minutes.` },
+  vault_not_confirmed: { word: "NOT CONFIRMED", sentence: "This vault is not confirmed on the Castle Wall." },
+} satisfies Record<AgentEnforcementReason, { word: "NOT CONFIRMED" | "NOT PROTECTED"; sentence: string }>;
+
 const CLIENT_SCRIPT = String.raw`
 "use strict";
 // Must match LIVENESS_SCHEDULE_FN_SOURCE in castle-wall/liveness/browser-contract.ts.
@@ -119,6 +146,8 @@ const SEAL_FRESHNESS_MAX_MS = ${AUDIT_CHAIN_VERIFIED_MAX_AGE_MS};
 const AUDIT_CHAIN_VERIFIED_MAX_AGE_MS = SEAL_FRESHNESS_MAX_MS;
 const sealFreshnessTimers = new Map();
 let homeFreshnessTimer = null;
+let homeFreshnessAt = null; // The wall-clock moment homeFreshnessTimer is due, so a wake from sleep can tell it was missed.
+let homeProofsDrawn = 0; // How many agents' proofs stood when that timer was set, counted on the server's clock.
 // One five-second interaction budget bounds a read, including its JSON body.
 // Preferences are optional and get the same budget; neither gates startup.
 // Must match DASHBOARD_CLIENT_READ_DEADLINE_MS in server/src/dashboard/read-response.ts.
@@ -135,6 +164,12 @@ const DASHBOARD_STEADY_REFETCH_INTERVAL_MS = SEAL_FRESHNESS_MAX_MS / STEADY_REFE
 const DASHBOARD_STEADY_REFETCH_RETRY_MS = DASHBOARD_MILLISECONDS_PER_SECOND;
 // Nine idle durations plus one read duration limit slow-source occupancy to one tenth.
 const DASHBOARD_STEADY_IDLE_MULTIPLIER = 9;
+// A read that carries a proof of protection is repeated this long before the proof ends, so a healthy agent never shows an
+// ended proof between reads: one read deadline to reach the front of the queue and one for the read itself.
+const AGENT_PROOF_REREAD_LEAD_MS = DASHBOARD_READ_DEADLINE_MS * 2;
+// However slow the read or short the proof, the server rests this long between these reads. A read ends within one deadline,
+// so they occupy at most a third of its time; the idle multiplier above would let a three-second read outlast a proof.
+const AGENT_PROOF_REREAD_MIN_IDLE_MS = DASHBOARD_READ_DEADLINE_MS * 2;
 const SEAL_REREAD_MIN_INTERVAL_DIVISOR = 20;
 // 20 = at most one automatic seal re-read per source per 30 s of the 10-minute
 // SEAL_FRESHNESS_MAX_MS window (10m / 20 = 30 s); the 5 s read deadline is added so a
@@ -194,7 +229,7 @@ function failSource(path, error) {
   read.failures = Math.min(read.failures + 1, 5); // Five doublings already reach the one-minute ceiling.
   // Failed steady sources still owe a thirty-second retry; slow transport occupancy is bounded separately.
   const backoffCap = STEADY_READ_PATHS.some(function (candidate) { return readKey(candidate) === readKey(path); }) ? DASHBOARD_STEADY_REFETCH_INTERVAL_MS : READ_BACKOFF_MAX_MS;
-  read.nextReadAt = Date.now() + Math.min(backoffCap, DASHBOARD_READ_DEADLINE_MS * Math.pow(2, read.failures - 1));
+  read.nextReadAt = steadyNow() + Math.min(backoffCap, DASHBOARD_READ_DEADLINE_MS * Math.pow(2, read.failures - 1));
   clearSealFreshnessTimer(path);
 }
 function markSourceNotServed(path) {
@@ -614,7 +649,7 @@ function readResponse(url, init, deadlineMs, generation, refreshing) {
     return Promise.reject(error);
   }
   const revision = source && source.revision;
-  if (source && source.state === "state_FAILED" && Date.now() < source.nextReadAt) {
+  if (source && source.state === "state_FAILED" && steadyNow() < source.nextReadAt) {
     const error = new Error(source.error); error.status = source.status; return Promise.reject(error);
   }
   if (source) {
@@ -628,6 +663,9 @@ function readResponse(url, init, deadlineMs, generation, refreshing) {
   }
   const controller = new AbortController();
   const startedAt = Date.now();
+  // Taken before the request leaves: an answer is at least as old as its own journey, and a caller that joins this read
+  // later must not restart that age. Must match agentResponseClock in principal-policy/posture-html-shared.ts.
+  const sent = agentRequestClock();
   if (source) source.transportPending = true;
   let timer;
   const expired = new Promise(function (_, reject) {
@@ -669,15 +707,16 @@ function readResponse(url, init, deadlineMs, generation, refreshing) {
     if (body.castle_wall_liveness) {
       try { livenessDisplay.install(body.castle_wall_liveness); } catch { livenessDisplay.refuse(); }
     }
-    return { ok: res.ok, status: res.status, json: async function () { return body; } };
+    return { ok: res.ok, status: res.status, sent: sent, json: async function () { return body; } };
   })();
   // Transport ownership survives a UI deadline, so an abort-ignoring read cannot stack steady work.
   const transportDone = read.finally(function () {
     if (source) {
       source.transportPending = false;
       // Sleep and clock jumps cannot inflate transport cost beyond its interaction budget.
-      source.nextSteadyReadAt = Date.now() + Math.max(DASHBOARD_STEADY_REFETCH_INTERVAL_MS,
+      source.nextSteadyReadAt = steadyNow() + Math.max(DASHBOARD_STEADY_REFETCH_INTERVAL_MS,
         Math.min(DASHBOARD_READ_DEADLINE_MS, Math.max(0, Date.now() - startedAt)) * DASHBOARD_STEADY_IDLE_MULTIPLIER);
+      source.earliestProofReadAt = steadyNow() + AGENT_PROOF_REREAD_MIN_IDLE_MS;
     }
     scheduleSteadyRefetch();
     scheduleCatchUpReads();
@@ -1977,14 +2016,13 @@ const AGENT_STATE_PILL_TONE = { live: "tone-verified", locked: "tone-locked", of
 // status maps to the unverified visual (rust + hatched mark) since a
 // locked-down agent has no current attestation; the inspect-pane copy
 // explains the distinction. Pure visual surface; no state derivation.
-function renderAgentAttestationBadge(status) {
+function renderAgentAttestationBadge(status, verdictWord) {
   let cls;
   let label;
   if (status === "active") { cls = "verified"; label = "protected"; }
   else if (status === "locked_down") { cls = "unverified"; label = "locked"; }
   else if (status === "error") { cls = "unverified"; label = "unverified"; }
-  else if (status === "unknown") { cls = "neutral"; label = "Unknown"; }
-  else { cls = "degraded"; label = "degraded"; }
+  else { cls = "neutral"; label = verdictWord || "not confirmed"; } // Any other state is explained by the pill beside it.
   return '<span class="att-agent ' + cls + '" title="Agent attestation"><span class="mark"></span>' + escHtml(label) + '</span>';
 }
 // Per-action attestation tick (Q1 layer 3). Tiny inline shape on every
@@ -2231,7 +2269,15 @@ function durationLabelFromMs(ms) {
 // Inventory pages hold one screenful; detail lists hold twenty rows to keep review bounded.
 const AGENTS_PAGE_SIZE = 25;
 const AGENT_DETAIL_LIST_LIMIT = 20;
-const AGENT_STATE_FILTERS = [["", "All states"], ["active", "Protected"], ["unknown", "Unknown"], ["paused", "Paused"], ["locked_down", "Locked down"], ["error", "Error"], ["ownerless", "Ownerless"]];
+const AGENT_STATE_FILTERS = [["", "All states"], ["active", "Protected"], ["unknown", "Not confirmed"], ["paused", "Paused"], ["locked_down", "Locked down"], ["error", "Error"], ["ownerless", "Ownerless"]];
+// Protected and Not confirmed split the roster on the same verdict the chips show, so each agent is in exactly one of
+// them, and an agent the wall reports as not protected is listed under Not confirmed instead of under no filter.
+function agentMatchesStateFilter(agent, filter) {
+  if (filter === "ownerless") return !agent.identity_id;
+  if (filter === "active") return agentVerdictNow(agent).green;
+  if (filter === "unknown") return !agentVerdictNow(agent).green;
+  return agent.status === filter;
+}
 const AGENT_TABS = ["overview", "approvals", "activity", "policy", "identity", "memory", "evidence"];
 function agentEmpty(title, reason, href, action) {
   return '<div class="overview-empty"><h3>' + escHtml(title) + '</h3><p>' + escHtml(reason) + '</p><a class="btn" href="' + escHtml(href) + '">' + escHtml(action) + '</a></div>';
@@ -2243,7 +2289,7 @@ function renderAgentsList() {
   const age = loadedSourceReadAge(HUB + "/agents");
   const home = sourceLoaded("/api/posture/home") && state.posture.home;
   const detected = loaded && home && unprotectedHarnesses(home);
-  const protectedCount = loaded && home ? state.agents.filter(function (a) { return agentEvidenceStatus(a) === "active"; }).length : null;
+  const protectedCount = loaded && home ? state.agents.filter(function (a) { return agentVerdictNow(a).green; }).length : null;
   const denominator = detected ? total + detected.length : null;
   const count = function (n, d) { return n === null || d === null ? overviewChip("unknown", "UNKNOWN") : escHtml(n + " of " + d); };
   const rosterAge = "roster read " + (age || "Unknown");
@@ -2254,7 +2300,7 @@ function renderAgentsList() {
   if (!loaded) return '<h1>Agents</h1><div class="agents-tiles">' + posturePanelContent(home, "unwrapped", tiles) + '</div>' + renderOverviewAgentsTable();
   const filters = state.agentInventory;
   const rows = state.agents.filter(function (a) {
-    return (!filters.harness || a.harness === filters.harness) && (!filters.status || (filters.status === "ownerless" ? !a.identity_id : agentEvidenceStatus(a) === filters.status));
+    return (!filters.harness || a.harness === filters.harness) && (!filters.status || agentMatchesStateFilter(a, filters.status));
   }).sort(function (a, b) {
     if (filters.sort === "activity") return String(b.last_activity_at || "").localeCompare(String(a.last_activity_at || ""));
     const order = String(a.agent_id).localeCompare(String(b.agent_id));
@@ -2284,21 +2330,21 @@ function renderAgentStanding(agent) {
   const evidence = sourceLoaded("/api/posture/home") && postureEvidenceByAgent(state.posture.home || {})[agent.agent_id];
   const row = function (k, v) { return '<dt>' + k + '</dt><dd>' + v + '</dd>'; };
   return '<section class="card" aria-label="Standing"><h3>Standing</h3><dl class="kv">' +
-    row("Status", '<span class="glyph ' + agentDisplayStatus(agent).glyph + '"></span> ' + escHtml(agentDisplayStatus(agent).label)) +
+    row("Status", (agentLifecycle(agent).glyph ? '<span class="glyph ' + agentLifecycle(agent).glyph + '"></span> ' : '') + escHtml(agentLifecycle(agent).label)) +
     row("Protection requested", escHtml(evidence && typeof evidence.policy_protected === "boolean" ? (evidence.policy_protected ? "Yes" : "No") + " · roster intent; posture read " + loadedSourceReadAge("/api/posture/home") : "Unknown · no agent policy evidence served")) +
-    row("Enforcement confirmed", agentEnforcementChip(agent) + '<span class="muted"> Per-agent posture · ' + escHtml(evidence && evidence.last_enforcement_evidence_at ? relTimeFromIso(evidence.last_enforcement_evidence_at) : "evidence age Unknown") + '</span>') +
-    row("Account isolation", "Unknown · account-isolation evidence not served") +
-    row("Memory", "Unknown · agent memory inventory not served") +
-    row("Budget", escHtml(agentBudgetText(agent) + " · budget evidence " + (agent.budget_summary && agent.budget_summary.last_refreshed_at ? relTimeFromIso(agent.budget_summary.last_refreshed_at) : "Unknown"))) +
-    row("Reputation", "Unknown · agent reputation evidence not served") +
-    row("Last anomaly", "Unknown · agent-scoped anomaly evidence not served") + '</dl></section>';
+    row("Enforcement", agentEnforcementCell(agent)) +
+    row("Budget", escHtml(agentBudgetText(agent) + " · budget evidence " + (agent.budget_summary && agent.budget_summary.last_refreshed_at ? relTimeFromIso(agent.budget_summary.last_refreshed_at) : "Unknown"))) + '</dl>' +
+    agentNotShownLine(["account isolation", "memory", "reputation", "last anomaly"]) + '</section>';
+}
+// Facts no server read answers are named once as missing, never given a value or an Unknown that looks like a reading.
+function agentNotShownLine(names) {
+  return '<p class="muted">Not shown here yet: ' + escHtml(names.join(", ")) + '.</p>';
 }
 function renderAgentIdentity(agent) {
   // Only these public metadata fields are rendered; extra response fields never enumerate key material.
-  return '<section class="card" aria-label="Identity"><h3>Identity</h3><dl class="kv"><dt>Owner</dt><dd>' + escHtml(agent.identity_id || "Unknown") + '</dd>' +
-    '<dt>DID</dt><dd>Unknown · agent DID not served</dd><dt>Fingerprint</dt><dd>Unknown · agent fingerprint not served</dd>' +
-    '<dt>Rotation</dt><dd>Unknown · agent key history not served</dd><dt>Custody</dt><dd>Unknown · custody evidence not served</dd>' +
-    '<dt>Evidence age</dt><dd>Roster read ' + escHtml(loadedSourceReadAge(HUB + "/agents") || "Unknown") + '</dd></dl></section>';
+  return '<section class="card" aria-label="Identity"><h3>Identity</h3><dl class="kv"><dt>Owner</dt><dd>' + escHtml(agent.identity_id || "No owner set") + '</dd>' +
+    '<dt>Evidence age</dt><dd>Roster read ' + escHtml(loadedSourceReadAge(HUB + "/agents") || "Unknown") + '</dd></dl>' +
+    agentNotShownLine(["DID", "fingerprint", "rotation", "custody"]) + '</section>';
 }
 // One unresolved transport slot survives a UI timeout; a transport ignoring abort cannot accumulate reads.
 const AGENT_REACH_MAX_IN_FLIGHT = 1;
@@ -2433,7 +2479,7 @@ function renderAgentReach(agent) {
     }).join("") + '<p class="muted">showing ' + Math.min(entries.length, AGENT_DETAIL_LIST_LIMIT) + ' of ' + entries.length + ' configured destinations</p>' : '<span class="state-chip unknown"><i aria-hidden="true"></i>UNKNOWN</span>') + '</div></div>';
   }).join("");
   // A configured rule and a fresh read do not prove enforcement; both the scoped reach and posture must confirm it.
-  const confirmed = reach && reach.enforcement_confirmed === true && agentEvidenceStatus(agent) === "active";
+  const confirmed = reach && reach.enforcement_confirmed === true && agentVerdictNow(agent).green;
   // Each read state describes its own evidence; absence never borrows a failure or loading claim.
   const descriptions = {
     state_UNREAD: "Reach not read yet.",
@@ -2501,6 +2547,7 @@ function renderAgentDetail() {
     default: body = '<div class="agent-entity-grid"><div>' + renderAgentStanding(a) + renderAgentReach(a) + renderAgentIdentity(a) + '</div><div>' + renderAgentTimeline(a, false) + renderAgentApprovals(a) + renderAgentInspectPanel(a) + '</div></div>';
   }
   return '<div class="agent-entity"><nav aria-label="Breadcrumb"><a href="#agents">Agents</a> / ' + escHtml(a.agent_id) + '</nav><header class="agent-entity-header"><h1>' + escHtml(a.agent_id) + ' ' + agentStateChip(a) + ' ' + agentEnforcementChip(a) + '</h1>' +
+    '<p>' + agentVerdictSentenceHtml(agentVerdictNow(a)) + '</p>' +
     '<p class="muted">' + escHtml(a.harness || "Harness Unknown") + ' · ' + escHtml(a.model_provider ? a.model_provider.vendor + " / " + a.model_provider.model_id : "Model Unknown") + ' · Policy template: ' + escHtml(a.channel_template_id || "No template") + ' · protection requested ' + escHtml(a.wrapped_at ? relTimeFromIso(a.wrapped_at) : "Unknown") + '</p>' +
     '<div class="agent-entity-actions">' + renderAgentControlButtons(a, true) + '<a class="btn" href="#policy">' + escHtml(agentControlLabel("edit_policy")) + '</a><button class="btn" disabled title="Per-agent identity rotation is not served by this dashboard.">' + escHtml(agentControlLabel("identity_rotate")) + ' <span>Tier 1</span></button></div></header>' + tabs + '<div data-agent-tab="' + tab + '">' + body + '</div></div>';
 }
@@ -2570,7 +2617,7 @@ function renderAgentInspectPanel(agent) {
         '<div class="row1">' +
           '<div class="agent-glyph">' + escHtml(agentInitials(agent.agent_id)) + '</div>' +
           '<h3>' + escHtml(agent.agent_id) + '</h3>' +
-          '<span style="margin-left:auto;">' + renderAgentAttestationBadge(agentEvidenceStatus(agent)) + '</span>' +
+          '<span style="margin-left:auto;">' + renderAgentAttestationBadge(agentEvidenceStatus(agent), agentVerdictNow(agent).word.toLowerCase()) + '</span>' +
         '</div>' +
         '<div class="meta">' +
           '<span class="pill ' + (AGENT_STATE_PILL_TONE[dotCls] || "tone-unknown") + '"><span class="state-dot ' + dotCls + '" style="margin-right:4px;"></span>' + escHtml(stateMap.label) + '</span>' +
@@ -4608,15 +4655,91 @@ function evidenceCurrent(evidence) {
   const windowMs = evidence && Number(evidence.freshness_window_ms);
   return Number.isFinite(timestamp) && Number.isFinite(windowMs) && windowMs > 0 && Date.now() >= timestamp && Date.now() - timestamp <= Math.min(windowMs, SEAL_FRESHNESS_MAX_MS);
 }
-function agentEvidenceStatus(agent) {
-  if (!sourceLoaded(HUB + "/agents")) return "unknown";
-  if (agent.status !== "active") return agent.status;
-  // Only this agent's loaded posture evidence can vouch for protection; roster or machine timestamps cannot.
+// ── One agent's protection verdict ───────────────────────────────────────
+// agentVerdictNow is the only place this page turns an agent green. Every chip, count, filter, badge, label and
+// sentence about one agent's protection is derived from its answer, so no two of them can disagree.
+
+// The per-agent clock shared with the posture pages: these are the same bytes as AGENT_CLOCK_FN_SOURCE in
+// principal-policy/posture-html-shared.ts, so the two surfaces cannot measure an agent's remaining time differently.
+${AGENT_CLOCK_FN_SOURCE}
+
+// The table's keys must match AGENT_ENFORCEMENT_REASONS in principal-policy/posture.ts.
+const AGENT_ENFORCEMENT_WORDS = ${JSON.stringify(AGENT_ENFORCEMENT_WORDS)};
+const AGENT_NO_KNOWN_REASON = { word: "NOT CONFIRMED", sentence: "The server gave no reason this page knows." };
+const AGENT_POSTURE_NOT_LOADED = { word: "NOT CONFIRMED", sentence: "Protection status has not loaded." };
+// The roster states that do not themselves refuse protection. Must match the agent_state check in agentVerdict
+// (principal-policy/posture.ts). "unknown" is what the roster read serves for an enrolled agent with no recent activity
+// (effectiveLivenessStatus in contracts/v1.1/liveness.ts), and it is not evidence against the wall's own proof.
+const AGENT_PROTECTABLE_STATES = ["active", "restarting", "unknown"];
+function ownEntry(table, key) {
+  // Own string keys only: a served word such as "constructor" must not find an inherited property, and a served
+  // value that is not a string must not throw while the page draws.
+  return typeof key === "string" && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : null;
+}
+// The instant this agent's proof ends on the server's clock. The server sets valid_until; the page also holds every proof to
+// ten minutes from its own capture time and from this response, so no malformed time buys a longer green than evidence earns.
+function agentProofEndsAt(row) {
+  return Math.min(parseEvidenceTimestamp(row.valid_until), parseEvidenceTimestamp(row.last_enforcement_evidence_at) + SEAL_FRESHNESS_MAX_MS,
+    agentClock ? agentClock.server + SEAL_FRESHNESS_MAX_MS : NaN);
+}
+function agentProofCurrent(row) { return agentCurrent(row) && agentServerNow() < agentProofEndsAt(row); }
+// Paths, in order. Only the last one is green.
+//   posture not loaded, or a roster record whose roster read is not loaded -> has not loaded
+//   no posture row, no reason, or a reason outside the table               -> no reason this page knows
+//   any served reason other than confirmed                                 -> that reason's own words
+//   confirmed, roster panel not fresh                                      -> observation_not_current
+//   confirmed, agent paused, locked down, in error or being removed        -> agent_state
+//   confirmed, but not active, or a missing or unreadable time             -> no reason this page knows
+//   confirmed, server time at or past the end of the proof                 -> confirmed (the expired words)
+//   confirmed, active, readable times, before the end on the server clock  -> PROTECTED
+function agentVerdictNow(agent) {
+  const refused = function (words) { return { green: false, word: words.word, sentence: words.sentence, evidenceAt: null }; };
   const home = sourceLoaded("/api/posture/home") && state.posture.home;
-  return home && agentEnforcementConfirmedNow(agent, home) ? "active" : "unknown";
+  if (!home || !agent) return refused(AGENT_POSTURE_NOT_LOADED);
+  // Only this agent's own posture row can vouch for it; another agent's row or the machine's evidence cannot.
+  const row = postureEvidenceByAgent(home)[agent.agent_id];
+  const rosterLoaded = sourceLoaded(HUB + "/agents");
+  // A roster record is only as current as the roster read. A posture row already carries the state the server judged.
+  if (agent !== row && !rosterLoaded) return refused(AGENT_POSTURE_NOT_LOADED);
+  const words = row && ownEntry(AGENT_ENFORCEMENT_WORDS, row.enforcement_reason);
+  if (!words) return refused(AGENT_NO_KNOWN_REASON);
+  if (row.enforcement_reason !== "confirmed") return refused(words);
+  if (row.panel_state && row.panel_state !== "fresh") return refused(AGENT_ENFORCEMENT_WORDS.observation_not_current);
+  // The roster and posture reads land separately, so a suspension that either one already shows refuses green everywhere. The
+  // last roster keeps refusing while it is read again or when that read fails; only a newer answer lifts what it said.
+  const listed = state.agents.find(function (a) { return a.agent_id === row.agent_id; });
+  if ([agent, row].concat(listed || []).some(function (record) { return !AGENT_PROTECTABLE_STATES.includes(record.status); })) return refused(AGENT_ENFORCEMENT_WORDS.agent_state);
+  if (row.enforcement_active !== "active" || !Number.isFinite(agentProofEndsAt(row)) || !Number.isFinite(agentServerNow())) return refused(AGENT_NO_KNOWN_REASON);
+  if (!agentProofCurrent(row)) return refused(words);
+  return { green: true, word: "PROTECTED", sentence: "Protected by the Castle Wall", evidenceAt: parseEvidenceTimestamp(row.last_enforcement_evidence_at) };
+}
+// The sentence beside the chip. Only a green verdict carries a time: the operator's local time, with the exact instant on hover.
+function agentVerdictSentenceHtml(verdict) {
+  if (!verdict.green) return escHtml(verdict.sentence);
+  const at = new Date(verdict.evidenceAt);
+  return escHtml(verdict.sentence) + ', as of <time title="' + escHtml(at.toISOString()) + '" datetime="' + escHtml(at.toISOString()) + '">' +
+    escHtml(at.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })) + '</time>.';
+}
+// One word for the compact places that have room for nothing else. Green comes first, then a roster state that explains
+// itself (paused, locked down, error), then the verdict's own word.
+function agentEvidenceStatus(agent) {
+  if (agentVerdictNow(agent).green) return "active";
+  return sourceLoaded(HUB + "/agents") && agent.status !== "active" ? agent.status : "unknown";
 }
 function agentDisplayStatus(agent) {
-  return STATUS_MAP[agentEvidenceStatus(agent)] || STATUS_MAP.unknown;
+  const known = ownEntry(STATUS_MAP, agentEvidenceStatus(agent));
+  if (known && known !== STATUS_MAP.unknown) return known;
+  return { label: sentenceCase(agentVerdictNow(agent).word.toLowerCase()), glyph: STATUS_MAP.unknown.glyph };
+}
+// The agent's state in the roster, which is separate from whether it is protected. Being listed means enrolled; it never
+// means a process is running, because the wall's own monitoring probes keep evidence fresh while the agent is stopped.
+// The roster read serves an enrolled agent with no recent activity as "unknown", and that agent is enrolled all the same.
+function agentLifecycle(agent) {
+  if (!sourceLoaded(HUB + "/agents") && !(state.posture.home && (state.posture.home.agents || []).includes(agent))) return { label: STATUS_MAP.unknown.label, tone: "unknown", glyph: STATUS_MAP.unknown.glyph };
+  if (agent.status === "active" || agent.status === "unknown") return { label: "Enrolled", tone: "neutral", glyph: "" };
+  const known = ownEntry(STATUS_MAP, agent.status) || STATUS_MAP.unknown;
+  const tone = { paused: "neutral", restarting: "neutral", unwrapping: "neutral", locked_down: "locked", error: "bad" }[agent.status] || "unknown";
+  return { label: known.label, tone: tone, glyph: known.glyph };
 }
 function postureWallLabel(armState) {
   const panel = state.posture.home && state.posture.home.panels && state.posture.home.panels.castle_wall;
@@ -4892,16 +5015,6 @@ function unprotectedHarnesses(home) {
   return home && home.unwrapped && Array.isArray(home.unwrapped.unwrapped) ? home.unwrapped.unwrapped : null;
 }
 
-function isRosterStateProtectable(agent) {
-  return agent && agent.status !== "locked_down" && agent.status !== "error" && agent.status !== "paused";
-}
-
-function agentEnforcementConfirmedNow(agent, home) {
-  const evidence = postureEvidenceByAgent(home)[agent && agent.agent_id];
-  // Invariant: confirmed means this protected agent has current active enforcement evidence and is not in a continuing roster state that suspends or invalidates it.
-  return !!(isRosterStateProtectable(agent) && evidence && evidence.enforcement_active === "active" && evidenceCurrent(evidence));
-}
-
 function oldestAge(items) {
   const times = items.map(function (i) { return parseEvidenceTimestamp(i.created_at || ""); }).filter(Number.isFinite);
   if (!times.length) return "oldest age Unknown";
@@ -5053,20 +5166,19 @@ function agentBudgetText(agent) {
 }
 
 function agentStateChip(agent) {
-  const status = agentEvidenceStatus(agent);
-  const evidence = postureEvidenceByAgent(state.posture.home || {})[agent && agent.agent_id];
-  const evidenceAge = evidence && evidence.last_enforcement_evidence_at ? relTimeFromIso(evidence.last_enforcement_evidence_at) : "";
-  if (status === "active") return overviewChip("good", "RUNNING", evidenceAge);
-  const tone = { paused: "neutral", restarting: "neutral", unwrapping: "neutral", locked_down: "locked", error: "bad" }[status] || "unknown";
-  return overviewChip(tone, agentDisplayStatus(agent).label.toUpperCase());
+  const lifecycle = agentLifecycle(agent);
+  return overviewChip(lifecycle.tone, lifecycle.label.toUpperCase());
 }
 
-function agentEnforcementChip(agent) {
-  const evidence = postureEvidenceByAgent(state.posture.home || {})[agent && agent.agent_id];
-  const evidenceAge = evidence && evidence.last_enforcement_evidence_at ? relTimeFromIso(evidence.last_enforcement_evidence_at) : "";
-  return agentEvidenceStatus(agent) === "active"
-    ? overviewChip("good", "CONFIRMED", evidenceAge)
-    : overviewChip("unknown", "UNKNOWN");
+function agentVerdictChip(verdict) {
+  // The good tone is read from the verdict alone, so a word can never carry a green the verdict did not earn.
+  return overviewChip(verdict.green ? "good" : verdict.word === "NOT PROTECTED" ? "bad" : "unknown", verdict.word);
+}
+function agentEnforcementChip(agent) { return agentVerdictChip(agentVerdictNow(agent)); }
+// The chip and its reason come from one verdict, so the word and the sentence describe the same instant.
+function agentEnforcementCell(agent) {
+  const verdict = agentVerdictNow(agent);
+  return agentVerdictChip(verdict) + '<br><span class="muted">' + agentVerdictSentenceHtml(verdict) + '</span>';
 }
 
 function renderOverviewAgentsTable(agents, limit, offset) {
@@ -5083,7 +5195,7 @@ function renderOverviewAgentsTable(agents, limit, offset) {
     return '<tr><td><a href="#agent-detail" data-action="open-agent" data-agent-id="' + escHtml(a.agent_id) + '">' + escHtml(a.agent_id) + '</a></td>' +
       '<td>' + escHtml(owner) + '</td><td>' + escHtml(a.harness || "Unknown") + '</td><td>' + escHtml(template) + '</td>' +
       '<td class="mono"><a href="#agent-detail" data-action="open-agent" data-agent-id="' + escHtml(a.agent_id) + '">View reach</a><br><span class="muted">' + escHtml((a.policy_id || "policy Unknown") + (policyAge ? " · policy read " + policyAge : "")) + '</span></td>' +
-      '<td>' + agentEnforcementChip(a) + '</td><td>' + agentStateChip(a) + '</td><td>' + escHtml(agentBudgetText(a)) + '</td><td class="mono muted">' + escHtml(a.last_activity_at ? relTimeFromIso(a.last_activity_at) : "no activity reported") + '</td></tr>';
+      '<td>' + agentEnforcementCell(a) + '</td><td>' + agentStateChip(a) + '</td><td>' + escHtml(agentBudgetText(a)) + '</td><td class="mono muted">' + escHtml(a.last_activity_at ? relTimeFromIso(a.last_activity_at) : "no activity reported") + '</td></tr>';
   }).join("");
   return '<section class="card"><div class="card-head-row"><h3>Agents <span class="n">showing ' + escHtml(shown.length) + ' of ' + escHtml(roster.length) + ' · <a href="#agents">all agents</a></span></h3><span class="count-age">Reach (allowed of requested)' + (loadedSourceReadAge(HUB + "/policies") ? ' · policy read ' + escHtml(loadedSourceReadAge(HUB + "/policies")) : '') + '</span></div>' +
     '<div class="overview-table-scroll"><table class="overview-table overview-table-agents"><thead><tr><th>Agent</th><th>Owner</th><th>Harness</th><th>Policy template</th><th>Reach (allowed of requested)</th><th>Enforcement</th><th>State</th><th>Budget</th><th>Last activity</th></tr></thead><tbody>' + rows + '</tbody></table></div></section>';
@@ -5128,18 +5240,13 @@ function renderPostureAgentRows(home) {
     '<p class="firstrun-foot">Each step lights its own tile above.</p>' +
     '</div>';
   return rows.map(function (a) {
-    // HONEST per-agent pill (#634): green ONLY on confirmed live enforcement;
-    // amber on policy-only protection; never machine-arm bleed-through.
-    var pill;
-    var unprotected = false;
-    if (a.enforcement_active === "active" && evidenceCurrent(a)) pill = '<span class="pill tone-verified">Enforcing</span>';
-    else if (a.policy_protected) pill = '<span class="pill tone-degraded">Protection requested</span>';
-    else { pill = '<span class="pill">Not protected</span>'; unprotected = true; }
+    // HONEST per-agent row (#634): the chip and sentence are the shared verdict, so this list is green exactly when the
+    // Agents page is. What the operator requested is written beside it as intent and never colors the chip.
     const drill = "/posture/agent/" + encodeURIComponent(a.agent_id);
-    const statusText = unprotected ? "" : ' &middot; status ' + escHtml(a.status);
     return '<div class="row">' +
-      '<div class="grow"><strong>' + escHtml(a.agent_id) + '</strong> ' + pill +
-      '<div class="muted mono">' + escHtml(a.harness) + statusText + '</div></div>' +
+      '<div class="grow"><strong>' + escHtml(a.agent_id) + '</strong> ' + agentEnforcementCell(a) +
+      '<div class="muted mono">' + escHtml(a.harness) + ' &middot; ' + escHtml(agentLifecycle(a).label.toLowerCase()) +
+        ' &middot; ' + (a.policy_protected ? "protection requested" : "protection not requested") + '</div></div>' +
       '<a class="btn" href="' + drill + '">View posture</a>' +
       '</div>';
   }).join("");
@@ -6953,17 +7060,40 @@ async function fetchSovereignty(deadlineAt, refreshing) {
 // load" state, never fabricated data.
 function postureHomeExpiryAt(home) {
   if (!home) return null;
-  // Each agent expires on its own evidence; a machine timestamp cannot extend an agent badge.
-  const expiries = [home.castle_wall, auditChainCheckCurrent(home.digest, home.panels?.digest) ? auditChainEvidence(home.digest) : null].concat(home.agents || []).filter(evidenceCurrent).map(function (evidence) {
+  const expiries = [home.castle_wall, auditChainCheckCurrent(home.digest, home.panels?.digest) ? auditChainEvidence(home.digest) : null].filter(evidenceCurrent).map(function (evidence) {
     return parseEvidenceTimestamp(evidence.last_enforcement_evidence_at) + Math.min(Number(evidence.freshness_window_ms), SEAL_FRESHNESS_MAX_MS) + SEAL_FRESHNESS_BOUNDARY_OFFSET_MS;
-  });
+  }).concat((home.agents || []).filter(function (row) { return agentProofCurrent(row); }).map(function (row) {
+    // Each agent expires on its own proof; a machine timestamp cannot extend an agent badge. The deadline is on the server's
+    // clock, so only the time remaining is carried onto this browser's clock. Rounding up never fires before the deadline,
+    // and the ten-minute maximum keeps a malformed far-future time inside what a browser timer can hold.
+    return Date.now() + Math.ceil(Math.min(agentProofEndsAt(row) - agentServerNow(), SEAL_FRESHNESS_MAX_MS));
+  }));
   return expiries.length ? Math.min.apply(null, expiries) : null;
 }
+function currentAgentProofs() { return ((state.posture.home && state.posture.home.agents) || []).filter(function (row) { return agentProofCurrent(row); }).length; }
 function scheduleHomeFreshness() {
   clearTimeout(homeFreshnessTimer);
   const refreshAt = postureHomeExpiryAt(state.posture.home);
+  homeFreshnessAt = refreshAt;
+  homeProofsDrawn = currentAgentProofs();
   // Invariant: expired evidence removes protection claims immediately; only the following LOADED read may restore them.
   if (refreshAt !== null) homeFreshnessTimer = setTimeout(function () { rerender(); scheduleHomeFreshness(); }, refreshAt - Date.now());
+}
+// Timers pause while the machine sleeps, so every wake signal rechecks whether a claim on screen ended in the meantime.
+// It redraws only when one did: a redraw on every window focus could replace a button between press and release.
+function recheckHomeFreshness() {
+  // The proofs are counted on the verdict's own clock: the browser's alone may have been set back during the sleep.
+  if (homeFreshnessAt === null || (Date.now() < homeFreshnessAt && currentAgentProofs() === homeProofsDrawn)) return;
+  rerender();
+  scheduleHomeFreshness();
+}
+// One response owns the evidence on screen together with the clock that ages it.
+function acceptPostureHome(body, sent) {
+  // A response to an older request never replaces a newer one's evidence or clock, however late it arrives.
+  if (agentClock && sent && sent.elapsed < agentClock.elapsed) return false;
+  agentClock = agentResponseClock(body, sent);
+  state.posture.home = body;
+  return true;
 }
 async function fetchPostureHome(deadlineAt, refreshing) {
   const headers = { "Cache-Control": "no-cache", "Pragma": "no-cache" };
@@ -6980,7 +7110,7 @@ async function fetchPostureHome(deadlineAt, refreshing) {
       // Optional detector evidence is independent of the primary home read.
       body.anomaly_findings = state.posture.anomalies || [];
       body.anomaly_findings_unknown = state.posture.anomaliesUnknown !== false;
-      state.posture.home = body;
+      if (!acceptPostureHome(body, res.sent)) return;
       if (body.panels) {
         if (body.castle_wall) body.castle_wall.panel_state = body.panels.castle_wall && body.panels.castle_wall.state;
         (body.agents || []).forEach(function (agent) { agent.panel_state = body.panels.agents_roster && body.panels.agents_roster.state; });
@@ -7329,7 +7459,7 @@ async function fetchAutoTriggerState(deadlineAt) {
   const list = rules.data.rules;
   state.autoTrigger.rules = list;
   const details = sourceRead(AUTO_TRIGGER + "/details");
-  const detailsBackedOff = details.state === "state_FAILED" && Date.now() < details.nextReadAt;
+  const detailsBackedOff = details.state === "state_FAILED" && steadyNow() < details.nextReadAt;
   if (!detailsBackedOff) details.state = "state_LOADING";
   let detailFailed = false;
   const hydrated = [];
@@ -8142,20 +8272,31 @@ function clearSteadyRefetchTimer() {
   if (steadyRefetchTimer !== null) clearTimeout(steadyRefetchTimer);
   steadyRefetchTimer = null;
 }
+// Steady reads and retries are paced by elapsed time, so changing the computer's clock can neither stall nor bunch them.
+function steadyNow() { const elapsed = agentElapsedNow(); return Number.isFinite(elapsed) ? elapsed : Date.now(); }
 // Fixed paths bound scheduler state; each source replaces its previous completion and transport flags.
 const STEADY_READ_PATHS = [HUB + "/inbox", HUB + "/agents", "/api/posture/home", "/api/sovereignty"];
+// A proof can only bring the posture read forward, and never past the rest every one of these reads owes the server. A proof
+// that has already ended counts too: its agent is waiting for the next one.
+// The scheduler rechecks an occupied slot every second, so it sees each new body's proofs within a second of accepting it.
+function steadyReadDueAt(path, read) { // On steadyNow's clock.
+  const due = read.nextSteadyReadAt || 0;
+  if (path !== "/api/posture/home" || !due || !state.posture.home) return due;
+  const left = (state.posture.home.agents || []).filter(function (row) { return row.enforcement_active === "active"; }).map(function (row) { return agentProofEndsAt(row) - agentServerNow(); }).filter(Number.isFinite);
+  if (!left.length) return due;
+  return Math.min(due, Math.max(read.earliestProofReadAt, steadyNow() + Math.floor(Math.min.apply(null, left)) - AGENT_PROOF_REREAD_LEAD_MS));
+}
 function scheduleSteadyRefetch(delay) {
   clearSteadyRefetchTimer();
   if (connectedStream && connectedStream.readyState !== EventSource.OPEN) connectedStream = null;
   if (!connectedStream || pollingStarted || liveUpdatesStopped || document.visibilityState === "hidden") return;
-  const now = Date.now();
   const wait = Math.min.apply(null, STEADY_READ_PATHS.map(function (path) {
     const read = sourceRead(path);
     const job = jobsForPaths([path])[0];
     if ((read && read.transportPending) || pendingPanels.has(job) || trailingPanels.has(job)) return DASHBOARD_STEADY_REFETCH_RETRY_MS;
     if (read && read.state === "state_NOT_SERVED") return DASHBOARD_STEADY_REFETCH_INTERVAL_MS;
-    return Math.max(0, Math.max((read && read.nextReadAt) || 0,
-      (read && read.nextSteadyReadAt) || now + DASHBOARD_STEADY_REFETCH_INTERVAL_MS) - now);
+    const due = read && steadyReadDueAt(path, read);
+    return Math.max(0, ((read && read.nextReadAt) || 0) - steadyNow(), due ? due - steadyNow() : DASHBOARD_STEADY_REFETCH_INTERVAL_MS);
   }));
   steadyRefetchTimer = setTimeout(function () {
     steadyRefetchTimer = null;
@@ -8166,7 +8307,7 @@ function scheduleSteadyRefetch(delay) {
       const job = jobsForPaths([path])[0];
       // Admission belongs to this path until its transport settles, including a late abort.
       if (!job || pendingPanels.has(job) || trailingPanels.has(job) || (read && read.transportPending)) return;
-      if (read && (read.state === "state_NOT_SERVED" || Date.now() < Math.max(read.nextReadAt, read.nextSteadyReadAt || 0))) return;
+      if (read && (read.state === "state_NOT_SERVED" || steadyNow() < Math.max(read.nextReadAt, steadyReadDueAt(path, read)))) return;
       void loadPanel(job, true).catch(function () { /* Source feedback survives renderer failures. */ });
     });
     // Full reconnect/poll waves share ordering, while selected decision reads wait only on their own sources.
@@ -8360,6 +8501,8 @@ function bindHashRoute() {
     setRoute(h.split("?")[0] || "posture");
   }
   window.addEventListener("hashchange", function () { clearExitRekey(); fromHash(); });
+  // Must match the wake events in AGENT_PILL_FN_SOURCE (principal-policy/posture-html-shared.ts).
+  ["pageshow", "focus"].forEach(function (event) { window.addEventListener(event, recheckHomeFreshness); });
   window.addEventListener("pagehide", function () {
     clearExitRekey();
     if (approvalDeadlineTimer !== null) clearTimeout(approvalDeadlineTimer);
@@ -8418,7 +8561,7 @@ document.addEventListener("visibilitychange", function () {
     scheduleCatchUpReads();
     scheduleSteadyRefetch();
   }
-  if (document.visibilityState === "visible") rerender();
+  if (document.visibilityState === "visible") { rerender(); scheduleHomeFreshness(); }
 });
 
 document.addEventListener("compositionstart", function (ev) {

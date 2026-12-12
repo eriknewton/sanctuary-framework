@@ -1,4 +1,4 @@
-// fail-before-exempt: comment-only change that states the derivation of a key-width literal; no assertion changes, so it passes against pre-fix source by construction.
+// fail-before-exempt: test-only change that drops an elapsed-time bound a busy machine can miss; product source is unchanged, so it passes against pre-fix source by construction.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs, { mkdtemp, rm } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -173,9 +173,9 @@ it("shares D across 0.6D entry/anchor and 0.6D collection, rejecting before chec
     try { await delay(deadline * 0.6); return await collect(...args); } finally { settled.release(); }
   });
   vi.spyOn(console, "error").mockImplementation(() => {});
-  const start = performance.now();
   await expect(log.appendCritical(measureEntry(3))).rejects.toMatchObject({ name: "AuditLockHoldDeadlineError" });
-  expect(performance.now() - start).toBeLessThan(deadline * 1.2);
+  // Separate budgets would let both phases finish, so the refusal itself proves the shared one. That it comes while collection is
+  // still running is proved without a clock by "gives the successor ownership after abandoned collection" below.
   await anchored(raw, 4);
   await settled.wait; await new Promise((resolve) => setImmediate(resolve));
   expect(await raw.read("_audit_checkpoints", checkpointKey(4))).toBeNull();

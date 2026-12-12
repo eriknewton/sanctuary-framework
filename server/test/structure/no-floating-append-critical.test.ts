@@ -1,4 +1,4 @@
-// fail-before-exempt: a structure guard over a rule main already satisfies; its refusal arms are killed by mutants in the closure record, not by base failure
+// fail-before-exempt: the guard's walk now skips the git-ignored scratch folder; main already satisfies the rule it checks, so it passes against pre-fix source by construction.
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,7 +9,8 @@ import ts from "typescript";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const TS_ROOTS = [dirname(ROOT)];
-const GENERATED_DIRECTORIES = new Set(["node_modules", "dist", ".git"]);
+// `.scratch` is git-ignored: other tests create and delete files there while this walk runs, and no source lives in it.
+const GENERATED_DIRECTORIES = new Set(["node_modules", "dist", ".git", ".scratch"]);
 const CRITICAL_METHODS = new Set(["appendCritical", "appendCriticalWithReceipt", "sealThrough"]);
 
 function sourceFiles(dir: string): string[] {

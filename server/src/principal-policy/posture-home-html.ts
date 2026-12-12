@@ -1043,7 +1043,7 @@ ${LIVENESS_SCHEDULE_FN_SOURCE}
         of: detectedTotal,
         ev: { href: "#agents", text: "agents" },
       }) +
-      stat(rosterFresh ? (home.agents || []).filter(agentCurrent).length : "Unknown", "Enforcement confirmed", {
+      stat(rosterFresh ? (home.agents || []).filter(function (row) { return agentCurrent(row); }).length : "Unknown", "Enforcement confirmed", {
         of: rosterFresh ? home.protection_requested_count : "Unknown",
         ev: { href: "/posture/evidence", text: "evidence" },
       }) +

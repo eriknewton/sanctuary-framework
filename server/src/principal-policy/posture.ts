@@ -1711,7 +1711,10 @@ export async function buildAuditDigest(
 /** Per-agent verdict, distinct from machine availability and configured reach rules. */
 export type AgentEnforcementActive = "active" | "inactive" | "unknown";
 
-/** Closed reason vocabulary; agentVerdict below decides applicability and precedence. */
+/**
+ * Closed reason vocabulary; agentVerdict below decides applicability and precedence.
+ * Must match AGENT_ENFORCEMENT_WORDS in dashboard/v1_1/client.ts, which gives each reason its operator sentence.
+ */
 export const AGENT_ENFORCEMENT_REASONS = [
   "observation_not_current", "not_supported_on_platform", "agent_not_bound", "other_account", "shared_account", "owner_mismatch",
   "agent_state", "wall_not_enforcing", "egress_not_confirmed",
@@ -1781,6 +1784,7 @@ function agentVerdict(input: BuildPostureAgentRowsInput, record: LocalAgentRecor
   // Only the fortress operator's own enrollment can authorize the subject join.
   if (!input.ownerIdentityId || record.identity_id !== input.ownerIdentityId) return unknown("owner_mismatch");
   // Suspended or failed lifecycle states cannot advertise current protection.
+  // Must match AGENT_PROTECTABLE_STATES in dashboard/v1_1/client.ts.
   if (!["active", "restarting", "unknown"].includes(record.status)) return unknown("agent_state");
   const availability = wall.enforcement_availability;
   const liveAt = parseIsoInstantWithOffset(availability?.signed_captured_at ?? "") ?? NaN;
@@ -1833,7 +1837,7 @@ function agentVerdict(input: BuildPostureAgentRowsInput, record: LocalAgentRecor
   // ISO timestamps serialize whole milliseconds, so the window and deadline must share that same boundary.
   const end = Math.floor(Math.min(liveEnd, at + DEFAULT_ENFORCEMENT_FRESHNESS_MS));
   // Must match agentCurrent in posture-html-shared.ts: valid_until is an exclusive signed deadline.
-  // The existing v1.1 client uses an inclusive evidence-age comparison; one millisecond prevents green at the exclusive end.
+  // A reader that ages the evidence against this window compares inclusively; one millisecond prevents green at the exclusive end.
   const window = end - at - 1;
   if (window <= 0 || end <= now) return unknown("observation_not_current");
   return { enforcement_active: "active", enforcement_reason: "confirmed", last_enforcement_evidence_at: evidence.captured_at!,

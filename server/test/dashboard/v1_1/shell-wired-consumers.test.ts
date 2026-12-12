@@ -24,6 +24,7 @@
  */
 import { mfpScenario } from "./fixtures/mfp-scenarios.js";
 import { agentsScenario } from "./fixtures/agents-scenarios.js";
+import { confirmedProof } from "./fixtures/agent-proof.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createContext, runInContext } from "node:vm";
 import { HUB_AGENT_STATUSES } from "../../../src/contracts/v1.1/constants.js";
@@ -278,6 +279,7 @@ function boot(overrides: Record<string, (init?: RequestInit, url?: string) => un
     window: { addEventListener: (name: string, fn: () => void) => { winListeners[name] = fn; } },
     location, sessionStorage: { getItem: () => null, setItem() {} },
     URLSearchParams, URL, AbortController, TextDecoder, Date, Element: FakeElement, HTMLInputElement: FakeInput, Blob,
+    performance: { now: () => Date.now() }, // Elapsed time follows the fake clock; clock-skew cases live in agent-named-reason.test.ts.
     setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
     EventSource: class { addEventListener() {} close() {} },
     fetch: (url: string, init?: RequestInit) => {
@@ -1670,7 +1672,9 @@ describe("slice 2b shell wired consumers", () => {
     const unwrappingGlyph = STATUS_MAPPING.unwrapping.glyph;
     const { dot: unwrappingDot, tone: unwrappingTone } = GLYPH_TO_MARK[unwrappingGlyph]!;
     expect(chip("no-evidence")).toContain('state-chip unknown');
-    expect(chip("no-evidence")).toContain("UNKNOWN");
+    expect(chip("no-evidence")).toContain("NOT CONFIRMED");
+    expect(chip("no-evidence")).toContain("ENROLLED");
+    expect(chip("no-evidence")).not.toContain("UNKNOWN");
     expect(chip("paused-one")).toContain("PAUSED");
     expect(chip("unwrapping-one")).toContain(unwrappingLabel.toUpperCase());
     expect(chip("locked-one")).toContain('state-chip locked');
@@ -1693,14 +1697,14 @@ describe("slice 2b shell wired consumers", () => {
 
   it("every wire agent status agrees with the status table mark in each agent view", async () => {
     vi.useFakeTimers();
-    const now = new Date().toISOString();
     const model_provider = { vendor: "fixture-vendor", model_id: "fixture-model" };
     const agents = HUB_AGENT_STATUSES.map((status) => ({ agent_id: `agent-${status}`, status, harness: "h", model_provider }));
     const h = boot({
       "/api/hub/agents": () => Promise.resolve(response({ data: { agents } })),
       "/api/posture/home": () => Promise.resolve(response({
         ...home(),
-        agents: [{ agent_id: "agent-active", enforcement_active: "active", last_enforcement_evidence_at: now, freshness_window_ms: 60000 }],
+        server_now: new Date().toISOString(),
+        agents: [{ agent_id: "agent-active", ...confirmedProof(Date.now(), 60_000) }],
       })),
     });
     await settle();
@@ -1716,13 +1720,18 @@ describe("slice 2b shell wired consumers", () => {
       expect(runInContext("STATUS_MAP[__agentStatus].glyph", h.context), status).toBe(expectedGlyph);
       expect(runInContext("agentStateClass(__agentStatus)", h.context), status).toBe(expectedDot);
       const listHtml = h.el.main!.innerHTML;
-      expect(agentListRowHtml(listHtml, id), status).toContain(status === "active" ? "RUNNING" : STATUS_MAPPING[status].label.toUpperCase());
+      // Being listed means enrolled, never running. The roster read serves a quiet enrolled agent as "unknown".
+      const enrolled = status === "active" || status === "unknown";
+      const stateCell = agentListRowHtml(listHtml, id).split("<td>")[6]; // The State column: the sixth plain cell; the reach column carries a class.
+      expect(stateCell, status).toContain(enrolled ? "ENROLLED" : STATUS_MAPPING[status].label.toUpperCase());
+      expect(stateCell, status).not.toContain("state-chip good");
+      expect(listHtml, status).not.toContain("RUNNING");
       runInContext("state.chat.inspect.panelByAgentId[__agentId] = { recent_activity: [], pending_approvals: [], policy_summary: null, opened_at: '2026-10-14T00:00:00.000Z' }; state.selectedAgentId = __agentId;", h.context);
       const pane = runInContext("renderAgentInspectPanel(state.agents.find(function (a) { return a.agent_id === __agentId; }))", h.context) as string;
       const detail = runInContext("renderAgentDetail()", h.context) as string;
       const fortress = runInContext("renderFortressAgentsCard()", h.context) as string;
       expect(pane, status).toContain(`<span class="state-dot ${expectedDot}"`);
-      expect(detail, status).toContain(`<span class="glyph ${expectedGlyph}"></span>`);
+      expect(detail, status).toContain(enrolled ? "<dt>Status</dt><dd>Enrolled</dd>" : `<span class="glyph ${expectedGlyph}"></span>`);
       expect(fortressAgentRowHtml(fortress, id), status).toContain(`<span class="glyph ${expectedGlyph}"`);
     }
   });
@@ -2421,6 +2430,7 @@ describe("slice 5 Evidence wired consumers", () => {
 describe("slice 3 Overview wired consumers", () => {
   const now = "2026-10-14T17:00:00.000Z";
   const evidence = { last_enforcement_evidence_at: "2026-10-14T16:59:20.000Z", freshness_window_ms: 10 * 60 * 1000 };
+  const proof = confirmedProof(Date.parse(evidence.last_enforcement_evidence_at), evidence.freshness_window_ms);
   const model_provider = { vendor: "fixture-vendor", model_id: "fixture-model", runs_locally: false };
   const unwrapped = { origin_machine: "fixture-mac", detection_method: "config_file_presence", unwrapped: [] };
   const textOnly = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/&[a-z#0-9]+;/gi, " ").replace(/\s+/g, " ").trim();
@@ -2447,8 +2457,9 @@ describe("slice 3 Overview wired consumers", () => {
   const overviewHome = (overrides: Record<string, unknown> = {}, digest: Record<string, unknown> = {}) => ({
     // A verified fixture serves both the verdict and its legacy clean flag.
     ...home({ kernel_blocks: 3, kernel_allows: 7, chain_verdict: "verified", chain_verified: true, window_start: "2026-10-14T16:00:00.000Z", window_end: "2026-10-14T17:00:00.000Z", entry_count: 1284, ...digest }),
+    server_now: now,
     castle_wall: { arm_state: "armed", platform: "macOS kernel", ...evidence },
-    agents: [{ agent_id: "research-agent", status: "active", harness: "claude_code", enforcement_active: "active", policy_protected: true, ...evidence }],
+    agents: [{ agent_id: "research-agent", harness: "claude_code", policy_protected: true, ...proof }],
     unwrapped,
     protection_requested_count: 1,
     enforcement_confirmed_count: 1,
@@ -2476,8 +2487,8 @@ describe("slice 3 Overview wired consumers", () => {
         ...overviewHome({}, { window_end: "2026-10-14T16:59:00.000Z" }),
         castle_wall: { arm_state: "armed", platform: "macOS kernel", ...evidence },
         agents: [
-          { agent_id: "research-agent", status: "active", harness: "claude_code", enforcement_active: "active", policy_protected: true, ...evidence },
-          { agent_id: "doc-reviewer", status: "active", harness: "claude_code", enforcement_active: "active", policy_protected: true, ...evidence },
+          { agent_id: "research-agent", harness: "claude_code", policy_protected: true, ...proof },
+          { agent_id: "doc-reviewer", harness: "claude_code", policy_protected: true, ...proof },
         ],
         unwrapped,
         protection_requested_count: 2,
@@ -2528,8 +2539,8 @@ describe("slice 3 Overview wired consumers", () => {
     const stale = { last_enforcement_evidence_at: "2026-10-14T16:00:00.000Z", freshness_window_ms: 10 * 60 * 1000 };
     const h = boot({
       "/api/posture/home": () => Promise.resolve(response({
-        origin_machine: "fixture-mac",
-        agents: [{ agent_id: "stale-agent", enforcement_active: "active", ...stale }],
+        origin_machine: "fixture-mac", server_now: now,
+        agents: [{ agent_id: "stale-agent", ...confirmedProof(Date.parse(stale.last_enforcement_evidence_at), stale.freshness_window_ms) }],
         castle_wall: { arm_state: "armed", ...stale },
         digest: {},
         unwrapped,
@@ -2568,12 +2579,14 @@ describe("slice 3 Overview wired consumers", () => {
     const stale = { last_enforcement_evidence_at: "2026-10-14T15:00:00.000Z", freshness_window_ms: 10 * 60 * 1000 };
     const h = await bootOverview({}, {
       ...overviewHome({ protection_requested_count: 1, enforcement_confirmed_count: 1 }),
-      agents: [{ agent_id: "research-agent", status: "active", enforcement_active: "active", ...stale }],
+      agents: [{ agent_id: "research-agent", ...confirmedProof(Date.parse(stale.last_enforcement_evidence_at), stale.freshness_window_ms) }],
     });
     const html = h.el.main!.innerHTML;
     expect(html).toContain("Castle Wall");
     expect(html).not.toContain("Enforcement confirmed");
-    expect(html).toMatch(/data-agent-id="research-agent"[\s\S]*?<span class="state-chip unknown overview-chip"><span class="overview-chip-head"><i aria-hidden="true"><\/i>UNKNOWN<\/span>/);
+    expect(html).toMatch(/data-agent-id="research-agent"[\s\S]*?<span class="state-chip unknown overview-chip"><span class="overview-chip-head"><i aria-hidden="true"><\/i>NOT CONFIRMED<\/span>/);
+    expect(html).toContain("The last proof has expired. Waiting for a new one.");
+    expect(html).not.toContain("Protected by the Castle Wall");
     expect(html).not.toContain("server reports 1");
   });
 
@@ -2856,16 +2869,19 @@ describe("slice 3 Overview wired consumers", () => {
     }, {
       ...overviewHome({ protection_requested_count: 2, enforcement_confirmed_count: 1 }),
       agents: [
-        { agent_id: "research-agent", status: "active", enforcement_active: "active", ...evidence },
-        { agent_id: "paused-agent", status: "paused", enforcement_active: "active", ...evidence },
+        { agent_id: "research-agent", ...proof },
+        { agent_id: "paused-agent", ...proof, status: "paused" },
       ],
     });
     const html = h.el.main!.innerHTML;
-    expect(html).toContain("CONFIRMED");
-    expect(html).toContain("40s ago");
-    expect(html).toContain("PAUSED");
+    const tableRow = (id: string) => html.split("<tr>").find(part => part.includes("View reach") && part.includes(`data-agent-id="${id}"`)) ?? "";
+    expect(tableRow("research-agent")).toContain(">PROTECTED</span>");
+    expect(tableRow("research-agent")).toContain(`as of <time title="${evidence.last_enforcement_evidence_at}"`);
+    const paused = tableRow("paused-agent");
+    expect(paused).toContain("PAUSED");
+    expect(paused).toContain("This agent is paused, locked down, being removed or in an error state.");
+    expect(paused).not.toContain("state-chip good");
     expect(html).toContain("no activity reported");
-    expect(html).not.toContain("CONFIRMED · <span>0s ago");
   });
 });
 
@@ -2910,7 +2926,8 @@ describe("slice 6a Agents wired consumers", () => {
       protectedAgent.h.el.main!.innerHTML.match(/<section class="card" aria-label="Standing">([\s\S]*?)<\/section>/)![1]!,
     ]) {
       expect(region).toContain('state-chip good');
-      expect(region).toContain("CONFIRMED");
+      expect(region).toContain(">PROTECTED</span>");
+      expect(region).toContain("Protected by the Castle Wall, as of <time ");
     }
   });
 
@@ -2941,7 +2958,10 @@ describe("slice 6a Agents wired consumers", () => {
     const unknownHeader = h.el.main!.innerHTML.match(/<header class="agent-entity-header">([\s\S]*?)<\/header>/)![1]!;
     const unknownStanding = h.el.main!.innerHTML.match(/<section class="card" aria-label="Standing">([\s\S]*?)<\/section>/)![1]!;
     for (const region of [unknownHeader, unknownStanding]) {
-      expect(region).toContain("UNKNOWN");
+      expect(region).toContain("NOT CONFIRMED");
+      // The fixture's posture read supplied no complete observation, and the page says so instead of a bare Unknown.
+      expect(region).toContain("The last check is out of date.");
+      expect(region).not.toContain("UNKNOWN");
       expect(region).not.toContain('state-chip good');
     }
     runInContext('state.posture.home.agents[0].policy_protected = false; rerender()', h.context);
@@ -2952,14 +2972,15 @@ describe("slice 6a Agents wired consumers", () => {
     expect(missing.h.el.main!.innerHTML).toContain("Total");
     expect(missing.h.el.main!.innerHTML).not.toContain("0 of 0");
     const sc = agentsScenario();
-    const evidence = { ...sc.home.agents![0]!, enforcement_active: "active", last_enforcement_evidence_at: new Date().toISOString(), freshness_window_ms: 1000 };
-    const fresh = await start("protected", { "/api/posture/home": () => Promise.resolve(response({ ...sc.home, agents: [evidence] })) });
+    const evidence = { ...sc.home.agents![0]!, ...confirmedProof(Date.now(), 1000) };
+    const server_now = new Date().toISOString();
+    const fresh = await start("protected", { "/api/posture/home": () => Promise.resolve(response({ ...sc.home, server_now, agents: [evidence] })) });
     detail(fresh.h); await settle();
     expect(fresh.h.el.main!.innerHTML).toContain('state-chip good');
     // A one-second fixture window plus one millisecond proves autonomous header/Standing expiry.
     await vi.advanceTimersByTimeAsync(1001);
     expect(fresh.h.el.main!.innerHTML).not.toContain('state-chip good');
-    expect(fresh.h.el.main!.innerHTML).toContain("UNKNOWN");
+    expect(fresh.h.el.main!.innerHTML).toContain("The last proof has expired. Waiting for a new one.");
   });
 
   it("6a empty fortress has one first-run action and no inventory wall of zeros", async () => {
@@ -2987,7 +3008,7 @@ describe("slice 6a Agents wired consumers", () => {
     }
   });
 
-  for (const [tab, text] of [["overview", "Standing"], ["approvals", "This agent's approvals"], ["activity", "Recent activity"], ["policy", "Effective reach"], ["identity", "Fingerprint"], ["memory", "Memory inventory unavailable"], ["evidence", "Agent evidence"]]) {
+  for (const [tab, text] of [["overview", "Standing"], ["approvals", "This agent's approvals"], ["activity", "Recent activity"], ["policy", "Effective reach"], ["identity", "Evidence age"], ["memory", "Memory inventory unavailable"], ["evidence", "Agent evidence"]]) {
     it(`6a ${tab} tab consumes its served source or states the specific gap`, async () => {
       const { h } = await start("pending-tier1"); detail(h);
       h.click({ "data-action": "agent-tab", "data-tab": tab! });
@@ -3000,8 +3021,12 @@ describe("slice 6a Agents wired consumers", () => {
         expect(html).toContain("Research policy");
         expect(html).toContain("version Unknown");
       }
-      // Custody has no served evidence, matching the other unknown identity fields.
-      if (tab === "identity") expect(html).toContain("Unknown · custody evidence not served");
+      // Facts no read serves are named once as missing, never as a row that looks like a reading.
+      if (tab === "identity") {
+        expect(html).toContain("Not shown here yet: DID, fingerprint, rotation, custody.");
+        expect(html).not.toContain("not served</dd>");
+      }
+      if (tab === "overview") expect(html).toContain("Not shown here yet: account isolation, memory, reputation, last anomaly.");
       if (tab === "activity" || tab === "evidence") {
         // Denial categories do not identify which layer made the decision.
         expect(html).toContain("Layer not served");
