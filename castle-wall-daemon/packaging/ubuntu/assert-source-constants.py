@@ -64,7 +64,10 @@ from pathlib import Path
 # audit evidence subject. The rule grammar, the owned-table parser and its enum
 # variants, the receipt mint and the net script are byte-unchanged. The guard
 # constants it mirrors are unchanged.
-NFTABLES_SOURCE_SHA256 = "8c61c5fdd8e4c82595851b78812676f393782e567946910ceae72a844f802f17"
+# Refreshed for Wave 4B (2026-12-12): extracted inline #[cfg(test)] mod tests to
+# src/nftables/tests.rs; all production items, rule grammar, parser, receipt mint,
+# and net script in src/nftables.rs are byte-unchanged.
+NFTABLES_SOURCE_SHA256 = "2dffc2a2484dad5753fa6d96ea1d3367f119d4ae8a0bd0dcb0a5331343a1b7aa"
 
 
 # The declared partition of the guard's path constants (every name in
