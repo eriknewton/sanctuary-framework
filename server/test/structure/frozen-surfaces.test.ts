@@ -1,3 +1,5 @@
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * Frozen-surface guard (the Q1 "frozen-token tripwire").
  *
@@ -73,8 +75,6 @@ const FROZEN_SURFACES: ReadonlyArray<string> = [
   "sovereignty_audit",
   "audit_export_siem",
   "shr_generate",
-  "shr_verify",
-  "shr_gateway_export",
   "verify-transparency",
   "verify-exit-bundle",
   "import-exit-bundle",
@@ -84,30 +84,13 @@ const FROZEN_SURFACES: ReadonlyArray<string> = [
   "l2_operational",
   "l3_selective_disclosure",
   "l4_reputation",
-  "l3_disclosure",
   "sanctuary-broker",
-  "application/did+json; charset=utf-8",
-  "identity.sanctuaryprotocol.ai",
-  "privacy-filter-tier-2",
-  // federation rotate-root rotation-certificate kind tag (Slice 3a; the joiner
-  // adopt side in 3b verifies this exact wire value):
-  "federation-root-rotation",
-  // C12-REPLAY v2 quorum-input domain separators (design §8 Q5): these ride
-  // inside signed bytes AND on NodeRevokePayload.quorum_context.input_schema;
-  // every verifier matches them as an EXACT literal, so a byte change silently
-  // breaks verification of every existing v2 revoke / device-recovery quorum.
-  "sanctuary.guardian-revoke-quorum.v2",
-  "sanctuary.guardian-device-recovery-quorum.v2",
-  // QI-SIBLING-02: same contract for the master-rotation quorum. It rides on
-  // MasterRotationPayload.quorum_context.input_schema.
-  "sanctuary.guardian-master-rotation-quorum.v2",
 
   // --- public TS export symbols (root index.ts surface) ---
   "L1Status",
   "L2Status",
   "L3Status",
   "L4Status",
-  "HOSTED_DID_PATH_RE",
   "STATE_ENVELOPE_SCHEMA_VERSION",
 
   // --- user-visible display / help strings ---
@@ -116,7 +99,7 @@ const FROZEN_SURFACES: ReadonlyArray<string> = [
   "Selective Disclosure",
   "Verifiable Reputation",
   "Your agent is protected.",
-  "hero-copy",
+  // Wave 3 retires the v1.0 hero markup; its element id is no longer a served contract.
 
   // --- HKDF / crypto domain-separation labels (the at-rest decryption trap) ---
   // l-number-embedding labels (a layer rename must NOT touch these):
@@ -136,34 +119,11 @@ const FROZEN_SURFACES: ReadonlyArray<string> = [
   "l2-privacy-placeholder-lookup",
   "l2-honeypot-trap-v1",
   "l2-sentinel-finding-v1",
-  "key-17:x402-signer:v1",
-  "key-17:erc8004-identity:v1",
-  "key-17:ap2-mandate:v1",
   // cross-cutting crypto labels + signing domains:
   "intelligence-substrate-config",
-  "sanctuary.model-manifest.v1",
-  "sanctuary.model-manifest.v2",
-  "sanctuary-fed-v0.1-transport",
-  // mesh (Sanctuary Federation Protocol v0.1) libp2p transport wire contract +
-  // the remaining federation HKDF domain-separation labels. The transport is
-  // parked-but-intended (built + tested, no live caller yet); these strings are
-  // still on-wire / at-rest contracts a future mesh peer and existing wrapped
-  // payloads depend on. The protocol IDs are template-composed
-  // (`${STREAM_PREFIX}/<class>/1.0.0`), so the prefix + each class suffix are
-  // frozen separately (the assembled literal never appears verbatim in source).
-  // A reorg / "it looks unused, delete it" pass must NEVER touch these.
-  "/sanctuary/fed/v0.1",
-  "/sync/1.0.0",
-  "/agent-state/1.0.0",
-  "/unicast/1.0.0",
-  "sanctuary-fed-v0.1-audit-chain",
-  "sanctuary-fed-v0.1-lifecycle-node-key-wrap",
-  "sanctuary-fed-v0.1-lifecycle-agent-state-transfer",
   "cw-audit-producer-v1",
-  "sanctuary.enforcement-checkpoint.v1",
   "sanctuary.audit-checkpoint.v1",
   "sanctuary.state-envelope.v1",
-  "sanctuary.v1.operator-signed",
   "audit-head-anchor",
   "audit-rotation-anchor",
   "identity-encryption",
@@ -174,14 +134,12 @@ const FROZEN_SURFACES: ReadonlyArray<string> = [
   "federation-operator-cloud-provision-claim-set",
   "federation-sync-state",
   "operator-cloud-joined-node",
-  "federation-rotate-root-journal-mac",
   "custody-envelope-mac",
   "custody-sentinel",
   "state-meta-mac",
   "principal-baseline",
   "transparency-counter-floor",
   "distress-inbox",
-  "sanctuary-composition-v1",
   "sdw-catalog-v1",
   "sdw-document-corpus-v1",
   "sdw-working-state-v1",
@@ -194,7 +152,6 @@ const FROZEN_SURFACES: ReadonlyArray<string> = [
   "sdw-owner-pin-mac",
   "sanctuary.audit.v1",
   "sanctuary.receipt.v1",
-  "sanctuary.transparency.anchor-commitment.v1",
   "sanctuary.meta-record-mac.v1",
   "sanctuary-fortress-mode-v1",
   "operator-chat-store-v1",
@@ -214,10 +171,6 @@ const FROZEN_SURFACES: ReadonlyArray<string> = [
   "sanctuary.signed-surface.v1",
   "ed25519+ml-dsa-v1",
   "ml-dsa-65-v1",
-  "sanctuary.fortress-master.v2.hybrid-ed25519-ml-dsa-65",
-  "sanctuary.principal-cert.v2.hybrid-ed25519-ml-dsa-65",
-  "sanctuary.node-cert.v2.hybrid-ed25519-ml-dsa-65",
-  "sanctuary.root-rotation.v2.hybrid-ed25519-ml-dsa-65",
 
   // --- persisted at-rest keys / namespaces (renaming orphans on-disk state) ---
   "SANCTUARY_EXIT_BUNDLE_V1",
@@ -237,14 +190,7 @@ const FROZEN_SURFACES: ReadonlyArray<string> = [
   "_query_anonymity_reverse_map",
   "_facade/hidden",
   "_facade/memory_handles",
-  // federation rotate-root at-rest keys (Slice 3a; renaming orphans an
-  // in-progress rotation's staged record / journal):
-  "trust-root-v1-next",
   "rotate-root-journal",
-
-  // --- frozen versioned HTTP / served route paths ---
-  "/v1/agents/protect",
-  "/api/sentinels",
   "/v1.1",
   "/v1/status",
   "/api/console",

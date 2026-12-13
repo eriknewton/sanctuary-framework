@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 import { ed25519 } from "@noble/curves/ed25519";
 import { describe, expect, it } from "vitest";
 
@@ -10,7 +11,7 @@ import {
   MEMORY_PROVENANCE_BAD_SIGNER_NAMESPACE,
   memoryProvenancePublicKeyFingerprint,
 } from "../../src/sdw/memory-provenance-bad-signers.js";
-import { clusterMemoryProvenanceForContext, isMemoryProvenanceOutboundSyncEligible } from "../../src/sdw/memory-provenance-routing.js";
+import { isMemoryProvenanceOutboundSyncEligible } from "../../src/sdw/memory-provenance-routing.js";
 import { signMemoryOrigin } from "../../src/sdw/memory-provenance-contract.js";
 import { exitV2ForeignImportIngress } from "../../src/sdw/memory-provenance-ingress.js";
 import { passageContentHash } from "../../src/sdw/write-gate.js";
@@ -115,7 +116,7 @@ async function fixture() {
 
 describe("C4 foreign bad-signer quarantine", () => {
   it.each(["direct", "relayed"] as const)(
-    "quarantines %s foreign records across reads, search, list, export eligibility and clustering",
+    "quarantines %s foreign records across reads, search, list, export eligibility",
     async (which) => {
       const f = await fixture();
       const item = f[which];
@@ -149,9 +150,6 @@ describe("C4 foreign bad-signer quarantine", () => {
         companion: before.companion,
         quarantined: true,
       })).toBe(false);
-      expect(clusterMemoryProvenanceForContext([
-        { companion: before.companion, quarantined: true },
-      ])).toMatchObject({ quarantinedVectorCount: 1, largestClusterSize: 1 });
       const events = await audit.query({ operation_type: MEMORY_PROVENANCE_BAD_SIGNER_MARK_AUDIT });
       expect(events.entries).toHaveLength(1);
     },

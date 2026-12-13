@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 // fail-before-exempt: Round 8 launcher inventory, computed-module admission and selector pins are fixture-only contracts.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -56,7 +57,6 @@ const files = [
   "server/test/dashboard-service-compat.test.ts",
   "server/test/hub/fortress-tier1.test.ts",
   "server/test/hub/hub-v1.1.test.ts",
-  "server/test/local-recompile/wired-consumer.test.ts",
   "server/test/principal-policy/loader-malformed-validation.test.ts",
   "server/test/structure/dashboard-operator-credential.test.ts",
   "server/test/structure/dashboard-service-child-isolation.test.ts",

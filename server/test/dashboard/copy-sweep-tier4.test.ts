@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * Dashboard copy sweep — Tier 4 Batch 4 PR 1 regression tests.
  *
@@ -25,18 +26,6 @@ describe("Dashboard copy sweep — Tier 4", () => {
     expect(script).toContain("Projected from existing data.</p>");
   });
 
-  // IIII: Honeypots tab shows create CTA in empty state
-  it("IIII: honeypot page includes v1.4 create CTA for empty state", () => {
-    expect(script).toContain("Coming in v1.4: full create UI");
-    expect(script).toContain("sanctuary auto-trigger promote");
-  });
-
-  // FFFF: Auto-trigger empty state says "No auto-trigger ladders configured"
-  it("FFFF: auto-trigger empty state names the condition", () => {
-    expect(script).toContain("No auto-trigger ladders configured");
-    expect(script).toContain("sanctuary auto-trigger promote");
-  });
-
   // VVVVV: Approvals inbox has tier grouping headers
   it("VVVVV: inbox renders tier grouping headers", () => {
     expect(script).toContain("inbox-group-head");
@@ -48,11 +37,6 @@ describe("Dashboard copy sweep — Tier 4", () => {
   it("MMMM: privacy empty state explains what populates the tab", () => {
     expect(script).toContain("No privacy events recorded yet.");
     expect(script).toContain("privacy filter redacts");
-  });
-
-  it("MMMM: coordination empty state explains what populates the tab", () => {
-    expect(script).toContain("No coordination flows recorded yet.");
-    expect(script).toContain("protected agents hand off tasks");
   });
 
   // HHHH: Template count is dynamic, not hardcoded "6"

@@ -96,11 +96,6 @@ import {
   TIER_B_FEATURE_ID,
   type QueryPrivacySection,
 } from "./posture-query-privacy.js";
-import {
-  computeQueryAnonymityStats,
-  handleQueryAnonymityStatsRequest,
-  QUERY_ANONYMITY_API_PREFIX,
-} from "../query-anonymity/query-anonymity-routes.js";
 import { renderPostureAgentHTML } from "./posture-agent-html.js";
 import { renderPostureEvidenceHTML } from "./posture-evidence-html.js";
 import type { FleetRoster } from "./fleet-roster.js";
@@ -481,38 +476,6 @@ export async function handlePostureRoute(
       "Cache-Control": "no-cache",
     });
     res.end(renderPostureEvidenceHTML());
-    return true;
-  }
-
-  // Query-privacy stats (Phase 2): mount the previously-orphaned
-  // `/api/query-anonymity/stats` endpoint behind the SAME checkAuth gate as the
-  // rest of the posture surface (the caller ran it before dispatch). It
-  // aggregates 24h `query_anonymity_headers_stripped` audit evidence (Tier A
-  // header-metadata strip). Read-only. Served here so the dashboard can light up
-  // the Query-privacy section without inventing a second, weaker auth path.
-  if (
-    method === "GET" &&
-    path === `${QUERY_ANONYMITY_API_PREFIX}/stats`
-  ) {
-    if (deps.auditLog === null) {
-      writeJSON(res, 503, {
-        error: "query_privacy_unavailable",
-        reason: "audit log not unlocked; query-privacy stats cannot be evidenced",
-        origin_machine: deps.originMachine,
-      });
-      return true;
-    }
-    try {
-      const result = await handleQueryAnonymityStatsRequest({
-        auditLog: deps.auditLog,
-      });
-      writeJSON(res, result.status, result.body);
-    } catch {
-      writeJSON(res, 500, {
-        error: "internal_error",
-        origin_machine: deps.originMachine,
-      });
-    }
     return true;
   }
 
@@ -919,30 +882,11 @@ async function buildQueryPrivacy(
   deps: PostureRouteDeps,
   featureHealth: FeatureHealthPanel,
 ): Promise<QueryPrivacySection> {
-  let stats: { total_outbound_calls: number; total_headers_stripped: number; window: "24h" } | null;
-  try {
-    // An out-of-band byte change is caught on the first eager read after one pass interval.
-    const computed = await (deps.auditLog as AuditLog).runEagerReads(() =>
-      computeQueryAnonymityStats({
-        auditLog: deps.auditLog as AuditLog,
-        ...(deps.now ? { now: () => new Date(deps.now!()) } : {}),
-      }),
-    );
-    stats = {
-      window: computed.window,
-      total_outbound_calls: computed.total_outbound_calls,
-      total_headers_stripped: computed.total_headers_stripped,
-    };
-  } catch {
-    // A failed stats read is NOT evidence of health: leave stats null so the
-    // Tier-A row renders `unconfirmed` (amber), never green.
-    stats = null;
-  }
   const tierBRow =
     featureHealth.rows.find((r) => r.feature_id === TIER_B_FEATURE_ID) ?? null;
   return buildQueryPrivacySection({
     originMachine: deps.originMachine,
-    headerStripStats: stats,
+    headerStripStats: null,
     tierBRow,
   });
 }
@@ -1206,8 +1150,8 @@ function buildAgentRoster(deps: PostureRouteDeps) {
 }
 
 /** Audit-dependent home panels; must match deriveAuditReaders in test/structure/posture-home-panel-inputs.test.ts. */
-// Must match the audit readers in buildHome's producer table below; query_privacy reads header-strip evidence and federation enters runEagerReads through buildFleet.
-export const AUDIT_READING_HOME_PANELS = ["castle_wall", "digest", "feature_health", "query_privacy", "custody_exit", "federation"] as const;
+// Must match the audit readers in buildHome's producer table below; federation enters runEagerReads through buildFleet.
+export const AUDIT_READING_HOME_PANELS = ["castle_wall", "digest", "feature_health", "custody_exit", "federation"] as const;
 
 /** Reconcile a route-flight follower against the audit state at its own arrival. */
 export function reconcilePostureHomeJoiner(home: PostureHome, admissionSequence: number, arrivalSequence: number): PostureHome {

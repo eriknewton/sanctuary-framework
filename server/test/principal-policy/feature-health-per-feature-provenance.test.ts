@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4D burn down frozen TypeScript test diagnostics
 /**
  * Per-feature provenance gate - the generalization proof.
  *
@@ -89,7 +90,7 @@ function entry(
 
 function evalMarkerOnly(
   entries: AuditEntry[],
-  verifyProducerSignature?: ReturnType<typeof vi.fn>,
+  verifyProducerSignature?: Parameters<typeof evaluateFeatureHealth>[0]["verifyProducerSignature"],
 ): FeatureHealthRow {
   return evaluateFeatureHealth({
     feature: MARKER_ONLY_FEATURE,

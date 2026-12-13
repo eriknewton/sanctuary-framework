@@ -1,10 +1,11 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const dispatch = vi.hoisted(() => ({ run: vi.fn(), boot: vi.fn(), dashboard: vi.fn() }));
 vi.mock("../../src/dashboard-standalone.js", () => ({ startStandaloneDashboard: dispatch.dashboard }));
 vi.mock("../../src/index.js", () => ({ createSanctuaryServer: dispatch.boot }));
 vi.mock("../../src/mcp-child-fortress-refusal.js", () => ({ refuseMissingMcpChildFortressOrExit: async () => undefined }));
-vi.mock("../../src/cli/memory-archive.js", () => ({ runMemoryArchiveExportCommand: dispatch.run }));
+vi.mock("../../src/cli/memory-file.js", () => ({ runMemoryEmitCommand: dispatch.run }));
 
 const argv = process.argv;
 afterEach(() => {
@@ -42,7 +43,7 @@ function expectPrintedOnce(printed: ReturnType<typeof vi.spyOn>, message: string
 
 describe("top-level cleanup failure reporting", () => {
   it.each([
-    "establishment release", "CLI finalization", "lease close", "lease deadline", "nested archive cleanup",
+    "establishment release", "CLI finalization", "lease close", "lease deadline", "nested command cleanup",
     "ordinary error", "ordinary aggregate", "lock contention", "untyped release wording", "flush-only finalization",
   ])("reports %s through the real entry handler", async kind => {
     vi.resetModules();
@@ -50,7 +51,7 @@ describe("top-level cleanup failure reporting", () => {
     const { CrossProcessLockError } = await import("../../src/storage/cross-process-lock.js");
     const operation = new Error("fixture operation");
     const release = new CrossProcessLockError("custody lock listener close failed", "io");
-    const cleanup = ["establishment release", "CLI finalization", "lease close", "lease deadline", "nested archive cleanup"].includes(kind);
+    const cleanup = ["establishment release", "CLI finalization", "lease close", "lease deadline", "nested command cleanup"].includes(kind);
     const error = kind === "establishment release"
       ? new MasterEstablishmentReleaseError([operation, new Error("fixture release")], "fixture establishment")
       : kind === "CLI finalization"
@@ -59,8 +60,8 @@ describe("top-level cleanup failure reporting", () => {
           : kind === "lease deadline"
             // One millisecond is a diagnostic fixture value; no timer runs in this test.
             ? new CrossProcessLockError("process-owned custody lock listener did not close within 1ms", "holder-lost")
-            : kind === "nested archive cleanup"
-              ? new AggregateError([operation, new AggregateError([release], "fixture lease grouping")], "Memory archive cleanup encountered errors")
+            : kind === "nested command cleanup"
+              ? new AggregateError([operation, new AggregateError([release], "fixture lease grouping")], "Fixture command cleanup encountered errors")
               : kind === "ordinary aggregate" ? new AggregateError([operation], "fixture ordinary aggregate")
                 : kind === "lock contention" ? new CrossProcessLockError("fixture busy", "contention")
                   : kind === "untyped release wording" ? new Error(release.message)
@@ -68,7 +69,7 @@ describe("top-level cleanup failure reporting", () => {
                     : kind === "flush-only finalization" ? new AggregateError([operation, new Error("fixture flush")], CLI_FINALIZATION_ERROR_MESSAGE)
                       : operation;
     dispatch.run.mockRejectedValue(error);
-    process.argv = [argv[0], "sanctuary", "memory_archive_export"];
+    process.argv = [argv[0], "sanctuary", "memory_emit"];
     const printed = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const exited = new Error("fixture exit");
     const exit = vi.spyOn(process, "exit").mockImplementation(() => { throw exited; });
@@ -102,7 +103,7 @@ describe("top-level cleanup failure reporting", () => {
   });
 
   it("keeps the original diagnostic and exit when classification itself throws", async () => {
-    const { printed, exit, error } = await runEntry(["memory_archive_export"], dispatch.run, async () => {
+    const { printed, exit, error } = await runEntry(["memory_emit"], dispatch.run, async () => {
       const hostile = new AggregateError([], "fixture hostile aggregate");
       Object.defineProperty(hostile, "errors", { get() { throw new Error("fixture hostile getter"); } });
       return hostile;

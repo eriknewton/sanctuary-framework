@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /** Production flow composition flushes counted evidence and completes stop within one budget. */
 import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -365,7 +366,7 @@ import { createHash } from "node:crypto";
 import { AuditLog as StorageAuditLog } from "../../../src/operational/audit-log.js";
 import { FilesystemStorage } from "../../../src/storage/filesystem.js";
 import { MacOSFlowIpcListener } from "../../../src/castle-wall/runtime/macos-ipc-listener.js";
-import { canonicalize } from "../../../src/mesh/canonical-json.js";
+import { canonicalize } from "../../../src/core/canonical-json.js";
 import { producerSigningBytes } from "../../../src/castle-wall/runtime/producer-signature.js";
 import { CASTLE_WALL_PRODUCER_SIG_KEY_ID_V1 } from "../../../src/castle-wall/constants.js";
 import { joinAll, ownershipLedger, reactionTurn, withFixtureCleanup, SHORT_HOLD_DEADLINE_MS, SINGLE_OWNER, SERIAL_DEADLINES, HELD_SUMMARY_COUNT, SUMMARY_OPERATION, LOSS_OPERATION, POLL_INTERVAL_MS } from "./flow-ownership-ledger.js";

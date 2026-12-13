@@ -184,7 +184,7 @@ export async function withSdwJournalAdmission<T>(storage: StorageBackend,
       try {
         if ((await storage.list(EXIT_IMPORT_JOURNAL_NAMESPACE)).length > 0) {
           const error = failure("storage_recovery_pending");
-          error.message = "Exit recovery is pending. Run `sanctuary exit recover --fortress <fortress path>` before SDW admission.";
+          error.message = "Journal recovery is pending. Run `sanctuary hermes recover-save --apply --fortress <fortress path>` before SDW admission.";
           throw error;
         }
         if (await storage.read("_meta", SDW_ROTATION_JOURNAL_KEY) !== null) {

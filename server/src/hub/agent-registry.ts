@@ -28,7 +28,7 @@ import type {
   LocalAgentRegistryFilter,
   LocalHarnessKind,
 } from "../contracts/v1.1/local-agent-records.js";
-import type { ChannelTemplateId } from "../policy-engine/constants.js";
+import type { ChannelTemplateId } from "./types.js";
 import type { HubAgentRegistrySource, HubAgentRegistryChangeListener } from "./types.js";
 import { HubConflictError, HubNotFoundError, HubValidationError } from "./errors.js";
 

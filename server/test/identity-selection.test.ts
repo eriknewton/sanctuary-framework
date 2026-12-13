@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * Test: Identity Selection and Primary Identity Persistence
  *
@@ -13,7 +14,6 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { MemoryStorage } from "../src/storage/memory.js";
 import { generateRandomKey } from "../src/core/random.js";
 import { IdentityManager } from "../src/cognitive/tools.js";
-import { generateSHR } from "../src/shr/generator.js";
 import { defaultConfig } from "../src/config.js";
 import { createIdentity } from "../src/core/identity.js";
 import { derivePurposeKey } from "../src/core/key-derivation.js";
@@ -182,67 +182,6 @@ describe("Identity Selection and Persistence", () => {
     const defaultId = mgr.getDefault();
     expect(defaultId).not.toBeUndefined();
     expect(defaultId?.identity_id).toBe(id1.identity_id);
-  });
-
-  it("shr_generate uses primary identity when no identity_id provided", async () => {
-    const mgr = new IdentityManager(storage, masterKey);
-    const { publicIdentity: id1, storedIdentity: stored1 } = createIdentity(
-      "newton-sovereign-agent",
-      identityEncKey,
-      "passphrase"
-    );
-    await mgr.save(stored1);
-
-    // Call generateSHR with no identity_id parameter
-    const result = generateSHR(undefined, {
-      config,
-      identityManager: mgr,
-      masterKey,
-    });
-
-    expect(typeof result).not.toBe("string"); // Should not be an error
-    if (typeof result !== "string") {
-      expect(result.body.instance_id).toBe(id1.identity_id);
-    }
-  });
-
-  it("shr_generate uses explicit identity_id when provided", () => {
-    const mgr = new IdentityManager(storage, masterKey);
-
-    const { publicIdentity: id1, storedIdentity: stored1 } = createIdentity(
-      "newton-sovereign-agent",
-      identityEncKey,
-      "passphrase"
-    );
-
-    const { publicIdentity: id2, storedIdentity: stored2 } = createIdentity(
-      "test-agent-verify",
-      identityEncKey,
-      "passphrase"
-    );
-
-    // Mock identityManager
-    const mockMgr = {
-      get: (id: string) => {
-        if (id === id1.identity_id) return stored1;
-        if (id === id2.identity_id) return stored2;
-        return undefined;
-      },
-      getDefault: () => stored1, // Primary is id1
-      list: () => [],
-    } as any;
-
-    // Call generateSHR with explicit identity_id for id2
-    const result = generateSHR(id2.identity_id, {
-      config,
-      identityManager: mockMgr,
-      masterKey,
-    });
-
-    expect(typeof result).not.toBe("string"); // Should not be an error
-    if (typeof result !== "string") {
-      expect(result.body.instance_id).toBe(id2.identity_id);
-    }
   });
 
   it("setPrimary rejects invalid identity IDs", async () => {

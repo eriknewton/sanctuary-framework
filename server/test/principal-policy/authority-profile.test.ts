@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /** Strict profile parsing remains isolated from ordinary policy loading. */
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -8,7 +9,7 @@ import { enforceForcedTiers, generateDefaultPolicyYaml, loadPrincipalPolicy, pri
 import { MAX_PUBLIC_FRAME_BYTES } from "../../src/hermes-memory-bridge/constants.js";
 import { StrictJsonError } from "../../src/hermes-memory-bridge/strict-json.js";
 import type { PrincipalPolicy } from "../../src/principal-policy/types.js";
-// Pinned ordinary-loader values from 2d4de1b89, never recomputed by the test.
+// Pinned ordinary-loader values with retired file-grant operations removed in Wave 1A; never recomputed by the test.
 import ordinaryPolicies from "./fixtures/authority-ordinary-policy.json";
 
 // Must match PROFILE in src/principal-policy/authority-profile.ts, including every nested field.

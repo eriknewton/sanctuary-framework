@@ -1,8 +1,8 @@
 import { isAbsolute, resolve } from "node:path";
 
-// Must match initializedFortressExists in evidence-pack/existing-fortress.ts; the child retains its root-link policy.
-export { initializedFortressExists as mcpChildFortressExists } from "./evidence-pack/existing-fortress.js";
-import { initializedFortressExists as mcpChildFortressExists } from "./evidence-pack/existing-fortress.js";
+// Must match initializedFortressExists in core/existing-fortress.ts; the child retains its root-link policy.
+export { initializedFortressExists as mcpChildFortressExists } from "./core/existing-fortress.js";
+import { initializedFortressExists as mcpChildFortressExists } from "./core/existing-fortress.js";
 
 import { loadConfig } from "./config.js";
 

@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { describe, expect, it } from "vitest";
 import {
   createIdentity,
@@ -32,6 +33,7 @@ async function callTool(
 }
 
 describe("did:key Ed25519 encoding", () => {
+  // Must match the W3C vectors in scripts/synthetic-coverage/fixtures/substrate-trust/local-state-and-did.ts.
   it.each([
     {
       name: "W3C Ed25519 test vector",

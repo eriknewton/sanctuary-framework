@@ -1,4 +1,4 @@
-// fail-before-exempt: exercises the castle-wall-macos stage script and the built dist artifact as a sealed layout; no server/src edge is under test here.
+// fail-before-exempt: simplification: Wave 1B retires dist/templates directory
 
 /**
  * Runtime smoke for the sealed Castle Wall CLI layout, without signing.
@@ -78,9 +78,7 @@ describe("sealed Castle Wall CLI runtime layout", () => {
 
       expect(missingSealedCliRuntimeEntries(dist)).toEqual([]);
       expect(statSync(join(dist, "directory-capability-worker.js")).isFile()).toBe(true);
-      expect(readdirSync(join(dist, "templates")).length).toBeGreaterThan(0);
       expect(existsSync(join(dist, "reference-plugin", "blocklist", "governance.yaml"))).toBe(true);
-      expect(existsSync(join(dist, "intelligence", "catalog-v3", "schemas", "schema-digests.json"))).toBe(true);
       expect(existsSync(join(runtime, "package.json"))).toBe(true);
 
       // Build-only artifacts stay out; the boot daemon is sealed elsewhere.

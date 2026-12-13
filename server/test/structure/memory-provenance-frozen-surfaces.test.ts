@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -8,10 +9,9 @@ import {
   startsWithInternalSigningDomain,
 } from "../../src/core/signing-domains.js";
 import { stringToBytes, toBase64url } from "../../src/core/encoding.js";
-import { MAX_MEMORY_PROVENANCE_SIGNERS } from "../../src/reputation/known-signers-store.js";
-import { MEMORY_PROVENANCE_SIGNER_PREFIX } from "../../src/reputation/known-signers-store.js";
-import { EXIT_V2_SDW_MEMORY_ARTIFACT_FORMAT_V2, EXIT_V2_SDW_MEMORY_PAYLOAD_FORMAT_V2 } from "../../src/contracts/v1.2/exit-bundle-manifest.js";
-import { MEMORY_PROVENANCE_SIGNER_PRUNE_COMPLETION_KEY } from "../../src/exit/bundle.js";
+import { MAX_MEMORY_PROVENANCE_SIGNERS } from "../../src/cognitive/known-signers-store.js";
+import { MEMORY_PROVENANCE_SIGNER_PREFIX } from "../../src/cognitive/known-signers-store.js";
+import { MEMORY_PROVENANCE_SIGNER_PRUNE_COMPLETION_KEY } from "../../src/sdw/memory-provenance-signer-prune-journal.js";
 import {
   DISCLOSURE_CAPSULE_RETURN_AUTHOR_AGENT_ID,
   MAX_MEMORY_PROVENANCE_COMPANION_BYTES,
@@ -90,10 +90,6 @@ describe("C1 frozen memory-provenance surfaces", () => {
       "MEMORY_PROVENANCE_SIGNER_PRUNE_PLAN",
       "MEMORY_PROVENANCE_SIGNER_PRUNE_COMPLETE",
       "memory-provenance-signer-prune-v1",
-    ]);
-    expect([EXIT_V2_SDW_MEMORY_ARTIFACT_FORMAT_V2, EXIT_V2_SDW_MEMORY_PAYLOAD_FORMAT_V2]).toEqual([
-      "SANCTUARY_EXIT_V2_SDW_MEMORY_ARCHIVE_V2",
-      "SANCTUARY_EXIT_V2_SDW_MEMORY_LOGICAL_ARCHIVE_V2",
     ]);
     expect(MEMORY_ADMISSION_CHANNELS).toEqual([
       "local_write",

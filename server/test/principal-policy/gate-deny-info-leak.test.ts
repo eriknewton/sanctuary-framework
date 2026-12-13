@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4D burn down frozen TypeScript test diagnostics
 /**
  * Regression test for full-sweep #48 (P1): gate denial info-leak.
  *
@@ -19,7 +20,7 @@ import type { ApprovalRequest } from "../../src/principal-policy/types.js";
 
 const VOCABULARY_VALUES = Object.values(AGENT_VISIBLE_DENY_REASONS);
 
-function makeDenyChannel(): ApprovalChannel {
+function makeDenyChannel(): ApprovalChannel & { stop(): Promise<void> } {
   return {
     requestApproval: async (_req: ApprovalRequest) => ({
       decision: "deny" as const,

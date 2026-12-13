@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4E burn down frozen TypeScript test diagnostics
 /**
  * Tests for the Phase 2 Evidence View:
  *   GET /api/posture/evidence  - JSON, operator-gated, filterable
@@ -26,6 +27,9 @@ import {
 } from "../../src/principal-policy/posture-routes.js";
 import { renderPostureEvidenceHTML } from "../../src/principal-policy/posture-evidence-html.js";
 import { createDashboardReadFlightMap } from "../../src/dashboard/read-response.js"; import { createPosturePanelStore } from "../../src/principal-policy/panel-producer.js";
+// Only the evidence fields consumed below; HTTP assertions still check their values.
+type EvidenceResponse = Pick<Awaited<ReturnType<AuditLog["query"]>>, "entries" | "total" | "integrity_findings"> & { origin_machine: string };
+
 const FORTRESS = "fortress:evidence-test";
 
 const servers: Server[] = [];
@@ -92,7 +96,7 @@ describe("GET /api/posture/evidence", () => {
     const base = await serve(baseDeps(log));
     const res = await fetch(`${base}${POSTURE_API_PREFIX}/evidence`);
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = await res.json() as EvidenceResponse;
 
     expect(body.origin_machine).toBe(FORTRESS);
     expect(Array.isArray(body.entries)).toBe(true);
@@ -108,7 +112,7 @@ describe("GET /api/posture/evidence", () => {
     const base = await serve(baseDeps(log));
     const res = await fetch(`${base}${POSTURE_API_PREFIX}/evidence`);
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = await res.json() as EvidenceResponse;
     expect(body.entries).toHaveLength(0);
     expect(body.total).toBe(0);
     expect(body.integrity_findings).toHaveLength(0);
@@ -132,7 +136,7 @@ describe("GET /api/posture/evidence", () => {
     const base = await serve(baseDeps(log));
     const res = await fetch(`${base}${POSTURE_API_PREFIX}/evidence?layer=l1`);
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = await res.json() as EvidenceResponse;
     expect(body.entries.every((e: { layer: string }) => e.layer === "l1")).toBe(true);
   });
 
@@ -156,7 +160,7 @@ describe("GET /api/posture/evidence", () => {
       `${base}${POSTURE_API_PREFIX}/evidence?operation_type=egress_blocked`,
     );
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = await res.json() as EvidenceResponse;
     expect(body.entries.length).toBeGreaterThanOrEqual(1);
     expect(body.entries.every((e: { operation: string }) => e.operation === "egress_blocked")).toBe(true);
   });
@@ -181,7 +185,7 @@ describe("GET /api/posture/evidence", () => {
       `${base}${POSTURE_API_PREFIX}/evidence?result=failure`,
     );
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = await res.json() as EvidenceResponse;
     expect(body.entries.length).toBeGreaterThanOrEqual(1);
     expect(body.entries.every((e: { result: string }) => e.result === "failure")).toBe(true);
   });
@@ -207,7 +211,7 @@ describe("GET /api/posture/evidence", () => {
       `${base}${POSTURE_API_PREFIX}/evidence?agent=${encodeURIComponent(OTHER)}`,
     );
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = await res.json() as EvidenceResponse;
     expect(body.entries.every((e: { identity_id: string }) => e.identity_id === OTHER)).toBe(true);
   });
 
@@ -224,7 +228,7 @@ describe("GET /api/posture/evidence", () => {
     const base = await serve(baseDeps(log));
     const res = await fetch(`${base}${POSTURE_API_PREFIX}/evidence?limit=3`);
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = await res.json() as EvidenceResponse;
     expect(body.entries.length).toBeLessThanOrEqual(3);
   });
 
@@ -241,7 +245,7 @@ describe("GET /api/posture/evidence", () => {
     // the bad param and returns all entries.
     const res = await fetch(`${base}${POSTURE_API_PREFIX}/evidence?layer=l5`);
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = await res.json() as EvidenceResponse;
     expect(Array.isArray(body.entries)).toBe(true);
     expect(body.entries.length).toBeGreaterThanOrEqual(1);
   });
@@ -256,7 +260,7 @@ describe("GET /api/posture/evidence", () => {
     const base = await serve(baseDeps(null));
     const res = await fetch(`${base}${POSTURE_API_PREFIX}/evidence`);
     expect(res.status).toBe(503);
-    const body = await res.json();
+    const body = await res.json() as { error: string };
     expect(body.error).toBe("posture_unavailable");
   });
 
@@ -289,7 +293,7 @@ describe("GET /api/posture/evidence", () => {
     const base = await serve(baseDeps(log));
     const res = await fetch(`${base}${POSTURE_API_PREFIX}/evidence`);
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = await res.json() as EvidenceResponse;
     // The integrity_findings field MUST be present and MUST be an array.  It
     // MUST NOT be null, undefined, or a summary string.  For a clean log it is
     // []; for a log with findings it carries the real findings verbatim.  The

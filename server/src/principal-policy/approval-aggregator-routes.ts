@@ -6,7 +6,7 @@
  * the v1.1 hub routes through one auth pipeline.
  *
  * Mounted under `/api/approval-inbox/*`. Every route runs through the
- * existing `authMiddleware` from `server/src/console/auth-middleware.ts`
+ * existing `authMiddleware` from `server/src/dashboard/auth-middleware.ts`
  * so loopback auto-auth + bearer-token gating come from one shared
  * implementation. No new auth path is introduced.
  *
@@ -36,7 +36,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   authMiddleware,
   type AuthConfig,
-} from "../console/auth-middleware.js";
+} from "../dashboard/auth-middleware.js";
 import { sendCaughtError } from "../http/error-envelope.js";
 import type { AggregatedApprovalStatus, ApprovalAggregator } from "./approval-aggregator.js";
 

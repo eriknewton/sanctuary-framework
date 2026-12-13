@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * Castle Wall allowlist manifest parse + verify tests.
  *
@@ -12,7 +13,7 @@ import {
   CASTLE_WALL_SCHEMA_VERSION_V1,
   CASTLE_WALL_SIGNATURE_SCHEME_V1,
 } from "../../../src/castle-wall/constants.js";
-import { canonicalize } from "../../../src/mesh/canonical-json.js";
+import { canonicalize } from "../../../src/core/canonical-json.js";
 import { toBase64url, stringToBytes } from "../../../src/core/encoding.js";
 import {
   castleWallSigningKeyId,

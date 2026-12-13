@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import "../../helpers/private-tmpdir.js"; // Must stay the first import: scopes TMPDIR to this file and removes it afterwards.
 import { mkdtemp, rm } from "node:fs/promises";
 /**
@@ -14,7 +15,7 @@ import { createServer } from "node:net";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { ed25519 } from "@noble/curves/ed25519";
 
-import { canonicalize } from "../../../src/mesh/canonical-json.js";
+import { canonicalize } from "../../../src/core/canonical-json.js";
 import type {
   EnforcementAvailabilitySnapshot,
   FlowDecisionRecordedNotification,
@@ -885,7 +886,6 @@ it("a forward wall-clock step cannot expire another stream's current negative", 
   elapsed = FRESHNESS_MS;
   expect(store.resolve().status).toBe("live");
 });
-
 it.each(["verification", "replay"] as const)("keeps flow %s failures out of the dedicated diagnostic slot", async failure => {
   const privateKey = ed25519.utils.randomPrivateKey();
   const consumer = makeConsumer({ publicKeyB64url: toBase64url(ed25519.getPublicKey(privateKey)) });

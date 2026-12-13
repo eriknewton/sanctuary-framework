@@ -12,7 +12,7 @@ import {
 import { fortressIdFromStoragePath } from "../dashboard/v1_1/wiring.js";
 import { canonicalHermesFortressPath } from "../hermes-memory-bridge/index.js";
 import { createSdwMemoryAdapter } from "../index.js";
-import { recoverInterruptedExitImportsOrThrow } from "../exit/bundle.js";
+import { recoverInterruptedExitImportsOrThrow } from "../sdw/memory-provenance-signer-prune-journal.js";
 import { AuditLog } from "../operational/audit-log.js";
 import {
   HERMES_INSERT_INTENT_KEY, HERMES_INSERT_INTENT_NAMESPACE,
@@ -198,21 +198,19 @@ export async function runHermesRecoverSave(options: {
         try {
           const auditLog = new AuditLog(storage, masterKey);
           if (apply) {
-            // Classification and deletion must see the recovered fortress, never a half-applied import.
+            // Classification and deletion must see the recovered fortress, never a half-applied journal.
             try {
-              // No journal directory means no import or admission lock; exclusive custody prevents new imports while we skip it.
               const journalExists = await stat(storage.namespacePath(EXIT_IMPORT_JOURNAL_NAMESPACE)).then(() => true, cause => {
                 if ((cause as NodeJS.ErrnoException).code === "ENOENT") return false;
                 throw cause;
               });
               if (journalExists) importsRecovered = (await recoverInterruptedExitImportsOrThrow(storage, auditLog)).recovered > 0;
-            }
-            catch {
+            } catch {
               err.write("Interrupted exit-import recovery did not finish; save recovery was not attempted.\n");
               return 1;
             }
           } else if (await hasInterruptedExitImport(readonlyStorage)) {
-            // Report mode cannot recover an import without breaking its no-mutation contract.
+            // Report mode cannot recover a journal without breaking its no-mutation contract.
             err.write("An interrupted exit import prevents save classification; report mode changed nothing.\n");
             return 1;
           }

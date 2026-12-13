@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * v1.1 dashboard standalone-mode optional panel rendering.
  *
@@ -88,12 +89,12 @@ describe("v1.1 dashboard standalone-mode panel signal", () => {
   it.each([200, 503])("renders the typed standalone-mode signal without Retry at HTTP %s", async (status) => {
     const { readAndRender } = liftReadRenderer();
 
-    const html = await readAndRender("/api/honeypot/tool-traps", {
+    const html = await readAndRender("/api/fleet/roster", {
       status,
       body: dashboardModeNotServedBody("standalone"),
     });
 
-    expect(html).toContain("Tool honeypots: Not available in this dashboard mode.");
+    expect(html).toContain("Fleet roster: Not available in this dashboard mode.");
     expect(html).not.toContain("Retry");
     expect(html).not.toContain("Read failed");
   });
@@ -101,12 +102,12 @@ describe("v1.1 dashboard standalone-mode panel signal", () => {
   it("keeps bare 404s on the existing read-failure surface", async () => {
     const { readAndRender } = liftReadRenderer();
 
-    const html = await readAndRender("/api/honeypot/tool-traps", {
+    const html = await readAndRender("/api/fleet/roster", {
       status: 404,
       body: { error: "not_found" },
     });
 
-    expect(html).toContain("Tool honeypots: Unknown. Read failed (HTTP 404).");
+    expect(html).toContain("Fleet roster: Unknown. Read failed (HTTP 404).");
     expect(html).toContain("Retry");
   });
 
@@ -146,11 +147,11 @@ describe("v1.1 dashboard standalone-mode panel signal", () => {
   ])("keeps %s on the existing read-failure surface", async (_name, response, expected) => {
     const { readAndRender } = liftReadRenderer();
 
-    const html = await readAndRender("/api/honeypot/tool-traps", response);
+    const html = await readAndRender("/api/fleet/roster", response);
 
-    expect(html).toContain(`Tool honeypots: Unknown. ${expected}`);
+    expect(html).toContain(`Fleet roster: Unknown. ${expected}`);
     expect(html).toContain("Retry");
-    expect(html).not.toContain("Tool honeypots: Not available in this dashboard mode.");
-    expect(html).not.toContain("Tool honeypots: 0");
+    expect(html).not.toContain("Fleet roster: Not available in this dashboard mode.");
+    expect(html).not.toContain("Fleet roster: 0");
   });
 });

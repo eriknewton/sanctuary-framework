@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /** Review drills use the production standalone server and its HTTP-served script. */
 import { expect, it, vi } from "vitest";
 import { boot, page, ROUND, SECOND, setDetected, TOKEN } from "../helpers/overview-standalone.js";
@@ -123,12 +124,8 @@ it("refreshes the decision queue without waiting for held home or sovereignty so
   } finally { hold.release(); p.hold(); p.hold(undefined, SOVEREIGNTY); await p.settle(); }
 });
 it("replays a hidden seal re-read for a non-steady source on visibility", async () => {
-  const h = await boot(); const p = await page(h.base, (path, body) => {
-    if (path === "/api/hub/intelligence/status") return JSON.stringify({ data: { surfaces: [] } });
-    if (path === "/api/hub/intelligence/config") return JSON.stringify({ data: {} });
-    return body;
-  });
-  const paths = ["/api/hub/activity", "/api/hub/intelligence/status"];
+  const h = await boot(); const p = await page(h.base);
+  const paths = ["/api/hub/activity"];
   for (const path of paths) p.read(`scheduleSealFreshnessRefresh(${JSON.stringify(path)}, { current: true, refreshAt: Date.now() + 1 })`);
   p.visibility(true); await p.advance(ROUND + DEADLINE);
   const before = paths.map(path => p.calls.filter(call => call === path).length);
@@ -137,22 +134,7 @@ it("replays a hidden seal re-read for a non-steady source on visibility", async 
     expect(p.calls.filter(call => call === path), path).toHaveLength(before[index] + 1);
     expect(p.peak.get(path), path).toBe(1);
   });
-  const config = "/api/hub/intelligence/config"; const status = paths[1]; const hold = deferred();
-  p.hold(hold.promise, config);
-  void p.read('loadPanel(jobsForPaths(["/api/hub/intelligence"])[0], true)');
-  try {
-    await vi.waitFor(() => expect(p.read(`sourceRead(${JSON.stringify(config)}).transportPending`)).toBe(true));
-    p.read(`scheduleSealFreshnessRefresh(${JSON.stringify(status)}, { current: true, refreshAt: Date.now() + 1 })`);
-    p.visibility(true); await p.advance(ROUND + DEADLINE + 1, false); // Pass the seal reread floor, UI deadline and first retry backoff.
-    expect(p.read(`sourceRead(${JSON.stringify(status)}).catchUp`)).toBe(true);
-    const held = p.calls.filter(path => path === config).length;
-    const previous = p.calls.filter(path => path === status).length;
-    p.visibility(false); await p.advance(0, false);
-    expect(p.calls.filter(path => path === status)).toHaveLength(previous);
-    expect(p.calls.filter(path => path === config)).toHaveLength(held);
-  } finally { hold.release(); p.hold(undefined, config); await p.settle(); }
-  await p.advance(0);
-  expect(p.peak.get(config)).toBe(1);
+
 });
 it("polls immediately on visibility while fallback polling is active", async () => {
   const h = await boot(); const p = await page(h.base);
@@ -162,36 +144,16 @@ it("polls immediately on visibility while fallback polling is active", async () 
   expect(p.calls.filter(path => path === "/api/hub/activity")).toHaveLength(before + 1);
   expect(p.peak.get(HOME)).toBe(1);
 });
-it("renders monthly and daily budgets and gives anomaly counts precedence over mode absence", async () => {
+it("renders monthly and daily budgets", async () => {
   const h = await boot(); const p = await page(h.base, (path, body) => {
     if (path === "/api/hub/agents") {
       const value = JSON.parse(body); value.data.agents[0].budget_summary = { monthly: { used: 1, cap: 10, unit: "USD" } }; return JSON.stringify(value);
     }
-    if (path === "/api/anomaly/findings") return JSON.stringify({ data: { findings: [{ finding_id: "fixture", summary: "Fixture anomaly", severity: "high" }] } });
     return body;
   });
   expect(p.main.innerHTML).toContain("1 of 10 USD monthly");
   expect(p.main.innerHTML).not.toContain("No budget set");
-  expect(p.main.innerHTML).toContain('Open Sentinel findings</a><span class="ot-value">1</span>');
-  expect(p.main.innerHTML).toContain("anomaly detector findings");
-  expect(p.main.innerHTML).toContain("Fixture anomaly");
-  expect(p.main.innerHTML).not.toContain("Sentinel findings Unknown");
-  expect(p.main.innerHTML).not.toContain("Retry Sentinel findings");
   expect(p.read('agentBudgetText({budget_summary:{daily:{used:2,cap:3,unit:"USD"},monthly:{used:4,cap:5,unit:"USD"}}})')).toBe("2 of 3 USD daily · 4 of 5 USD monthly");
-});
-it("never offers Retry or Unknown for feeds positively absent in this mode", async () => {
-  const h = await boot(); const p = await page(h.base);
-  expect(p.main.innerHTML).toContain("Sentinel feed not part of this mode");
-  expect(p.main.innerHTML).not.toContain("Sentinel findings Unknown");
-  expect(p.main.innerHTML).not.toContain("Retry Anomaly findings");
-  expect(p.main.innerHTML).not.toContain("Retry Sentinel findings");
-});
-it("labels a failed anomaly read separately from the absent Sentinel feed", async () => {
-  const h = await boot(); const p = await page(h.base, (path, body) => path === "/api/anomaly/findings" ? "{}" : body);
-  expect(p.main.innerHTML).toContain("Anomaly findings Unknown");
-  expect(p.main.innerHTML).toContain("Retry Anomaly findings");
-  expect(p.main.innerHTML).not.toContain("Sentinel findings Unknown");
-  expect(p.main.innerHTML).not.toContain("Retry Sentinel findings");
 });
 it("coalesces visibility into exactly one trailing poll when a polling read is in flight", async () => {
   const h = await boot(); const p = await page(h.base); const hold = deferred(); p.hold(hold.promise);

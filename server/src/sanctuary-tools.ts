@@ -31,9 +31,6 @@ const PASSPHRASE_BACKUP_WARNING =
 import { derivePurposeKey } from "./core/key-derivation.js";
 import { toBase64url } from "./core/encoding.js";
 import { createIdentity } from "./core/identity.js";
-import { generateSHR, type ReputationEvidence } from "./shr/generator.js";
-import { gatherReputationEvidence } from "./shr/tools.js";
-import type { ReputationStore } from "./reputation/reputation-store.js";
 import { assertAdmissibleIdentityLabel } from "./signing/reserved-label.js";
 
 export interface SanctuaryToolsOptions {
@@ -43,12 +40,6 @@ export interface SanctuaryToolsOptions {
   auditLog: AuditLog;
   policy: PrincipalPolicy;
   keyProtection: "passphrase" | "hardware-key" | "recovery-key";
-  /**
-   * Optional reputation store. When provided, identity-bundle exports
-   * include an SHR with L4 degradation evidence reflecting the current
-   * reputation state.
-   */
-  reputationStore?: ReputationStore;
 }
 
 /**
@@ -89,40 +80,8 @@ function validateVerascoreUrl(
 export function createSanctuaryTools(
   opts: SanctuaryToolsOptions
 ): { tools: ToolDefinition[] } {
-  const { config, identityManager, masterKey, auditLog, policy, keyProtection, reputationStore } = opts;
+  const { config, identityManager, masterKey, auditLog, policy, keyProtection } = opts;
   const identityEncKey = derivePurposeKey(masterKey, "identity-encryption");
-
-  /**
-   * Build L4 evidence for an existing identity. Returns undefined when
-   * no reputation store is configured (generator then leaves L4 alone).
-   */
-  async function reputationEvidenceForIdentity(
-    identity: { identity_id: string; did: string }
-  ): Promise<ReputationEvidence | undefined> {
-    if (!reputationStore) return undefined;
-    return gatherReputationEvidence(reputationStore, auditLog, identity);
-  }
-
-  /**
-   * Build empty L4 evidence for a brand-new identity (bootstrap path).
-   * The identity was just created so `NO_REPUTATION_HISTORY` and
-   * `NO_VERASCORE_LINK` will always fire — that's the truth of the state.
-   */
-  function emptyReputationEvidence(): ReputationEvidence {
-    return {
-      attestation_count: 0,
-      tier_distribution: {
-        "verified-sovereign": 0,
-        "verified-degraded": 0,
-        "self-attested": 0,
-        "unverified": 0,
-      },
-      most_recent_attestation_at: null,
-      dispute_count: 0,
-      context_breakdown: {},
-      verascore_linked: false,
-    };
-  }
 
   const tools: ToolDefinition[] = [
     // ─── sanctuary_bootstrap ───────────────────────────────────────────
@@ -131,9 +90,7 @@ export function createSanctuaryTools(
       description:
         "One-shot bootstrap for a new sovereign agent identity. " +
         "Generates an Ed25519 keypair, stores the encrypted identity, " +
-        "constructs an SHR, and OPTIONALLY publishes to Verascore when publish=true " +
-        "and auto-publish is enabled. Returns DID/profile URL/tier plus published status. " +
-        "Tier 1: requires operator approval, because it mints a new identity and may publish.",
+        "and returns its DID and identity id. Tier 1: requires operator approval.",
       inputSchema: {
         type: "object",
         properties: {
@@ -141,24 +98,12 @@ export function createSanctuaryTools(
             type: "string",
             description: "Human-readable label for the new identity (default: 'sovereign-agent')",
           },
-          verascore_url: {
-            type: "string",
-            description: "Verascore base URL. Defaults to server config / SANCTUARY_VERASCORE_URL.",
-          },
-          publish: {
-            type: "boolean",
-            description: "Whether to publish the SHR to Verascore. Defaults to true.",
-          },
         },
       },
       handler: async (args) => {
         const label = (args.label as string) || "sovereign-agent";
         // Reserved role labels refuse new admission before key generation, storage or the bootstrap audit.
         assertAdmissibleIdentityLabel(label);
-        const publish = args.publish === undefined ? true : Boolean(args.publish);
-        const verascoreUrl =
-          (args.verascore_url as string) || config.verascore.url || "https://verascore.ai";
-
         // 1. Generate + persist new identity
         const { publicIdentity, storedIdentity } = createIdentity(
           label,
@@ -172,133 +117,12 @@ export function createSanctuaryTools(
           did: publicIdentity.did,
         });
 
-        // 2. Generate SHR for the new identity.
-        // A brand-new identity has no reputation and no Verascore link,
-        // so the emitter will produce NO_REPUTATION_HISTORY + NO_VERASCORE_LINK.
-        const shr = generateSHR(publicIdentity.identity_id, {
-          config,
-          identityManager,
-          masterKey,
-          l4Evidence: emptyReputationEvidence(),
-        });
-        if (typeof shr === "string") {
-          return toolResult({
-            error: `Identity created but SHR generation failed: ${shr}`,
-            did: publicIdentity.did,
-            identity_id: publicIdentity.identity_id,
-          });
-        }
-
-        // 3. Optionally publish to Verascore
-        const agentSlug = publicIdentity.did
-          .replace(/[^a-zA-Z0-9-]/g, "-")
-          .toLowerCase();
-        const profileUrl = `${verascoreUrl.replace(/\/$/, "")}/agent/${publicIdentity.did}`;
-
-        if (!publish || !config.verascore.auto_publish_to_verascore) {
-          void auditLog.append("l4", "sanctuary_bootstrap", publicIdentity.identity_id, {
-            did: publicIdentity.did,
-            published: false,
-          });
-          return toolResult({
-            did: publicIdentity.did,
-            identity_id: publicIdentity.identity_id,
-            profileUrl,
-            tier: "self-attested",
-            published: false,
-            passphrase_warning: PASSPHRASE_BACKUP_WARNING,
-          });
-        }
-
-        // Validate Verascore URL
-        const urlCheck = validateVerascoreUrl(verascoreUrl, config.verascore.url);
-        if (!urlCheck.ok) {
-          return toolResult({
-            error: urlCheck.error,
-            did: publicIdentity.did,
-            identity_id: publicIdentity.identity_id,
-          });
-        }
-
-        // Build + sign payload
-        const publishData = {
-          sovereigntyLayers: shr.body.layers,
-          capabilities: shr.body.capabilities,
-          degradations: shr.body.degradations,
+        return toolResult({
           did: publicIdentity.did,
-          label,
-        };
-        const payloadBytes = new TextEncoder().encode(JSON.stringify(publishData));
-
-        let signatureB64: string;
-        try {
-          const sigBytes = identitySign(
-            payloadBytes,
-            storedIdentity.encrypted_private_key,
-            identityEncKey
-          );
-          signatureB64 = toBase64url(sigBytes);
-        } catch (err) {
-          return toolResult({
-            error: "Failed to sign bootstrap payload",
-            details: err instanceof Error ? err.message : String(err),
-            did: publicIdentity.did,
-          });
-        }
-
-        const body = {
-          agentId: agentSlug,
-          signature: signatureB64,
-          publicKey: publicIdentity.public_key,
-          type: "shr",
-          data: publishData,
-        };
-
-        try {
-          const response = await fetch(`${verascoreUrl.replace(/\/$/, "")}/api/publish`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(body),
-          });
-          const result = (await response.json().catch(() => ({}))) as Record<
-            string,
-            unknown
-          >;
-
-          void auditLog.append("l4", "sanctuary_bootstrap", publicIdentity.identity_id, {
-            did: publicIdentity.did,
-            verascore_url: verascoreUrl,
-            status: response.status,
-            published: response.ok,
-          });
-
-          return toolResult({
-            did: publicIdentity.did,
-            identity_id: publicIdentity.identity_id,
-            profileUrl,
-            tier: "self-attested",
-            published: response.ok,
-            verascore_status: response.status,
-            verascore_response: result,
-            passphrase_warning: PASSPHRASE_BACKUP_WARNING,
-          });
-        } catch (err) {
-          void auditLog.append("l4", "sanctuary_bootstrap", publicIdentity.identity_id, {
-            did: publicIdentity.did,
-            error: err instanceof Error ? err.message : String(err),
-          });
-          return toolResult({
-            did: publicIdentity.did,
-            identity_id: publicIdentity.identity_id,
-            profileUrl,
-            tier: "self-attested",
-            published: false,
-            warning: `Identity created but Verascore publish failed: ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-            passphrase_warning: PASSPHRASE_BACKUP_WARNING,
-          });
-        }
+          identity_id: publicIdentity.identity_id,
+          published: false,
+          passphrase_warning: PASSPHRASE_BACKUP_WARNING,
+        });
       },
     },
 
@@ -350,7 +174,7 @@ export function createSanctuaryTools(
     {
       name: "sanctuary_export_identity_bundle",
       description:
-        "Export a signed, portable identity bundle: { publicKey, did, shr, attestations }. " +
+        "Export a signed, portable identity bundle: { publicKey, did, attestations }. " +
         "The bundle is signed with the identity's Ed25519 key so a recipient can verify " +
         "authenticity against the public key. Private keys are never included. " +
         "Tier 1: requires operator approval, because the bundle leaves the local store.",
@@ -379,14 +203,6 @@ export function createSanctuaryTools(
           });
         }
 
-        const l4Evidence = await reputationEvidenceForIdentity(identity);
-        const shr = generateSHR(identity.identity_id, {
-          config,
-          identityManager,
-          masterKey,
-          l4Evidence,
-        });
-
         const attestations = (args.attestations as unknown[] | undefined) ?? [];
 
         const body = {
@@ -396,7 +212,6 @@ export function createSanctuaryTools(
           identity_id: identity.identity_id,
           label: identity.label,
           key_type: identity.key_type,
-          shr: typeof shr === "string" ? null : shr,
           attestations,
           exported_at: new Date().toISOString(),
         };

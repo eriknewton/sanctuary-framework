@@ -93,27 +93,17 @@ import {
 } from "./posture.js";
 import {
   reverifyEntryProducerSignature,
-  reverifyBrokerEntryProducerSignature,
   enforcementEntryCounts,
   livenessEntryCounts,
-  brokerLivenessEntryCounts,
   producerSignedDedupKey,
   subjectEvidenceForReverifiedEntry,
   signedCanonicalSubjectIssue,
-  brokerProducerSignedDedupKey,
-  brokerSignedOperationMatchesEntry,
   signedCanonicalOperation,
   type EntryReverifyBasis,
   type EntryReverifyResult,
   type VerifyProducerSignatureFn,
-} from "./producer-reverify.js";
+} from "../castle-wall/producer-reverify.js";
 import { CASTLE_WALL_HEARTBEAT_OPERATION } from "../castle-wall/constants.js";
-import {
-  BROKER_DAEMON_HEARTBEAT_OPERATION,
-  BROKER_DAEMON_STAND_DOWN_OPERATION,
-  BROKER_DAEMON_AUDIT_PROVENANCE_KEY,
-  BROKER_DAEMON_AUDIT_PROVENANCE_VALUE,
-} from "../broker-mcp/liveness-constants.js";
 import {
   assertPluginMatcherDisjoint,
   buildPluginHealthRows,
@@ -132,37 +122,6 @@ import {
   fortressIdFromProtectionSubject,
   type ProtectionSubjectMatchMode,
 } from "../castle-wall/subject-binding.js";
-
-/**
- * Liveness-op set for the broker daemon's process-liveness heartbeat (Option C).
- * A frozen single-element set, mirroring `CASTLE_WALL_LIVENESS_OPERATIONS`. Kept
- * DISJOINT from the event-driven `secret_broker` row's invocation ops
- * (`broker_token_issued` / `broker_token_denied`): a liveness beat proves the
- * PROCESS is up, NOT that a token decision happened.
- */
-const BROKER_DAEMON_LIVENESS_OPERATIONS: ReadonlySet<string> = Object.freeze(
-  new Set<string>([BROKER_DAEMON_HEARTBEAT_OPERATION]),
-);
-
-/**
- * Stand-down op set for the broker daemon (Option C false-RED parity with the
- * corrected Castle Wall Slice-2 pattern): a clean operator stop records this so a
- * deliberate shutdown is NOT misread as a silent death.
- */
-const BROKER_DAEMON_STAND_DOWN_OPERATIONS: ReadonlySet<string> = Object.freeze(
-  new Set<string>([BROKER_DAEMON_STAND_DOWN_OPERATION]),
-);
-
-/**
- * The broker daemon row's `invocationOps` is the EMPTY frozen set. A liveness
- * heartbeat is NOT request-correctness evidence, so this row can NEVER reach the
- * green `active` branch (which requires a fresh invocation) - green is
- * STRUCTURALLY impossible, not merely policy. Exported-by-reference as a single
- * frozen empty set to make that intent explicit and unforgeable.
- */
-const BROKER_DAEMON_NO_INVOCATION_OPS: ReadonlySet<string> = Object.freeze(
-  new Set<string>(),
-);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -275,15 +234,6 @@ export const CASTLE_WALL_PRODUCER_SIGNATURE_SCHEME: ProducerSignatureScheme =
     livenessCounts: livenessEntryCounts,
     signedOperationMatches: signedOperationMatchesEntry,
     dedupKey: producerSignedDedupKey,
-  });
-
-export const BROKER_DAEMON_PRODUCER_SIGNATURE_SCHEME: ProducerSignatureScheme =
-  Object.freeze({
-    reverify: reverifyBrokerEntryProducerSignature,
-    enforcementCounts: () => false,
-    livenessCounts: brokerLivenessEntryCounts,
-    signedOperationMatches: brokerSignedOperationMatchesEntry,
-    dedupKey: brokerProducerSignedDedupKey,
   });
 
 /**
@@ -664,58 +614,6 @@ export const SLICE1_FEATURE_REGISTRY: ReadonlyArray<FeatureRegistryEntry> =
       brokenZeroDetectable: false,
     },
     {
-      // Observability (Option C, Erik-ratified): PROCESS-LIVENESS of the
-      // long-running `sanctuary broker-server` MCP daemon. ADDITIVE on the
-      // event-driven `secret_broker` row above (which stays UNCHANGED): that row
-      // counts token decisions; THIS row answers only "is the broker daemon
-      // process still alive, or did it silently die in a quiet window?".
-      //
-      // HONEST SCOPE (the multi-angle review hammers this): a heartbeat proves
-      // ONLY that this daemon PROCESS is up. It does NOT prove the broker would
-      // correctly mint or deny a token (no enforcement evidence exists for that),
-      // NOT that the keychain backend is reachable, and says NOTHING about the
-      // per-invocation `sanctuary secrets` CLI / in-server tool path. The UI copy
-      // reads "broker daemon alive" / process liveness, NEVER "broker healthy" or
-      // green.
-      //
-      // `invocationOps` is the EMPTY set, so green (`active`) is STRUCTURALLY
-      // impossible: the `active` branch requires a fresh invocation, and there is
-      // no invocation vocabulary here. A heartbeat can only move the
-      // absence-of-evidence case from `unknown` toward an honest
-      // daemon-alive-but-idle vs silently-dead split; it never earns green.
-      //
-      // PRODUCER-SIGNED basis: the broker daemon owns a dedicated Ed25519
-      // liveness producer key. The reader requires a verified signature and a
-      // strictly increasing signed seq, so marker-only, wrong-key, and replayed
-      // beats cannot suppress the dead-daemon alarm.
-      id: "secret_broker_daemon",
-      label: "Secret broker daemon (process liveness)",
-      layer: "l3",
-      liveness: "self_reporting",
-      // EMPTY by design: a heartbeat never proves request-correctness, so this
-      // row can never read `active`/green.
-      invocationOps: BROKER_DAEMON_NO_INVOCATION_OPS,
-      // The periodic process-liveness heartbeat.
-      livenessOps: BROKER_DAEMON_LIVENESS_OPERATIONS,
-      // A clean operator stop relabels the otherwise-silent quiet window as an
-      // honest intentional stand-down (false-RED parity with Castle Wall #657).
-      standDownOps: BROKER_DAEMON_STAND_DOWN_OPERATIONS,
-      // Marker is a pre-filter; the producer signature is the authority.
-      provenanceMarker: {
-        key: BROKER_DAEMON_AUDIT_PROVENANCE_KEY,
-        value: BROKER_DAEMON_AUDIT_PROVENANCE_VALUE,
-      },
-      producerSignatureScheme: BROKER_DAEMON_PRODUCER_SIGNATURE_SCHEME,
-      rejectNonMonotonicSignedLiveness: true,
-      noHeartbeatFaultWhenProducerKeyPresent: true,
-      // Silent death of the broker DAEMON process is now detectable from a
-      // missing heartbeat (true). NOTE: this is detectable for the long-running
-      // DAEMON only; the event-driven `secret_broker` row's broken-zero (a
-      // silently-disabled broker that emits no token events) remains UNDETECTABLE
-      // - both facts coexist and the disclosure block states both honestly.
-      brokenZeroDetectable: true,
-    },
-    {
       id: "approval_gates",
       label: "Human-approval gates",
       layer: "l2",
@@ -740,66 +638,6 @@ export const SLICE1_FEATURE_REGISTRY: ReadonlyArray<FeatureRegistryEntry> =
           "unified_inbox_entry_deduped",
         ]),
       ),
-      brokenZeroDetectable: false,
-    },
-    {
-      // The ALWAYS-ON Tier A query-privacy feature: fingerprintable HTTP
-      // headers are stripped from every outbound substrate call, structurally
-      // unconditional (no operator opt-out), emitting
-      // `query_anonymity_headers_stripped` on every wrapped fetch
-      // (`query-anonymity/header-strip.ts`; wired in `intelligence/selector.ts`).
-      //
-      // HONESTY (do NOT relabel to "anonymity"): this is metadata hygiene, not
-      // anonymity. Stripping fingerprintable headers reduces what the substrate
-      // provider can correlate, but the provider still sees the query CONTENT
-      // and the authenticated API key. The row label and any panel copy must say
-      // "header strip" / "metadata", never imply the queries are anonymous. See
-      // the Phase 2 design overclaim flag (2026-06-19 §2.1 C).
-      //
-      // It is `event_driven`: it only writes to the audit log when a call
-      // actually went out, so a quiet window is genuinely ambiguous (no calls vs
-      // silently bypassed are indistinguishable from counts alone). Quiet renders
-      // the distinct non-green `unconfirmed` chip, NEVER green - the broker is
-      // broken-zero-undetectable, so absence is not evidence of health.
-      id: "header_strip",
-      label: "Query-privacy header strip (metadata)",
-      layer: "l2",
-      liveness: "event_driven",
-      invocationOps: Object.freeze(
-        new Set<string>(["query_anonymity_headers_stripped"]),
-      ),
-      brokenZeroDetectable: false,
-    },
-    {
-      // Tier B PII rewrite (OPT-IN, off by default). Distinct from the Tier A
-      // `header_strip` row above.
-      //
-      // Rho-2.5 (live-wiring fix): the row now counts the op the LIVE scrub
-      // path ACTUALLY emits. The consent-gated redactor installed on the
-      // production selector emits `intelligence_pii_redaction_event` on every
-      // call, stamping `filter_tier: 2` on a REAL Tier 2 scrub and
-      // `filter_tier: 1` on the toggled-off passthrough. The `provenanceMarker`
-      // gates this row on `filter_tier === 2`, so:
-      //   - a passthrough (Tier B off / unconsented) emits filter_tier:1 and
-      //     does NOT green the row;
-      //   - administrative housekeeping (config update / consent record) emits
-      //     a different op entirely and cannot green the row;
-      //   - only a genuine Tier 2 scrub of a live query greens it.
-      // This replaces the prior `query_anonymity_pii_rewritten` key, which no
-      // live path emitted (the redactor reports via the selector's
-      // `emitRedactionEvent`, not `emitPiiRewriteAudit`), so the row was stuck
-      // amber even during real scrubbing. The honest signal is the op that
-      // fires.
-      id: "privacy_strips",
-      label: "Query-privacy PII rewrite (opt-in)",
-      layer: "l2",
-      liveness: "event_driven",
-      invocationOps: Object.freeze(
-        new Set<string>(["intelligence_pii_redaction_event"]),
-      ),
-      // Count ONLY a real Tier 2 scrub, never the filter_tier:1 passthrough
-      // emitted on the same op when Tier B is off/unconsented.
-      provenanceMarker: { key: "filter_tier", value: 2 },
       brokenZeroDetectable: false,
     },
   ]);
@@ -1903,13 +1741,8 @@ export async function buildFeatureHealthPanel(
   const inFreshness = upperBounded(freshnessEntries);
 
   const rows = registry.map((feature) => {
-    const isBrokerDaemon = feature.id === "secret_broker_daemon";
-    const featurePinnedProducerKey = isBrokerDaemon
-      ? input.brokerPinnedProducerKeyB64url ?? null
-      : input.pinnedProducerKeyB64url ?? null;
-    const featureProducerKeyUnavailable = isBrokerDaemon
-      ? input.brokerProducerKeyExpectedButUnavailable === true
-      : false;
+    const featurePinnedProducerKey = input.pinnedProducerKeyB64url ?? null;
+    const featureProducerKeyUnavailable = false;
     // Descriptive-only trailing volume (no-auto-baselining boundary): computed
     // from the SAME in-window read and passed in as pure context. It is echoed
     // onto the row and NEVER influences the status decision.
@@ -2041,12 +1874,8 @@ export async function buildFeatureHealthPanel(
       // false red `dead_no_heartbeat` when lifecycle history is complete.
       silent_death_distinguished_from_intentional_stop:
         detectionEvidenceComplete,
-      // Broker Option C: the long-running broker DAEMON process now emits a
-      // liveness heartbeat, so its silent death is detectable on the
-      // `secret_broker_daemon` row. Process-liveness only - this does NOT make
-      // the event-driven `secret_broker` row's broken-zero detectable (that flag
-      // above stays true). Both honest facts coexist.
-      broker_daemon_silent_death_detectable: detectionEvidenceComplete,
+      // The secondary broker daemon and its heartbeat have been retired.
+      broker_daemon_silent_death_detectable: false,
     },
   };
 }

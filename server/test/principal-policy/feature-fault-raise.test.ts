@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4D burn down frozen TypeScript test diagnostics
 /**
  * Feature-fault OS-notification RAISE PATH merge-bar invariants.
  *
@@ -82,7 +83,7 @@ function nativeRow(over: Partial<FeatureHealthRow> & {
     broken_zero_detectable: over.broken_zero_detectable ?? true,
     audit_integrity_ok: over.audit_integrity_ok ?? true,
     freshness_window_ms: over.freshness_window_ms ?? 300_000,
-  };
+  } as FeatureHealthRow; // Preserve the partial raise-path fixture; volume fields are not consumed.
 }
 
 function pluginRow(over: Partial<PluginHealthRow> & {
@@ -129,7 +130,7 @@ function panel(over: Partial<FeatureHealthPanel> & {
       silent_death_distinguished_from_intentional_stop: true,
       broker_daemon_silent_death_detectable: true,
     },
-  };
+  } as FeatureHealthPanel; // Raise-path fixtures do not exercise the sealed-region panel field.
 }
 
 /** Real in-memory inbox bridge: the notification sink. NO OS banner is opened. */
@@ -499,7 +500,7 @@ describe("feature-fault raise path - the 3 fault classes only", () => {
       ],
     });
     const buildPanel = vi
-      .fn<[], Promise<FeatureHealthPanel>>()
+      .fn<() => Promise<FeatureHealthPanel>>()
       .mockResolvedValueOnce(activePanel) // cycle 1: active, no fault
       .mockResolvedValueOnce(offPanel); // cycle 2: went off -> silent_off
     const raiser = new FeatureFaultRaiser({ bridge, buildPanel });
@@ -516,7 +517,7 @@ describe("feature-fault raise path - the 3 fault classes only", () => {
   it("FeatureFaultRaiser swallows a panel-build failure without raising or throwing", async () => {
     const { bridge, ingests } = makeRecordingBridge();
     const buildPanel = vi
-      .fn<[], Promise<FeatureHealthPanel>>()
+      .fn<() => Promise<FeatureHealthPanel>>()
       .mockRejectedValue(new Error("audit read failed"));
     const raiser = new FeatureFaultRaiser({ bridge, buildPanel });
     await expect(raiser.evaluate()).resolves.toEqual([]);

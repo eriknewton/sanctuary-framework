@@ -166,7 +166,7 @@ export function analyzeSovereignty(
   const cognitive = assessCognitive(env, config);
   const operational = assessOperational(env, config, runtime);
   const disclosure = assessDisclosure(env, config, runtime);
-  const reputation = assessReputation(env, config);
+  const reputation = assessReputation();
 
   const cognitiveScore = scoreCognitive(cognitive);
   const operationalScore = scoreOperational(operational);
@@ -177,20 +177,10 @@ export function analyzeSovereignty(
   const auditHealthPenalty = scoreAuditHealthPenalty(env);
   const overallScore = Math.max(0, baseScore - auditHealthPenalty);
 
-  // Honesty (audit seam #5, level layer): the top "full" level is reserved for a
-  // posture where nothing optional is left off. The numeric score qualifying
-  // (>= 80) is necessary but NOT sufficient - the optional sovereignty layers
-  // that would otherwise be open gaps (context-gating, ZK proofs) must actually
-  // be enabled. Otherwise a default install (context-gating + ZK default OFF)
-  // scores 89 and would have read "full" at the one-word headline verdict,
-  // re-committing a milder form of the exact overclaim the score fix removed: a
-  // reader of the level label would see "full" while optional layers are off.
-  // When the score qualifies numerically but those layers are off, we report the
-  // next band down ("partial"); GAP-L2-003 (and the L3 disclosure gap) still
-  // surface, telling the operator exactly what to enable to reach "full".
+  // A full score band cannot establish full sovereignty while a declared layer is absent.
   const optionalLayersFullyEnabled =
     operational.context_gating === true && disclosure.zero_knowledge_proofs === true;
-  const sovereigntyLevel = overallScore >= 80 && optionalLayersFullyEnabled
+  const sovereigntyLevel = overallScore >= 80 && optionalLayersFullyEnabled && reputation.status === "active"
     ? "full"
     : overallScore >= 50
       ? "partial"
@@ -402,40 +392,15 @@ function assessDisclosure(
   };
 }
 
-function assessReputation(
-  env: EnvironmentFingerprint,
-  _config: SanctuaryConfig
-): ReputationAuditResult {
-  const findings: string[] = [];
-  const sanctuaryActive = env.sanctuary_installed;
-
-  const reputationPortable = sanctuaryActive;
-  const reputationSigned = sanctuaryActive;
-  const sybilDetection = sanctuaryActive;
-  const sovereigntyGated = sanctuaryActive;
-
-  if (sanctuaryActive) {
-    findings.push("Signed EAS-compatible attestations active");
-    findings.push("Reputation export/import available");
-    findings.push("Sybil detection heuristics enabled");
-    findings.push("Sovereignty-gated reputation tiers active");
-  } else {
-    findings.push("No portable reputation system detected");
-  }
-
-  const status = reputationPortable && reputationSigned && sovereigntyGated
-    ? "active"
-    : reputationPortable || reputationSigned
-      ? "partial"
-      : "inactive";
-
+function assessReputation(): ReputationAuditResult {
+  // Installation alone cannot establish a capability removed from the shipped graph.
   return {
-    status,
-    reputation_portable: reputationPortable,
-    reputation_signed: reputationSigned,
-    reputation_sybil_detection: sybilDetection,
-    sovereignty_gated_tiers: sovereigntyGated,
-    findings,
+    status: "inactive",
+    reputation_portable: false,
+    reputation_signed: false,
+    reputation_sybil_detection: false,
+    sovereignty_gated_tiers: false,
+    findings: ["Portable reputation is not implemented"],
   };
 }
 
@@ -779,10 +744,7 @@ function generateGaps(
         ? "OpenClaw has no reputation system. Your agent's track record exists only in " +
           "conversation history, which is not structured, signed, or portable."
         : null,
-      sanctuary_solution:
-        "Sanctuary's L4 provides signed EAS-compatible attestations that are self-custodied, " +
-        "portable, and cryptographically verifiable. Your reputation is yours, not your " +
-        "platform's. Use sanctuary/reputation_record to start building portable reputation.",
+      sanctuary_solution: "Portable reputation is not implemented in this build.",
     });
   }
 
@@ -796,7 +758,7 @@ function generateRecommendations(
   cognitive: CognitiveAuditResult,
   operational: OperationalAuditResult,
   disclosure: DisclosureAuditResult,
-  reputation: ReputationAuditResult
+  _reputation: ReputationAuditResult
 ): Recommendation[] {
   const recs: Recommendation[] = [];
 
@@ -862,15 +824,6 @@ function generateRecommendations(
     });
   }
 
-  if (!reputation.reputation_signed) {
-    recs.push({
-      priority: 6,
-      action: "Start recording reputation attestations from completed interactions",
-      tool: "reputation_record",
-      effort: "minutes",
-      impact: "medium",
-    });
-  }
 
   if (!disclosure.selective_disclosure_policy) {
     recs.push({

@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * sanctuary_active_protections reads the audit log as an agent reader: a
  * refused broker request leaves its output byte-equal to a world without
@@ -8,7 +9,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Backend } from "../../src/disclosure/broker/backend-interface.js";
 import { SecretNotFoundError } from "../../src/disclosure/broker/backend-interface.js";
 import { Broker } from "../../src/disclosure/broker/broker.js";
-import { createBrokerMcpServer } from "../../src/broker-mcp/broker-server.js";
 import { AuditLog, BROKER_OPS, runInCallScope, settleCallOutcome } from "../../src/operational/audit-log.js";
 import { MemoryStorage } from "../../src/storage/memory.js";
 import { generateRandomKey } from "../../src/core/random.js";
@@ -59,104 +59,7 @@ function backend(): Backend {
   };
 }
 
-/** One world: a broker server and the cooperative surface over one audit log, with no bound session. */
-async function world() {
-  const storage = new MemoryStorage();
-  const masterKey = generateRandomKey();
-  const auditLog = new AuditLog(storage, masterKey);
-  const broker = new Broker({
-    backend: backend(),
-    auditLog,
-    surrogateBoundSecrets: new Set(["bound-key"]),
-    grants: [
-      { skill: "gmail-triage", secret: "openai-api-key", scope: "read" },
-      { skill: "gmail-triage", secret: "bound-key", scope: "read" },
-    ],
-    principalIdentityId: IDENTITY,
-  });
-  const server = createBrokerMcpServer(broker, {
-    skill: "gmail-triage",
-    agentId: "nsa",
-    identityId: IDENTITY,
-    tenantId: "tenant-alpha",
-    fortressId: "fortress-alpha",
-    audience: "sanctuary-broker",
-  });
-  const brokerHandler = (server as unknown as { _requestHandlers: Map<string, Handler> })._requestHandlers.get("tools/call")!;
-  const stateStore = new StateStore(storage, masterKey);
-  const { tools: l1Tools, identityManager, namespaceRegistry } = createL1Tools(stateStore, storage, masterKey, "recovery-key", auditLog,
-    { sessionBindingBootState: () => "state_BOUND_NAMED", currentSessionBinding: () => undefined });
-  await identityManager.load();
-  const { tools } = createAgentNativeCooperativeTools({
-    baselineNamespaceInserts: recordingNamespaceInserts(),
-    identityManager,
-    namespaceRegistry,
-    auditLog,
-    currentSessionBinding: () => undefined,
-    primitiveTools: l1Tools,
-    storage,
-    approvalProofStore: new ApprovalProofStore(),
-    // A conclusive absence, so the broker rows are judged on their audit evidence alone.
-    resolveBrokerProducerKey: async () => ({ keyB64url: null, observation: "absent" }),
-  });
-  const protections = tools.find((t) => t.name === COOPERATIVE_TOOL_NAMES.activeProtections)!;
-  return {
-    auditLog,
-    requestToken: async (secret: string) => {
-      const result = await brokerHandler({ method: "tools/call", params: { name: "broker/request_token", arguments: { skill: "gmail-triage", secret } } }, { signal: new AbortController().signal });
-      expect(result.isError).toBe(true);
-    },
-    /**
-     * The tool's whole result, every content block plus isError and every envelope field, serialized with
-     * timestamps and its own audit reference normalized; a difference in any block is a difference here.
-     */
-    read: async () => {
-      await auditLog.flush();
-      const result = await protections.handler({}, "agent:protections", {});
-      return JSON.stringify(result).replace(ISO_TIMESTAMP, "<timestamp>").replace(AUDIT_REF, "<audit_ref>");
-    },
-  };
-}
-
 describe("sanctuary_active_protections follows the agent visibility rule", () => {
-  it("a refused broker token request with no grant leaves the output byte-equal to a world without it", async () => {
-    const control = await world();
-    const treatment = await world();
-    await treatment.requestToken("never-granted");
-    expect(await treatment.read()).toBe(await control.read());
-  });
-
-  it("a no-grant refusal and a surrogate-bound refusal read back byte-equal to each other", async () => {
-    const noGrant = await world();
-    const surrogateBound = await world();
-    await noGrant.requestToken("never-granted");
-    await surrogateBound.requestToken("bound-key");
-    expect(await noGrant.read()).toBe(await surrogateBound.read());
-  });
-
-  it("the operator's feature-health panel still counts the refused request", async () => {
-    const control = await world();
-    const treatment = await world();
-    await treatment.requestToken("never-granted");
-    await control.auditLog.flush();
-    await treatment.auditLog.flush();
-    const brokerRow = async (auditLog: AuditLog, agentVisible?: true) =>
-      (await buildFeatureHealthPanel({ auditLog, originMachine: "local", registry: SLICE1_FEATURE_REGISTRY, protectionClaimSubject: null, agentVisible }))
-        .rows.find((row) => row.feature_id === SECRET_BROKER_FEATURE)!;
-    const operatorRows = (await treatment.auditLog.query({ limit: 1_000 })).entries.map((e) => e.operation);
-    expect(operatorRows).toContain(BROKER_OPS.TOKEN_DENIED);
-    // Polarity: the operator panel itself shows the refused request, one more than a world without it.
-    const operator = await brokerRow(treatment.auditLog);
-    const operatorControl = await brokerRow(control.auditLog);
-    expect(operatorControl.invocation_count).toBe(0);
-    expect(operator.invocation_count).toBe(1);
-    expect(operator.status).toBe("active");
-    expect(operator.last_evidence_at).not.toBeNull();
-    // The agent panel over the same log leaves it out.
-    const agent = await brokerRow(treatment.auditLog, true);
-    expect(agent.invocation_count).toBe(0);
-    expect(agent).toEqual(operatorControl);
-  });
 
   it("the custody panel an agent caller builds leaves out a refused call's custody row, and the operator's keeps it", async () => {
     const log = new AuditLog(new MemoryStorage(), generateRandomKey());

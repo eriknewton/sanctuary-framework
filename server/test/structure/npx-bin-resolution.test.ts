@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 // fail-before-exempt: this change pins the added package bin; the guard restores server/src only and leaves package.json at HEAD.
 /**
  * Structural gate: bare-npx executable resolution (v1.6.1 install-path
@@ -72,9 +73,6 @@ describe("npx bin resolution (install-path hardening F1)", () => {
       "mcp-server": "dist/cli.js",
       "sanctuary-mcp-server": "dist/cli.js",
       sanctuary: "dist/cli.js",
-      "verify-transparency": "dist/verify-transparency.js",
-      "verify-exit-bundle": "dist/cli.js",
-      "import-exit-bundle": "dist/cli.js",
       "sanctuary-linux-policy-sign": "bin/sanctuary-linux-policy-sign",
     });
   });

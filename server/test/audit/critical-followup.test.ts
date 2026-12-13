@@ -1,3 +1,5 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,22 +21,14 @@ describe("critical audit follow-up classification", () => {
       ["src/principal-policy/gate.ts", /appendCritical\(\{[\s\S]*operation: `gate_deny/],
       ["src/principal-policy/approval-aggregator.ts", /appendCritical\(\{[\s\S]*operation: APPROVAL_AGGREGATOR_AUDIT_OPS\.AGGREGATED/],
       ["src/principal-policy/approval-aggregator.ts", /appendCritical\(\{[\s\S]*operation: APPROVAL_AGGREGATOR_AUDIT_OPS\.RESOLVED/],
-      ["src/principal-policy/dashboard.ts", /appendCritical\(\{[\s\S]*operation: "sovereignty_profile_update_dashboard"/],
-      ["src/principal-policy/dashboard.ts", /appendCritical\(\{[\s\S]*operation: "proxy_servers_update_dashboard"/],
+      ["src/principal-policy/dashboard-settings.ts", /appendCritical\(\{[\s\S]*operation: "sovereignty_profile_update_dashboard"/],
+      ["src/principal-policy/dashboard-settings.ts", /appendCritical\(\{[\s\S]*operation: "proxy_servers_update_dashboard"/],
       ["src/sovereignty-profile-tools.ts", /appendCritical\(\{[\s\S]*operation: "sovereignty_profile_update"/],
       ["src/principal-policy/unified-inbox-producers.ts", /appendCritical\(\{[\s\S]*operation: PSI2_AUDIT_OPS\.CASTLE_WALL_BLOCKED_EGRESS/],
       ["src/proxy/proxy-router.ts", /appendCritical\(\{[\s\S]*operation: `proxy_injection_blocked/],
       ["src/proxy/proxy-router.ts", /appendCritical\(\{[\s\S]*operation: `proxy_governor_blocked/],
       ["src/proxy/proxy-router.ts", /appendCritical\(\{[\s\S]*operation: `proxy_privacy_denied/],
       ["src/proxy/proxy-router.ts", /appendCritical\(\{[\s\S]*operation: `proxy_call:/],
-      ["src/bridge/tools.ts", /appendCritical\(\{[\s\S]*operation: "bridge_commit"/],
-      ["src/bridge/tools.ts", /appendCritical\(\{[\s\S]*operation: "bridge_attest"/],
-      ["src/reputation/tools.ts", /appendCritical\(\{[\s\S]*operation: "reputation_record"/],
-      ["src/reputation/tools.ts", /appendCritical\(\{[\s\S]*operation: "reputation_export"/],
-      ["src/reputation/tools.ts", /appendCritical\(\{[\s\S]*operation: "reputation_import"/],
-      ["src/reputation/tools.ts", /appendCritical\(\{[\s\S]*operation: "bootstrap_create_escrow"/],
-      ["src/reputation/tools.ts", /appendCritical\(\{[\s\S]*operation: "bootstrap_provide_guarantee"/],
-      ["src/reputation/tools.ts", /appendCritical\(\{[\s\S]*operation: "reputation_publish"/],
       ["src/disclosure/tools.ts", /appendCritical\(\{[\s\S]*operation: "proof_commitment"/],
       ["src/disclosure/tools.ts", /appendCritical\(\{[\s\S]*operation: "disclosure_set_policy"/],
       ["src/disclosure/tools.ts", /appendCritical\(\{[\s\S]*operation: "zk_commit"/],
@@ -57,9 +51,6 @@ describe("critical audit follow-up classification", () => {
       ["src/principal-policy/gate.ts", /\.append\("l2", `injection_detected/],
       ["src/proxy/proxy-router.ts", /\.append\("l2", `proxy_injection_escalated/],
       ["src/proxy/proxy-router.ts", /\.append\("l2", `proxy_governor_cached/],
-      ["src/bridge/tools.ts", /auditLog\.append\("l3", "bridge_verify"/],
-      ["src/reputation/tools.ts", /auditLog\.append\("l4", "reputation_query"/],
-      ["src/reputation/tools.ts", /auditLog\.append\("l4", "reputation_query_weighted"/],
       ["src/disclosure/tools.ts", /auditLog\.append\("l3", "proof_reveal"/],
       ["src/disclosure/tools.ts", /auditLog\.append\("l3", "disclosure_evaluate"/],
       ["src/principal-policy/tools.ts", /auditLog\.append\("l2", "principal_policy_view"/],

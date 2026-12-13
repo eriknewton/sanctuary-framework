@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { ed25519 } from "@noble/curves/ed25519";
 
-import { canonicalize } from "../src/mesh/canonical-json.js";
+import { canonicalize } from "../src/core/canonical-json.js";
 import { armLeaseSignedBody } from "../src/castle-wall/runtime/macos-ipc-listener.js";
 import type { ArmLeaseNotification } from "../src/castle-wall/ipc/messages.js";
 

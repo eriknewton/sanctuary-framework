@@ -1,4 +1,5 @@
-// fail-before-exempt: passes the origin every state write now requires; still pins that every content tool refuses or skips the local store names before storage access.
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -26,6 +27,8 @@ const facadeArgs = (namespace: string) => ({ key: "one", opts: { namespace } });
 const importBundles = new Map<string, string>();
 const sdwBundles = new Map<string, string>();
 const drivers: Record<string, Driver> = {
+  "context_gate_set_policy": { class: "no_namespace_input", reason: "takes policy_name, rules, default_action and policy_id; policy storage namespace is fixed" },
+  "context_gate_apply_template": { class: "no_namespace_input", reason: "takes a template identifier and policy label; policy storage namespace is fixed" },
   "identity_create": { class: "no_namespace_input", reason: "takes label; none selects a storage namespace" },
   "identity_import": { class: "no_namespace_input", reason: "takes identity; none selects a storage namespace" },
   "identity_list": { class: "no_namespace_input", reason: "takes filter; none selects a storage namespace" },
@@ -52,32 +55,8 @@ const drivers: Record<string, Driver> = {
   "zk_verify": { class: "no_namespace_input", reason: "takes proof; none selects a storage namespace" },
   "zk_range_prove": { class: "no_namespace_input", reason: "takes value, blinding_factor, commitment, min, max; none selects a storage namespace" },
   "zk_range_verify": { class: "no_namespace_input", reason: "takes proof; none selects a storage namespace" },
-  "reputation_record": { class: "no_namespace_input", reason: "takes interaction_id, counterparty_did, outcome, context, counterparty_attestation, identity_id; none selects a storage namespace" },
-  "reputation_query": { class: "no_namespace_input", reason: "takes context, time_range, metrics, counterparty_did; none selects a storage namespace" },
-  "reputation_export": { class: "no_namespace_input", reason: "takes format, context, identity_id; none selects a storage namespace" },
-  "reputation_import": { class: "no_namespace_input", reason: "takes bundle, allow_unverified_legacy; none selects a storage namespace" },
-  "reputation_query_weighted": { class: "no_namespace_input", reason: "takes metric, context, counterparty_did; none selects a storage namespace" },
-  "bootstrap_create_escrow": { class: "no_namespace_input", reason: "takes transaction_terms, collateral_amount, counterparty_did, timeout_seconds, identity_id; none selects a storage namespace" },
-  "bootstrap_provide_guarantee": { class: "no_namespace_input", reason: "takes principal_identity_id, agent_identity_id, scope, duration_seconds, max_liability; none selects a storage namespace" },
-  "reputation_publish": { class: "no_namespace_input", reason: "takes type, verascore_agent_id, verascore_url, data, identity_id; none selects a storage namespace" },
   "principal_policy_view": { class: "no_namespace_input", reason: "takes include_defaults; none selects a storage namespace" },
   "principal_baseline_view": { class: "no_namespace_input", reason: "takes no input fields" },
-  "shr_generate": { class: "no_namespace_input", reason: "takes identity_id, validity_minutes; none selects a storage namespace" },
-  "shr_verify": { class: "no_namespace_input", reason: "takes shr; none selects a storage namespace" },
-  "shr_gateway_export": { class: "no_namespace_input", reason: "takes format, identity_id, validity_minutes; none selects a storage namespace" },
-  "handshake_initiate": { class: "no_namespace_input", reason: "takes identity_id; none selects a storage namespace" },
-  "handshake_respond": { class: "no_namespace_input", reason: "takes challenge, identity_id; none selects a storage namespace" },
-  "handshake_complete": { class: "no_namespace_input", reason: "takes session_id, response; none selects a storage namespace" },
-  "handshake_status": { class: "no_namespace_input", reason: "takes session_id, completion; none selects a storage namespace" },
-  "handshake_exchange": { class: "no_namespace_input", reason: "takes counterparty_shr, identity_id; none selects a storage namespace" },
-  "handshake_verify_attestation": { class: "no_namespace_input", reason: "takes attestation; none selects a storage namespace" },
-  "handshake_abort": { class: "no_namespace_input", reason: "takes session_id, reason; none selects a storage namespace" },
-  "federation_peers": { class: "no_namespace_input", reason: "takes action, peer_id, peer_did, active_only; none selects a storage namespace" },
-  "federation_trust_evaluate": { class: "no_namespace_input", reason: "takes peer_id, mutual_attestation_count, reputation_score; none selects a storage namespace" },
-  "federation_status": { class: "no_namespace_input", reason: "takes no input fields" },
-  "bridge_commit": { class: "no_namespace_input", reason: "takes session_id, protocol_version, proposer_did, acceptor_did, terms, terms_hash, rounds, accepted_at, session_receipt, identity_id, include_pedersen; none selects a storage namespace" },
-  "bridge_verify": { class: "no_namespace_input", reason: "takes bridge_commitment_id, committer_public_key, outcome; none selects a storage namespace" },
-  "bridge_attest": { class: "no_namespace_input", reason: "takes bridge_commitment_id, outcome_result, metrics, identity_id; none selects a storage namespace" },
   "sovereignty_audit": { class: "no_namespace_input", reason: "takes deep_scan; none selects a storage namespace" },
   "audit_export_siem": { class: "no_namespace_input", reason: "takes format, since, until, limit, filter_tool, filter_decision, filter_layer, filter_result; none selects a storage namespace" },
   "context_gate_recommend": { class: "no_namespace_input", reason: "takes context, provider; none selects a storage namespace" },
@@ -116,10 +95,6 @@ const drivers: Record<string, Driver> = {
   "memory_transcode_restore": { class: "no_namespace_input", reason: "takes archive_id, dir; none selects a storage namespace" },
   "sdw_export": { class: "addresses_namespace", reason: "accepts a namespace in its direct fields or structured payload", args: (namespace) => ({ export_name: "fixture", namespaces: [namespace] }) },
   "sdw_import": { class: "addresses_namespace", reason: "accepts a namespace in its direct fields or structured payload", args: (namespace) => ({ bundle: sdwBundles.get(namespace)!, source_key_ref: "this-fortress" }) },
-  "compliance_eu_ai_act_annex_iii_classify": { class: "no_namespace_input", reason: "takes description; none selects a storage namespace" },
-  "compliance_generate_eu_ai_act_bundle": { class: "no_namespace_input", reason: "takes agent_did, deployment_context, period_start, period_end, delta_from_bundle_path, publish_to_verascore, verascore_url; none selects a storage namespace" },
-  "sanctuary/sign_erc8004_identity": { class: "no_namespace_input", reason: "takes registry_address, chain_id, agent_id, nonce, metadata_uri, counterparty, request_id; none selects a storage namespace" },
-  "sanctuary/resolve_erc8004_identity": { class: "no_namespace_input", reason: "takes record; none selects a storage namespace" },
   "sanctuary_remember": { class: "addresses_namespace", reason: "accepts a namespace in its direct fields or structured payload", args: (namespace) => ({ ...facadeArgs(namespace), value: "fixture" }) },
   "sanctuary_recall": { class: "addresses_namespace", reason: "accepts a namespace in its direct fields or structured payload", args: facadeArgs },
   "sanctuary_hide": { class: "addresses_namespace", reason: "accepts a namespace in its direct fields or structured payload", args: facadeArgs },
@@ -134,13 +109,9 @@ const drivers: Record<string, Driver> = {
   "sanctuary_audit_search": { class: "no_namespace_input", reason: "takes query, scope, limit; none selects a storage namespace" },
   "sanctuary_compound_execute": { class: "addresses_namespace", reason: "accepts a namespace in its direct fields or structured payload", args: (namespace) => ["sanctuary_remember", "sanctuary_recall", "sanctuary_hide", "sanctuary_forget"].map((tool) => ({ steps: [{ tool, args: { ...facadeArgs(namespace), value: "fixture", mode: "secure", approval_ref: "fixture" } }] })) },
   "sanctuary_distress": { class: "no_namespace_input", reason: "takes reason, severity, detail; none selects a storage namespace" },
-  "sanctuary_local_task": { class: "fixed_response_refusal", reason: "accepts namespaces in its source refs and answers a reserved one with its fixed invalid-input response",
-    args: (namespace) => ({ kind: "summarize", sources: { refs: [{ namespace, key: "one" }] }, instruction: "fixture" }) },
   "manifest": { class: "no_namespace_input", reason: "takes no input fields" },
   "governor_status": { class: "no_namespace_input", reason: "takes no input fields" },
   "governor_reset": { class: "no_namespace_input", reason: "takes confirm; none selects a storage namespace" },
-  "context_gate_set_policy": { class: "no_namespace_input", reason: "takes policy_name, rules, default_action and policy_id; policy storage namespace is fixed" },
-  "context_gate_apply_template": { class: "no_namespace_input", reason: "takes a template identifier and policy label; policy storage namespace is fixed" },
 };
 
 // The positive control's namespace: an ordinary name every addressing driver must reach with the same input shape.

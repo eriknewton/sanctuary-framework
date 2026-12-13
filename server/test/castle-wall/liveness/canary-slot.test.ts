@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /** The canary drop-recording slot: its named states, and admission through a real AuditConsumer with a live flow coalescer. */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -12,7 +13,7 @@ import { AuditConsumer, type AuditSink } from "../../../src/castle-wall/runtime/
 import { FlowCoalescer } from "../../../src/castle-wall/runtime/macos-flow-coalescing.js";
 import { producerSigningBytes } from "../../../src/castle-wall/runtime/producer-signature.js";
 import { protectionSubjectForUid } from "../../../src/castle-wall/subject-binding.js";
-import { canonicalize } from "../../../src/mesh/canonical-json.js";
+import { canonicalize } from "../../../src/core/canonical-json.js";
 
 const FORTRESS = "fixture";
 const OPERATOR_UID = 501;

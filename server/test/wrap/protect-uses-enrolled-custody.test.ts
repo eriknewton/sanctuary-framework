@@ -1,4 +1,4 @@
-// fail-before-exempt: fixture-only edit for this approval-readiness change. The InstallProbeResult literal gains tier1Approval="available" so these unchanged custody/protect tests reach their existing assertions; the new approval behavior fails before in test/cli/install.test.ts.
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 // fail-before-exempt: combined-tree seam only: the probe literal gained the stagedRecoveryFile field and the castle-wall mock became a partial (importOriginal) mock so init.ts loads; the behaviour this file proves shipped in #1391 and is unchanged by this PR
 /**
  * Rung 1 primary journey: `init` -> `install` -> the EXACT emitted `protect`
@@ -255,18 +255,10 @@ describe("protect uses the custody factor init enrolled", () => {
         fortress,
         noPin: true,
         noIdentity: true,
-        // Answered up front so the local-intelligence step never reaches its
-        // TTY prompt; this test is about custody, not model provisioning.
-        provisionLocalIntelligence: false,
         recoveryOut: join(home, "recovery-key.txt"),
       },
       {
         provisionPin: vi.fn(async () => 0),
-        // Local intelligence is out of scope here and would otherwise reach a
-        // real Ollama runtime and a TTY prompt.
-        runLocalIntelligenceSetup: vi.fn(async () => ({
-          kind: "not-requested" as const,
-        })),
         // Drives the attended re-entry step without a terminal; init still
         // takes the INTERACTIVE branch, which is the one that enrolls the
         // OS-keyring custody factor.
@@ -291,11 +283,6 @@ describe("protect uses the custody factor init enrolled", () => {
           updateSources: () => {},
         }) as never,
       openBrowser: async () => {},
-      // Same reason as init's seam: local intelligence would reach a real
-      // model runtime and a TTY prompt, and it is not what this file proves.
-      runLocalIntelligenceSetup: (async () => ({
-        kind: "not-requested" as const,
-      })) as never,
       installClaudeCodeAllowlist: async () => ({
         installedAt: join(home, ".claude", "settings.json"),
         alreadyPresent: true,

@@ -25,7 +25,7 @@ import type {
   FlowDecisionRecordedNotification,
 } from "../ipc/messages.js";
 import { frame, parseFrame } from "../ipc/framing.js";
-import { canonicalize } from "../../mesh/canonical-json.js";
+import { canonicalize } from "../../core/canonical-json.js";
 import {
   fromBase64url,
   producerSigningBytes,

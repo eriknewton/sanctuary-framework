@@ -1,3 +1,6 @@
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
+import type { ProtectionSnapshot } from "../../src/dashboard/aggregator.js";
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * Producer-key PRODUCTION WIRING integration test (honesty/dashboard-rollup).
  *
@@ -381,7 +384,6 @@ describe("producer-key production wiring — startDashboard snapshot server", ()
       // light, isolating exactly the behavior under test.
       identityManager: stubIdentityManager(),
       teeAvailable: true,
-      reputation: { score: 90, profile_url: "https://verascore.ai/p/x" },
       resolveProtectionClaimSubject: () => CLAIM_SUBJECT,
       resolvePinnedProducerKey: () =>
         load.status === "present" ? load.keyB64url : null,
@@ -395,7 +397,7 @@ describe("producer-key production wiring — startDashboard snapshot server", ()
 
     const res = await fetch(`${handle.url}/api/snapshot`);
     expect(res.status).toBe(200);
-    const snap = await res.json();
+    const snap = (await res.json() as ProtectionSnapshot);
     return { light: snap.overall.light, status: snap.overall.status };
   }
 

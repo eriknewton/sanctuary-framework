@@ -162,10 +162,6 @@ export interface AuditCheckpointRecord extends AuditCheckpointSigningPayload {
    *     the producer that stamps it in `transparency/emitter.ts`, and the
    *     standalone mirror `transparency/verify.ts`
    *   - `InternalSigningResult` (`cognitive/tools.ts`)
-   *   - `WORKLOAD_HOST_ATTESTATION_PAYLOAD_ENCODING`
-   *     (`workload-lifecycle/host-attestation.ts`)
-   *   - `WORKLOAD_UNDECLARED_FINDING_PAYLOAD_ENCODING`
-   *     (`workload-lifecycle/undeclared-finding.ts`)
    *
    * There is deliberately no central constant: these are not mirrors of one
    * declaration and MAY legitimately diverge if one surface ever adopts a

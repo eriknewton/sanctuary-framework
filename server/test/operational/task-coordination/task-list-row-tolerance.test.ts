@@ -1,4 +1,4 @@
-// fail-before-exempt: passes the origin every state write now requires; asserts no new behaviour
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * Task coordination -- a task listing stays available across a row it cannot
  * read (FG-RECONCILE-SIBLINGS-01).
@@ -33,7 +33,6 @@ import {
   TASK_NAMESPACE,
   TaskService,
 } from "../../../src/operational/task-coordination/index.js";
-import { SanctuaryContextReader } from "../../../src/concierge/sanctuary-context-reader.js";
 import { MemoryStorage } from "../../../src/storage/memory.js";
 import { persistStoredIdentity } from "../../util/persist-stored-identity.js";
 
@@ -134,40 +133,5 @@ describe("TaskService.list: one unread row never empties the listing", () => {
     await expect(service.get(broken.id)).rejects.toThrow(
       /writer key could not be resolved/,
     );
-  });
-
-  it("keeps the concierge's whole context bundle intact across an unread task row", async () => {
-    const { service, stateStore, auditLog } = await makeService();
-
-    const readable = await service.create({ title: "Readable", creator: "operator" });
-    const broken = await service.create({ title: "Broken", creator: "operator" });
-    failReadFor(stateStore, broken.id, "writer key could not be resolved");
-
-    // The concierge reads its surfaces through `Promise.all`, so this asserts
-    // the blast the tolerance prevents: not just the task surface, but the
-    // audit, identity, inbox, profile, and state-store surfaces beside it.
-    const reader = new SanctuaryContextReader({
-      auditLog,
-      identityManager: { listWithRotationCount: () => [] },
-      inboxSources: {
-        listPendingApprovals: () => [],
-        listRecentBlockedEgress: () => [],
-        listRecentPrivacyEvents: () => [],
-        listActiveBudgetWarnings: () => [],
-        listActiveRecoveryPrompts: () => [],
-        listRecentAgentErrors: () => [],
-      },
-      identityId: "operator",
-      fortressId: FORTRESS_ID,
-      taskService: service,
-    } as unknown as ConstructorParameters<typeof SanctuaryContextReader>[0]);
-
-    const bundle = await reader.readContext({ question: "what tasks are open?" });
-
-    expect(bundle.task_state.total).toBe(1);
-    expect(bundle.task_state.tasks.map((task) => task.id)).toEqual([readable.id]);
-    expect(bundle.read_surfaces.length).toBeGreaterThan(0);
-    expect(bundle.identity_registry).toBeDefined();
-    expect(bundle.approval_inbox).toBeDefined();
   });
 });

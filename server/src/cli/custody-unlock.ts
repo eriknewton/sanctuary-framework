@@ -1,33 +1,7 @@
 /**
- * The shared CLI custody-unlock + operator-identity-signer path.
- *
- * Extracted from `cli/license.ts` (the ORIGINAL owner of this exact unlock
- * sequence, PR-1) so a second CLI surface signing with the SAME default
- * operator identity - `cli/fleet.ts`'s `attest export` - never copy-pastes the
- * custody unlock. Both `license.ts` and `fleet.ts` import this module; the
- * behavior is byte-identical to what shipped before this extraction.
- *
- * Keychain safety (mirrors federation-operator-signing): custody unlocks via
- * `resolveCliMasterKey` (passphrase / recovery-key via env or flag), the
- * no-modal headless path - a headless session with only a keychain credential
- * gets an actionable fail-closed error, never a macOS keychain modal and never
- * a silent downgrade. NEVER #6: the issuer private key is decrypted transiently
- * inside `sign()` (which zeroes it in a `finally`); nothing here logs, prints,
- * or returns private-key material.
- *
- * Fail-closed (throws) on: no fortress unlockable, no DEFAULT operator
- * identity, malformed identity public key.
- *
- * ── A4 fix (2026-07-07): operation-label parity ─────────────────────────────
- * The pre-extraction `license.ts` unlock said "license issuance requires a
- * default operator identity..." on a no-identity fortress. This module is now
- * shared by a SECOND caller (`fleet attest export`) that is not issuing a
- * license, so the message needed a caller-supplied noun phrase rather than a
- * hardcoded "license issuance." `opts.operationLabel` (default: "this
- * operation") lets each caller supply its own phrase; `license.ts` passes
- * "license issuance" so its existing callers (`issue`/`revoke`/verified
- * `list`) see the EXACT original wording, byte-for-byte, while `fleet.ts`
- * gets a generic phrase appropriate to `attest export`.
+ * Local custody-unlock and operator-identity signing helpers.
+ * Unlock uses the headless CLI custody path. Signing decrypts the private
+ * key transiently; the returned session must be released by the caller.
  */
 
 import { mkdir } from "node:fs/promises";
@@ -40,7 +14,6 @@ import { sign } from "../core/identity.js";
 import type { EncryptedPayload } from "../core/encryption.js";
 import { loadConfig } from "../config.js";
 import type { StorageBackend } from "../storage/interface.js";
-import type { IssuerSigner } from "../entitlement/ledger.js";
 import { ED25519_PUBLIC_KEY_BYTES } from "../core/crypto-suite-registry.js";
 
 /**
@@ -132,10 +105,8 @@ export async function openVerifier(opts: {
 }
 
 /**
- * Open the fortress and additionally bind an {@link IssuerSigner} to the DEFAULT
- * operator identity. Thin wrapper over {@link openVerifier} so every CLI verb
- * that signs with the default operator identity (`license issue`/`revoke`,
- * `fleet attest export`) shares ONE unlock + key-pin path (no copy-paste).
+ * Open the fortress and bind a signer to the default operator identity.
+ * Shares the unlock and key validation performed by {@link openVerifier}.
  * Fail-closed as `openVerifier`; the caller retains custody through final
  * persistence, then scrubs `masterKey` and awaits `masterWriteBarrier` release.
  */
@@ -146,7 +117,7 @@ export async function openIssuer(opts: {
   /** See {@link openVerifier}'s `operationLabel` (the A4 fix). */
   operationLabel?: string;
 }): Promise<{
-  sign: IssuerSigner;
+  sign: (message: Uint8Array) => Uint8Array;
   issuerId: string;
   issuerPublicKey: Uint8Array;
   masterKey: Uint8Array;
@@ -154,7 +125,7 @@ export async function openIssuer(opts: {
   storage: StorageBackend;
 }> {
   const v = await openVerifier(opts);
-  const signer: IssuerSigner = (message: Uint8Array): Uint8Array =>
+  const signer: (message: Uint8Array) => Uint8Array = (message: Uint8Array): Uint8Array =>
     // core/identity.sign decrypts the private key transiently and zeroes it in
     // a finally (NEVER #6). We return the raw 64-byte signature; the caller
     // base64url-encodes it. No key material is exposed here.

@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, dirname } from "node:path";
@@ -15,7 +16,6 @@ import { castleWallSnapshotForHealthReport } from "../../src/health/castle-wall-
 import type { ResolvedEnforcementAvailability } from "../../src/castle-wall/runtime/enforcement-availability.js";
 import { TRUST_ANCHOR_QUERY_TIMEOUT_MS } from "../../src/cli/castle-wall-trust-anchor.js";
 import * as observers from "../../src/dashboard/trust-anchor-observer.js";
-import { buildChallengeMessage } from "../../src/v1/ceremony.js";
 import { createTempFortress, TEST_PASSPHRASE, type TempFortress } from "../helpers/temp-fortress.js";
 
 const PIN = Buffer.alloc(ED25519_PUBLIC_KEY_BYTES, 1); // Public fixture bytes, never a real machine key.
@@ -49,21 +49,6 @@ async function read<T>(path: string, headers = auth): Promise<T> {
   const response = await fetch(`${url}${path}`, { headers });
   expect(response.status, path).toBe(HTTP_OK);
   return response.json() as Promise<T>;
-}
-async function session(): Promise<string> {
-  dashboard!.setAutoAuthLocalhost(true);
-  const privateKey = ed25519.utils.randomPrivateKey();
-  const publicKey = ed25519.getPublicKey(privateKey);
-  const post = async <T>(path: string, body: unknown): Promise<T> => {
-    const response = await fetch(`${url}${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    expect(response.status).toBe(HTTP_OK);
-    return response.json() as Promise<T>;
-  };
-  const init = await post<{ challenge: string; challenge_id: string; attestation_ref: string }>("/v1/session/init", { client_pubkey: Buffer.from(publicKey).toString("base64url") });
-  const message = buildChallengeMessage(publicKey, Buffer.from(init.challenge, "base64url"), init.attestation_ref);
-  const completed = await post<{ session_token: string }>("/v1/session/complete", { challenge_id: init.challenge_id,
-    client_signature: Buffer.from(ed25519.sign(message, privateKey)).toString("base64url") });
-  return completed.session_token;
 }
 
 describe("standalone dashboard machine anchor wiring", () => {
@@ -116,11 +101,9 @@ describe("standalone dashboard machine anchor wiring", () => {
     // Startup has already begun observation, so the first panel can use its completed result.
     const first = (await read<{ castle_wall: CastleWallPosture }>("/api/posture/home")).castle_wall;
     expect(first.castle_wall_provision).toBe(expected);
-    const token = await session();
     const walls = [
       await read<CastleWallPosture>("/api/posture/castle-wall"),
       (await read<{ castle_wall: CastleWallPosture }>("/api/posture/home")).castle_wall,
-      (await read<{ castle_wall: CastleWallPosture }>("/v1/status", { Authorization: `Bearer ${token}` })).castle_wall,
     ];
     for (const wall of walls) {
       expect(wall.castle_wall_provision).toBe(expected);

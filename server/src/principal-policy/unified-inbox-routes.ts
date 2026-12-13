@@ -25,7 +25,7 @@ import {
 import {
   authMiddleware,
   type AuthConfig,
-} from "../console/auth-middleware.js";
+} from "../dashboard/auth-middleware.js";
 import { sendCaughtError } from "../http/error-envelope.js";
 import {
   UnifiedInboxBridge,

@@ -6,10 +6,10 @@ import { join } from "node:path";
 
 import { fortressIdFromStoragePath } from "../dashboard/v1_1/wiring.js";
 import { AuditLog } from "../operational/audit-log.js";
+import { recoverInterruptedExitImportsOrThrow } from "../sdw/memory-provenance-signer-prune-journal.js";
 import { resolveStoragePath } from "../paths.js";
 import { withCliMasterKeySession, resolveCliMasterKey } from "../core/master-custody.js";
 import { FilesystemStorage } from "../storage/filesystem.js";
-import { recoverInterruptedExitImportsOrThrow } from "../exit/bundle.js";
 import {
   claimSdwOwnerForOperator,
   readSdwOwnerPin,

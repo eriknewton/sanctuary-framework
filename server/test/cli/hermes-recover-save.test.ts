@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 2A remove obsolete .reaper scaffold white-box assertion
+// fail-before-exempt: simplification: Wave 1A+1B feature museum excision
 import { channel } from "node:diagnostics_channel";
 import * as custodyModule from "../../src/core/master-custody.js";
 import * as custodyCredentialModule from "../../src/wrap/custody-credential.js";
@@ -561,7 +561,6 @@ describe("Hermes save operator recovery", () => {
     await save(f, "target", SAVE_TEXT, "S2");
     const importId = "planted-save-recovery-import";
     const journalStorage = new FilesystemStorage(join(f.fortress, "state"));
-    // Same plaintext journal shape as fortress-open-recovery-wiring.test.ts's open-context fixture.
     const journal = { import_id: importId, identity_id: "operator", started_at: new Date().toISOString(), snapshots: [] };
     await journalStorage.write(EXIT_IMPORT_JOURNAL_NAMESPACE, importId, Buffer.from("{}\n"));
     const before = await hashes(f.fortress);

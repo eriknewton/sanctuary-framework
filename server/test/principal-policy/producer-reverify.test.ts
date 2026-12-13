@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * Unit tests for the read-side re-verification helper (Slice R core).
  */
@@ -9,7 +10,7 @@ import {
   reverifyEntryProducerSignature,
   enforcementEntryCounts,
   signedCanonicalSubjectIssue,
-} from "../../src/principal-policy/producer-reverify.js";
+} from "../../src/castle-wall/producer-reverify.js";
 import { producerSigningBytes } from "../../src/castle-wall/runtime/producer-signature.js";
 import {
   CASTLE_WALL_PRODUCER_SIG_DETAIL_KEY,

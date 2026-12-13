@@ -1,3 +1,6 @@
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
+import type { ProtectionSnapshot } from "../../src/dashboard/aggregator.js";
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * The fleet-posture reads require the operator bearer, never loopback position.
  *
@@ -38,9 +41,7 @@ const TOKEN = "operator-only-reads-token-0123456789abcdef";
 
 /** The reads this change moves off loopback admission. */
 const OPERATOR_ONLY_FLEET_READS = [
-  "/api/fleet/status",
-  "/api/fleet/capacity",
-  "/api/fleet/downgrade-log",
+  "/api/fleet/roster",
 ] as const;
 
 const STUB_POLICY = {
@@ -193,7 +194,7 @@ describe("fleet-posture reads require the operator bearer, never loopback positi
   });
 
   /** A rig in the production `protect` posture: token minted AND auto-auth on. */
-  async function loopbackAutoAuthRig(): Promise<Rig> {
+  async function loopbackPositionRig(): Promise<Rig> {
     const rig = await startRig({ autoAuth: true });
     rigs.push(rig);
     return rig;
@@ -201,16 +202,16 @@ describe("fleet-posture reads require the operator bearer, never loopback positi
 
   for (const path of OPERATOR_ONLY_FLEET_READS) {
     it(`DENIES a tokenless loopback GET ${path} even with auto-auth enabled`, async () => {
-      const rig = await loopbackAutoAuthRig();
+      const rig = await loopbackPositionRig();
       const res = await fetch(`${rig.base}${path}`);
       expect([path, res.status]).toEqual([path, 401]);
       // Invariant 7: the denial is generic and names no rule or tier.
-      expect(await res.json()).toEqual({ error: "unauthorized" });
+      expect((await res.json() as Record<string, unknown>)).toEqual({ error: "unauthorized" });
     });
   }
 
   it("still serves every fleet-posture read to the operator bearer with auto-auth enabled", async () => {
-    const rig = await loopbackAutoAuthRig();
+    const rig = await loopbackPositionRig();
     for (const path of OPERATOR_ONLY_FLEET_READS) {
       const res = await fetch(`${rig.base}${path}`, { headers: rig.bearer });
       expect([path, res.status]).toEqual([path, 200]);
@@ -218,7 +219,7 @@ describe("fleet-posture reads require the operator bearer, never loopback positi
   });
 
   it("REJECTS a wrong bearer (the bearer test cannot pass on header presence alone)", async () => {
-    const rig = await loopbackAutoAuthRig();
+    const rig = await loopbackPositionRig();
     for (const path of OPERATOR_ONLY_FLEET_READS) {
       const res = await fetch(`${rig.base}${path}`, {
         headers: { Authorization: `Bearer ${TOKEN}-wrong` },
@@ -228,7 +229,7 @@ describe("fleet-posture reads require the operator bearer, never loopback positi
   });
 
   it("still serves the fleet-posture reads to a session minted from the operator bearer (the browser console keeps working)", async () => {
-    const rig = await loopbackAutoAuthRig();
+    const rig = await loopbackPositionRig();
     const exchange = await fetch(`${rig.base}/auth/session`, {
       method: "POST",
       headers: rig.bearer,
@@ -247,7 +248,7 @@ describe("fleet-posture reads require the operator bearer, never loopback positi
   });
 
   it("REJECTS a bogus ?session= (the session test cannot pass on the parameter's presence alone)", async () => {
-    const rig = await loopbackAutoAuthRig();
+    const rig = await loopbackPositionRig();
     for (const path of OPERATOR_ONLY_FLEET_READS) {
       const res = await fetch(`${rig.base}${path}?session=not-a-real-session`);
       expect([path, res.status]).toEqual([path, 401]);
@@ -255,7 +256,7 @@ describe("fleet-posture reads require the operator bearer, never loopback positi
   });
 
   it("CONTROL: the rigs really are in the auto-auth posture (an ungated read is tokenless-open with it on, denied with it off)", async () => {
-    const on = await loopbackAutoAuthRig();
+    const on = await loopbackPositionRig();
     const onRes = await fetch(`${on.base}/api/status`);
     expect(onRes.status).toBe(200);
 
@@ -266,7 +267,7 @@ describe("fleet-posture reads require the operator bearer, never loopback positi
   });
 
   it("leaves loopback auto-auth intact on the reads this change does not gate (scoped fix, not a repo-wide kill)", async () => {
-    const rig = await loopbackAutoAuthRig();
+    const rig = await loopbackPositionRig();
     for (const path of ["/api/status", "/api/snapshot"]) {
       const res = await fetch(`${rig.base}${path}`);
       expect([path, res.status]).toEqual([path, 200]);
@@ -295,28 +296,28 @@ describe("the approval queue read requires the operator bearer, never loopback p
     for (const rig of rigs.splice(0)) await rig.stop();
   });
 
-  async function loopbackAutoAuthRig(): Promise<Rig> {
+  async function loopbackPositionRig(): Promise<Rig> {
     const rig = await startRig({ autoAuth: true });
     rigs.push(rig);
     return rig;
   }
 
   it("DENIES a tokenless loopback GET /api/pending even with auto-auth enabled", async () => {
-    const rig = await loopbackAutoAuthRig();
+    const rig = await loopbackPositionRig();
     const res = await fetch(`${rig.base}/api/pending`);
     expect(res.status).toBe(401);
-    expect(await res.json()).toEqual({ error: "unauthorized" });
+    expect((await res.json() as Record<string, unknown>)).toEqual({ error: "unauthorized" });
   });
 
   it("still serves the approval queue to the operator bearer with auto-auth enabled", async () => {
-    const rig = await loopbackAutoAuthRig();
+    const rig = await loopbackPositionRig();
     const res = await fetch(`${rig.base}/api/pending`, { headers: rig.bearer });
     expect(res.status).toBe(200);
-    expect(Array.isArray(await res.json())).toBe(true);
+    expect(Array.isArray((await res.json() as Record<string, unknown>))).toBe(true);
   });
 
   it("REJECTS a wrong bearer on the approval queue", async () => {
-    const rig = await loopbackAutoAuthRig();
+    const rig = await loopbackPositionRig();
     const res = await fetch(`${rig.base}/api/pending`, {
       headers: { Authorization: `Bearer ${TOKEN}-wrong` },
     });
@@ -324,7 +325,7 @@ describe("the approval queue read requires the operator bearer, never loopback p
   });
 
   it("still serves the approval queue to a session minted from the operator bearer (the auto-opened ?session= link keeps working)", async () => {
-    const rig = await loopbackAutoAuthRig();
+    const rig = await loopbackPositionRig();
     const exchange = await fetch(`${rig.base}/auth/session`, {
       method: "POST",
       headers: rig.bearer,
@@ -340,7 +341,7 @@ describe("the approval queue read requires the operator bearer, never loopback p
   });
 
   it("REJECTS a bogus ?session= on the approval queue", async () => {
-    const rig = await loopbackAutoAuthRig();
+    const rig = await loopbackPositionRig();
     const res = await fetch(`${rig.base}/api/pending?session=not-a-real-session`);
     expect(res.status).toBe(401);
   });
@@ -401,7 +402,7 @@ describe("the approval-inbox reads require the operator bearer, never loopback p
       const res = await fetch(`${rig.base}${path}`);
       expect([path, res.status]).toEqual([path, 401]);
       // Invariant 7: the denial is generic and names no rule or tier.
-      expect(await res.json()).toEqual({ error: "unauthorized" });
+      expect((await res.json() as Record<string, unknown>)).toEqual({ error: "unauthorized" });
     });
   }
 
@@ -503,19 +504,19 @@ describe("snapshot pending approvals redact for position-only callers", () => {
     for (const rig of rigs.splice(0)) await rig.stop();
   });
 
-  async function loopbackAutoAuthRig(): Promise<Rig> {
+  async function loopbackPositionRig(): Promise<Rig> {
     const rig = await startRig({ autoAuth: true });
     rigs.push(rig);
     return rig;
   }
 
   it("redacts pending approvals from tokenless loopback GET /api/snapshot while keeping the count marker", async () => {
-    const rig = await loopbackAutoAuthRig();
+    const rig = await loopbackPositionRig();
     const decision = rig.channel.requestApproval(SENSITIVE_APPROVAL);
     try {
       const res = await fetch(`${rig.base}/api/snapshot`);
       expect(res.status).toBe(200);
-      const body = await res.json();
+      const body = (await res.json() as Record<string, unknown>);
       expect(body.pending_approvals).toEqual([]);
       expect(body.pending_approvals_redacted).toBe(true);
       expect(body.pending_approvals_count).toBe(1);
@@ -529,7 +530,7 @@ describe("snapshot pending approvals redact for position-only callers", () => {
   });
 
   it("redacts pending approvals from the tokenless loopback /api/stream initial snapshot event", async () => {
-    const rig = await loopbackAutoAuthRig();
+    const rig = await loopbackPositionRig();
     const decision = rig.channel.requestApproval(SENSITIVE_APPROVAL);
     try {
       const res = await fetch(`${rig.base}/api/stream`);
@@ -548,7 +549,7 @@ describe("snapshot pending approvals redact for position-only callers", () => {
   });
 
   it("redacts a live approval delta on tokenless loopback /api/stream when approval is raised after open", async () => {
-    const rig = await loopbackAutoAuthRig();
+    const rig = await loopbackPositionRig();
     const res = await fetch(`${rig.base}/api/stream`);
     expect(res.status).toBe(200);
     const drained = drainSSE(res, 1300);
@@ -570,7 +571,7 @@ describe("snapshot pending approvals redact for position-only callers", () => {
   });
 
   it("CONTROL: serves the full live approval delta to an operator bearer subscriber", async () => {
-    const rig = await loopbackAutoAuthRig();
+    const rig = await loopbackPositionRig();
     const res = await fetch(`${rig.base}/api/stream`, { headers: rig.bearer });
     expect(res.status).toBe(200);
     const drained = drainSSE(res, 1300);
@@ -589,7 +590,7 @@ describe("snapshot pending approvals redact for position-only callers", () => {
   });
 
   it("redacts tokenless loopback /events init.pending while preserving the count marker", async () => {
-    const rig = await loopbackAutoAuthRig();
+    const rig = await loopbackPositionRig();
     const decision = rig.channel.requestApproval(SENSITIVE_APPROVAL);
     try {
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -611,7 +612,7 @@ describe("snapshot pending approvals redact for position-only callers", () => {
   });
 
   it("serves full /events init.pending rows to an operator bearer", async () => {
-    const rig = await loopbackAutoAuthRig();
+    const rig = await loopbackPositionRig();
     const decision = rig.channel.requestApproval(SENSITIVE_APPROVAL);
     try {
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -636,7 +637,7 @@ describe("snapshot pending approvals redact for position-only callers", () => {
   });
 
   it("redacts a live pending-request event on tokenless loopback /events when approval is raised after open", async () => {
-    const rig = await loopbackAutoAuthRig();
+    const rig = await loopbackPositionRig();
     const res = await fetch(`${rig.base}/events`);
     expect(res.status).toBe(200);
     const drained = drainSSE(res, 1300);
@@ -658,14 +659,14 @@ describe("snapshot pending approvals redact for position-only callers", () => {
   });
 
   it("serves full pending approval rows to an operator bearer and to a session minted from it", async () => {
-    const rig = await loopbackAutoAuthRig();
+    const rig = await loopbackPositionRig();
     const decision = rig.channel.requestApproval(SENSITIVE_APPROVAL);
     try {
       const bearerSnapshot = await fetch(`${rig.base}/api/snapshot`, {
         headers: rig.bearer,
       });
       expect(bearerSnapshot.status).toBe(200);
-      const bearerBody = await bearerSnapshot.json();
+      const bearerBody = (await bearerSnapshot.json() as ProtectionSnapshot);
       expect(bearerBody.pending_approvals).toHaveLength(1);
       expect(bearerBody.pending_approvals[0].operation).toBe("secret-req-1");
       expect(bearerBody.pending_approvals_redacted).toBeUndefined();
@@ -683,7 +684,7 @@ describe("snapshot pending approvals redact for position-only callers", () => {
         `${rig.base}/api/snapshot?session=${encodeURIComponent(sessionId)}`,
       );
       expect(sessionSnapshot.status).toBe(200);
-      const sessionBody = await sessionSnapshot.json();
+      const sessionBody = (await sessionSnapshot.json() as ProtectionSnapshot);
       expect(sessionBody.pending_approvals).toHaveLength(1);
       expect(sessionBody.pending_approvals[0].reason).toBe(
         "secret reason must not leak",
@@ -708,14 +709,14 @@ describe("snapshot pending approvals redact for position-only callers", () => {
   });
 
   it("treats a wrong bearer on ambient snapshot reads as position-only, matching the existing loopback fallback", async () => {
-    const rig = await loopbackAutoAuthRig();
+    const rig = await loopbackPositionRig();
     const decision = rig.channel.requestApproval(SENSITIVE_APPROVAL);
     try {
       const res = await fetch(`${rig.base}/api/snapshot`, {
         headers: { Authorization: `Bearer ${TOKEN}-wrong` },
       });
       expect(res.status).toBe(200);
-      const body = await res.json();
+      const body = (await res.json() as Record<string, unknown>);
       expect(body.pending_approvals).toEqual([]);
       expect(body.pending_approvals_redacted).toBe(true);
       expect(body.pending_approvals_count).toBe(1);
@@ -726,12 +727,12 @@ describe("snapshot pending approvals redact for position-only callers", () => {
   });
 
   it("CONTROL: /api/status remains tokenless-open and exposes only the count oracle", async () => {
-    const rig = await loopbackAutoAuthRig();
+    const rig = await loopbackPositionRig();
     const decision = rig.channel.requestApproval(SENSITIVE_APPROVAL);
     try {
       const res = await fetch(`${rig.base}/api/status`);
       expect(res.status).toBe(200);
-      const body = await res.json();
+      const body = (await res.json() as Record<string, unknown>);
       expect(body.pending_count).toBe(1);
       expect(JSON.stringify(body)).not.toContain("secret-req-1");
     } finally {

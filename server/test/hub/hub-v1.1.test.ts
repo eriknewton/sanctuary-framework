@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4E burn down frozen TypeScript test diagnostics
 // fail-before-exempt: fixture type widened so the HTTP helper can present a raw token; no tested behavior changed.
 /**
  * Sanctuary v1.1 — Operator Hub API regression suite (Prompt 5).
@@ -68,7 +69,7 @@ import type {
 } from "../../src/contracts/v1.1/hub-events.js";
 import type { LocalAgentRecord } from "../../src/contracts/v1.1/local-agent-records.js";
 import type { HubAgentStatus } from "../../src/contracts/v1.1/constants.js";
-import type { AuthConfig } from "../../src/console/auth-middleware.js";
+import type { AuthConfig } from "../../src/dashboard/auth-middleware.js";
 import { DEFAULT_POLICY } from "../../src/principal-policy/loader.js";
 
 // ─────────────────────────────────────────────────────────────────────
@@ -430,7 +431,7 @@ async function startRig(options: RigOptions = {}): Promise<TestRig> {
   };
 }
 
-function withAuth(headers: HeadersInit, token: string): HeadersInit {
+function withAuth(headers: Record<string, string>, token: string): Record<string, string> {
   return { ...headers, Authorization: `Bearer ${token}` };
 }
 
@@ -2063,7 +2064,6 @@ describe("operator-approved per-agent network restoration IC-11", () => {
     expect(rig.controller.calls).toEqual([]);
     expect(await liftActivity()).toMatchObject([{ display_template_id: "activity.lifecycle.agent_lockdown_lift_refused" }]);
   });
-
   it("non-locked agents refuse before queueing, and served records render lift disabled or enabled by state", async () => {
     await rig.stop();
     rig = await startRig({ productionController: true });

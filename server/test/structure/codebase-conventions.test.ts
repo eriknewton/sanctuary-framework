@@ -1,4 +1,5 @@
-// fail-before-exempt: this change adds a consistency check between the module map's barrel-count claims and the module tree; the base tree already satisfies it, so it passes against pre-fix source by construction. It guards against future drift and asserts no new product behavior.
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * Codebase-conventions structural gate (durability "teeth").
  *
@@ -46,13 +47,10 @@ const MAP_PATH = join(SERVER_SRC, "README.md");
  */
 const ALLOWED_BARRELLESS = [
   "cli", // command-handler surface, not a re-exportable module
-  "compliance", // nests its code under eu_ai_act/
   "contracts", // per-version barrels only; a top-level one would merge frozen wire versions
   "cognitive",
   "disclosure",
   "operational",
-  "reputation",
-  "v1", // versioned HTTP route surface, not a re-exportable module
 ].sort();
 
 /** Immediate subdirectories of server/src (the module dirs). */

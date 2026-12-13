@@ -11,11 +11,6 @@ const npmManifests = [
     sections: ["dependencies", "devDependencies"],
     lockfile: "server/package-lock.json",
   },
-  {
-    path: "menubar/package.json",
-    sections: ["dependencies", "devDependencies"],
-    lockfile: "menubar/package-lock.json",
-  },
 ];
 
 const exactNpmVersion = /^(?:\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?|npm:[^@]+@\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)$/;
@@ -54,41 +49,6 @@ const nativeLock = readFileSync(join(repoRoot.pathname, "castle-wall-daemon/Carg
 for (const entry of nativeLock.split("[[package]]").slice(1)) {
   if (/^source\s*=/m.test(entry) && (!/^source = "registry\+https:\/\/github.com\/rust-lang\/crates.io-index"$/m.test(entry) || !/^checksum = "[a-f0-9]{64}"$/m.test(entry))) {
     failures.push("castle-wall-daemon/Cargo.lock contains an unpinned native build dependency");
-  }
-}
-
-const cargoToml = readFileSync(join(repoRoot.pathname, "menubar/src-tauri/Cargo.toml"), "utf8");
-const releaseCriticalCargoCrates = new Set([
-  "tauri-build",
-  "tauri",
-  "tauri-plugin-notification",
-  "tauri-plugin-http",
-  "serde",
-  "serde_json",
-  "keyring",
-  "log",
-  "env_logger",
-]);
-
-for (const line of cargoToml.split(/\r?\n/)) {
-  const trimmed = line.trim();
-  if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("[") || !trimmed.includes("=")) {
-    continue;
-  }
-
-  const separator = trimmed.indexOf("=");
-  const name = trimmed.slice(0, separator).trim();
-  if (!releaseCriticalCargoCrates.has(name)) {
-    continue;
-  }
-
-  const spec = trimmed.slice(separator + 1).trim();
-  const stringSpec = spec.match(/^"([^"]+)"/);
-  const inlineVersion = spec.match(/version\s*=\s*"([^"]+)"/);
-  const version = stringSpec?.[1] ?? inlineVersion?.[1];
-
-  if (!version?.startsWith("=")) {
-    failures.push(`menubar/src-tauri/Cargo.toml ${name} is not exact: ${spec}`);
   }
 }
 

@@ -1,3 +1,5 @@
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * G4 guard: the ASCII label and base64url token regexes have the same
  * character set, but they are intentionally different semantic domains.
@@ -43,10 +45,6 @@ describe("ASCII token grammar semantics", () => {
     const sources = [
       "proxy/client-manager.ts",
       "sovereignty-profile.ts",
-      "dashboard/api.ts",
-      "principal-policy/dashboard.ts",
-      "principal-policy/dashboard-html.ts",
-      "recognition/did-web.ts",
     ].map(readSrc);
 
     for (const source of sources) {
@@ -54,15 +52,6 @@ describe("ASCII token grammar semantics", () => {
       expect(source).not.toMatch(INLINE_ASCII_LABEL_RE_LITERAL);
     }
 
-    expect(readSrc("principal-policy/dashboard-html.ts")).toContain(
-      String.raw`JSON.stringify(ASCII_LABEL_RE_SOURCE).replace(/</g, "\\u003c")`,
-    );
-  });
 
-  it("uses the base64url token grammar in the agent contract schema", () => {
-    const schema = readSrc("agent-contract/schema.ts");
-
-    expect(schema).toMatch(/\bisBase64urlToken\b/);
-    expect(schema).not.toMatch(/const\s+BASE64URL\s*=\s*\/\^\[A-Za-z0-9_-/);
   });
 });

@@ -1,3 +1,5 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 import { describe, expect, it } from "vitest";
 import { AuditLog } from "../../src/operational/audit-log.js";
 import { MemoryStorage } from "../../src/storage/memory.js";
@@ -81,21 +83,9 @@ describe("feature-health registry — integrity invariants", () => {
     }
   });
 
-  it("the self-reporting features are Castle Wall + the broker daemon (process liveness); the rest are event-driven", () => {
-    // Broker Option C added the `secret_broker_daemon` process-liveness row. It
-    // is self_reporting (it has a heartbeat producer) but carries an EMPTY
-    // invocationOps set, so it can never read green - unlike Castle Wall, which
-    // has real live-adjudication invocation ops.
-    const selfReporting = SLICE1_FEATURE_REGISTRY.filter(
-      (f) => f.liveness === "self_reporting",
-    );
-    expect(selfReporting.map((f) => f.id).sort()).toEqual(
-      ["castle_wall_egress", "secret_broker_daemon"].sort(),
-    );
-    const brokerDaemon = selfReporting.find(
-      (f) => f.id === "secret_broker_daemon",
-    );
-    expect(brokerDaemon?.invocationOps.size).toBe(0);
+  it("Castle Wall is the self-reporting feature; the rest are event-driven", () => {
+    const selfReporting = SLICE1_FEATURE_REGISTRY.filter(f => f.liveness === "self_reporting");
+    expect(selfReporting.map(f => f.id)).toEqual(["castle_wall_egress"]);
   });
 
   it("only self-reporting features advertise broken-zero as detectable", () => {
@@ -510,74 +500,6 @@ describe("feature-health — fault precedence + freshness completeness (codex 20
 });
 
 describe("feature-health — green-strict/fault-loose + activity honesty (codex round-2 2026-06-13)", () => {
-  it("HIGH regression: a privacy CONFIG write alone does NOT render privacy_strips green", async () => {
-    const { log } = newAuditLog();
-    const now = Date.now();
-    // Administrative housekeeping (a config update), not an actual strip.
-    await log.appendCritical({
-      layer: "l2",
-      operation: "query_anonymity_pii_config_updated",
-      identity_id: FORTRESS,
-      result: "success",
-      timestamp: new Date(now - 60_000).toISOString(),
-    });
-    const panel = await buildFeatureHealthPanel({
-      protectionClaimSubject: FORTRESS,
-      auditLog: log,
-      originMachine: FORTRESS,
-      now,
-    });
-    const privacy = row(panel, "privacy_strips");
-    expect(privacy.status).not.toBe("active");
-    expect(privacy.status).toBe("unconfirmed");
-  });
-
-  it("an actual Tier 2 scrub (filter_tier:2) DOES render privacy_strips active", async () => {
-    const { log } = newAuditLog();
-    const now = Date.now();
-    // Rho-2.5: the live consent-gated redactor emits this op with
-    // filter_tier:2 on a REAL scrub.
-    await log.appendCritical({
-      layer: "l2",
-      operation: "intelligence_pii_redaction_event",
-      identity_id: FORTRESS,
-      result: "success",
-      details: { filter_tier: 2, match_count: 1 },
-      timestamp: new Date(now - 60_000).toISOString(),
-    });
-    const panel = await buildFeatureHealthPanel({
-      protectionClaimSubject: FORTRESS,
-      auditLog: log,
-      originMachine: FORTRESS,
-      now,
-    });
-    expect(row(panel, "privacy_strips").status).toBe("active");
-  });
-
-  it("a toggled-off passthrough (filter_tier:1) does NOT render privacy_strips green", async () => {
-    const { log } = newAuditLog();
-    const now = Date.now();
-    // The consent-gated redactor emits filter_tier:1 when Tier B is off /
-    // unconsented. The provenanceMarker (filter_tier===2) must NOT count it,
-    // so a quiet-Tier-B fortress can never read green from passthrough alone.
-    await log.appendCritical({
-      layer: "l2",
-      operation: "intelligence_pii_redaction_event",
-      identity_id: FORTRESS,
-      result: "success",
-      details: { filter_tier: 1, match_count: 0 },
-      timestamp: new Date(now - 60_000).toISOString(),
-    });
-    const panel = await buildFeatureHealthPanel({
-      protectionClaimSubject: FORTRESS,
-      auditLog: log,
-      originMachine: FORTRESS,
-      now,
-    });
-    const privacy = row(panel, "privacy_strips");
-    expect(privacy.status).not.toBe("active");
-    expect(privacy.status).toBe("unconfirmed");
-  });
 
   it("MEDIUM regression: an UNMARKED Castle Wall fault still flips the wall to fault, even with fresh marked enforcement present", async () => {
     const { log } = newAuditLog();
@@ -645,106 +567,6 @@ describe("feature-health — green-strict/fault-loose + activity honesty (codex 
     const cw = row(panel, "castle_wall_egress");
     expect(cw.status).toBe("unknown");
     expect(cw.basis).toBe("subject_unbound_evidence");
-  });
-});
-
-describe("feature-health - query-privacy header strip (Phase 2 Slice 1; the always-on feature that actually fires)", () => {
-  // Context: the registry's OTHER privacy row (`privacy_strips`) counts the Tier
-  // B PII-rewrite scrub (`intelligence_pii_redaction_event` gated on
-  // filter_tier:2 since Rho-2.5), which is opt-in. The Tier A header strip, by
-  // contrast, fires `query_anonymity_headers_stripped` on EVERY outbound
-  // substrate call. These cases lock in that the header_strip row keys on its
-  // OWN always-on op and does not borrow the Tier B op.
-
-  it("the header_strip row exists, is event-driven, and keys on its own always-on op (not the Tier B op)", async () => {
-    const { log } = newAuditLog();
-    const panel = await buildFeatureHealthPanel({
-      protectionClaimSubject: FORTRESS,
-      auditLog: log,
-      originMachine: FORTRESS,
-      now: Date.now(),
-    });
-    const hs = row(panel, "header_strip");
-    expect(hs.liveness).toBe("event_driven");
-    // Keys on the always-on header-strip event, never the Tier B scrub ops.
-    const entry = SLICE1_FEATURE_REGISTRY.find((f) => f.id === "header_strip");
-    expect(entry?.invocationOps.has("query_anonymity_headers_stripped")).toBe(
-      true,
-    );
-    expect(entry?.invocationOps.has("query_anonymity_pii_rewritten")).toBe(false);
-    expect(entry?.invocationOps.has("intelligence_pii_redaction_event")).toBe(
-      false,
-    );
-  });
-
-  it("HONESTY: the label describes metadata/header stripping and never claims anonymity or privacy guarantees", () => {
-    const entry = SLICE1_FEATURE_REGISTRY.find((f) => f.id === "header_strip");
-    expect(entry).toBeDefined();
-    const label = entry!.label.toLowerCase();
-    // Must name what it is: header / metadata stripping.
-    expect(label).toMatch(/header|metadata/);
-    // Must NOT overclaim. Header stripping is metadata hygiene; the provider
-    // still sees the query content and the API key (Phase 2 design §2.1 C).
-    expect(label).not.toContain("anonym");
-    expect(label).not.toContain("private");
-    expect(label).not.toMatch(/\bprivacy\b.*guarantee|guarantee.*privacy/);
-  });
-
-  it("a window with real header-strip evidence renders the row ACTIVE/green", async () => {
-    const { log } = newAuditLog();
-    const now = Date.now();
-    await log.appendCritical({
-      layer: "l2",
-      operation: "query_anonymity_headers_stripped",
-      identity_id: FORTRESS,
-      result: "success",
-      details: { stripped_count: 22 },
-      timestamp: new Date(now - 5 * 60_000).toISOString(),
-    });
-    const panel = await buildFeatureHealthPanel({
-      protectionClaimSubject: FORTRESS,
-      auditLog: log,
-      originMachine: FORTRESS,
-      now,
-    });
-    const hs = row(panel, "header_strip");
-    expect(hs.status).toBe("active");
-    expect(hs.basis).toBe("activity_in_window");
-    expect(hs.invocation_count).toBe(1);
-  });
-
-  it("a QUIET window renders the row UNCONFIRMED (amber), never a fake green", async () => {
-    const { log } = newAuditLog();
-    const panel = await buildFeatureHealthPanel({
-      protectionClaimSubject: FORTRESS,
-      auditLog: log,
-      originMachine: FORTRESS,
-      now: Date.now(),
-    });
-    const hs = row(panel, "header_strip");
-    // Broken-zero is undetectable for an event-driven feature: absence of calls
-    // is NOT evidence of health, so it stays non-green.
-    expect(hs.status).toBe("unconfirmed");
-    expect(hs.basis).toBe("no_activity_event_driven");
-    expect(hs.status).not.toBe("active");
-    expect(hs.broken_zero_detectable).toBe(false);
-  });
-
-  it("a tainted audit read forces the row to UNKNOWN, never green", async () => {
-    const throwingLog = {
-      query: async () => {
-        throw new Error("storage unavailable");
-      },
-    } as unknown as AuditLog;
-    const panel = await buildFeatureHealthPanel({
-      protectionClaimSubject: FORTRESS,
-      auditLog: throwingLog,
-      originMachine: FORTRESS,
-      now: Date.now(),
-    });
-    const hs = row(panel, "header_strip");
-    expect(hs.status).toBe("unknown");
-    expect(hs.basis).toBe("integrity_tainted");
   });
 });
 

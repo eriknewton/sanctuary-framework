@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
 /**
  * Wrap ("Protect") dashboard fleet panel - read-only render + end-to-end wiring.
  *
@@ -172,7 +173,7 @@ describe("wrap dashboard fleet panel - end-to-end /api/posture/fleet", () => {
     // 404 -> the panel's fetch fails and #fleet-section stays display:none. The
     // honest empty state: no fabricated rows, no greyed-green armed shell.
     expect(res.status).toBe(404);
-    const body = await res.json();
+    const body = (await res.json() as Record<string, unknown>);
     expect(body.error).toBe("fleet_unavailable");
   });
 

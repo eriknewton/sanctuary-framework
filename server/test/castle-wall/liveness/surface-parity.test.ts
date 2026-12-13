@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as browserContract from "../../../src/castle-wall/liveness/browser-contract.js";
@@ -28,7 +29,7 @@ import { createDashboardReadFlightMap } from "../../../src/dashboard/read-respon
 import { createPosturePanelStore } from "../../../src/principal-policy/panel-producer.js";
 import { AuditLog } from "../../../src/operational/audit-log.js";
 import { MemoryStorage } from "../../../src/storage/memory.js";
-import { startRig, openDurableSession } from "../../v1/rig.js";
+import { startRig } from "../../helpers/dashboard-http-rig.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 // Script blocks of the pages' own rendered markup, located by index rather than by a stripping regex, so a tag's case or attributes never hide a block.
 function scriptBlocks(markup: string): { start: number; end: number; body: string }[] {
@@ -608,15 +609,13 @@ describe("component surface parity", () => {
     same(health.json().castle_wall_liveness);
     expect(health.json()).not.toHaveProperty("liveness_rows");
     expect(home.feature_health).not.toHaveProperty("liveness_rows");
-    const rig = await startRig({ withOperatorIdentity: true });
+    const rig = await startRig();
     (rig.dashboard as any).baseline = null;
     vi.spyOn(LivenessSurfaceSource.prototype, "readProjection").mockImplementation(() => Promise.resolve(expected));
     try {
-      const token = await openDurableSession(rig);
-      for (const [path, auth] of [["/v1/status", token], ["/api/status", rig.authToken]]) {
+      for (const [path, auth] of [["/api/status", rig.authToken]]) {
         const result = await fetch(rig.baseUrl + path, { headers: { Authorization: `Bearer ${auth}` } });
         const body = await result.json() as Record<string, any>; same(body.castle_wall_liveness);
-        if (path === "/v1/status") for (const c of components) expect(renderTable(body)).toContain(expected[c].state);
       }
     } finally { await rig.stop(); }
     if (kind === "agent down") { expect(expected.wall.state).toMatch(/^wall_OK_/); expect(expected.agent.state).toBe("agent_DOWN"); }

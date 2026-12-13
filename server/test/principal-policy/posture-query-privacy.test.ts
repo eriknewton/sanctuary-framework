@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4E burn down frozen TypeScript test diagnostics
 import { describe, expect, it } from "vitest";
 import {
   buildQueryPrivacySection,
@@ -40,7 +41,8 @@ function tierBRow(status: FeatureHealthRow["status"], count: number): FeatureHea
     broken_zero_detectable: false,
     audit_integrity_ok: true,
     freshness_window_ms: 600000,
-  };
+    // This legacy row intentionally omits fields not consumed by query privacy.
+  } as FeatureHealthRow;
 }
 
 describe("query-privacy section - never imply anonymity", () => {

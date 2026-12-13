@@ -102,17 +102,6 @@ export function composeProtectionLayers(evidence: ProtectionEvidence): Protectio
     privacy.basis = `feature health: header_strip ${headers.status}, privacy_strips ${rewrites.status}; timestamp blurring: ${NO_SOURCE}`;
   }
   const broker = feature("credential_stand_ins", "Credential stand-ins", "secret_broker");
-  const daemon = feature("secret_broker_daemon", "Broker daemon", "secret_broker_daemon");
-  if (daemon.basis !== NO_SOURCE) {
-    // Daemon liveness never earns active; fresh token evidence qualifies on unless the daemon is reported down.
-    if (daemon.status === "off") broker.status = "off";
-    const daemonSource = evidence.featureHealth?.rows.find(r => r.feature_id === "secret_broker_daemon");
-    // Unavailable authenticity evidence cannot establish daemon availability on either surface.
-    if (broker.status === "on" && (daemonSource?.basis === "integrity_tainted" || daemonSource?.audit_integrity_ok === false)) {
-      broker.status = "unknown";
-    }
-    broker.basis += `; feature health: secret_broker_daemon ${daemon.status}`;
-  }
   return [
     row("identity", "Identity", observed(evidence.identityLoaded), evidence.identityLoaded === undefined ? NO_SOURCE : "identity manager: session keys"),
     row("encrypted_vault", "Encrypted vault", observed(evidence.encryptedStateStoreConstructed),

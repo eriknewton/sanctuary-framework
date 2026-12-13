@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * DOCUMENTED BEHAVIOUR CHANGE, made executable.
  *
@@ -123,42 +124,5 @@ describe("config-file storage_path divergence (documented behaviour change)", ()
     expect(keychainServiceFor(configured, fixture.home)).toMatch(
       new RegExp(`^${KEYCHAIN_SERVICE_DEFAULT}-[0-9a-f]{16}$`),
     );
-  });
-
-  it("a CLI verb scopes its passphrase lookup to the fortress it opens", async () => {
-    // Pre-fix this observed the HOME default, because the verb called
-    // `getOrCreatePassphrase()` with no argument and the callee re-resolved
-    // from the environment. That is the divergence made visible.
-    const seen: Array<string | undefined> = [];
-    vi.doMock("../../src/wrap/passphrase.js", async () => {
-      const actual = await vi.importActual<
-        typeof import("../../src/wrap/passphrase.js")
-      >("../../src/wrap/passphrase.js");
-      return {
-        ...actual,
-        getOrCreatePassphrase: vi.fn(async (opts?: { storagePath?: string }) => {
-          seen.push(opts?.storagePath);
-          return {
-            value: "divergence-test-passphrase",
-            source: "keychain" as const,
-            location: "test",
-          };
-        }),
-      };
-    });
-
-    const { runTemplateCommand } = await import("../../src/templates/cli.js");
-    const sink = { write: () => true } as unknown as NodeJS.WritableStream;
-    const code = await runTemplateCommand({
-      argv: ["init", "research-assistant", "--agent-id", "ag-divergence-test"],
-      out: sink,
-      err: sink,
-      isAgentWrapped: async () => true,
-    });
-    expect(code).toBe(0);
-
-    expect(seen).toHaveLength(1);
-    expect(seen[0]).toBe(fixture.configuredFortress);
-    expect(seen[0]).not.toBe(fixture.homeFortress);
   });
 });

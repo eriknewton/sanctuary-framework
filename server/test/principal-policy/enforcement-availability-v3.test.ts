@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -108,7 +109,6 @@ function dashboardSources(
     identityManager: stubIdentityManager(stubIdentity()),
     auditLog: log,
     teeAvailable: true,
-    reputation: { score: 95, profile_url: "https://verascore.example/test" },
     resolveProtectionClaimSubject: () => CLAIM_SUBJECT,
     ...overrides,
   };

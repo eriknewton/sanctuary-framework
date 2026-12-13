@@ -1,3 +1,5 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * Every state write names its origin. StateStore.write takes no default
  * origin, every production caller passes one, and no tool schema lets an agent
@@ -12,7 +14,7 @@ import { MemoryStorage } from "../../src/storage/memory.js";
 import { generateRandomKey } from "../../src/core/random.js";
 import { derivePurposeKey } from "../../src/core/key-derivation.js";
 import { StateStore, type WriteOptions } from "../../src/cognitive/state-store.js";
-import { MemoryClassError } from "../../src/exit/memory-class.js";
+import { MemoryClassError } from "../../src/cognitive/memory-class.js";
 import { createL1Tools } from "../../src/cognitive/tools.js";
 import { createTempHome, TEST_PASSPHRASE } from "../helpers/temp-fortress.js";
 
@@ -113,8 +115,6 @@ describe("state write provenance", () => {
     expect(counts).toEqual({
       [join("castle-wall", "observe", "store.ts")]: 1,
       [join("cognitive", "tools.ts")]: 2,
-      [join("exit", "bundle.ts")]: 1,
-      [join("file-grant", "store.ts")]: 1,
       [join("operational", "task-coordination", "task-service.ts")]: 1,
     });
     // The type requires provenance; this line is checked by typecheck:tests, never run.

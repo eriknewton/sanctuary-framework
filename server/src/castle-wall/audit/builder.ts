@@ -10,7 +10,7 @@
  * the daemon WAL on Sanctuary-main-down, or directly to main's AuditLog).
  */
 
-import { canonicalize } from "../../mesh/canonical-json.js";
+import { canonicalize } from "../../core/canonical-json.js";
 import { CASTLE_WALL_AUDIT_LAYER, CASTLE_WALL_SCHEMA_VERSION_V1 } from "../constants.js";
 import type { DecisionValue } from "../ipc/messages.js";
 import type {

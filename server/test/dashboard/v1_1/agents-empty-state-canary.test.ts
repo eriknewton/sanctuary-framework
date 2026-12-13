@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
 import { buildV11Bindings } from "../construction-work-fixture.js";
 /**
  * Sanctuary v1.1.7 — Z empty-state regression-canary
@@ -57,18 +58,16 @@ function buildSeedRecord(agentId: string): LocalAgentRecord {
     agent_id: agentId,
     identity_id: "operator-z-canary",
     harness: "claude_code",
-    model_provider: { vendor: "anthropic", model_id: "claude-sonnet-4-5-test" },
+    model_provider: { vendor: "anthropic", runs_locally: false, model_id: "claude-sonnet-4-5-test" },
     policy_id: "default",
-    status: "running",
-    budget_summary: {
-      window: "daily",
-      currency: "USD",
-      spent: 0,
-      cap: 0,
-    },
+    status: "active",
+
     last_activity_at: now,
+    budget_summary: { last_refreshed_at: new Date().toISOString() },
     wrapped_at: now,
     capabilities: {
+      can_chat: false,
+      can_change_template: false,
       can_pause: true,
       can_resume: true,
       can_restart: true,

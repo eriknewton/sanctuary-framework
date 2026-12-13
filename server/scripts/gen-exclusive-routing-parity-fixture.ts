@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 
 import { ed25519 } from "@noble/curves/ed25519";
 
-import { canonicalize } from "../src/mesh/canonical-json.js";
+import { canonicalize } from "../src/core/canonical-json.js";
 import { buildProvisionedEgressRules } from "../src/castle-wall/provision/egress.js";
 import { deriveGateAllowRule } from "../src/castle-wall/allowlist/gate-derivation.js";
 import type { AllowlistRule } from "../src/castle-wall/allowlist/schema.js";

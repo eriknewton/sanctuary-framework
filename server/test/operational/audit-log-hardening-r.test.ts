@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 // fail-before-exempt: doctor now also reads the Hermes launch entry, so each doctor run here is given a Hermes config path that does not exist; no assertion changes.
 // fail-before-exempt: comment-only change that states the derivation of a key-width literal; no assertion changes, so it passes against pre-fix source by construction.
 /** Audit log operational witnesses, set R. */
@@ -22,7 +23,6 @@ import { initializeTestCustody } from "../helpers/custody-fixture.js";
 import { IdentityManager } from "../../src/cognitive/tools.js";
 import { createIdentity } from "../../src/core/identity.js";
 import { derivePurposeKey } from "../../src/core/key-derivation.js";
-import { exportExitBundle, verifyExitBundle } from "../../src/exit/index.js";
 import { DEFAULT_POLICY } from "../../src/principal-policy/loader.js";
 import { ABSENT_HERMES_CONFIG } from "../helpers/absent-hermes-config.js";
 
@@ -195,25 +195,5 @@ describe("audit log witnesses R", () => {
       established.masterKey.fill(0);
       await established.masterWriteBarrier?.release();
     }
-  });
-
-  it("R6", async () => {
-    const storage = new MemoryStorage();
-    const identities = new IdentityManager(storage, masterKey);
-    const { storedIdentity } = createIdentity("fixture-r-exit", derivePurposeKey(masterKey, "identity-encryption"), "recovery-key");
-    await identities.save(storedIdentity);
-    const { log, advance } = await seeded(storage);
-    advance();
-    await log.flushDurable();
-    expect((await checkpoints(storage)).at(-1)).toMatchObject({ from_sequence: 3, checkpoint_sequence: 3 });
-    const bundleDir = join(testHome, "exit-bundle");
-    await exportExitBundle({ bundleDir, storage, masterKey, identityManager: identities, auditLog: log,
-      policy: DEFAULT_POLICY, keySource: "recovery-key", unpartitionedLegacyExport: true });
-    const report = await verifyExitBundle(bundleDir);
-    expect(report.passed).toBe(true);
-    expect(report.audit).toMatchObject({ receipt_count: 2, individual_signatures_verified: false });
-    const receipts = JSON.parse(await readFile(join(bundleDir, "artifacts", "audit_receipts.json"), "utf8"));
-    expect(receipts).toMatchObject({ recovery_semantics: "archive_only", normal_audit_query_continuity: false });
-    expect(receipts.entries.map((entry: { operation: string }) => entry.operation)).toContain("egress_allowed");
   });
 });

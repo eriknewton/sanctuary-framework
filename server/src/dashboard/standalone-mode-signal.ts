@@ -1,8 +1,4 @@
 import type { ServerResponse } from "node:http";
-import { SENTINEL_API_PREFIX } from "../sentinel/sentinel-routes.js";
-
-import { AUTO_TRIGGER_API_PREFIX } from "../auto-trigger/auto-trigger-routes.js";
-import { HONEYPOT_API_PREFIX } from "../honeypot/runtime-trap-handler.js";
 import { UNIFIED_INBOX_PREFS_API_PATH } from "../principal-policy/unified-inbox-routes.js";
 
 /** Optional mode availability is a successful answer; consumers inspect the typed body. */
@@ -27,12 +23,7 @@ export interface DashboardModeNotServedResponse {
 // mounted. Each path is derived from the owning route module's exported
 // contract so a route rename cannot strand this signal on a dead literal.
 export const STANDALONE_OPTIONAL_PANEL_PATHS = [
-  `${SENTINEL_API_PREFIX}/findings`,
   UNIFIED_INBOX_PREFS_API_PATH,
-  `${AUTO_TRIGGER_API_PREFIX}/rules`,
-  `${AUTO_TRIGGER_API_PREFIX}/recommendations`,
-  `${HONEYPOT_API_PREFIX}/tool-traps`,
-  `${HONEYPOT_API_PREFIX}/credential-traps`,
 ] as const;
 
 export function isStandaloneOptionalPanelPath(path: string): boolean {

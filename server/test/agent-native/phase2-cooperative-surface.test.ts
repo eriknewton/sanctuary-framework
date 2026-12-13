@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 // fail-before-exempt: the cooperative factory now requires a namespace insert store, so this file passes a recording no-op; its assertions are unchanged.
 // fail-before-exempt: the synthetic help owner now reads as a loaded identity, because a cooperative session is confirmed against the identity manager; the help assertions are unchanged.
 // fail-before-exempt: cognitive tools now take a session binding together with its boot decision; this file supplies a named boot decision beside its existing binding and asserts no new behavior.
@@ -21,7 +22,6 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { readCallScopeNote, runInCallScope } from "../../src/operational/audit-log.js";
 import { noteRefusalCause, type DenialCause, type DenialRecorder, type DenialRecordInput } from "../../src/agent-native/denial-ledger.js";
-import { createReputationTools } from "../../src/reputation/tools.js";
 import { StateVerificationError } from "../../src/cognitive/state-entry-open.js";
 import { INTERNAL_SIGNING_DOMAIN_PREFIXES } from "../../src/core/signing-domains.js";
 import { stringToBytes, toBase64url } from "../../src/core/encoding.js";
@@ -1716,7 +1716,7 @@ async function routerRig(overrides: Record<string, ToolDefinition["handler"]> = 
     ...facadeWithPrimitives(env, primitives),
     // The composition root assigns primitives their class; with no integrity findings here, the class changes nothing.
     ...(primitivesServed
-      ? [...env.l1Tools, ...createReputationTools(env.storage, env.masterKey, env.identityManager, env.auditLog).tools]
+      ? env.l1Tools
         .map((tool): ToolDefinition => ({ ...tool, tool_class: tool.tool_class ?? "write" }))
       : []),
   ];
@@ -1994,10 +1994,6 @@ const PRIMITIVE_CAUSE_CASES: Array<{
       return r.call("state_import", { bundle: exported.bundle });
     },
   },
-  {
-    cause: "reputation_import_unverified",
-    act: (r) => r.call("reputation_import", { bundle: toBase64url(stringToBytes("{}")) }),
-  },
 ];
 
 describe("every primitive and reputation refusal names its operator cause", () => {
@@ -2048,24 +2044,6 @@ describe("every primitive and reputation refusal names its operator cause", () =
     // The source's own refusal row shows it noted before the throw.
     const sourceRows = (await r.env.auditLog.query({ operation_type: "state_write", limit: 10 })).entries;
     expect(sourceRows.map((row) => row.details?.denial_class)).toEqual(["namespace_unavailable"]);
-  });
-
-  it("a reputation bundle that verifies and then fails to store keeps the router's cause", async () => {
-    const r = await routerRig({}, true);
-    expect((await r.call("reputation_record", {
-      interaction_id: "stored-after-verify",
-      counterparty_did: "did:key:counterparty",
-      outcome: { type: "transaction", result: "completed" },
-    })).isError).not.toBe(true);
-    const exported = r.body(await r.call("reputation_export", {}));
-    expect(typeof exported.bundle).toBe("string");
-    const write = r.env.storage.write.bind(r.env.storage);
-    vi.spyOn(r.env.storage, "write").mockImplementation(async (namespace, key, data) => {
-      if (namespace === "_reputation") throw new Error("fixture storage fault");
-      return write(namespace, key, data);
-    });
-    expect(await r.call("reputation_import", { bundle: exported.bundle })).toEqual(expectedRefusal());
-    expect(r.recorded.map((entry) => entry.cause)).toEqual(["post_allow_refusal"]);
   });
 
   it("a cause a primitive notes on a call that then succeeds is discarded", async () => {

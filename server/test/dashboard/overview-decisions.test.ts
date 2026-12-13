@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /** Decision races and feed states through the standalone server's served client. */
 import { expect, it, vi } from "vitest";
 import { boot, page, ROUND, SECOND } from "../helpers/overview-standalone.js";
@@ -131,49 +132,6 @@ it("recovers stream frames and steady reads after a read settles during CONNECTI
     await p.advance(ROUND);
     expect(p.calls.filter(path => path === HOME)).toHaveLength(before + 1);
   } finally { reconnect.release(); p.hold(); await p.settle(); }
-});
-
-// Full five-by-five contract: E=loaded empty, N=loaded nonempty, L=loading, F=failed, X=not served.
-// The expected text is shared evidence between the tile and the findings panel, never a zero for an unread feed.
-const cells = [
-  ["E", "E", "zero"], ["E", "N", "sentinel"], ["E", "L", "sentinelUnknown"], ["E", "F", "sentinelUnknown"], ["E", "X", "sentinelAbsent"],
-  ["N", "E", "anomaly"], ["N", "N", "anomaly"], ["N", "L", "anomaly"], ["N", "F", "anomaly"], ["N", "X", "anomaly"],
-  ["L", "E", "anomalyUnknown"], ["L", "N", "anomalyUnknown"], ["L", "L", "anomalyUnknown"], ["L", "F", "anomalyUnknown"], ["L", "X", "anomalyUnknown"],
-  ["F", "E", "anomalyUnknown"], ["F", "N", "anomalyUnknown"], ["F", "L", "anomalyUnknown"], ["F", "F", "anomalyUnknown"], ["F", "X", "anomalyUnknown"],
-  ["X", "E", "anomalyAbsent"], ["X", "N", "anomalyAbsent"], ["X", "L", "anomalyAbsent"], ["X", "F", "anomalyAbsent"], ["X", "X", "anomalyAbsent"],
-] as const;
-it.each(cells)("tile and panel agree for anomaly=%s Sentinel=%s (%s)", async (anomaly, sentinel, expected) => {
-  const h = await boot(); const p = await page(h.base);
-  const states = { E: "state_LOADED", N: "state_LOADED", L: "state_LOADING", F: "state_FAILED", X: "state_NOT_SERVED" };
-  p.read(`Object.assign(sourceRead(ANOMALY_FEED_PATH), { state: '${states[anomaly]}', error: 'fixture failure' });
-    Object.assign(sourceRead(SENTINEL_FEED_PATH), { state: '${states[sentinel]}', error: 'fixture failure' });
-    state.posture.anomalies = ${anomaly === "E" || anomaly === "X" ? "[]" : '[{ finding_id: "fixture", summary: "Fixture anomaly", severity: "high" }]'};
-    state.posture.anomaliesUnknown = ${anomaly !== "E" && anomaly !== "N"};
-    state.posture.home.anomaly_findings = state.posture.anomalies;
-    state.posture.home.anomaly_findings_unknown = state.posture.anomaliesUnknown;
-    state.mfp.totals.findings = ${sentinel === "E" ? 0 : 1}; rerender();`);
-  const tile = p.main.innerHTML.match(/Open Sentinel findings<\/a>([\s\S]*?)<\/article>/)?.[1] ?? p.main.innerHTML.split("Open Sentinel findings</a>")[1].split("Audit chain")[0];
-  const panel = p.read("renderOverviewFindingsPanel()") as string;
-  if (expected === "zero") { expect(tile).toContain('class="ot-value">0</span>'); expect(panel).toContain("0 of 0 open findings"); }
-  else { expect(tile).not.toContain('class="ot-value">0</span>'); expect(panel).not.toContain("0 of 0 open findings"); }
-  if (expected === "anomaly") { expect(tile).toContain('class="ot-value">1</span>'); expect(panel).toContain("Fixture anomaly"); }
-  if (expected === "sentinel") { expect(tile).toContain("1 FINDING"); expect(panel).toContain("1 finding, status unknown"); }
-  for (const [key, text] of [["anomalyUnknown", "Anomaly findings Unknown"], ["anomalyAbsent", "Anomaly feed not part of this mode"], ["sentinelAbsent", "Sentinel feed not part of this mode"]]) {
-    if (expected === key) { expect(tile).toContain(text); expect(panel).toContain(text); }
-  }
-  if (expected === "anomalyUnknown" || expected === "sentinelUnknown") {
-    const path = expected === "anomalyUnknown" ? "/api/anomaly/findings" : "/api/sentinels/findings";
-    const noun = expected === "anomalyUnknown" ? "Anomaly findings" : "Sentinel findings";
-    const reason = p.read(`sentenceCase(overviewSourceReason('${path}', '${noun}'))`);
-    expect(tile).toContain(reason); expect(panel).toContain(reason);
-  }
-  if (anomaly === "L") {
-    p.read('sourceRead(ANOMALY_FEED_PATH).state = "state_UNREAD"; rerender();');
-    expect(p.main.innerHTML).toContain("Anomaly findings Unknown");
-    expect(p.read("renderOverviewFindingsPanel()")).toContain("Anomaly findings Unknown");
-    expect(p.main.innerHTML.split("Open Sentinel findings</a>")[1].split("Audit chain")[0]).not.toContain('class="ot-value">1</span>');
-  }
-  if (anomaly === "X") { expect(tile).not.toContain("Anomaly findings Unknown"); expect(panel).not.toContain("Retry Anomaly findings"); }
 });
 
 it("coalesces quick decisions into one running and one trailing home read", async () => {

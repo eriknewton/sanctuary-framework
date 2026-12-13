@@ -1,3 +1,5 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * Principal Policy Loader Tests
  *
@@ -63,7 +65,6 @@ approval_channel:
         "memory_delete",
         "operator_cloud_provision",
         "federation_node_join",
-        "file_grant",
         "castle_wall_observe_promote",
         "enforcement_export_enabled",
         "memory_checkpoint_restore",
@@ -81,7 +82,6 @@ approval_channel:
         "state_disclose_unattributed",
         "sdw_export",
         "sdw_import",
-        "reputation_publish",
       ]);
       expect(policy.tier2_anomaly.new_namespace_access).toBe("approve");
       expect(policy.tier2_anomaly.new_counterparty).toBe("log");
@@ -94,7 +94,7 @@ approval_channel:
       expect(policy.tier3_always_allow).not.toContain("identity_sign");
       // Defaults merged from DEFAULT_POLICY (upgrade-safe)
       expect(policy.tier3_always_allow).toContain("sovereignty_audit");
-      expect(policy.tier3_always_allow).toContain("shr_generate");
+      expect(policy.tier3_always_allow).not.toContain("shr_generate");
       expect(policy.tier3_always_allow).toContain("monitor_health");
       expect(policy.approval_channel.type).toBe("stderr");
       expect(policy.approval_channel.timeout_seconds).toBe(120);
@@ -259,7 +259,6 @@ approval_channel:
         "memory_delete",
         "operator_cloud_provision",
         "federation_node_join",
-        "file_grant",
         "castle_wall_observe_promote",
         "enforcement_export_enabled",
         "memory_checkpoint_restore",
@@ -277,7 +276,6 @@ approval_channel:
         "state_disclose_unattributed",
         "sdw_export",
         "sdw_import",
-        "reputation_publish",
       ]);
     });
 
@@ -305,7 +303,6 @@ approval_channel:
         "memory_delete",
         "operator_cloud_provision",
         "federation_node_join",
-        "file_grant",
         "castle_wall_observe_promote",
         "enforcement_export_enabled",
         "memory_checkpoint_restore",
@@ -323,7 +320,6 @@ approval_channel:
         "state_disclose_unattributed",
         "sdw_export",
         "sdw_import",
-        "reputation_publish",
       ]);
       // Tier 2 should have defaults
       expect(policy.tier2_anomaly.frequency_spike_multiplier).toBe(5);
@@ -364,7 +360,6 @@ approval_channel:
         "memory_delete",
         "operator_cloud_provision",
         "federation_node_join",
-        "file_grant",
         "castle_wall_observe_promote",
         "enforcement_export_enabled",
         "memory_checkpoint_restore",
@@ -382,7 +377,6 @@ approval_channel:
         "state_disclose_unattributed",
         "sdw_export",
         "sdw_import",
-        "reputation_publish",
       ]);
       expect(policy.tier2_anomaly.new_namespace_access).toBe("log");
       expect(policy.tier2_anomaly.frequency_spike_multiplier).toBe(8);
@@ -452,7 +446,7 @@ approval_channel:
       expect(DEFAULT_POLICY.tier1_always_approve).toContain("state_export");
       expect(DEFAULT_POLICY.tier1_always_approve).toContain("state_import");
       expect(DEFAULT_POLICY.tier1_always_approve).toContain("identity_rotate");
-      expect(DEFAULT_POLICY.tier1_always_approve).toContain("reputation_import");
+      expect(DEFAULT_POLICY.tier1_always_approve).not.toContain("reputation_import");
     });
 
     it("has standard tier 3 operations", () => {

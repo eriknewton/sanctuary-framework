@@ -1,6 +1,6 @@
 import { ed25519 } from "@noble/curves/ed25519";
 
-import { canonicalize } from "../../../src/mesh/canonical-json.js";
+import { canonicalize } from "../../../src/core/canonical-json.js";
 import type {
   EnforcementAvailabilityReportNotification,
   EnforcementAvailabilitySnapshot,

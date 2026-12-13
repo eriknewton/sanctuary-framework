@@ -1,4 +1,6 @@
 import { OperatorCredential, type OperatorCredentialInput } from "../http/operator-credential.js";
+import { readDashboardAuditTail } from "./audit-tail.js";
+import { createLiveEventRelay } from "./live-event-relay.js";
 /**
  * Sanctuary Dashboard — HTTP Server
  *
@@ -15,15 +17,8 @@ import { OperatorCredential, type OperatorCredentialInput } from "../http/operat
  * stays exported (pinned public surface + test anchors).
  */
 
-import { createPosturePanelStore } from "../principal-policy/panel-producer.js";
 import { randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
-import type {
-  AggregatorSources,
-  ActivityEntry,
-  PendingApproval,
-} from "./aggregator.js";
-import { handleRequest, type ApprovalHandlers, type StreamEvent } from "./api.js";
 import { sendCaughtError } from "../http/error-envelope.js";
 import {
   attachPostListenHttpServerErrorLogger,
@@ -31,9 +26,16 @@ import {
   closeHttpServer,
   DEFAULT_HTTP_SHUTDOWN_GRACE_MS,
 } from "../http/server-lifecycle.js";
-import type { V11Bindings } from "./v1_1/wiring.js";
-import { createDashboardReadFlightMap } from "./read-response.js";
 import type { FleetRoster } from "../principal-policy/fleet-roster.js";
+import { createPosturePanelStore } from "../principal-policy/panel-producer.js";
+import type {
+  ActivityEntry,
+  AggregatorSources,
+  PendingApproval,
+} from "./aggregator.js";
+import { handleRequest, type ApprovalHandlers, type StreamEvent } from "./api.js";
+import { createDashboardReadFlightMap } from "./read-response.js";
+import type { V11Bindings } from "./v1_1/wiring.js";
 
 export interface DashboardServerOptions {
   port?: number;
@@ -144,6 +146,10 @@ export async function startDashboardServer(
       }
     }
   };
+  const liveRelay = createLiveEventRelay({
+    readAuditTail: (limit) => readDashboardAuditTail(options.sources.auditLog, limit),
+    onEvent: (data) => publish({ type: "live-relay", data }),
+  });
   const updateSources = (sources: Partial<AggregatorSources>): void => {
     Object.assign(options.sources, sources);
   };
@@ -208,6 +214,7 @@ export async function startDashboardServer(
         sessions: sessionStore,
         approvals: options.approvals,
         onEvent,
+        liveRelay,
         v11Bindings,
         loopbackAutoAuth: v11LoopbackAutoAuth,
         fleetRoster: options.fleetRoster,
@@ -260,6 +267,7 @@ export async function startDashboardServer(
   const stop = (): Promise<void> => {
     if (stopped) return Promise.resolve();
     if (stopPromise) return stopPromise;
+    liveRelay.stop();
     stopPromise = closeHttpServer(server, {
       label: "Sanctuary Dashboard HTTP server",
       graceMs: options.shutdownGraceMs ?? DEFAULT_HTTP_SHUTDOWN_GRACE_MS,

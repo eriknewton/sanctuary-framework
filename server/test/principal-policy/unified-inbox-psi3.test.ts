@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4D burn down frozen TypeScript test diagnostics
 import { describe, expect, it } from "vitest";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -29,7 +30,7 @@ const IDENTITY = "identity_psi3";
 // loopback auto-auth. The test server is configured WITH a token and the
 // mutation calls present it via `jsonAuth()`. GET reads stay tokenless.
 const INBOX_HTTP_TOKEN = "operator-token-inbox-psi3";
-function jsonAuth(): HeadersInit {
+function jsonAuth(): Record<string, string> {
   return {
     "Content-Type": "application/json",
     Authorization: `Bearer ${INBOX_HTTP_TOKEN}`,

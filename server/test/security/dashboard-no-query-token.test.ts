@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
 /**
  * Sanctuary MCP Server — SEC-012 Regression Test
  *
@@ -90,10 +91,10 @@ describe("SEC-012: Dashboard auth token never in URL query string", () => {
     });
     expect(res.status).toBe(200);
 
-    const body = await res.json();
+    const body = (await res.json() as Record<string, unknown>);
     expect(body.session_id).toBeDefined();
     expect(typeof body.session_id).toBe("string");
-    expect(body.session_id.length).toBe(64); // 32 bytes hex
+    expect((body.session_id as string).length).toBe(64); // 32 bytes hex
     expect(body.expires_in_seconds).toBeGreaterThan(0);
   });
 
@@ -107,13 +108,13 @@ describe("SEC-012: Dashboard auth token never in URL query string", () => {
       method: "POST",
       headers: { Authorization: `Bearer ${AUTH_TOKEN}` },
     });
-    const { session_id } = await exchangeRes.json();
+    const { session_id } = (await exchangeRes.json() as { session_id: string });
 
     // Now use the session token in URL — this is the safe replacement
     const res = await fetch(`${baseUrl}/api/status?session=${session_id}`);
     expect(res.status).toBe(200);
 
-    const body = await res.json();
+    const body = (await res.json() as Record<string, unknown>);
     expect(body.pending_count).toBeDefined();
   });
 
@@ -129,7 +130,7 @@ describe("SEC-012: Dashboard auth token never in URL query string", () => {
       method: "POST",
       headers: { Authorization: `Bearer ${AUTH_TOKEN}` },
     });
-    const { session_id } = await exchangeRes.json();
+    const { session_id } = (await exchangeRes.json() as { session_id: string });
 
     // Verify session works first
     const validRes = await fetch(`${baseUrl}/api/status?session=${session_id}`);
