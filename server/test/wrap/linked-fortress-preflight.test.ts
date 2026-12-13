@@ -126,3 +126,17 @@ it("the memory-only route retains its root refusal without an operator fortress 
     expect(await readdir(root)).toEqual([]);
   } finally { uid.mockRestore(); homes.root = ""; vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); }
 });
+
+it("refuses trailing-slash symlinked fortress paths and symlinked intermediate parent components", async () => {
+  const root = await mkdtemp(join(tmpdir(), "lf-"));
+  const actual = join(root, "actual");
+  const alias = join(root, "alias");
+  await mkdir(actual);
+  await symlink(actual, alias);
+  try {
+    await expect(refuseLinkedProvisionFortress(`${alias}/`)).rejects.toThrow(`Nothing has changed. Linked fortress refused at ${alias}`);
+    await expect(refuseLinkedProvisionFortress(join(alias, ".sanctuary"))).rejects.toThrow("Nothing has changed. Linked fortress refused");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

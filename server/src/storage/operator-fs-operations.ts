@@ -41,9 +41,16 @@ export async function performOperatorChange(change: OperatorChange, progress?: (
           return target;
         } finally { await input.close(); }
       };
+      const makeRuntimeSubdir = async (name: string): Promise<void> => {
+        const subPath = join(directory, name);
+        await mkdir(subPath, { mode: 0o755 });
+        const sub = await open(subPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);
+        try { await sub.chmod(0o755); }
+        finally { await sub.close(); }
+      };
       // Each private parent keeps relative runtime lookups inside the operator copy.
-      if (change.copyNode) await mkdir(join(directory, "bin"), { mode: 0o755 });
-      if (change.copyWorker) await mkdir(join(directory, "worker"), { mode: 0o755 });
+      if (change.copyNode) await makeRuntimeSubdir("bin");
+      if (change.copyWorker) await makeRuntimeSubdir("worker");
       const node = change.copyNode ? await copy(change.path, "bin/node", 0o555) : change.path;
       const worker = change.copyWorker ? await copy(change.worker, "worker/worker.mjs", 0o444) : change.worker;
       const folder = await open(directory, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);

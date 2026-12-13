@@ -87,11 +87,22 @@ export function assertPrivateDirectory(value: Stats, uid: number | undefined): v
   }
 }
 /** Snapshot the entire canonical ancestry so a later rename cannot silently change the lock domain. */
-export async function directoryWitness(path: string, uid?: number, host = platform(), operator?: OperatorIdentity): Promise<{ identity: string; assertHeld(): void }> {
+export async function directoryWitness(
+  path: string,
+  uid?: number,
+  host = platform(),
+  operator?: OperatorIdentity,
+  runtimeOwnedByProcess = false,
+): Promise<{ identity: string; assertHeld(): void }> {
   if (!kernelBackedCrossProcessLockPlatformSupported(host)) throw new CrossProcessLockError(`unsupported host platform ${host}`, "capability");
-  const resolvedOperator = operator ?? filesystemOperator(path);
-  const expectedUid = uid ?? resolvedOperator.uid;
-  await operatorChange({ op: "mkdir", path, base: path, mode: 0o700 }, resolvedOperator);
+  let expectedUid: number | undefined;
+  if (runtimeOwnedByProcess) {
+    expectedUid = uid ?? process.getuid?.();
+  } else {
+    const resolvedOperator = operator ?? filesystemOperator(path);
+    expectedUid = uid ?? resolvedOperator.uid;
+    await operatorChange({ op: "mkdir", path, base: path, mode: 0o700 }, resolvedOperator);
+  }
   const initial = await stat(path); // FilesystemStorage supplies descriptor-bound /proc paths on Linux.
   assertPrivateDirectory(initial, expectedUid);
   await assertLocalFilesystem(path, host);

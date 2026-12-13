@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, writeFile, readFile, stat, rm, chmod, access, copyFile, readdir } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, realpath, stat, rm, chmod, access, copyFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,7 +17,7 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
 async function fixture() {
-  const root = await mkdtemp(join(tmpdir(), "rt-")); roots.push(root);
+  const root = await realpath(await mkdtemp(join(tmpdir(), "rt-"))); roots.push(root);
   const node = join(root, "node"); const worker = join(root, "worker.mjs");
   await writeFile(node, "node fixture", { mode: 0o755 }); await writeFile(worker, "worker fixture", { mode: 0o644 });
   return { root, source: { node, worker, args: [] } };
@@ -208,4 +208,26 @@ it("repair and unprotect enter runtime preflight before their daemon actions", a
   const source = await readFile(new URL("../../src/wrap/auto-provision.ts", import.meta.url), "utf8");
   expect(source).toContain("await withAccountFilesystemRuntime(operatorIdentity, () => runEgressGateRepairUnderProvisionLock(");
   expect(source).toContain("await withAccountFilesystemRuntime(operatorIdentity, () => runEgressGateUnprotect(");
+});
+
+it("prepareRuntime sets 0755 on bin and worker subdirectories even under restrictive 0077 umask", async () => {
+  const { source } = await fixture();
+  const priorUmask = process.umask(0o077);
+  let directory = "";
+  try {
+    const prepared = await performOperatorChange({
+      op: "prepareRuntime",
+      path: source.node,
+      worker: source.worker,
+      copyNode: true,
+      copyWorker: true,
+    }) as { directory: string };
+    directory = prepared.directory;
+    roots.push(directory);
+    expect((await stat(directory)).mode & 0o777).toBe(0o755);
+    expect((await stat(join(directory, "bin"))).mode & 0o777).toBe(0o755);
+    expect((await stat(join(directory, "worker"))).mode & 0o777).toBe(0o755);
+  } finally {
+    process.umask(priorUmask);
+  }
 });

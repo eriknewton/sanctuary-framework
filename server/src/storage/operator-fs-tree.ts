@@ -74,9 +74,18 @@ export async function inspectTreeOwner(path: string, uid: number, progress?: () 
     // Existing contents are never handed to another account as part of rehome.
     if (stats.uid !== uid) {
       foreignCount++;
-      if (foreign.length < FOREIGN_ENTRY_LIMIT) foreign.push(`${current}: owner uid ${stats.uid}, more than one name: ${stats.nlink > 1 ? "yes" : "no"}`);
+      const multipleNames = !stats.isDirectory() && stats.nlink > 1;
+      if (foreign.length < FOREIGN_ENTRY_LIMIT) foreign.push(`${current}: owner uid ${stats.uid}, more than one name: ${multipleNames ? "yes" : "no"}`);
     }
-    if (stats.isDirectory()) for (const name of await readdir(current)) await visit(join(current, name));
+    if (stats.isDirectory()) {
+      let names: string[];
+      try { names = await readdir(current); }
+      catch (error) {
+        if (stats.uid !== uid && ["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) return;
+        throw error;
+      }
+      for (const name of names) await visit(join(current, name));
+    }
   };
   await visit(path);
   if (foreignCount) {

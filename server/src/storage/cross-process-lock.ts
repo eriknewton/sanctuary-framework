@@ -72,7 +72,7 @@ export async function probeKernelBackedCrossProcessLockCapability(host: NodeJS.P
       for (;;) {
         try {
           const value = await lstat(ancestor);
-          if (ancestor === targetLockDirectory) assertPrivateDirectory(value, process.getuid?.());
+          if (ancestor === targetLockDirectory) assertPrivateDirectory(value, filesystemOperator(targetLockDirectory).uid);
           await assertLocalFilesystem(ancestor, host); break;
         } catch (error) {
           if (code(error) !== "ENOENT" || dirname(ancestor) === ancestor) throw error;

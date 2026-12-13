@@ -1354,11 +1354,21 @@ export function resolvePolicyDaemonActionForAutoProvision(
 
 /** Refuse a linked fortress at the start of each privileged account entry point. */
 export async function refuseLinkedProvisionFortress(path: string): Promise<void> {
-  let entry;
-  try { entry = await lstat(path); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw new Error(`Nothing has changed. Fortress check failed at ${path}: ${(error as Error).message}`, { cause: error }); }
-  // Privileged provision entry points cannot reach custody locking through a linked fortress.
-  if (entry.isSymbolicLink()) throw new Error(`Nothing has changed. Linked fortress refused at ${path}; use its real directory before running under sudo.`);
+  const target = pathResolve(path);
+  for (let current = target;;) {
+    if (current !== target && ["/var", "/tmp", "/etc"].includes(current)) break;
+    let entry;
+    try { entry = await lstat(current); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") entry = undefined;
+      else throw new Error(`Nothing has changed. Fortress check failed at ${target}: ${(error as Error).message}`, { cause: error });
+    }
+    // Privileged provision entry points cannot reach custody locking through a linked fortress or linked parent.
+    if (entry?.isSymbolicLink()) throw new Error(`Nothing has changed. Linked fortress refused at ${target}; use its real directory before running under sudo.`);
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
 }
 
 /** Check the default operator fortress before the outer wrap flow can bootstrap config. */
@@ -1389,18 +1399,7 @@ export async function runAutoProvisionForWrap(
   const accountName = deriveAgentAccountName(agentId);
   const newAccountHome = `${NEW_ACCOUNT_HOME_BASE}/${accountName}`;
 
-  // Privileged-path root check (matches the established pattern in
-  // cli/castle-wall.ts's `setup-shared-dir` / `install-boot`: privileged
-  // subcommands check `getuid?.() !== 0` up front and instruct the operator
-  // to re-run with sudo, rather than let a root-only fs/exec op fail with a
-  // raw, confusing EACCES deep in the flow). `sanctuary protect` itself runs
-  // fine as the operator; only the PRIVILEGED sub-steps (create account,
-  // re-home, install daemon, arm) need root. Checking here -- before the
-  // plan-and-print / confirm ceremony, and BEFORE the operator-identity
-  // resolution below (which only makes sense once we know we are actually
-  // running as root under sudo) -- gives the operator the correct
-  // instruction immediately instead of a failure after they have already
-  // said yes.
+  // Privileged account/daemon provisioning requires root; verify before prompting or resolving sudo identity.
   const getuid = options.getuid ?? process.getuid?.bind(process);
   if (getuid?.() !== 0) {
     print(
@@ -3281,7 +3280,8 @@ async function verifyRehomeSourceCustody(paths: string[], change = operatorChang
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   }
   } catch (error) {
-    throw new Error(`Nothing has changed. Pre-change home check refused: ${(error as Error).message}`, { cause: error });
+    const message = (error as Error).message.replace(/^Nothing has changed\.\s*/, "");
+    throw new Error(`Nothing has changed. Pre-change home check refused: ${message}`, { cause: error });
   }
 }
 

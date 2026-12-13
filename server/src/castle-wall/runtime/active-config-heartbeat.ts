@@ -1,8 +1,9 @@
 /** Atomic discovery renewal; shutdown fencing and listener liveness belong to the daemon tick. */
 import { lstat } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import { writeFileCustody } from "../../storage/custody-fs.js";
 import { filesystemOperator, operatorChange, type OperatorIdentity } from "../../storage/operator-fs.js";
+import { CASTLE_WALL_MACOS_GLOBAL_PINNED_PUBKEY_DIR } from "./producer-signature.js";
 
 /** Publish the startup payload at its actual path, refusing symlinks and late shutdown work. */
 export async function publishActiveConfigHeartbeat(
@@ -13,7 +14,8 @@ export async function publishActiveConfigHeartbeat(
   operator?: OperatorIdentity,
 ): Promise<"rewritten" | "fenced"> {
   if (fenced()) return "fenced";
-  if (createParent) {
+  const systemOwned = dirname(resolve(path)) === CASTLE_WALL_MACOS_GLOBAL_PINNED_PUBKEY_DIR;
+  if (createParent && !systemOwned) {
     await operatorChange({ op: "mkdir", path: dirname(path), base: dirname(path), mode: 0o755 }, operator ?? filesystemOperator(path));
   }
   const current = await lstat(path).catch((error: NodeJS.ErrnoException) => {
@@ -25,7 +27,7 @@ export async function publishActiveConfigHeartbeat(
   if (fenced()) return "fenced";
   // Custody stages with O_EXCL, applies mode before rename, and rechecks target identity before publication.
   await writeFileCustody(path, `${JSON.stringify(payload)}\n`, {
-    ...(!createParent
+    ...(systemOwned
       ? { systemOwned: true as const }
       : { owner: operator ?? filesystemOperator(path), ownerBase: dirname(path), fortressBase: dirname(path) }),
     mode: 0o644,

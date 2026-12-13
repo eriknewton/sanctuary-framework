@@ -29,3 +29,31 @@ it.each([1, 20, 23])("foreign-owner reporting names up to twenty of %s entries w
     expect(message).toContain(`${Math.max(0, count - 20)} more entries.`);
   } finally { sample.mockRestore(); await fs.rm(root, { recursive: true, force: true }); }
 });
+
+it("foreign-owned unreadable directory emits formatted report without EACCES crash or false multi-name flag", async () => {
+  const root = await fs.mkdtemp(join(tmpdir(), "ow-"));
+  const uid = process.getuid!();
+  const other = uid + 1;
+  const foreignDir = join(root, "foreign-dir");
+  await fs.mkdir(foreignDir, { mode: 0o700 });
+  const originalLstat = fs.lstat;
+  const originalReaddir = fs.readdir;
+  const lstatSpy = vi.spyOn(fs, "lstat").mockImplementation(async (...args: Parameters<typeof originalLstat>) => {
+    const stat = await originalLstat(...args);
+    return String(args[0]) === foreignDir ? Object.assign(stat, { uid: other, nlink: 2 }) : stat;
+  });
+  const readdirSpy = vi.spyOn(fs, "readdir").mockImplementation((async (...args: Parameters<typeof originalReaddir>) => {
+    if (String(args[0]) === foreignDir) throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+    return originalReaddir(...args);
+  }) as typeof originalReaddir);
+  try {
+    let message = "";
+    try { await inspectTreeOwner(root, uid); } catch (error) { message = (error as Error).message; }
+    expect(message).toContain(`${foreignDir}: owner uid ${other}, more than one name: no`);
+    expect(message).toContain("0 more entries.");
+  } finally {
+    lstatSpy.mockRestore();
+    readdirSpy.mockRestore();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

@@ -223,7 +223,7 @@ export async function socketCoordinates(directory: string, name: string, options
   const host = options.__testPlatform ?? process.platform;
   const target = await directoryWitness(directory, options.expectedDirOwnerUid, host, options.operator);
   const runtime = await ensureKernelSocketRuntimeDirectory(undefined, undefined, options.runtimeRoot, host);
-  const root = await directoryWitness(runtime, undefined, host);
+  const root = await directoryWitness(runtime, process.getuid?.(), host, undefined, true);
   // Preserve the existing 40-hex gate and 24-hex reader prefix so every barrier consumer recognizes these sockets.
   const digest = createHash("sha256").update(`${target.identity}:${name}`).digest("hex");
   return { socketPath: join(runtime, `${digest.slice(0, 40)}.sock`), readers: join(runtime, `${digest.slice(0, 24)}.reader-`),

@@ -14,6 +14,8 @@ import { ensureInertLockScaffold } from "../../src/storage/custody-lock-scaffold
 import { realRehomeOps } from "../../src/wrap/auto-provision.js";
 import { restoreProvisionedEgressRules, scrubProvisionedEgressRules } from "../../src/castle-wall/provision/egress.js";
 import { writeActiveConfig } from "../../src/castle-wall/runtime/macos-daemon.js";
+import { publishActiveConfigHeartbeat } from "../../src/castle-wall/runtime/active-config-heartbeat.js";
+import { socketCoordinates } from "../../src/storage/master-write-barrier.js";
 
 const operator = { uid: process.getuid!(), gid: process.getgid!() };
 const foreignUid = operator.uid + 1;
@@ -164,4 +166,42 @@ it("root runtime scaffolds refuse an operator-owned directory before creation", 
   const root = await fixture(); rootIdentity();
   await expect(ensureInertLockScaffold(root, "lock", true)).rejects.toThrow("Root runtime custody refused");
   expect(await filesystem.readdir(root)).toEqual([]); expect(calls.fork).not.toHaveBeenCalled();
+});
+
+it("kernel socket coordinates keep runtime process-owned while target directory dispatches to operator under sudo", async () => {
+  const root = await fixture();
+  const targetDir = join(root, "fortress-lock");
+  await mkdir(targetDir, { mode: 0o700 });
+  const runtimeRoot = `/tmp/sc-${process.pid}-${Date.now()}`;
+  roots.push(runtimeRoot);
+  const worker = rootIdentity();
+  vi.spyOn(process, "getuid").mockReturnValue(0);
+  const realStat = filesystem.stat;
+  const realLstat = filesystem.lstat;
+  vi.spyOn(filesystem, "stat").mockImplementation((async (...args: Parameters<typeof realStat>) => {
+    const s = await realStat(...args);
+    return s && String(args[0]) === runtimeRoot ? Object.assign(s, { uid: 0 }) : s;
+  }) as typeof realStat);
+  vi.spyOn(filesystem, "lstat").mockImplementation((async (...args: Parameters<typeof realLstat>) => {
+    const s = await realLstat(...args);
+    return s && String(args[0]).endsWith(`/${runtimeRoot.split("/").pop()}`) ? Object.assign(s, { uid: 0 }) : s;
+  }) as typeof realLstat);
+  const coords = await socketCoordinates(targetDir, "gate", { runtimeRoot, operator });
+  expect(coords.socketPath.startsWith(`${runtimeRoot}/`)).toBe(true);
+  const sentPaths = worker.send.mock.calls.map(([msg]) => msg.change?.path);
+  expect(sentPaths).toEqual([targetDir]);
+  expect(sentPaths).not.toContain(runtimeRoot);
+});
+
+it("active-config heartbeat delegates operator directory renewal under sudo even when createParent is false", async () => {
+  const root = await fixture();
+  const path = join(root, "active.json");
+  await writeFile(path, "prior");
+  const worker = rootIdentity();
+  await publishActiveConfigHeartbeat(path, { pid: 1 }, () => false, false, operator);
+  expect(worker.send).toHaveBeenCalledWith(
+    expect.objectContaining({ change: expect.objectContaining({ op: "write", path }) }),
+    expect.any(Function),
+  );
+  expect(await readFile(path, "utf8")).toBe("prior");
 });
