@@ -23,6 +23,7 @@ import { CrossProcessLockError, withPathLock, kernelBackedCrossProcessLockPlatfo
 import { writeFileCustody } from "../storage/custody-fs.js";
 import type { PrincipalPolicy, GateResult, ApprovalRequest, ApprovalResponse } from "./types.js";
 import { fromBase64url, stringToBytes } from "../core/encoding.js";
+import { destinationHoldArgs } from "../core/verascore-destination.js";
 import { HOLD_REASON_SUBJECT_MAX_CHARS } from "../hub/charter-approval-bridge.js";
 import { HUB_APPROVAL_PREVIEW_MAX_FIELDS, HUB_APPROVAL_PASSAGE_MAX_UNITS, type HubApprovalPreviewArg } from "../contracts/v1.1/hub-events.js";
 import type { ApprovalChannel } from "./approval-channel.js";
@@ -38,6 +39,7 @@ import {
   NON_RELAXABLE_MEMORY_PLAINTEXT_TIER1_OPERATIONS,
   NON_RELAXABLE_STATE_DISCLOSURE_TIER1_OPERATIONS,
   NON_RELAXABLE_SDW_VAULT_TIER1_OPERATIONS,
+  NON_RELAXABLE_BOOTSTRAP_TIER1_OPERATIONS,
 } from "./loader.js";
 import type { AuditLog } from "../operational/audit-log.js";
 import { InjectionDetector, type DetectionResult } from "../security/injection-detector.js";
@@ -90,13 +92,8 @@ export function buildOperatorPreview(operation: string, args: Record<string, unk
     case "state_export": subject("namespace", args.namespace); subject("format", args.format); break;
     case "reputation_export":
     case "sanctuary_export_identity_bundle": subject("identity_id", args.identity_id); break;
-    case "reputation_publish":
-      subject("type", args.type);
-      // Only an explicitly supplied host is knowable here; server configuration may override the default destination.
-      if (typeof args.verascore_url === "string") {
-        try { subject("destination_host", new URL(args.verascore_url).hostname); } catch { /* Invalid destinations get no invented host. */ }
-      }
-      break;
+    case "reputation_publish": subject("type", args.type); subject("destination_host", args.destination_host); break;
+    case "sanctuary_link_to_human": subject("destination_host", args.destination_host); break;
     case "identity_sign":
       if (typeof args.payload === "string") {
         // Uses the exact core/encoding.ts functions and fallback used by identity_sign in cognitive/tools.ts.
@@ -141,9 +138,7 @@ const FORCED_TIER1_OPERATIONS = [
   ...NON_RELAXABLE_MEMORY_PLAINTEXT_TIER1_OPERATIONS,
   ...NON_RELAXABLE_STATE_DISCLOSURE_TIER1_OPERATIONS,
   ...NON_RELAXABLE_SDW_VAULT_TIER1_OPERATIONS,
-  // Verascore publish: a Tier 3 listing in an on-disk policy was written by
-  // Sanctuary's own pre-1.9.0 default, not chosen by the operator, so it is
-  // not honored (see the set's comment in loader.ts).
+  ...NON_RELAXABLE_BOOTSTRAP_TIER1_OPERATIONS,
 ] as const;
 
 /**
@@ -602,6 +597,7 @@ export class ApprovalGate {
               signal_count: injectionResult.signals.length,
               signal_types: [...new Set(injectionResult.signals.map(s => s.type))],
             },
+            ...this.destinationSummary(operation, args),
           },
           undefined,
           this.buildRequestBinding(operation, args, operatorPreviewSource)
@@ -735,7 +731,7 @@ export class ApprovalGate {
         operation,
         2,
         classification.anomaly.reason,
-        classification.anomaly.context,
+        { ...classification.anomaly.context, ...this.destinationSummary(operation, args) },
         classification.anomaly.commit,
         requestBinding
       );
@@ -1341,6 +1337,11 @@ export class ApprovalGate {
       }
     }
     return summary;
+  }
+
+  private destinationSummary(operation: string, args: Record<string, unknown>): { args_summary?: Record<string, unknown> } {
+    const picked = destinationHoldArgs(operation, args);
+    return picked ? { args_summary: this.summarizeArgs(picked) } : {};
   }
 
   /**

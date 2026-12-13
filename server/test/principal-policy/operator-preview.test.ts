@@ -1,4 +1,4 @@
-// fail-before-exempt: this change opts the existing approval-preview fixture into always; W3 proves opt-in enforcement.
+// fail-before-exempt: read resolved destination_host on reputation_publish and sanctuary_link_to_human operator previews
 import { describe, expect, it } from 'vitest';
 import { createHash, randomBytes } from 'node:crypto';
 import * as gateModule from '../../src/principal-policy/gate.js';
@@ -30,7 +30,8 @@ describe('bounded operator preview', () => {
     expect(gateModule.buildOperatorPreview('memory_insert', { text: 'private passage', tags: ['private', 'secret'] })).toEqual([{ kind: 'byte_count', field: 'memory', value: 15 }, { kind: 'item_count', field: 'tags', value: 2 }, { kind: 'passage_excerpt', field: 'memory', value: 'private passage', truncated: false }]);
     expect(gateModule.buildOperatorPreview('state_export', { namespace: 'notes', format: 'sanctuary-v1' })).toEqual([{ kind: 'subject', field: 'namespace', value: 'notes', truncated: false }, { kind: 'subject', field: 'format', value: 'sanctuary-v1', truncated: false }]);
     for (const operation of ['reputation_export', 'sanctuary_export_identity_bundle']) expect(gateModule.buildOperatorPreview(operation, { identity_id: 'operator' })).toEqual([{ kind: 'subject', field: 'identity_id', value: 'operator', truncated: false }]);
-    expect(gateModule.buildOperatorPreview('reputation_publish', { type: 'shr', verascore_url: 'https://user:secret@example.com/private?token=secret' })).toEqual([{ kind: 'subject', field: 'type', value: 'shr', truncated: false }, { kind: 'subject', field: 'destination_host', value: 'example.com', truncated: false }]);
+    expect(gateModule.buildOperatorPreview('reputation_publish', { type: 'shr', verascore_url: 'https://user:secret@example.net/private?token=secret', destination_host: 'example.com' })).toEqual([{ kind: 'subject', field: 'type', value: 'shr', truncated: false }, { kind: 'subject', field: 'destination_host', value: 'example.com', truncated: false }]);
+    expect(gateModule.buildOperatorPreview('sanctuary_link_to_human', { email: 'owner@example.org', destination_host: 'www.verascore.ai' })).toEqual([{ kind: 'subject', field: 'destination_host', value: 'www.verascore.ai', truncated: false }]);
   });
   it.each(['denial', 'audit'])('keeps memory excerpt operator-only: %s', async (witness) => {
     const text = 'OPERATOR-ONLY-MEMORY-PASSAGE';
