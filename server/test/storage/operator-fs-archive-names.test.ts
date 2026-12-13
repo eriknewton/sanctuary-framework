@@ -9,7 +9,7 @@ import { pipeTreeArchive } from "../../src/storage/operator-fs-transfer.js";
 
 const TAR_BLOCK_BYTES = 512;
 const TAR_END_BLOCKS = 2;
-const BSD_TAR = process.env.REHOME_TEST_BSDTAR ?? (process.platform === "darwin" ? "/usr/bin/tar" : undefined);
+const BSD_TAR = process.env.REHOME_TEST_BSDTAR ?? (process.platform === "darwin" ? "/usr/bin/bsdtar" : undefined);
 const owner = { uid: process.getuid!(), gid: process.getgid!() };
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });

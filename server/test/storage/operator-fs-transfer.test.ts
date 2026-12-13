@@ -7,7 +7,8 @@ import { operatorChange } from "../../src/storage/operator-fs.js";
 import { fingerprintTree, removeTreeWithProgress } from "../../src/storage/operator-fs-tree.js";
 import { transferTree, type TreeTransferDependencies } from "../../src/storage/operator-fs-transfer.js";
 
-const BSD_TAR = process.env.REHOME_TEST_BSDTAR ?? (process.platform === "darwin" ? "/usr/bin/tar" : undefined);
+const SYSTEM_TAR = process.platform === "darwin" ? "/usr/bin/bsdtar" : "/usr/bin/tar";
+const BSD_TAR = process.env.REHOME_TEST_BSDTAR ?? (process.platform === "darwin" ? "/usr/bin/bsdtar" : undefined);
 const owner = { uid: process.getuid!(), gid: process.getgid!() };
 const roots: string[] = [];
 const LARGE_BYTES = 9 * 1024 * 1024; // Exceeds the eight MiB acceptance threshold.
@@ -75,7 +76,7 @@ describe("account tree transfer", () => {
     await transferTree(f.source, f.destination, sourceOwner, accountOwner, f.root, f.root, true, {
       change: (change, identity) => operatorChange(change.op === "inspectOwner" ? { ...change, uid: owner.uid } : change, identity),
       start: (file, args, options) => {
-        expect(file).toBe("/usr/bin/tar");
+        expect(file).toBe(SYSTEM_TAR);
         calls.push({ args, options });
         return spawn(file, args, { ...options, ...owner });
       },

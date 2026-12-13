@@ -402,7 +402,7 @@ it("a missing system tar refuses before staging or source changes", async () => 
   const root = await fixture(); const source = join(root, "source"); await writeFile(source, "original");
   const original = filesystem.open;
   vi.spyOn(filesystem, "open").mockImplementation(async (...args: Parameters<typeof original>) => {
-    if (String(args[0]) === "/usr/bin/tar") throw Object.assign(new Error("system tar unavailable"), { code: "ENOENT" });
+    if (String(args[0]) === "/usr/bin/tar" || String(args[0]) === "/usr/bin/bsdtar") throw Object.assign(new Error("system tar unavailable"), { code: "ENOENT" });
     return original(...args);
   });
   const change = vi.fn(operatorChange);

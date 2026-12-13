@@ -189,7 +189,7 @@ it.each(["backup", "displacement", "restore"])("production %s requires system ta
   state.changes = []; state.processes = [];
   const original = fs.open;
   const probe = vi.spyOn(fs, "open").mockImplementation(async (...args: Parameters<typeof original>) => {
-    if (String(args[0]) === "/usr/bin/tar") throw Object.assign(new Error("system tar unavailable"), { code: "ENOENT" });
+    if (String(args[0]) === "/usr/bin/tar" || String(args[0]) === "/usr/bin/bsdtar") throw Object.assign(new Error("system tar unavailable"), { code: "ENOENT" });
     return original(...args);
   });
   try {

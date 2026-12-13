@@ -46,7 +46,7 @@ it("a root reader starts only within the checked private backup folder and extra
     start: (file, args, options) => { starts.push({ file, args, options }); return spawn(file, args.map(mapped), { ...options, ...owner }); },
   });
   expect(starts).toHaveLength(2);
-  expect(starts[0]).toMatchObject({ file: "/usr/bin/tar", options: { uid: 0, gid: 0, cwd: "/" } });
+  expect(starts[0]).toMatchObject({ file: process.platform === "darwin" ? "/usr/bin/bsdtar" : "/usr/bin/tar", options: { uid: 0, gid: 0, cwd: "/" } });
   expect(starts[0].args).toEqual(["-cf", "-", "-C", BACKUPS, "--", "older"]);
   expect(starts[1].options).toMatchObject(owner);
   expect(await fingerprintTree(f.destination)).toEqual(before);

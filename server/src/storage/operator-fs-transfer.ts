@@ -11,7 +11,7 @@ export const ROOT_REHOME_BACKUP_DIRECTORY = "/var/root/.sanctuary-rehome-backups
 export const TRANSFER_STALL_MS = 30 * 1_000; // Thirty seconds without an archive byte.
 const ERROR_TAIL_BYTES = 4 * 1024; // Four KiB per process, never included in diagnostics.
 const EXECUTABLE_BITS = 0o111;
-const TAR_BY_PLATFORM: Partial<Record<NodeJS.Platform, string>> = { darwin: "/usr/bin/tar", linux: "/usr/bin/tar" };
+const TAR_BY_PLATFORM: Partial<Record<NodeJS.Platform, string>> = { darwin: "/usr/bin/bsdtar", linux: "/usr/bin/tar" };
 const TAR_ENV = { PATH: "/usr/bin:/bin", LANG: "C", LC_ALL: "C", COPYFILE_DISABLE: "1" };
 
 /** Process and filesystem seams permit credential observation without invoking sudo. */
