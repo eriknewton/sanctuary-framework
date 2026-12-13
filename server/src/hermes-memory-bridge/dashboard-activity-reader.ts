@@ -65,7 +65,10 @@ export function createHermesMemoryDashboardReader(options: HermesMemoryDashboard
       }
     } catch { return unavailable("vault_read_failed"); }
     candidates = [...new Set(candidates.map(p => resolve(p)))];
-    if (!candidates.length) return unavailable("no_memory_vault");
+    if (!candidates.length) {
+      negative.clear();
+      return unavailable("no_memory_vault");
+    }
     const seenCanonical = new Set<string>();
     const operatorPath = typeof options.operatorStoragePath === "function" ? options.operatorStoragePath() : options.operatorStoragePath;
     const result: HermesMemoryActivityResponse = { status: "available", chain_verdict: "verified",
@@ -141,6 +144,7 @@ export function createHermesMemoryDashboardReader(options: HermesMemoryDashboard
     result.truncated = result.total_events > HERMES_MEMORY_ROW_LIMIT;
     if (result.status === "unavailable") {
       result.chain_verdict = null;
+      result.integrity_findings_count = 0;
       result.rows = [];
       result.total_events = 0;
       result.truncated = false;

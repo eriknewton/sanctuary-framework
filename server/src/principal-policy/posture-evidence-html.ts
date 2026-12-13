@@ -407,7 +407,8 @@ export function renderPostureEvidenceHTML(): string {
       return;
     }
     var clean = view.chain_verdict === "verified" && view.integrity_findings_count === 0;
-    var badge = clean ? '<span class="pill green">CHAIN VERIFIED</span>' : '<span class="pill neutral">' + esc(view.chain_verdict || "UNKNOWN") + "</span>";
+    var badgeLabel = clean ? "CHAIN VERIFIED" : (view.integrity_findings_count > 0 || view.chain_verdict === "findings") ? "FINDINGS" : view.chain_verdict === "verified_suffix_only" ? "QUALIFIED" : "UNKNOWN";
+    var badge = '<span class="pill ' + (clean ? "green" : "neutral") + '">' + badgeLabel + "</span>";
     var rows = Array.isArray(view.rows) ? view.rows.slice(0, 50) : [];
     if (!rows.length) {
       el.innerHTML = badge + ' <span class="empty">' + (clean ? "No Hermes memory saves or recalls recorded" : "Verification is incomplete; memory activity is unknown.") + "</span>" + retryBtn;
