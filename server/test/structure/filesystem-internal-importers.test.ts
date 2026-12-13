@@ -44,10 +44,10 @@ const COMPUTED = "<computed>";
 /**
  * Source roots under server/ that ship or run as product code. src is the tsup
  * input; scripts holds build steps and the evidence-pack entries tsup bundles;
- * electron, examples and public hold runnable shells and served scripts. bin is
+ * electron and examples hold runnable shells and served scripts. bin is
  * shell only and has no module source.
  */
-const RUNTIME_ROOTS = ["src", "scripts", "electron", "examples", "public"];
+const RUNTIME_ROOTS = ["src", "scripts", "electron", "examples"];
 /** Roots that never run in production: the test suite and design references. */
 const NON_RUNTIME_ROOTS = ["test", "docs"];
 /**

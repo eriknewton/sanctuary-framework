@@ -833,6 +833,7 @@ describe("agent-audit-allowlist: STRUCTURE TRIPWIRE (comprehensive — agent-fac
   const OPERATOR_INTERNAL_AUDIT_READS = [
     // operator dashboards / hub / activity feed — human-facing HTTP surfaces
     "dashboard/aggregator.ts",
+    "dashboard/audit-tail.ts",
     "hub/activity-feed.ts",
     "principal-policy/dashboard.ts",
     "principal-policy/approval-aggregator.ts",
