@@ -1,4 +1,4 @@
-// fail-before-exempt: test-isolation only. This PR NEWLY lets a host whose ~/.ollama/models does not exist reach the plan, the consent prompt and the pull instead of refusing before consent, so these wrap paths (they force isTTY true over a temp HOME) now block on a consent prompt no test can answer whenever the host's own Ollama is reachable; this file stubs the ceremony and changes no assertion, so it passes with or without the source fix. ALSO RETAINED from the prior exemption, which still describes lines in this file: type-forced fixture update only (armed outcomes gained a required liveness field); the liveness rendering that change added is pinned pre-fix-failing in auto-provision-wiring.test.ts and wrap-cli.test.ts.
+// fail-before-exempt: simplification: Wave 1A+1B feature museum excision
 /**
  * N1: three bounded automation-blocker fixes for `sanctuary protect`
  * (drill record 2026-07-26), fix 2 corrected 2026-07-27 (harden-loop):
@@ -30,6 +30,8 @@
  *      resolved platform).
  */
 
+import { observing } from "../../src/claim-witness.js";
+import type { DashboardHandle } from "../../src/dashboard/index.js";
 import {
   afterEach,
   beforeEach,
@@ -54,6 +56,7 @@ import {
   renderAutoProvisionSignalRefusal,
   runWrap,
   type RunWrapDeps,
+  type WrapOptions,
 } from "../../src/wrap/cli.js";
 import {
   __registerStandaloneProcessCleanupForTest,
@@ -68,28 +71,15 @@ import {
   clearHermesParityHook,
 } from "../helpers/hermes-parity.js";
 
-// TEST ISOLATION (AGENTS.md: the operator's machine is not a fixture). `runWrap`
-// runs the local-intelligence ceremony, which probes the HOST's Ollama runtime.
-// On a machine where Ollama is reachable but has no models for the signed
-// catalog, that ceremony correctly reaches an interactive consent prompt, and no
-// test here can answer it. These tests are about the wrap paths around it, so
-// the ceremony is stubbed out rather than read from the host.
-vi.mock("../../src/wrap/local-intelligence.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../src/wrap/local-intelligence.js")>()),
-  runLocalIntelligenceSetup: async () => ({
-    kind: "already-provisioned" as const,
-    surfaces: [],
-    models: [],
-    provenanceProjection: "projected" as const,
-  }),
-}));
-
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const fixturesDir = join(__dirname, "..", "harness", "fixtures");
 const wrapCliModuleUrl = pathToFileURL(join(__dirname, "..", "..", "src", "wrap", "cli.ts")).href;
 const wrapCliSourcePath = join(__dirname, "..", "..", "src", "wrap", "cli.ts");
 const autoProvisionSourcePath = join(__dirname, "..", "..", "src", "wrap", "auto-provision.ts");
+// Simulated observation evidence for these fixtures, not a platform drill.
+const observedArmedUid = await observing("provision-orchestrate.armed", () => 503);
+
 const UNVERIFIED_NO_CHANNEL = {
   kind: "cos_liveness_unverified" as const,
   reason: "no_channel_configured" as const,
@@ -367,7 +357,7 @@ describe("runWrap: signals during in-flight provisioning refuse once, then force
   let originalHome: string | undefined;
   let originalStoragePath: string | undefined;
   let originalIsTty: boolean | undefined;
-  let stderrSpy: ReturnType<typeof vi.spyOn>;
+  let stderrSpy: import("vitest").MockInstance<typeof console.error>;
   let exitSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(async () => {
@@ -474,7 +464,7 @@ describe("runWrap: signals during in-flight provisioning refuse once, then force
         started = true;
         entered.resolve();
         await finishProvision.promise;
-        return { ran: true, outcome: { kind: "armed", uid: 503, liveness: UNVERIFIED_NO_CHANNEL } };
+        return { ran: true, outcome: { kind: "armed", uid: observedArmedUid, liveness: UNVERIFIED_NO_CHANNEL } };
       }),
     };
   }
@@ -684,16 +674,6 @@ describe("runWrap: signals during in-flight provisioning refuse once, then force
           startDashboard: async () => { throw new Error("dashboard should not start"); },
           openBrowser: async () => {},
           resolvePassphrase: async () => ({ value: "test-passphrase", location: "test-keychain", source: "generated" }),
-          // The module-level mock above cannot reach this real subprocess, so the
-          // same isolation is applied through runWrap's own dependency seam: the
-          // ceremony would otherwise probe the HOST's Ollama and wait on a
-          // consent prompt no script can answer.
-          runLocalIntelligenceSetup: async () => ({
-            kind: "already-provisioned",
-            surfaces: [],
-            models: [],
-            provenanceProjection: "projected",
-          }),
           runAutoProvisionForWrap: async (options) => {
             if (!await options.beforeFirstMutation()) {
               console.log("mutation-blocked");
@@ -729,7 +709,7 @@ describe("runWrap: signals during in-flight provisioning refuse once, then force
     const runAutoProvisionForWrap = vi.fn(async (options): Promise<AutoProvisionSummary> => {
       await options.beforeFirstMutation?.();
       await handleProcessShutdownSignal("SIGTERM");
-      return { ran: true, outcome: { kind: "armed", uid: 503, liveness: UNVERIFIED_NO_CHANNEL } };
+      return { ran: true, outcome: { kind: "armed", uid: observedArmedUid, liveness: UNVERIFIED_NO_CHANNEL } };
     });
     exitSpy.mockImplementation(((code?: number) => {
       throw new Error(`process.exit:${code ?? 0}`);
@@ -918,7 +898,7 @@ describe("runWrap: declined step-2 arm confirm does not exit, matching the accep
   let originalHome: string | undefined;
   let originalStoragePath: string | undefined;
   let originalIsTty: boolean | undefined;
-  let stderrSpy: ReturnType<typeof vi.spyOn>;
+  let stderrSpy: import("vitest").MockInstance<typeof console.error>;
   let exitSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(async () => {
@@ -1008,7 +988,7 @@ describe("runWrap: declined step-2 arm confirm does not exit, matching the accep
     const runAutoProvisionForWrap = vi.fn(
       async (): Promise<AutoProvisionSummary> => ({
         ran: true,
-        outcome: { kind: "armed", uid: 503, liveness: UNVERIFIED_NO_CHANNEL },
+        outcome: { kind: "armed", uid: observedArmedUid, liveness: UNVERIFIED_NO_CHANNEL },
       }),
     );
     const deps = { ...baseDeps(stopSpy), runAutoProvisionForWrap };
@@ -1034,7 +1014,7 @@ describe("runWrap: declined step-2 arm confirm does not exit, matching the accep
 
 describe("runWrap: --exclusive-egress / --provision-agent-account require a provisionable agent selector", () => {
   let exitSpy: ReturnType<typeof vi.spyOn>;
-  let stderrSpy: ReturnType<typeof vi.spyOn>;
+  let stderrSpy: import("vitest").MockInstance<typeof console.error>;
   let tmpHome: string;
   let originalHome: string | undefined;
   let originalStoragePath: string | undefined;

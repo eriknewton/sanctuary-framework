@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createContext, runInContext } from "node:vm";
 import { getClientScript } from "../../../src/dashboard/v1_1/client.js";
+import { confirmedProof } from "./fixtures/agent-proof.js";
 
 const SECOND_MS = 1000;
 const MINUTE_MS = 60 * SECOND_MS;
@@ -57,6 +58,7 @@ function harness(options: { deferDeadlines?: boolean } = {}) {
   const context = createContext({
     document, window: { addEventListener() {} }, location: { hash: "", search: "", origin: "http://fixture" },
     sessionStorage: { getItem: () => null }, URLSearchParams, URL, AbortController, TextDecoder, Date,
+    performance: { now: () => performance.now() }, // Faked with the timers; without a monotonic clock the page proves nothing.
     // Defer deadline delivery beyond two more steady ticks while transport remains pending.
     setTimeout: (callback: () => void, delay: number) => setTimeout(callback,
       options.deferDeadlines && deferCurrentReadDeadline && callback.name === "dashboardReadDeadline" ? INTERVAL_MS * 3 : delay),
@@ -167,7 +169,7 @@ describe("connected dashboard bounded hub refetch", () => {
     for (let wave = 0; wave < REPEATED_WAVES; wave++) {
       const steady = deferred(); const mutation = deferred();
       h.overrides[TARGETS[0]] = () => steady.promise;
-      await vi.advanceTimersByTimeAsync(h.read('sourceRead("/api/hub/inbox").nextSteadyReadAt') - Date.now());
+      await vi.advanceTimersByTimeAsync(h.read('sourceRead("/api/hub/inbox").nextSteadyReadAt') - performance.now());
       const before = h.count(TARGETS[0]);
       const queued = h.read('fetchAll(true, jobsForPaths(["/api/hub/inbox"]))');
       const coalesced = h.read('fetchAll(true, jobsForPaths(["/api/hub/inbox"]))');
@@ -250,7 +252,7 @@ describe("connected dashboard bounded hub refetch", () => {
     TARGETS.forEach(path => {
       expect(h.read('sourceRead(' + JSON.stringify(path) + ').state')).toBe("state_FAILED");
       expect(h.read('sourceRead(' + JSON.stringify(path) + ').failures')).toBe(1);
-      expect(h.read('sourceRead(' + JSON.stringify(path) + ').nextReadAt')).toBe(Date.now() + DEADLINE_MS);
+      expect(h.read('sourceRead(' + JSON.stringify(path) + ').nextReadAt')).toBe(performance.now() + DEADLINE_MS);
     });
     h.read('state.route = "agents"; rerender()');
     expect(h.main.innerHTML).toContain("Agent roster Unknown");
@@ -336,7 +338,7 @@ describe("connected dashboard bounded hub refetch", () => {
     h.overrides[TARGETS[0]] = () => Promise.reject(new Error("Trailing fixture failure"));
     slow.resolve(response()); await settle();
     expect(h.read('sourceRead("/api/hub/inbox").failures')).toBe(1);
-    expect(h.read('sourceRead("/api/hub/inbox").nextReadAt')).toBe(Date.now() + DEADLINE_MS);
+    expect(h.read('sourceRead("/api/hub/inbox").nextReadAt')).toBe(performance.now() + DEADLINE_MS);
   });
   it("waits for an in-flight steady wave before the fallback poller loads", async () => {
     const h = await connected({ deferDeadlines: true }); const slow = deferred();
@@ -365,7 +367,7 @@ describe("connected dashboard bounded hub refetch", () => {
     const h = await connected();
     await vi.advanceTimersByTimeAsync(INTERVAL_MS);
     TARGETS.forEach(path => expect(h.count(path)).toBe(2));
-    h.read('markSourceNotServed("/api/hub/inbox"); sourceRead("/api/hub/agents").nextReadAt = Date.now() + ' + INTERVAL_MS * 2);
+    h.read('markSourceNotServed("/api/hub/inbox"); sourceRead("/api/hub/agents").nextReadAt = steadyNow() + ' + INTERVAL_MS * 2);
     const before = h.calls.length;
     await h.read("fetchAll(false, [])");
     await vi.advanceTimersByTimeAsync(INTERVAL_MS);
@@ -381,11 +383,11 @@ describe("connected dashboard bounded hub refetch", () => {
       await vi.advanceTimersByTimeAsync(Math.max(INTERVAL_MS, wave === 1 ? 0 : Math.min(INTERVAL_MS, DEADLINE_MS * 2 ** (wave - 2))));
       TARGETS.forEach(path => {
         expect(h.read('sourceRead(' + JSON.stringify(path) + ').failures')).toBe(wave);
-        expect(h.read('sourceRead(' + JSON.stringify(path) + ').nextReadAt') - Date.now()).toBe(Math.min(INTERVAL_MS, DEADLINE_MS * 2 ** (wave - 1)));
+        expect(h.read('sourceRead(' + JSON.stringify(path) + ').nextReadAt') - performance.now()).toBe(Math.min(INTERVAL_MS, DEADLINE_MS * 2 ** (wave - 1)));
       });
     }
     // A later source retry deadline must survive the automatic admission check.
-    h.read('sourceRead("/api/hub/inbox").nextReadAt = Date.now() + ' + (INTERVAL_MS * 2));
+    h.read('sourceRead("/api/hub/inbox").nextReadAt = steadyNow() + ' + (INTERVAL_MS * 2));
     const agentsBefore = h.count(TARGETS[1]);
     const before = h.count(TARGETS[0]); await vi.advanceTimersByTimeAsync(INTERVAL_MS);
     expect(h.count(TARGETS[0])).toBe(before);
@@ -401,6 +403,112 @@ describe("connected dashboard bounded hub refetch", () => {
 // is otherwise accepted. Witnessed first as an uncommitted box run during the gate on 2026-10-25.
 const LATE_INBOX = { data: { configured: false, surfaces: [], agents: [], items: [{ id: "LATE-ITEM", severity: "high", source: "fixture", status: "pending" }], traps: [], entries: [], policies: [], findings: [], rules: [], recommendations: [], messages: [] } };
 const LATE_AGENTS = { data: { configured: false, surfaces: [], agents: [{ agent_id: "LATE-AGENT", label: "late" }], items: [], traps: [], entries: [], policies: [], findings: [], rules: [], recommendations: [], messages: [] } };
+describe("a proof of protection is read again before it ends", () => {
+  const HOME = "/api/posture/home";
+  const PROOF_MS = 30 * SECOND_MS; // Must match DEFAULT_ENFORCEMENT_AVAILABILITY_FRESHNESS_MS in castle-wall/runtime/enforcement-availability.ts.
+  const REPORT_MS = 5 * SECOND_MS; // Must match availabilityReportIntervalSeconds in ExtensionDispatcher.swift.
+  const LEAD_MS = 2 * DEADLINE_MS; // Must match AGENT_PROOF_REREAD_LEAD_MS in client.ts.
+  const HOUR_MS = 60 * MINUTE_MS;
+  const row = (agent_id: string, capturedAt: number, lastsMs: number) => ({ agent_id, policy_protected: true, ...confirmedProof(capturedAt, lastsMs) });
+  const body = (agents: unknown[]) => ({ origin_machine: "fixture", server_now: new Date().toISOString(), agents,
+    castle_wall: { arm_state: "armed" }, digest: {}, protection_requested_count: agents.length, enforcement_confirmed_count: agents.length });
+  const HERMES_ROSTER = { data: { agents: [{ agent_id: "hermes", harness: "hermes", status: "active" }] } };
+  /** How many enrolled agents the page's own chip calls protected. */
+  const greens = (h: Awaited<ReturnType<typeof connected>>) =>
+    h.read('state.agents.filter(function (agent) { return agentEnforcementChip(agent).includes(">PROTECTED<"); }).length') as number;
+  /** Boots with each posture read answered by `agents()`, as of the moment the read is served. */
+  async function proving(agents: () => unknown[], servedAfterMs = 0) {
+    const h = harness();
+    h.overrides["/api/hub/agents"] = () => Promise.resolve(response(HERMES_ROSTER));
+    h.overrides[HOME] = () => servedAfterMs === 0 ? Promise.resolve(response(body(agents())))
+      : new Promise(done => setTimeout(() => done(response(body(agents()))), servedAfterMs));
+    await settle(); await vi.advanceTimersByTimeAsync(servedAfterMs); h.streams[0].open(); await settle();
+    return h;
+  }
+
+  it("keeps a healthy agent green on an open page for an hour, at every second", async () => {
+    // The wall signs a report every five seconds, so a read finds one that is up to five seconds old.
+    const h = await proving(() => [row("hermes", Math.floor((Date.now() - EDGE_MS) / REPORT_MS) * REPORT_MS, PROOF_MS)]);
+    const missed: number[] = [];
+    for (let second = 0; second < HOUR_MS / SECOND_MS; second++) {
+      if (greens(h) !== 1) missed.push(second);
+      await vi.advanceTimersByTimeAsync(SECOND_MS);
+    }
+    expect(missed).toEqual([]);
+    // Fifteen seconds is the shortest wait here: a thirty-second proof, five seconds old, less the ten-second lead.
+    expect(h.count(HOME)).toBeLessThanOrEqual(HOUR_MS / (PROOF_MS - REPORT_MS - LEAD_MS) + 1);
+    expect(h.count("/api/hub/agents")).toBeLessThanOrEqual(HOUR_MS / INTERVAL_MS + 1);
+  });
+  it("reads again for the proof that ends first, and only the posture source", async () => {
+    const h = await proving(() => [row("hermes", Date.now(), PROOF_MS), row("second", Date.now(), PROOF_MS - REPORT_MS)]);
+    const before = h.calls.length;
+    await vi.advanceTimersByTimeAsync(PROOF_MS - REPORT_MS - LEAD_MS - EDGE_MS);
+    expect(h.calls).toHaveLength(before);
+    await vi.advanceTimersByTimeAsync(EDGE_MS);
+    expect(h.calls.slice(before).map(call => call.path)).toEqual([HOME]);
+  });
+  it("waits ten seconds between reads when every proof arrives nearly spent", async () => {
+    // Two seconds more than the lead: each read is wanted again almost at once, for a proof that still outlasts the wait.
+    const h = await proving(() => [row("hermes", Date.now(), LEAD_MS + 2 * SECOND_MS)]);
+    const before = h.count(HOME);
+    await vi.advanceTimersByTimeAsync(MINUTE_MS);
+    expect(h.count(HOME) - before).toBe(MINUTE_MS / LEAD_MS);
+  });
+  it.each([1, 3, 4])("keeps a healthy agent green while each read takes %i seconds, and rests the server ten between them", async seconds => {
+    const h = await proving(() => [row("hermes", Math.floor((Date.now() - EDGE_MS) / REPORT_MS) * REPORT_MS, PROOF_MS)], seconds * SECOND_MS);
+    const missed: number[] = [], start = Date.now(), before = h.count(HOME);
+    for (let second = 0; second < 10 * MINUTE_MS / SECOND_MS; second++) {
+      if (greens(h) !== 1) missed.push(second);
+      await vi.advanceTimersByTimeAsync(SECOND_MS);
+    }
+    expect(missed).toEqual([]);
+    expect(h.count(HOME) - before).toBeLessThanOrEqual((Date.now() - start) / (LEAD_MS + seconds * SECOND_MS));
+  });
+  it("retries a failed read on time after the computer's clock is set back an hour", async () => {
+    const h = await proving(() => [row("hermes", Date.now(), PROOF_MS)]);
+    h.overrides[HOME] = () => Promise.reject(new Error("Fixture read unavailable"));
+    await vi.advanceTimersByTimeAsync(PROOF_MS - LEAD_MS);
+    expect(h.read('sourceRead("/api/posture/home").failures')).toBe(1);
+    vi.setSystemTime(Date.now() - HOUR_MS);
+    const before = h.count(HOME);
+    await vi.advanceTimersByTimeAsync(INTERVAL_MS);
+    expect(h.count(HOME)).toBeGreaterThan(before);
+  });
+  it.each([["back", -HOUR_MS], ["forward", HOUR_MS]])("keeps its pace when the computer's clock is set %s an hour", async (_direction, shift) => {
+    const started = Date.now(), serverNow = () => started + performance.now() - bootElapsed, bootElapsed = performance.now();
+    const h = harness();
+    h.overrides["/api/hub/agents"] = () => Promise.resolve(response(HERMES_ROSTER));
+    h.overrides[HOME] = () => Promise.resolve(response({ ...body([row("hermes", Math.floor((serverNow() - EDGE_MS) / REPORT_MS) * REPORT_MS, PROOF_MS)]), server_now: new Date(serverNow()).toISOString() }));
+    await settle(); h.streams[0].open(); await settle();
+    await vi.advanceTimersByTimeAsync(REPORT_MS);
+    expect(greens(h)).toBe(1);
+    vi.setSystemTime(Date.now() + shift);
+    h.read("scheduleSteadyRefetch()"); // Any read that settles reschedules the others.
+    const reads: number[] = [], missed: number[] = [];
+    for (let second = 0, seen = h.count(HOME); second < 2 * MINUTE_MS / SECOND_MS; second++) {
+      await vi.advanceTimersByTimeAsync(SECOND_MS);
+      if (h.count(HOME) > seen) { seen = h.count(HOME); reads.push(second); }
+      // A clock set forward reads as time passed, so the proof in hand ends at once and the next read restores it.
+      if (greens(h) !== 1 && (shift < 0 || reads.length > 0)) missed.push(second);
+    }
+    expect(missed).toEqual([]);
+    expect(reads[0]).toBeLessThanOrEqual((PROOF_MS - LEAD_MS) / SECOND_MS);
+    for (let at = 1; at < reads.length; at++) expect(reads[at]! - reads[at - 1]!).toBeGreaterThanOrEqual(LEAD_MS / SECOND_MS);
+  });
+  it("keeps asking every ten seconds while the last proof has ended", async () => {
+    const h = await proving(() => [row("hermes", Date.now(), SECOND_MS)]);
+    const before = h.count(HOME);
+    await vi.advanceTimersByTimeAsync(MINUTE_MS);
+    expect(h.count(HOME) - before).toBe(MINUTE_MS / LEAD_MS);
+  });
+  it("keeps the thirty-second cadence when nothing is proved", async () => {
+    const h = await proving(() => [{ agent_id: "hermes", status: "active", enforcement_active: "unknown", enforcement_reason: "no_recent_evidence" }]);
+    const before = h.calls.length;
+    await vi.advanceTimersByTimeAsync(INTERVAL_MS - EDGE_MS);
+    expect(h.calls).toHaveLength(before);
+  });
+});
+
 describe("regression guard: a steady GET that fulfils after the revision moved is refused", () => {
   it("control: with no ownership move, the late payload IS applied", async () => {
     const h = await connected(); const slowInbox = deferred(); const slowAgents = deferred();

@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { describe, expect, it } from "vitest";
 import { readFile, readdir } from "node:fs/promises";
 import { join, relative } from "node:path";
@@ -394,7 +395,6 @@ describe("Memory Integrity C2 encrypted attachment", () => {
       visit(sourceFile);
     }
     expect(mutationInventory.sort()).toEqual([
-      "exit/v2-memory-archive.ts:putPassagesIfAbsent",
       // The Hermes memory bridge inserts owner-approved entries; its provenance context is pinned below.
       "hermes-memory-bridge/bridge-core.ts:insertPassage",
       // The process-shell forwarder preserves that exact code-owned input; the socket integration verifies the persisted companion.
@@ -445,9 +445,6 @@ describe("Memory Integrity C2 encrypted attachment", () => {
     expect(factoryProperties("sdw/adapters/codex-memory-file-adapter.ts", "screenCodexMemorySnapshot", "fileImportIngress")).toBe(1);
     expect(factoryProperties("sdw/memory-transcode.ts", "archiveFileInput", "memoryTranscodeIngress")).toBe(1);
     expect(factoryProperties("sdw/memory-transcode.ts", "archiveManifestInput", "memoryTranscodeIngress")).toBe(1);
-    expect(factoryProperties("exit/v2-memory-archive.ts", "importExitV2SdwMemoryArchive", "legacyExitV1ImportIngress")).toBe(1);
-    expect(factoryProperties("exit/v2-memory-archive.ts", "importExitV2SdwMemoryArchive", "exitV2ForeignImportIngress")).toBe(1);
-    expect(factoryProperties("exit/v2-memory-archive.ts", "importExitV2SdwMemoryArchive", "memoryTranscodeIngress")).toBe(1);
 
     const constructors: ts.NewExpression[] = [];
     for (const sourceFile of sourceFiles.values()) {
@@ -458,7 +455,7 @@ describe("Memory Integrity C2 encrypted attachment", () => {
       };
       visit(sourceFile);
     }
-    expect(constructors).toHaveLength(4);
+    expect(constructors).toHaveLength(3);
     for (const constructor of constructors) {
       const options = constructor.arguments?.[0];
       expect(options !== undefined && ts.isObjectLiteralExpression(options)).toBe(true);

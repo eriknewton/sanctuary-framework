@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4D burn down frozen TypeScript test diagnostics
 /**
  * Sanctuary v1.3 WP-V1.3-10 Cross-Harness Approval Inbox Upsilon-2
  *
@@ -121,7 +122,7 @@ async function buildAggregator(): Promise<{
   auditLog: AuditLog;
 }> {
   const masterKey = generateRandomKey();
-  const storage = new MemoryStorage(masterKey);
+  const storage = new MemoryStorage();
   const auditLog = new AuditLog(storage, masterKey);
   const aggregator = new ApprovalAggregator({
     storage,

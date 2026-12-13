@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * Sanctuary v1.3 WP-V1.3-10 Cross-Harness Approval Inbox Upsilon-2
  *
@@ -38,6 +39,7 @@ const offlineProbe = async (
   _t: TenantDescriptor,
 ): Promise<HealthProbeResult> => ({
   running: false,
+  state: "not_running",
   status: null,
   reason: "ECONNREFUSED",
 });

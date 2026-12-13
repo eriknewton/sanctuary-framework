@@ -1,3 +1,5 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * Regression test for full-sweep #68: required-key enforcement in policy loader.
  *
@@ -120,7 +122,6 @@ approval_channel:
       "memory_delete",
       "operator_cloud_provision",
       "federation_node_join",
-      "file_grant",
       "castle_wall_observe_promote",
       "enforcement_export_enabled",
       "memory_checkpoint_restore",
@@ -138,7 +139,6 @@ approval_channel:
       "state_disclose_unattributed",
       "sdw_export",
       "sdw_import",
-      "reputation_publish",
     ]);
     expect(policy.approval_channel.type).toBe("stderr");
   });
@@ -162,7 +162,6 @@ approval_channel:
       "memory_delete",
       "operator_cloud_provision",
       "federation_node_join",
-      "file_grant",
       "castle_wall_observe_promote",
       "enforcement_export_enabled",
       "memory_checkpoint_restore",
@@ -180,7 +179,6 @@ approval_channel:
       "state_disclose_unattributed",
       "sdw_export",
       "sdw_import",
-      "reputation_publish",
     ]);
   });
 

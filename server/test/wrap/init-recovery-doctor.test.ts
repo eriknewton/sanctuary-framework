@@ -1,4 +1,5 @@
-// fail-before-exempt: doctor now also reads the Hermes launch entry, so each doctor run here is given a Hermes config path that does not exist; no assertion changes.
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * `sanctuary init`: recovery-key custody, doctor agreement, honest failure,
  * and a pre-existing machine-wide Castle Wall pin.
@@ -103,7 +104,6 @@ function init(
 ): ReturnType<typeof runInit> {
   return runInit(options, {
     provisionPin: async () => 0,
-    runLocalIntelligenceSetup: async () => ({ kind: "not-requested" }),
     ...deps,
     recoveryKeychain: {
       home: "/tmp/sanctuary-init-recovery-doctor-home",
@@ -521,9 +521,6 @@ describe("sanctuary init: a failed run is honest and cleans only its own work", 
               // assertion is about the WORDING init chose, not about whether
               // verification ran.
               process.stderr.write(`${opts.verifiedMessage ?? "Recovery key verified."}\n`);
-            },
-            runLocalIntelligenceSetup: async () => {
-              throw new Error("unreachable: identity seed fails first");
             },
             beforeDurableMutation: async (label) => {
               if (label === "operator-identity") {
@@ -1055,7 +1052,7 @@ describe("operator-facing text describes the destination init actually uses", ()
   });
 
   it("keeps the principal-policy filename in one place", async () => {
-    for (const relative of ["src/cli/agents/cli.ts", "src/cli/federation.ts"]) {
+    for (const relative of ["src/cli/agents/cli.ts"]) {
       const source = await readSource(relative);
       expect(source).not.toContain('"principal-policy.yaml")');
       expect(source).toContain("principalPolicyPath(");
@@ -1104,7 +1101,6 @@ describe("crash-residue recognition spans every recovery-file body ever written"
     await writeFile(join(fortressPath, "recovery-key.txt"), residue(body), {
       mode: 0o600,
     });
-
     const result = await init({
       fortress: fortressPath,
       noConfirm: true,

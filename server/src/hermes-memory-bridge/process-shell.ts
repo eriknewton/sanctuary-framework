@@ -10,7 +10,6 @@ import { IdentityManager } from "../cognitive/tools.js";
 import { fromBase64url } from "../core/encoding.js";
 import { establishMaster, type EstablishMasterResult } from "../core/master-custody.js";
 import { fortressIdFromStoragePath } from "../dashboard/v1_1/wiring.js";
-import { TRAP_STORE_KEY_PREFIX, TRAP_STORE_NAMESPACE } from "../honeypot/trap-store.js";
 import { AuditLog } from "../operational/audit-log.js";
 import { createSdwMemoryAdapter } from "../index.js";
 import {
@@ -113,7 +112,6 @@ export interface HermesBridgeCompositionReport {
     readonly badSignerScanner: boolean;
   };
   readonly constructed: readonly string[];
-  readonly persistedTrapSpecCount: number;
   readonly custodyHandlesConstructed: readonly { readonly kind: "master_write_barrier"; readonly socketPath: string | null }[];
   readonly listeningSockets: readonly { readonly kind: "master_write_barrier"; readonly socketPath: string }[];
   readonly fortressDir: string;
@@ -773,7 +771,6 @@ export async function runHermesBridgeProcess(options: HermesBridgeProcessOptions
     await assertNoInterruptedExitImport(storage, STATE_CUSTODY_PRESENT);
     const establishedCustody = custody;
     enter(STATE_CONFIG_CHECKED);
-    const persistedTrapSpecCount = await assertNoPersistedTraps(storage);
     enter(STATE_GATE_WIRED);
     const composition = await composeHermesBridge({
       env,
@@ -782,7 +779,6 @@ export async function runHermesBridgeProcess(options: HermesBridgeProcessOptions
       fortressDir: resolved.fortressDir,
       masterBarrierSocketPath: barrier?.socketPath ?? null,
       masterKey: custody.masterKey,
-      persistedTrapSpecCount,
       stderr,
     });
     const core = composition.core;
@@ -1028,19 +1024,6 @@ async function assertNoUnfinishedInsert(storage: StorageBackend, state: string =
   }
 }
 
-async function assertNoPersistedTraps(storage: StorageBackend): Promise<number> {
-  let metas;
-  try {
-    metas = await storage.list(TRAP_STORE_NAMESPACE, TRAP_STORE_KEY_PREFIX);
-  } catch {
-    throw new StartupRefusal(STATE_CONFIG_CHECKED, "persisted trap store is unreadable");
-  }
-  if (metas.length > 0) {
-    throw new StartupRefusal(STATE_CONFIG_CHECKED, "persisted trap specs are present");
-  }
-  return metas.length;
-}
-
 async function assertNoInterruptedExitImport(storage: StorageBackend, state: string = STATE_CONFIG_CHECKED): Promise<void> {
   const { hasInterruptedExitImport } = await import("../storage/exit-import-journal.js");
   if (await hasInterruptedExitImport(storage)) {
@@ -1055,7 +1038,6 @@ async function composeHermesBridge(input: {
   readonly fortressDir: string;
   readonly masterBarrierSocketPath: string | null;
   readonly masterKey: Uint8Array;
-  readonly persistedTrapSpecCount: number;
   readonly stderr: Pick<NodeJS.WriteStream, "write">;
 }): Promise<{
   readonly core: HermesBridgeCore;
@@ -1160,7 +1142,6 @@ async function composeHermesBridge(input: {
         badSignerScanner: badSignerScanner.bound,
       },
       constructed: constructedComponents.map((component) => component.constructor.name),
-      persistedTrapSpecCount: input.persistedTrapSpecCount,
       custodyHandlesConstructed: [{ kind: "master_write_barrier", socketPath: input.masterBarrierSocketPath }],
       listeningSockets,
       fortressDir: input.fortressDir,

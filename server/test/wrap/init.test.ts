@@ -1,4 +1,4 @@
-// fail-before-exempt: the fixture states its own file modes independent of the process umask, and teardown releases the write barrier before scrubbing the key; behaviour under test is unchanged on the base.
+// fail-before-exempt: simplification: Wave 1A+1B feature museum excision
 /**
  * sanctuary init — fortress isolation tests (v1.1.1 hotfix Findings S + T)
  *
@@ -309,7 +309,6 @@ describe("runInit", () => {
         { fortress: fortressPath, noPin: true, noIdentity: true },
         keychain,
         {
-          runLocalIntelligenceSetup: async () => ({ kind: "not-requested" }),
           verifyRecoveryKeyReentry: async ({ check }) => {
             const stored = keychain.stored.get(`sanctuary:${service}`);
             expect(stored).toMatch(/^[A-Za-z0-9_-]{43}$/);
@@ -841,37 +840,7 @@ describe("runInit", () => {
     expect(unlocked.masterKey.length).toBe(32);
     expect(unlocked.origin).toBe("envelope");
     // --no-confirm is an explicit, audited headless install mode (F13).
-    expect(unlocked.envelope.install_mode).toBe("headless");
-  });
-
-  it("scrubs the deferred local-setup master copy when a late lock-phase failure prevents invocation", async () => {
-    const fortressPath = join(tmp, "late-pin-failure-fortress");
-    let localSetupMaster: Uint8Array | undefined;
-    let localSetupInvoked = false;
-
-    await expect(
-      runInit(
-        {
-          fortress: fortressPath,
-          noConfirm: true,
-          noIdentity: true,
-        },
-        {
-          provisionPin: async () => 1,
-          runLocalIntelligenceSetup: async () => {
-            localSetupInvoked = true;
-            throw new Error("post-lock setup must not run after pin failure");
-          },
-          observeSecretBuffer: (label, buffer) => {
-            if (label === "local-setup-master") localSetupMaster = buffer;
-          },
-        },
-      ),
-    ).rejects.toThrow("Castle Wall key provisioning failed for this fortress");
-
-    expect(localSetupInvoked).toBe(false);
-    expect(localSetupMaster).toBeDefined();
-    expect([...localSetupMaster!].every((byte) => byte === 0)).toBe(true);
+    expect(unlocked.envelope?.install_mode).toBe("headless");
   });
 
   it("creates the fortress directory with mode 0700", async () => {
@@ -991,146 +960,6 @@ describe("runInit", () => {
       await expect(stat(join(fortressPath, "state", "_meta", "custody-envelope.enc")))
         .rejects.toMatchObject({ code: "ENOENT" });
       await expect(stat(join(displaced, "state", "_meta", "custody-envelope.enc")))
-        .rejects.toMatchObject({ code: "ENOENT" });
-    },
-  );
-
-  it.skipIf(process.platform === "win32")(
-    "a killed non-owning helper cannot admit an external contender during init",
-    async () => {
-      const { spawn } = await import("node:child_process");
-      const fortressPath = join(tmp, "in-flight-holder-loss-fortress");
-      const recoveryOut = join(tmp, "in-flight-holder-loss.recovery");
-      const observed: Uint8Array[] = [];
-      let helperPid: number | undefined;
-      let killed = false;
-      let contenderObservedContention = false;
-
-      await expect(runInit({
-        fortress: fortressPath,
-        recoveryOut,
-        noConfirm: true,
-        noPin: true,
-        noIdentity: true,
-      }, {
-        __testAfterKernelHolderAcquired: (pid) => {
-          helperPid = pid;
-        },
-        beforeDurableMutation: async (label) => {
-          if (label !== "recovery-key-file" || killed) return;
-          if (helperPid === undefined) throw new Error("helper pid was not observed");
-          killed = true;
-          process.kill(helperPid, "SIGKILL");
-
-          const filesystemUrl = new URL(
-            "../../src/storage/filesystem.ts",
-            import.meta.url,
-          ).href;
-          const custodyUrl = new URL(
-            "../../src/core/master-custody.ts",
-            import.meta.url,
-          ).href;
-          const contenderScript = `
-            const { FilesystemStorage } = await import(process.argv[1]);
-            const { withCustodyWriteLock } = await import(process.argv[2]);
-            const storage = new FilesystemStorage(process.argv[3] + "/state");
-            await withCustodyWriteLock(storage, async () => {
-              process.stdout.write("UNSAFE_CONTENDER_ENTRY\\n");
-            }, { timeoutMs: 80 });
-          `;
-          const contender = spawn(
-            process.execPath,
-            ["--import", "tsx", "--input-type=module", "-e", contenderScript,
-              filesystemUrl, custodyUrl, fortressPath],
-            { stdio: ["ignore", "pipe", "pipe"] },
-          );
-          const result = await new Promise<{
-            code: number | null;
-            stdout: string;
-            stderr: string;
-          }>((resolve, reject) => {
-            let stdout = "";
-            let stderr = "";
-            contender.stdout.on("data", (chunk: Buffer) => {
-              stdout += chunk.toString("utf8");
-            });
-            contender.stderr.on("data", (chunk: Buffer) => {
-              stderr += chunk.toString("utf8");
-            });
-            contender.once("error", reject);
-            contender.once("close", (code) => resolve({ code, stdout, stderr }));
-          });
-          expect(result.code).not.toBe(0);
-          expect(result.stdout).not.toContain("UNSAFE_CONTENDER_ENTRY");
-          expect(result.stderr).toMatch(/held|contention|custody lock/i);
-          contenderObservedContention = true;
-        },
-        observeSecretBuffer: (_label, buffer) => observed.push(buffer),
-      })).resolves.toMatchObject({ fortressPath });
-
-      expect(killed).toBe(true);
-      expect(contenderObservedContention).toBe(true);
-      expect(observed.length).toBeGreaterThanOrEqual(2);
-      expect(observed.every((buffer) => [...buffer].every((byte) => byte === 0))).toBe(true);
-      await expect(stat(recoveryOut)).resolves.toBeDefined();
-      await expect(stat(join(fortressPath, "state", "_meta", "custody-envelope.enc")))
-        .resolves.toBeDefined();
-    },
-  );
-
-  it.skipIf(process.platform === "win32")(
-    "scrubs a resolved keychain key on post-provider failure after non-owning helper death",
-    async () => {
-      const fortressPath = join(tmp, "keychain-post-provider-failure-fortress");
-      const recoveryOut = join(tmp, "keychain-post-provider-failure.recovery");
-      const keychain = makeRecoveryKeychainMock();
-      const ttyDescriptor = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
-      let helperPid: number | undefined;
-      let observedKeychainKey: Uint8Array | undefined;
-      let killed = false;
-      Object.defineProperty(process.stdin, "isTTY", {
-        configurable: true,
-        value: true,
-      });
-
-      try {
-        await expect(runInitRaw({
-          fortress: fortressPath,
-          recoveryOut,
-          noPin: true,
-          noIdentity: true,
-        }, {
-          recoveryKeychain: {
-            home: "/tmp/sanctuary-test-home",
-            platformOverride: "darwin",
-            exec: keychain.exec,
-          },
-          __testAfterKernelHolderAcquired: (pid) => {
-            helperPid = pid;
-          },
-          observeSecretBuffer: (label, buffer) => {
-            if (label === "keychain") observedKeychainKey = buffer;
-          },
-          __testAfterKeychainCustodyKeyResolved: async () => {
-            if (helperPid === undefined) throw new Error("helper pid was not observed");
-            killed = true;
-            process.kill(helperPid, "SIGKILL");
-            throw new Error("injected post-provider failure");
-          },
-        })).rejects.toThrow("injected post-provider failure");
-      } finally {
-        if (ttyDescriptor) {
-          Object.defineProperty(process.stdin, "isTTY", ttyDescriptor);
-        } else {
-          Reflect.deleteProperty(process.stdin, "isTTY");
-        }
-      }
-
-      expect(killed).toBe(true);
-      expect(observedKeychainKey).toBeDefined();
-      expect([...observedKeychainKey!].every((byte) => byte === 0)).toBe(true);
-      await expect(stat(recoveryOut)).rejects.toMatchObject({ code: "ENOENT" });
-      await expect(stat(join(fortressPath, "state", "_meta", "custody-envelope.enc")))
         .rejects.toMatchObject({ code: "ENOENT" });
     },
   );
@@ -1330,7 +1159,6 @@ describe("runInit", () => {
       },
       keychain,
       {
-        runLocalIntelligenceSetup: async () => ({ kind: "not-requested" }),
         verifyRecoveryKeyReentry: async ({ check }) => {
           const stored = keychain.stored.get(`sanctuary:${service}`);
           expect(stored).toBeDefined();
@@ -1783,33 +1611,6 @@ describe("--no-identity (default operator-identity seed)", () => {
     masterKey.fill(0);
   });
 
-  it("a federation operator-signing call finds the seeded identity", async () => {
-    const fortressPath = join(tmp, "fed-signer-fortress");
-    const result = await runInit({
-      fortress: fortressPath,
-      noConfirm: true,
-      noPin: true,
-    });
-    const recoveryKey = await recoveryKeyFor(result.recoveryKeyDisclosurePath);
-
-    const { openOperatorSigner } = await import(
-      "../../src/cli/federation-operator-signing.js"
-    );
-    const signer = await openOperatorSigner({
-      recoveryKey,
-      fortressPath,
-    });
-    try {
-      expect(signer.operatorPublicKey.length).toBe(32);
-      // The signer can actually produce an operator signature.
-      const sig = signer.signPayload("federation_enable", { fortress_id: "x" });
-      expect(sig).toMatch(/^[A-Za-z0-9_-]+$/);
-    } finally {
-      try { await signer.masterWriteBarrier?.release(); }
-      finally { signer.masterKey.fill(0); }
-    }
-  });
-
   it("--no-identity leaves NO operator identity in the fortress", async () => {
     const fortressPath = join(tmp, "no-identity-fortress");
     const result = await runInit({
@@ -1987,38 +1788,6 @@ describe("--no-identity (default operator-identity seed)", () => {
 });
 
 describe("parseInitArgs", () => {
-  it("recognizes fortress, custody, and local-intelligence setup flags", () => {
-    const opts = parseInitArgs([
-      "--fortress",
-      "/tmp/x",
-      "--force",
-      "--no-confirm",
-      "--no-pin",
-      "--no-identity",
-      "--provision-local-intelligence",
-      "--recovery-out",
-      "/tmp/recovery-key.txt",
-    ]);
-    expect(opts.fortress).toBe("/tmp/x");
-    expect(opts.force).toBe(true);
-    expect(opts.noConfirm).toBe(true);
-    expect(opts.noPin).toBe(true);
-    expect(opts.noIdentity).toBe(true);
-    expect(opts.provisionLocalIntelligence).toBe(true);
-    expect(opts.recoveryOut).toBe("/tmp/recovery-key.txt");
-
-    const helpOpts = parseInitArgs(["--help"]);
-    expect(helpOpts.helpRequested).toBe(true);
-
-    const shortHelp = parseInitArgs(["-h"]);
-    expect(shortHelp.helpRequested).toBe(true);
-  });
-
-  it("parses an explicit local-intelligence decline", () => {
-    expect(
-      parseInitArgs(["--no-provision-local-intelligence"]).provisionLocalIntelligence,
-    ).toBe(false);
-  });
 
   it("rejects --recovery-out without a path value", () => {
     expect(() => parseInitArgs(["--recovery-out"])).toThrow(

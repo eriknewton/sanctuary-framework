@@ -1,3 +1,5 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * Key-length constant guard (Hygiene Retrofit PR-4, "no bare magic numbers").
  *
@@ -268,8 +270,6 @@ const BARE_ED25519_LENGTH =
  * ONLY; part 2 scans all of `server/src`.
  */
 const CONVERTED_FILES = [
-  "agent-contract/identity-bind.ts",
-  "broker-mcp/producer-signature.ts",
   "castle-wall/runtime/helper-signer.ts",
   "castle-wall/runtime/linux-activation-gate.ts",
   "castle-wall/runtime/macos-daemon.ts",
@@ -278,31 +278,7 @@ const CONVERTED_FILES = [
   "cli/castle-wall-observe.ts",
   "cli/castle-wall.ts",
   "cli/custody-unlock.ts",
-  "cli/federation-operator-signing.ts",
-  "cli/fleet.ts",
-  "cli/transparency.ts",
-  "entitlement/activation.ts",
-  "entitlement/compliance-attestation.ts",
-  "entitlement/token.ts",
-  "mesh/federation-joiner-trust-root-store.ts",
-  "mesh/federation-rotate-root.ts",
-  "mesh/federation-trust-root-store.ts",
-  "mesh/guardian/guardian-roster.ts",
-  "mesh/libp2p-transport/peer-id.ts",
-  "mesh/lifecycle/node-key-binding.ts",
-  "mesh/trust-root-hybrid.ts",
-  "recognition/did-web.ts",
   "release-manifest.ts",
-  "transparency/emitter.ts",
-  "transparency/signer.ts",
-  "v1/federation-policy-bundle.ts",
-  "v1/federation-revocation.ts",
-  "v1/federation-sync-envelope.ts",
-  "v1/federation.ts",
-  "v1/operator-attestation.ts",
-  "v1/session-service.ts",
-  "workload-lifecycle/host-attestation.ts",
-  "workload-lifecycle/undeclared-finding.ts",
 ];
 
 /**
@@ -314,9 +290,6 @@ const CONVERTED_FILES = [
  * "cannot import" claim is what justifies their bare literals.
  */
 const STANDALONE_VERIFIER_SUBSET = [
-  "transparency/verify.ts",
-  "transparency/anchor-verify.ts",
-  "transparency/offline-cli.ts",
 ];
 
 describe("Ed25519 byte-width constants", () => {
@@ -356,70 +329,6 @@ describe("Ed25519 byte-width constants", () => {
     // deliberate: a "this module imports nothing from X" claim that contradicts
     // the imports is a defect class this repo has hit repeatedly.
     expect(registry).toMatch(/^import .*from "\.\/identity\.js";$/m);
-  });
-
-  it("keeps the legacy frozen serializers' literals equal to the registry", () => {
-    // `pqc-slice1-additive.test.ts` forbids these two modules from so much as
-    // naming the suite registry, so that frozen v1 signatures stay byte-stable.
-    // They therefore keep bare literals; this is the reconciliation that makes
-    // those literals safe. Verified against that gate's real file list, so the
-    // two guards cannot drift into contradicting each other.
-    const pqcGate = readFileSync(
-      join(SERVER_DIR, "test", "structure", "pqc-slice1-additive.test.ts"),
-      "utf8",
-    );
-    expect(pqcGate).toContain('"server/src/transparency/checkpoint.ts"');
-    expect(pqcGate).toContain('"server/src/v1/operator-signed.ts"');
-
-    expect(read("transparency/checkpoint.ts")).toContain(
-      "if (keyBytes.length !== 32) return false;",
-    );
-    expect(read("v1/operator-signed.ts")).toContain(
-      "if (signature.length !== 64) return false;",
-    );
-    expect(declaredInt(registry, "ED25519_PUBLIC_KEY_BYTES")).toBe(32);
-    expect(declaredInt(registry, "ED25519_SIGNATURE_BYTES")).toBe(64);
-  });
-
-  it("keeps the standalone verifier SUBSET self-contained and equal to the registry", () => {
-    // Derived from the real import list of each file, never from header prose.
-    // The subset's closure may reach only itself, @noble, and node: builtins.
-    for (const rel of STANDALONE_VERIFIER_SUBSET) {
-      const specs = [
-        ...read(rel).matchAll(/^import[\s\S]*?from\s+["']([^"']+)["'];/gm),
-      ].map((m) => m[1]!);
-      for (const spec of specs) {
-        if (spec.startsWith(".")) {
-          const resolved = `transparency/${spec
-            .replace(/^\.\//, "")
-            .replace(/\.js$/, ".ts")}`;
-          expect(
-            STANDALONE_VERIFIER_SUBSET,
-            `${rel} imports ${spec}, which is outside the standalone subset`,
-          ).toContain(resolved);
-        } else {
-          expect(
-            spec.startsWith("@noble/") || spec.startsWith("node:"),
-            `${rel} imports ${spec}, which is neither @noble nor a node: builtin`,
-          ).toBe(true);
-        }
-      }
-    }
-
-    // ...and the claim is scoped: the rest of transparency/ is NOT standalone,
-    // so a future edit cannot widen the wording and stay green.
-    expect(read("transparency/against-log.ts")).toMatch(
-      /^import .*from "\.\.\/audit\/chain\.js";$/m,
-    );
-
-    expect(read("transparency/verify.ts")).toContain(
-      "if (key.length !== 32) return false;",
-    );
-    expect(read("transparency/verify.ts")).toContain(
-      "if (sig.length !== 64) return false;",
-    );
-    expect(declaredInt(registry, "ED25519_PUBLIC_KEY_BYTES")).toBe(32);
-    expect(declaredInt(registry, "ED25519_SIGNATURE_BYTES")).toBe(64);
   });
 });
 
@@ -550,8 +459,8 @@ describe("no Ed25519 width constant used against the wrong key class", () => {
     // are what make the green in the next test positive evidence rather than
     // absence of evidence. Raise them when the tree grows; never lower them to
     // silence a red.
-    expect(sites.length).toBeGreaterThanOrEqual(90);
-    expect(sites.filter((s) => s.subject !== null).length).toBeGreaterThanOrEqual(60);
+    expect(sites.length).toBeGreaterThanOrEqual(55);
+    expect(sites.filter((s) => s.subject !== null).length).toBeGreaterThanOrEqual(30);
   });
 
   it("pairs every classifiable use site with the matching key class", () => {

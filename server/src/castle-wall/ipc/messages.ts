@@ -21,6 +21,7 @@ import type {BusinessDeliveryAck as DeliveryAck} from "../../signing/business-ap
 
 import type { CastleWallAuditEvent } from "../audit/events.js";
 import type { AllowlistManifest, ManifestSignature } from "../allowlist/manifest.js";
+import type { DecisionValue } from "../decision-types.js";
 import type { AllowlistRule } from "../allowlist/schema.js";
 
 /** JSON-RPC 2.0 request id. The daemon and main both generate these as 16-byte hex. */
@@ -547,12 +548,7 @@ export type LearnedGranularity =
   | "per_instance_domain";
 
 /** The four decision values the operator can pick on a novel-destination prompt, plus the timeout-default. */
-export type DecisionValue =
-  | "allow_once"
-  | "allow_always"
-  | "deny_once"
-  | "deny_always"
-  | "timeout_default_deny";
+export type { DecisionValue } from "../decision-types.js";
 
 /** Response from main to daemon carrying the operator's decision. */
 export interface DecisionResponse {

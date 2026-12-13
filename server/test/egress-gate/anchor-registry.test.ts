@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * Tests for the locked multi-uid pf-anchor registry (Unified Protect Slice 5
  * S5-1). The registry is the single source of truth for the shared anchor's
@@ -194,7 +195,7 @@ describe("egress-gate/anchor-registry", () => {
 
   it("refuses when the lock is already held (fail-loud, no pf mutation)", async () => {
     const { registry, lock, armCalls } = makeRegistry();
-    await lock.acquire(); // pre-hold the lock
+    await lock.acquire("/test/anchor-registry.lock"); // pre-hold the lock
     await expect(registry.addOrUpdate(A)).rejects.toBeInstanceOf(ProvisionLockHeldError);
     expect(armCalls).toHaveLength(0);
   });
@@ -476,8 +477,9 @@ describe("egress-gate/anchor-registry", () => {
     await expect(reg.addOrUpdate(A)).rejects.toThrow(/commit save failed/);
     // The freshly acquired token "1" was released by the rollback flush (no leak).
     expect(disarmCalls).toEqual([{ enableToken: "1" }]);
-    expect(current?.committed).toEqual([]);
-    expect(current?.enable_token).toBeUndefined();
+    const saved = await store.load();
+    expect(saved?.committed).toEqual([]);
+    expect(saved?.enable_token).toBeUndefined();
   });
 });
 

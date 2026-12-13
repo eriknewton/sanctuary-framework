@@ -1,4 +1,4 @@
-// fail-before-exempt: A1b extends the existing provenance guard to confine recovery clocks, roots and sweep resets to declaring modules and tests.
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 import { readdirSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, relative } from "node:path";
@@ -76,7 +76,6 @@ describe("audit writer role provenance", () => {
       ["operational/audit-store-split.ts", /const daemonAuditLog = createDaemonAuditLog\(storage, masterKey, \{\s*readOnly: true/],
       ["wrap/cli.ts", /const daemonLog = createDaemonAuditLog\(auditStorage, masterKey, \{\s*readOnly: true/],
       ["cli/castle-wall.ts", /const daemonLog = createDaemonAuditLog\(storage, masterKey, \{\s*readOnly: true/],
-      ["evidence-pack/cli.ts", /const daemonLog = createDaemonAuditLog\(storage, masterKey, \{ readOnly: true \}/],
     ] as const;
     for (const [path, pattern] of expectations) expect(read(path), path).toMatch(pattern);
     expect(read("cli/castle-wall-observe.ts")).toMatch(/chainWriterRole: "boot_token",\s*readOnly: true/);

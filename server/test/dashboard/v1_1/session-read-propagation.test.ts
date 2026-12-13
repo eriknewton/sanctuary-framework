@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 // fail-before-exempt: this change only makes the policy-read stub answer with a real Response, because the policy reads now consume the body bytes before parsing JSON; it asserts no new behavior and so passes against pre-fix source by construction. The slice's new behavior is pinned by boot-hydration, shell-wired-consumers and copy-sweep-tier4 tests, which fail on pre-fix source.
 /** v1.1 launch-session read propagation. */
 
@@ -29,7 +30,7 @@ function loadClient(options: {
     const setTimeout = env.setTimeout;
     const setInterval = env.setInterval;
     ${script}
-    return { api, policyApi, autoTriggerApi, honeypotApi, loadInboxPrefs, fetchSovereignty, fetchPostureHome, fetchPostureAnomalies, connectStream };
+    return { api, policyApi, loadInboxPrefs, fetchSovereignty, fetchPostureHome, connectStream };
   `) as (env: Record<string, unknown>) => Record<string, (...args: unknown[]) => Promise<unknown> | void>;
 
   const configElement = { textContent: JSON.stringify(config) };
@@ -73,17 +74,14 @@ describe("v1.1 launch-session read propagation", () => {
     const { client, calls, streams } = loadClient({ session: "read-session" });
     await client.api("/agents");
     await client.policyApi("/current");
-    await client.autoTriggerApi("/rules");
-    await client.honeypotApi("/traps");
     await client.loadInboxPrefs();
     await client.fetchSovereignty();
     await client.fetchPostureHome();
-    await client.fetchPostureAnomalies();
     client.connectStream();
     await Promise.resolve();
 
-    expect(calls).toHaveLength(8);
-    expect(calls.map((call) => sessionFrom(call.url))).toEqual(Array(8).fill("read-session"));
+    expect(calls).toHaveLength(5);
+    expect(calls.map((call) => sessionFrom(call.url))).toEqual(Array(5).fill("read-session"));
     expect(streams).toEqual(["/api/stream?session=read-session"]);
   });
 
@@ -91,8 +89,7 @@ describe("v1.1 launch-session read propagation", () => {
     const local = loadClient({ session: "read-session" });
     await local.client.api("/inbox/approval-1/approve", { method: "POST", body: {} });
     await local.client.policyApi("/drafts/draft-1/activate", { method: "POST", body: {} });
-    await local.client.autoTriggerApi("/rules/rule-1", { method: "PATCH", body: {} });
-    expect(local.calls.map((call) => sessionFrom(call.url))).toEqual([null, null, null]);
+    expect(local.calls.map((call) => sessionFrom(call.url))).toEqual([null, null]);
 
     const remote = loadClient({
       session: "read-session",

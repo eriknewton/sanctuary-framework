@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * Dashboard-fold PR-2 — the wrap dashboard's B-only API groups, folded onto
  * the ONE surviving surface (the principal-policy dashboard) under ITS auth.
@@ -13,9 +14,6 @@
  *  - Decision 4: wire-shape — A keeps `/api/approve/:id` + `/api/deny/:id`;
  *    the wrap's `/api/approvals/:id/(allow|deny)` is an alias onto the same
  *    decision handler.
- *  - Decision 5: `POST /api/templates/:name/init` (custody-class signing
- *    mutation) sits behind BOTH the operator bearer token AND a Tier-1
- *    human-approval gate; it fails CLOSED (denied ⇒ no signed event).
  */
 
 import { describe, it, expect, afterEach } from "vitest";
@@ -58,7 +56,6 @@ interface Rig {
 }
 
 async function startRig(opts?: {
-  isAgentWrapped?: (agentId: string) => Promise<boolean>;
   fleetRoster?: () => FleetRoster | Promise<FleetRoster>;
 }): Promise<Rig> {
   let channel: DashboardApprovalChannel | undefined;
@@ -77,9 +74,7 @@ async function startRig(opts?: {
       baseline: STUB_BASELINE,
       auditLog: new AuditLog(new MemoryStorage(), generateRandomKey()),
       ...(opts?.fleetRoster ? { fleetRoster: opts.fleetRoster } : {}),
-      ...(opts?.isAgentWrapped
-        ? { templateInit: { isAgentWrapped: opts.isAgentWrapped } }
-        : {}),
+
     });
     await channel.start();
   });
@@ -129,13 +124,6 @@ describe("dashboard-fold PR-2: folded wrap-surface routes on the main dashboard"
     expect(res.status).toBe(401);
   });
 
-  it("DENIES a tokenless read on GET /api/templates", async () => {
-    const rig = await startRig();
-    rigs.push(rig);
-    const res = await fetch(`${rig.base}/api/templates`);
-    expect(res.status).toBe(401);
-  });
-
   it("serves GET /api/fleet/roster to the operator bearer — injected wrap provider when wired", async () => {
     const injected: FleetRoster = {
       ...absentFleetRoster(),
@@ -163,44 +151,6 @@ describe("dashboard-fold PR-2: folded wrap-surface routes on the main dashboard"
     const roster = (await res.json()) as FleetRoster;
     expect(roster.available).toBe(false);
     expect(roster.nodes).toEqual([]);
-  });
-
-  // ── Templates: read-only registry routes ──────────────────────────────
-
-  it("serves the template registry list to the operator bearer", async () => {
-    const rig = await startRig();
-    rigs.push(rig);
-    const res = await fetch(`${rig.base}/api/templates`, {
-      headers: rig.bearer,
-    });
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      templates: { metadata: { name: string } }[];
-    };
-    expect(body.templates.length).toBeGreaterThan(0);
-    expect(body.templates.map((t) => t.metadata.name)).toContain(
-      "research-assistant",
-    );
-  });
-
-  it("serves a single template entry and 404s an unknown name", async () => {
-    const rig = await startRig();
-    rigs.push(rig);
-    const hit = await fetch(`${rig.base}/api/templates/research-assistant`, {
-      headers: rig.bearer,
-    });
-    expect(hit.status).toBe(200);
-    expect(
-      ((await hit.json()) as { metadata: { name: string } }).metadata.name,
-    ).toBe("research-assistant");
-    const miss = await fetch(
-      `${rig.base}/api/templates/definitely-not-a-template`,
-      { headers: rig.bearer },
-    );
-    expect(miss.status).toBe(404);
-    expect(((await miss.json()) as { error: string }).error).toBe(
-      "template_not_found",
-    );
   });
 
   // ── Decisions 3 + 4: approvals LIVE via the aliased wire shape ────────
@@ -283,124 +233,6 @@ describe("dashboard-fold PR-2: folded wrap-surface routes on the main dashboard"
     expect(res.status).toBe(404);
   });
 
-  // ── Decision 5: template init behind the Tier-1 gate ──────────────────
-
-  it("REJECTS tokenless POST /api/templates/:name/init (fail-closed custody-class gate)", async () => {
-    const rig = await startRig({ isAgentWrapped: async () => true });
-    rigs.push(rig);
-    const res = await fetch(
-      `${rig.base}/api/templates/research-assistant/init`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ agent_name: "wrapped-agent" }),
-      },
-    );
-    expect(res.status).toBe(401);
-    // Nothing was enqueued for approval: the gate rejected before Tier-1.
-    const pendingRes = await fetch(`${rig.base}/api/pending`, {
-      headers: rig.bearer,
-    });
-    expect(((await pendingRes.json()) as unknown[]).length).toBe(0);
-  });
-
-  it("executes template init ONLY after an explicit Tier-1 approval", async () => {
-    const rig = await startRig({ isAgentWrapped: async () => true });
-    rigs.push(rig);
-
-    const initPromise = fetch(
-      `${rig.base}/api/templates/research-assistant/init`,
-      {
-        method: "POST",
-        headers: { ...rig.bearer, "Content-Type": "application/json" },
-        body: JSON.stringify({ agent_name: "wrapped-agent" }),
-      },
-    );
-
-    // The mutation is parked on a REAL pending Tier-1 approval.
-    const pending = await awaitPending(rig, "template_init");
-
-    // Approve through A's canonical wire shape (decision 4: both shapes hit
-    // the same handler; the sibling tests cover the alias).
-    const approve = await fetch(`${rig.base}/api/approve/${pending.id}`, {
-      method: "POST",
-      headers: rig.bearer,
-    });
-    expect(approve.status).toBe(200);
-
-    const initRes = await initPromise;
-    expect(initRes.status).toBe(200);
-    const body = (await initRes.json()) as {
-      agent_id: string;
-      signed_event_id: string;
-      template_name: string;
-    };
-    expect(body.agent_id).toBe("wrapped-agent");
-    expect(body.template_name).toBe("research-assistant");
-    expect(body.signed_event_id).toBeTruthy();
-  });
-
-  it("fails CLOSED when the Tier-1 approval is denied: 403, no signed event", async () => {
-    const rig = await startRig({ isAgentWrapped: async () => true });
-    rigs.push(rig);
-
-    const initPromise = fetch(
-      `${rig.base}/api/templates/research-assistant/init`,
-      {
-        method: "POST",
-        headers: { ...rig.bearer, "Content-Type": "application/json" },
-        body: JSON.stringify({ agent_name: "wrapped-agent" }),
-      },
-    );
-
-    const pending = await awaitPending(rig, "template_init");
-    // Deny via the ALIAS shape — decision 4's wire both ways.
-    const deny = await fetch(`${rig.base}/api/approvals/${pending.id}/deny`, {
-      method: "POST",
-      headers: rig.bearer,
-    });
-    expect(deny.status).toBe(200);
-
-    const initRes = await initPromise;
-    expect(initRes.status).toBe(403);
-    const body = (await initRes.json()) as Record<string, unknown>;
-    // Generic denial (invariant 7) and NO signed-event material.
-    expect(body).toEqual({ error: "approval_denied" });
-  });
-
-  it("cheap validation rejects BEFORE the Tier-1 gate: unknown template and orphan agent enqueue nothing", async () => {
-    const rig = await startRig({ isAgentWrapped: async () => false });
-    rigs.push(rig);
-
-    const unknown = await fetch(
-      `${rig.base}/api/templates/definitely-not-a-template/init`,
-      {
-        method: "POST",
-        headers: { ...rig.bearer, "Content-Type": "application/json" },
-        body: JSON.stringify({ agent_name: "wrapped-agent" }),
-      },
-    );
-    expect(unknown.status).toBe(404);
-
-    const orphan = await fetch(
-      `${rig.base}/api/templates/research-assistant/init`,
-      {
-        method: "POST",
-        headers: { ...rig.bearer, "Content-Type": "application/json" },
-        body: JSON.stringify({ agent_name: "never-wrapped" }),
-      },
-    );
-    expect(orphan.status).toBe(400);
-    expect(((await orphan.json()) as { error: string }).error).toBe(
-      "orphan_agent_id",
-    );
-
-    const pendingRes = await fetch(`${rig.base}/api/pending`, {
-      headers: rig.bearer,
-    });
-    expect(((await pendingRes.json()) as unknown[]).length).toBe(0);
-  });
-
   // ── Decision 3: /api/status stays honest on the folded surface ────────
 
   it("reports decision_capable honestly on /api/status (co-located true; no hardcoded false)", async () => {
@@ -455,30 +287,6 @@ describe("folded reads require the operator bearer, never loopback position", ()
     const res = await fetch(`${rig.base}/api/fleet/roster`);
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({ error: "unauthorized" });
-  });
-
-  it("DENIES a tokenless loopback GET /api/templates even with auto-auth enabled", async () => {
-    const rig = await startLoopbackAutoAuthRig();
-    const res = await fetch(`${rig.base}/api/templates`);
-    expect(res.status).toBe(401);
-  });
-
-  it("DENIES a tokenless loopback GET /api/templates/:name even with auto-auth enabled", async () => {
-    const rig = await startLoopbackAutoAuthRig();
-    const res = await fetch(`${rig.base}/api/templates/research-assistant`);
-    expect(res.status).toBe(401);
-  });
-
-  it("still serves the folded reads to the operator bearer with auto-auth enabled", async () => {
-    const rig = await startLoopbackAutoAuthRig();
-    for (const path of [
-      "/api/fleet/roster",
-      "/api/templates",
-      "/api/templates/research-assistant",
-    ]) {
-      const res = await fetch(`${rig.base}${path}`, { headers: rig.bearer });
-      expect([path, res.status]).toEqual([path, 200]);
-    }
   });
 
   it("still serves the folded reads to a session minted from the operator bearer (the browser client keeps working)", async () => {

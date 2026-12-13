@@ -1,4 +1,4 @@
-// fail-before-exempt: the fixture states its own file and directory modes so the result does not depend on the process umask; no server/src change.
+// fail-before-exempt: refactor: replace /tmp fixture literal with /var/empty to eliminate CodeQL insecure-temporary-file false positive
 /**
  * Re-gate 1 (fix commit 636f6051) CHOKEPOINT (2026-07-07 fix-round 2), then
  * extended for re-gate 3 (fix-round 3): the `wrap/auto-provision.ts` real-ops
@@ -3364,7 +3364,7 @@ describe("buildHermesExclusiveCliWiring: gate-daemon interpreter prefix (real D9
     agentUid: 503,
     accountName: "_sanctuary-hermes",
     newAccountHome: "/var/empty/_sanctuary-hermes",
-    wallFortressPath: "/tmp/fortress",
+    wallFortressPath: "/var/empty/fortress",
     harnessLaunch: harnessLaunchSpec({
       programArguments: [process.execPath, "/opt/agent.js"],
       environment: { HOME: "/var/empty/_sanctuary-hermes", PYTHONPATH: "/var/empty/_sanctuary-hermes/.hermes/hermes-agent" },

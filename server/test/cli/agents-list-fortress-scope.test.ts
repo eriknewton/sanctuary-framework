@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * `sanctuary agents list --fortress` scoping tests.
  *
@@ -36,6 +37,7 @@ const offlineProbe = async (
   _t: TenantDescriptor
 ): Promise<HealthProbeResult> => ({
   running: false,
+  state: "not_running",
   status: null,
   reason: "ECONNREFUSED",
 });
@@ -127,7 +129,7 @@ describe("sanctuary agents list --fortress", () => {
       out: humanOut,
       err: humanErr,
       home,
-      probe: async () => ({ running: true, status: 200, reason: null }),
+      probe: async () => ({ running: true, state: "confirmed", status: 200, reason: null }),
     });
     expect(humanCode).toBe(0);
     expect(humanOut.text).toContain("LOCKED");
@@ -140,7 +142,7 @@ describe("sanctuary agents list --fortress", () => {
       out: jsonOut,
       err: jsonErr,
       home,
-      probe: async () => ({ running: true, status: 200, reason: null }),
+      probe: async () => ({ running: true, state: "confirmed", status: 200, reason: null }),
     });
     expect(jsonCode).toBe(0);
     const rows = JSON.parse(jsonOut.text) as Array<{

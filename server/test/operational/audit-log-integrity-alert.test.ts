@@ -1,4 +1,4 @@
-// fail-before-exempt: comment-only change that states the derivation of a key-width literal; no assertion changes, so it passes against pre-fix source by construction.
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 import { describe, expect, it } from "vitest";
 import {
   AuditIntegrityError,
@@ -31,7 +31,7 @@ describe("AuditLog integrity alerting", () => {
 
     const events: AuditIntegrityAnomalyEvent[] = [];
     const reader = new AuditLog(storage, masterKey, {
-      integrityAnomalySubscribers: [(event) => events.push(event)],
+      integrityAnomalySubscribers: [(event) => { events.push(event); }],
     });
 
     await expect(

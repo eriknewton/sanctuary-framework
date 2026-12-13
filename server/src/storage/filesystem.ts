@@ -1272,8 +1272,8 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
       { operator: this.owner, metadata: { operation: "storage_compare_and_replace" } },
     );
     } catch (error) {
-      // Legacy lock cleanup must retain the strict operation failure because both describe uncertain completion.
-      if (primaryFailure !== undefined && error !== primaryFailure) throw new AggregateError([primaryFailure, error], "strict comparison and cleanup failed", { cause: error });
+      // Preserve both uncertain failures; the lock may already carry the primary alongside cleanup, so never duplicate it.
+      if (primaryFailure !== undefined && error !== primaryFailure && !(error instanceof AggregateError && error.errors.includes(primaryFailure))) throw new AggregateError([primaryFailure, error], "strict comparison and cleanup failed", { cause: error });
       throw error;
     }
     // Strict completion barriers the captured directory containing the removed comparison lock.

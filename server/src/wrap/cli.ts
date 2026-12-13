@@ -37,7 +37,6 @@ import { readFile, access, lstat } from "node:fs/promises";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { Writable } from "node:stream";
 import { platform, homedir } from "node:os";
-import { TRANSPARENCY_NEVER_ABORTED } from "../transparency/scheduler.js";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { get as httpsGet } from "node:https";
@@ -116,11 +115,6 @@ import {
   type OperatorIdentity,
   type AutoProvisionSummary,
 } from "./auto-provision.js";
-import { runLocalIntelligenceSetup } from "./local-intelligence.js";
-// The dependency-free consent leaf, not the `intelligence` barrel: this file
-// is on the CLI boot path and must not pull the selector graph in for one
-// string. Must match the flag names parsed below.
-import { LOCAL_INTELLIGENCE_OPT_IN_HINT } from "../intelligence/provisioning-consent.js";
 import {
   describeProtectPreflightBlockers,
   describeProtectPreflightStrictWarnings,
@@ -202,7 +196,6 @@ import {
   resolveProtectionSubjectFromFortressPath,
 } from "../castle-wall/subject-binding.js";
 import { SANCTUARY_VERSION } from "../config.js";
-import { recordWrappedHarnessRegistration } from "../workload-lifecycle/index.js";
 import {
   formatFortressPathWritableError,
   preflightFortressPathWritable,
@@ -638,19 +631,6 @@ export interface WrapOptions {
    */
   writePassphraseBackup?: string;
   /**
-   * Opt-in transparency anchoring at setup (PR-2). OFF by default. When
-   * set, wrap records consent and enables publishing a salted hash
-   * commitment of each enforcement checkpoint to the public Sigstore
-   * Rekor transparency log. Only the salted hash, a signature from a
-   * dedicated derived key, and that key's public half are ever
-   * published; never checkpoint contents, counts, policy data, or
-   * fortress identifiers. Passing the flag IS the explicit consent
-   * action; the consent statement is printed and its hash recorded.
-   * If the flag is passed and enabling fails, wrap fails LOUDLY
-   * (exit 2) rather than silently continuing without anchoring.
-   */
-  anchorTransparency?: boolean;
-  /**
    * Auto-provision Step 2 (Build 1): pre-answers the CHOICE of whether to
    * provision a dedicated agent OS account, when `protect` detects the
    * agent is running on a shared (operator) account. Fix L2: this pre-
@@ -662,14 +642,6 @@ export interface WrapOptions {
    * flag passed) leaves the interactive prompt as the sole decision point.
    */
   provisionAgentAccount?: boolean;
-  /** Pre-answer local-model setup; a positive answer still requires a TTY confirm. */
-  provisionLocalIntelligence?: boolean;
-  /**
-   * `--model-manifest <path>`: verify an operator-supplied signed model
-   * manifest instead of the one packaged with this release. Same loader,
-   * parser, byte cap, and pinned catalog root; nothing is fetched.
-   */
-  modelManifestPath?: string;
   /**
    * Unified Protect Slice 5 S5-6: provision in FINE-GRAINED (exclusive-
    * egress) mode -- the agent's only sanctioned egress path becomes the
@@ -717,39 +689,19 @@ export interface WrapOptions {
   unprotectEgressGate?: boolean;
 }
 
-export class ExplicitLocalIntelligenceRefusal extends Error {
-  readonly exitCode = 1;
-
-  constructor(reason: string) {
-    super(
-      `Sanctuary protect refused: --provision-local-intelligence was explicitly requested, ` +
-        `but local intelligence could not be provisioned (${reason}). The harness remains ` +
-        `wrapped and local surfaces remain DEGRADED. Resolve the named issue and rerun, ` +
-        `or rerun with --no-provision-local-intelligence to accept wrap without local intelligence.`,
-    );
-    this.name = "ExplicitLocalIntelligenceRefusal";
-  }
-}
-
 export function isWrapCliRefusal(
   err: unknown,
-): err is (ExplicitLocalIntelligenceRefusal | AgentGuidedRecoveryStagingRefusal) {
-  return err instanceof ExplicitLocalIntelligenceRefusal ||
-    err instanceof AgentGuidedRecoveryStagingRefusal;
+): err is AgentGuidedRecoveryStagingRefusal {
+  return err instanceof AgentGuidedRecoveryStagingRefusal;
 }
 
 export function wrapCliRefusalExitCode(
-  err: ExplicitLocalIntelligenceRefusal | AgentGuidedRecoveryStagingRefusal,
+  _err: AgentGuidedRecoveryStagingRefusal,
 ): number {
   if (typeof process.exitCode === "number" && process.exitCode !== 0) {
     return process.exitCode;
   }
-  return err instanceof ExplicitLocalIntelligenceRefusal ? err.exitCode : 1;
-}
-
-interface LocalIntelligenceWrapResult {
-  explicitRefusal?: ExplicitLocalIntelligenceRefusal;
-  unexpectedError?: { value: unknown };
+  return 1;
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────
@@ -2604,112 +2556,6 @@ async function maybeRunAutoProvisionForWrap(
   return { summary, deferredSignal };
 }
 
-/**
- * Run the same additive P1 ceremony used by `sanctuary init`. Any refusal is
- * loud but cannot undo the cooperative wrap that already completed; explicit
- * failures are carried back to the caller so cleanup and terminal reporting
- * finish before the caller chooses the final exit.
- */
-async function maybeRunLocalIntelligenceForWrap(
-  storage: FilesystemStorage,
-  masterKey: Uint8Array,
-  auditLog: AuditLog,
-  identityId: string,
-  options: WrapOptions,
-  deps: RunWrapDeps,
-): Promise<LocalIntelligenceWrapResult> {
-  try {
-    const runner = deps.runLocalIntelligenceSetup ?? runLocalIntelligenceSetup;
-    const outcome = await runner({
-      storage,
-      masterKey,
-      auditLog,
-      identityId,
-      preAnswered: options.provisionLocalIntelligence,
-      ...(options.modelManifestPath === undefined
-        ? {}
-        : { modelManifestPath: options.modelManifestPath }),
-      isTty: process.stdin.isTTY === true,
-      // SAFETY: stderr is the operator-facing CLI channel for this subcommand.
-      print: (line) => console.error(`  ${line}`),
-    });
-    if (outcome.kind === "not-requested") {
-      // Nothing was read, recorded, or degraded: this run never asked. The
-      // line is informational, never a failure the operator must act on.
-      // SAFETY: stderr is the operator-facing CLI channel for this subcommand.
-      console.error(
-        `  Local intelligence was not set up; ${LOCAL_INTELLIGENCE_OPT_IN_HINT}.`,
-      );
-    } else if (outcome.kind === "refused") {
-      // SAFETY: stderr is the operator-facing CLI channel for this subcommand.
-      console.error(`  Local intelligence remains DEGRADED (${outcome.reason}).`);
-      // An explicit positive request is part of the operator's desired end
-      // state; continuing with exit 0 would make scripts treat that refused
-      // state as a completed local-intelligence setup.
-      if (
-        options.provisionLocalIntelligence === true &&
-        outcome.reason !== "declined"
-      ) {
-        return {
-          explicitRefusal: new ExplicitLocalIntelligenceRefusal(outcome.reason),
-        };
-      }
-    }
-  } catch (err) {
-    // SAFETY: stderr is the operator-facing CLI channel for this subcommand.
-    console.error(
-      `  Note: local intelligence setup did not complete (${err instanceof Error ? err.message : String(err)}); ` +
-        `the harness remains wrapped and local surfaces remain DEGRADED.`,
-    );
-    // Unexpected ceremony failures are crashes, not operator refusals. Keeping
-    // the original error preserves the stack and avoids relabeling a defect as
-    // an actionable local-intelligence decline.
-    if (options.provisionLocalIntelligence === true) {
-      // Preserve even `throw undefined`; absence is represented by the
-      // optional wrapper, not by the thrown value itself.
-      return { unexpectedError: { value: err } };
-    }
-  }
-  return {};
-}
-
-async function flushBeforeDeferredLocalIntelligenceExit(
-  auditLog: AuditLog | undefined,
-  result: LocalIntelligenceWrapResult,
-): Promise<void> {
-  if (!auditLog || (!result.explicitRefusal && result.unexpectedError === undefined)) {
-    return;
-  }
-  try {
-    await auditLog.flush();
-  } catch (err) {
-    if (result.unexpectedError === undefined) {
-      // The explicit refusal remains the exit cause; a late audit flush error
-      // is reported but cannot replace the operator-actionable remedy.
-      // SAFETY: stderr is the operator-facing CLI channel for this subcommand.
-      console.error(
-        `  WARNING: audit log flush before local-intelligence refusal exit failed ` +
-          `(${err instanceof Error ? err.message : String(err)}).`,
-      );
-      return;
-    }
-    // The setup error remains the crash cause; replacing it with a late flush
-    // error would hide the original stack the operator and tests need.
-    // SAFETY: stderr is the operator-facing CLI channel for this subcommand.
-    console.error(
-      `  WARNING: audit log flush before local-intelligence crash exit failed ` +
-        `(${err instanceof Error ? err.message : String(err)}).`,
-    );
-  }
-}
-
-function throwDeferredLocalIntelligenceExit(
-  result: LocalIntelligenceWrapResult,
-): never {
-  if (result.explicitRefusal) throw result.explicitRefusal;
-  throw result.unexpectedError?.value;
-}
-
 // 160 = two 80-column terminal lines: enough to identify a non-Error rejection in an operator
 // warning without letting an arbitrary value flood stderr.
 const DAEMON_STOP_REASON_MAX_CHARS = 160;
@@ -3238,8 +3084,6 @@ export interface RunWrapDeps {
    * daemon-install / arm side effects.
    */
   runAutoProvisionForWrap?: typeof runAutoProvisionForWrap;
-  /** Override the shared P1 local-intelligence ceremony for tests. */
-  runLocalIntelligenceSetup?: typeof runLocalIntelligenceSetup;
   /**
    * Override the resolved OS platform used by the `--exclusive-egress` /
    * `--provision-agent-account` darwin-only refusal (for tests). Production
@@ -3452,7 +3296,6 @@ export async function runWrap(
       options.noDashboard === true ||
       options.port !== undefined ||
       options.allowPlaintextRemote === true ||
-      options.anchorTransparency === true ||
       options.exclusiveEgress === true ||
       options.overwriteDestination === true ||
       options.repairEgressGate === true ||
@@ -4182,13 +4025,14 @@ export async function runWrap(
   let protectCredential: ProtectCredential;
   if (preResolvedAgentCredential !== undefined) {
     protectCredential = preResolvedAgentCredential;
-    passphraseLocation = protectCredential.location;
+    const destinationLabel = protectCredential.location;
+    passphraseLocation = destinationLabel;
     passphraseSource = protectCredential.source;
     passphraseValue = protectCredential.passphraseValue;
     if (explicitPassphrase === undefined && passphraseSource === "generated") {
       // SAFETY: destination description only; never the generated value.
       console.error(
-        `\n  \u{1F510} Generated and stored passphrase (${passphraseLocation}).`,
+        `\n  \u{1F510} Generated and stored passphrase (${destinationLabel}).`,
       );
       // SAFETY: fixed backup instruction only; never the generated value.
       console.error("  Back up with: sanctuary export-passphrase");
@@ -4200,13 +4044,14 @@ export async function runWrap(
         explicitPassphrase,
         deps,
       );
-      passphraseLocation = protectCredential.location;
+      const destinationLabel = protectCredential.location;
+      passphraseLocation = destinationLabel;
       passphraseSource = protectCredential.source;
       passphraseValue = protectCredential.passphraseValue;
       if (passphraseSource === "generated") {
         // SAFETY: stderr / stdout is the operator-facing CLI channel for this subcommand; no logger module is in scope yet.
         console.error(
-          `\n  \u{1F510} Generated and stored passphrase (${passphraseLocation}).`
+          `\n  \u{1F510} Generated and stored passphrase (${destinationLabel}).`
         );
         // SAFETY: stderr / stdout is the operator-facing CLI channel for this subcommand; no logger module is in scope yet.
         console.error(
@@ -4286,11 +4131,12 @@ export async function runWrap(
             "Explicit passphrase was authenticated but not durably persisted",
           );
         }
+        const destinationLabel = wrapCustody.persistedLocationLabel ?? "credential-store";
         passphraseLocation = persisted.location;
         passphraseSource = persisted.source;
         // SAFETY: destination description only; never the supplied value.
         console.error(
-          `\n  \u{1F510} Persisted user-supplied passphrase (${persisted.location}).`,
+          `\n  \u{1F510} Persisted user-supplied passphrase (${destinationLabel}).`,
         );
         // SAFETY: fixed backup instruction only; never the supplied value.
         console.error("  Back up with: sanctuary export-passphrase");
@@ -5122,47 +4968,7 @@ export async function runWrap(
         `Re-run \`sanctuary wrap\` to retry, or check storage permissions on ${storagePath}.`,
     );
   }
-
-  // PR-2 transparency anchoring opt-in (default OFF). Set to true only
-  // when consent is recorded and the MAC'd config is written; checked
-  // LOUDLY before each success exit so a requested opt-in can never be
-  // silently dropped by a best-effort failure above it.
-  let anchorTransparencyEnabled = false;
-  const enableAnchorTransparencyForWrap = async (
-    storageForWrap: import("../storage/interface.js").StorageBackend,
-    masterKeyForWrap: Uint8Array,
-    auditLogForWrap: AuditLog,
-  ): Promise<void> => {
-    if (!options.anchorTransparency || anchorTransparencyEnabled) return;
-    const { ANCHOR_CONSENT_TEXT, enableAnchoring } = await import(
-      "../transparency/anchoring.js"
-    );
-    // Print the exact consent statement the flag agreed to; its hash is
-    // recorded in the MAC'd config and the audit log.
-    process.stderr.write(`\n  ${ANCHOR_CONSENT_TEXT}\n`);
-    await enableAnchoring({
-      storage: storageForWrap,
-      masterKey: masterKeyForWrap,
-      auditLog: auditLogForWrap,
-      fortressId: fortressIdFromStoragePath(storagePath),
-      abortState: TRANSPARENCY_NEVER_ABORTED,
-    });
-    anchorTransparencyEnabled = true;
-    process.stderr.write(
-      `\n  Transparency anchoring ENABLED (consent recorded in the audit log).\n` +
-        `  Manage it with: sanctuary transparency anchor status|disable|now\n`,
-    );
-  };
   const failIfAnchorOptInDropped = (): void => {
-    if (options.anchorTransparency && !anchorTransparencyEnabled) {
-      // SAFETY: stderr / stdout is the operator-facing CLI channel for this subcommand; no logger module is in scope yet.
-      console.error(
-        `\n  ERROR: --anchor-transparency was requested but anchoring could not be enabled.` +
-          `\n  Nothing was transmitted. Fix the error above, or enable it on the existing fortress with:` +
-          `\n    sanctuary transparency anchor enable\n`,
-      );
-      process.exit(2);
-    }
   };
 
   if (options.noDashboard) {
@@ -5204,11 +5010,6 @@ export async function runWrap(
             /* best-effort: a shutdown cleanup must not throw out of the signal handler */
           }
         });
-        await bestEffortRecordWrapWorkloadRegistration({
-          auditLog: ndAuditLog,
-          storagePath,
-          record: localAgentRecord,
-        });
         // Best-effort: daemon failure does not block identity bootstrap.
         // See parallel block below (line ~939) for full rationale.
         try {
@@ -5216,11 +5017,6 @@ export async function runWrap(
         } catch (err) {
           warnCastleWallDaemonNotStarted(err);
         }
-
-        // PR-2: setup opt-in for transparency anchoring (default OFF).
-        // NOT best-effort: a failure here is caught by the loud check
-        // before the success exit below.
-        await enableAnchorTransparencyForWrap(ndStorage, ndDerived.key, ndAuditLog);
 
         const { IdentityManager } = await import("../cognitive/tools.js");
         const { createIdentity } = await import("../core/identity.js");
@@ -5255,24 +5051,6 @@ export async function runWrap(
     }
 
     failIfAnchorOptInDropped();
-    // Auto-provision Step 2 (Build 1): after the cooperative wrap above has
-    // fully completed (config rewritten, identity bootstrapped, agent
-    // record persisted), offer to provision the dedicated agent account and
-    // arm the wall. Runs AFTER, never blocking, the cooperative wrap: a
-    // decline / non-TTY skip / mid-flow abort here never reverts anything
-    // already done above (fix H4 -- the cooperative wrap always completes).
-    let ndLocalIntelligenceResult: LocalIntelligenceWrapResult = {};
-    if (ndAuditStorage && ndAuditMasterKey && ndAuditLog) {
-      ndLocalIntelligenceResult = await maybeRunLocalIntelligenceForWrap(
-        ndAuditStorage,
-        ndAuditMasterKey,
-        ndAuditLog,
-        localAgentRecord.agent_id,
-        options,
-        deps,
-      );
-      await ndAuditLog.flush();
-    }
     const autoProvisionRun = await maybeRunAutoProvisionForWrap(
       agentConfig,
       options,
@@ -5324,16 +5102,6 @@ export async function runWrap(
         `  WARNING: could not confirm the transient Castle Wall daemon stopped before --no-dashboard exit ` +
           `(${formatDaemonStopErrorReason(err)}). Check whether a transient daemon is still holding the fortress socket before retrying the sudo protect command.`,
       );
-    }
-    if (
-      ndLocalIntelligenceResult.explicitRefusal ||
-      ndLocalIntelligenceResult.unexpectedError !== undefined
-    ) {
-      await flushBeforeDeferredLocalIntelligenceExit(
-        ndAuditLog,
-        ndLocalIntelligenceResult,
-      );
-      throwDeferredLocalIntelligenceExit(ndLocalIntelligenceResult);
     }
     return;
   }
@@ -5411,11 +5179,6 @@ export async function runWrap(
           /* best-effort: a shutdown cleanup must not throw out of the signal handler */
         }
       });
-      await bestEffortRecordWrapWorkloadRegistration({
-        auditLog: wrapAuditLog,
-        storagePath,
-        record: localAgentRecord,
-      });
 
       // Dashboard-fold PR-4: the producer-key/broker-key/enforcement resolver
       // threading that lived here fed the RETIRED wrap-spawned snapshot
@@ -5435,12 +5198,6 @@ export async function runWrap(
       } catch (err) {
         warnCastleWallDaemonNotStarted(err);
       }
-
-      // PR-2: setup opt-in for transparency anchoring (default OFF).
-      // NOT best-effort: if this throws, the outer catch prints the
-      // error and the loud check below exits 2 rather than letting a
-      // requested opt-in be silently dropped.
-      await enableAnchorTransparencyForWrap(v11Storage, derived.key, wrapAuditLog);
 
       // v1.2.1 (Finding NNN): auto-create default identity at wrap time.
       let seededDefault = false;
@@ -5549,21 +5306,6 @@ export async function runWrap(
       );
     }
   }
-
-  // Auto-provision Step 2 (Build 1): see the matching call + comment in the
-  // --no-dashboard branch above. Runs after the cooperative wrap (config +
-  // identity + dashboard) has fully completed; never reverts it.
-  let wrapLocalIntelligenceResult: LocalIntelligenceWrapResult = {};
-  if (wrapAuditStorage && wrapAuditMasterKey && wrapAuditLog) {
-    wrapLocalIntelligenceResult = await maybeRunLocalIntelligenceForWrap(
-      wrapAuditStorage,
-      wrapAuditMasterKey,
-      wrapAuditLog,
-      localAgentRecord.agent_id,
-      options,
-      deps,
-    );
-  }
   const autoProvisionRun = await maybeRunAutoProvisionForWrap(
     agentConfig,
     options,
@@ -5585,51 +5327,9 @@ export async function runWrap(
     autoProvisionSummary,
   });
   await exitAfterDeferredAutoProvisionSignal(autoProvisionRun.deferredSignal);
-
-  // FIX (N1-2, 2026-07-26; REVERTED 2026-07-27 harden-loop): a prior version
-  // of this fix exited the process whenever `declined-by-operator` was the
-  // outcome, on the premise that falling through to the foreground
-  // dashboard serve "holds the event loop open forever". That premise does
-  // not hold for this outcome kind: `declined-by-operator` is returned by
-  // the provision orchestrator ONLY when `ctx.isTty === true` (a
-  // non-interactive run returns the distinct `skipped-non-tty-cooperative-
-  // only` kind instead, via an earlier check in that same function) --
-  // i.e. this is always a real interactive operator at a terminal, for whom
-  // holding the dashboard open until they stop it is the entire point of
-  // `sanctuary protect`, identical to the accepted-arm path just below.
-  // Exiting here regressed the default interactive case: a bare Enter at
-  // the step-2 confirm (the DEFAULT-N prompt) or the explicit, common
-  // `--no-provision-agent-account` flag both terminated the whole wrap
-  // instead of continuing to serve the dashboard, and skipped
-  // `resolveWrapProtectionClaim` / `printWrapSuccess` entirely -- dropping
-  // the honest protection-state claim, the dashboard URL, and the
-  // passphrase location precisely on the un-armed path where the operator
-  // most needs them. The actual automation blocker this was meant to fix
-  // (a `kill` not terminating the process) is the SIGINT/SIGTERM fix above
-  // (`handleProcessShutdownSignal` now calls `process.exit` after cleanups,
-  // and the Castle Wall daemon started above is already registered via
-  // `registerProcessShutdownCleanup`, so it is torn down on that path
-  // without any special-casing here). Decline is informational only
-  // (`renderAutoProvisionOutcome` above already printed it) and the flow
-  // continues exactly like every other non-arming outcome, matching the
-  // `--no-dashboard` branch's sibling handling of the same outcome kind.
-
-  // Dashboard-fold PR-4: the runtime.json write + shutdown-clear that lived
-  // here were the WRAP side of the two-writer race on `runtime.json`
-  // (last-writer-wins with dashboard-standalone, either exit clearing the
-  // other's record). Both are deliberately GONE: the main dashboard's own
-  // boot path is now the single production writer/clearer of runtime.json,
-  // so the race is resolved by construction (asserted in
-  // test/wrap/protect-ensure-dashboard.test.ts).
-  const deferredLocalIntelligenceExit =
-    wrapLocalIntelligenceResult.explicitRefusal !== undefined ||
-    wrapLocalIntelligenceResult.unexpectedError !== undefined;
   // A reused dashboard is owned by another live process; the deferred exit
   // stops only the dashboard this run started, so keep the reusable URL honest.
-  const dashboardUrl =
-    deferredLocalIntelligenceExit && ensuredDashboard?.reused !== true
-      ? undefined
-      : ensuredDashboard?.url;
+  const dashboardUrl = ensuredDashboard?.url;
 
   // Auto-open in browser.
   const toolName = toolNameFor(agentConfig.platform, agentConfig.servers);
@@ -5675,22 +5375,6 @@ export async function runWrap(
     // terminal-final success surface, not only the mid-flow warning.
     pinnedVersionResolvability: pinResolvability,
   });
-  if (deferredLocalIntelligenceExit) {
-    try {
-      await stopTransientCastleWallDaemonForAutoProvision();
-    } catch (err) {
-      // SAFETY: a lingering transient daemon keeps the fortress socket held and blocks the sudo retry.
-      console.error(
-        `  WARNING: could not confirm the transient Castle Wall daemon stopped before refusal exit ` +
-          `(${formatDaemonStopErrorReason(err)}). Check whether a transient daemon is still holding the fortress socket before retrying the sudo protect command.`,
-      );
-    }
-    await flushBeforeDeferredLocalIntelligenceExit(
-      wrapAuditLog,
-      wrapLocalIntelligenceResult,
-    );
-    throwDeferredLocalIntelligenceExit(wrapLocalIntelligenceResult);
-  }
 }
 
 // ── Dashboard-fold PR-4: ensure-and-reuse the ONE main dashboard ─────
@@ -5748,7 +5432,13 @@ async function probeDashboardHealthDefault(baseUrl: string): Promise<boolean> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 1500);
   try {
-    const res = await fetch(`${baseUrl}/api/health`, { signal: ctrl.signal });
+    const parsed = new URL(baseUrl);
+    const port = Number(parsed.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+    const protocol = parsed.protocol === "https:" ? "https" : "http";
+    const host = parsed.hostname === "[::1]" ? "[::1]" : parsed.hostname === "localhost" ? "localhost" : parsed.hostname === "127.0.0.1" ? "127.0.0.1" : null;
+    if (host === null) return false;
+    const res = await fetch(`${protocol}://${host}:${port}/api/health`, { signal: ctrl.signal });
     if (!res.ok) return false;
     const body = (await res.json()) as { ok?: unknown };
     return body.ok === true;
@@ -6987,36 +6677,6 @@ async function bestEffortUpsertLocalAgentProtectionSubject(input: {
   }
 }
 
-async function recordWrapWorkloadRegistration(input: {
-  auditLog: AuditLog;
-  storagePath: string;
-  record: LocalAgentRecord;
-}): Promise<void> {
-  const fortressId = fortressIdFromStoragePath(input.storagePath);
-  await recordWrappedHarnessRegistration({
-    auditLog: input.auditLog,
-    fortressId,
-    agentId: input.record.agent_id,
-  });
-}
-
-async function bestEffortRecordWrapWorkloadRegistration(input: {
-  auditLog: AuditLog;
-  storagePath: string;
-  record: LocalAgentRecord;
-}): Promise<void> {
-  try {
-    await recordWrapWorkloadRegistration(input);
-  } catch (err) {
-    // SAFETY: stderr / stdout is the operator-facing CLI channel for this subcommand; no logger module is in scope yet.
-    console.error(
-      `  Note: workload-lifecycle registration not recorded ` +
-        `(${(err as Error).message}). ` +
-        `Wrap is otherwise complete; re-run \`sanctuary wrap\` to retry after fixing the audit log.`,
-    );
-  }
-}
-
 function countUpstreamTools(servers: UpstreamServer[]): number {
   // Conservative estimate - real count requires live tool discovery.
   // At wrap time we do not have an MCP client connection yet, so we show
@@ -7087,7 +6747,6 @@ const WRAP_BOOLEAN_FLAGS = new Set([
   "--no-open",
   "--no-dashboard",
   "--allow-plaintext-remote",
-  "--anchor-transparency",
   "--agent-guided",
   "--operator-custody",
   "--provision-agent-account",
@@ -7215,9 +6874,6 @@ export function parseWrapArgs(argv: string[]): WrapOptions {
       case "--allow-plaintext-remote":
         options.allowPlaintextRemote = true;
         break;
-      case "--anchor-transparency":
-        options.anchorTransparency = true;
-        break;
       case "--agent-guided":
         options.agentGuided = true;
         break;
@@ -7229,12 +6885,6 @@ export function parseWrapArgs(argv: string[]): WrapOptions {
         break;
       case "--no-provision-agent-account":
         options.provisionAgentAccount = false;
-        break;
-      case "--provision-local-intelligence":
-        options.provisionLocalIntelligence = true;
-        break;
-      case "--no-provision-local-intelligence":
-        options.provisionLocalIntelligence = false;
         break;
       case "--exclusive-egress":
         options.exclusiveEgress = true;
@@ -7266,14 +6916,6 @@ export function parseWrapArgs(argv: string[]): WrapOptions {
       case "--fortress":
         options.fortress = argv[++i];
         break;
-      case "--model-manifest": {
-        const value = argv[++i];
-        if (value === undefined || value.startsWith("-")) {
-          throw new Error("--model-manifest requires a path value");
-        }
-        options.modelManifestPath = value;
-        break;
-      }
       case "--dev-dist":
         options.devDist = argv[++i];
         break;
@@ -7371,17 +7013,6 @@ function printWrapHelp(): void {
                        Persist SANCTUARY_DASHBOARD_ALLOW_PLAINTEXT_REMOTE=true
                        into the wrapped harness environment. Use only when a
                        separate network layer already encrypts transport.
-    --anchor-transparency
-                       Opt in to transparency anchoring at setup (OFF by
-                       default). Publishes a salted hash commitment of each
-                       enforcement checkpoint to the public Sigstore Rekor
-                       transparency log so the enforcement history becomes
-                       fork-evident. Only the salted hash, a signature from
-                       a dedicated derived key, and that key's public half
-                       ever leave the machine; never checkpoint contents,
-                       counts, policy data, or fortress identifiers.
-                       Equivalent to running
-                       \`sanctuary transparency anchor enable\` later.
     --agent-guided     Agent-install mode: stages recovery outside the fortress
                        without printing it. With Hermes account provisioning,
                        also permits the printed privileged plan to continue on

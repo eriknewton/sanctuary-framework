@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4E burn down frozen TypeScript test diagnostics
 // fail-before-exempt: IC-11 adds only the required refusing lift fixture method; this drill does not exercise per-agent restoration.
 /**
  * Sanctuary v1.1 Acceptance Drill - Pillar 2: Operator Hub.
@@ -49,7 +50,7 @@ import type {
 } from "../../src/contracts/v1.1/hub-events.js";
 import type { LocalAgentRecord } from "../../src/contracts/v1.1/local-agent-records.js";
 import type { HubAgentStatus } from "../../src/contracts/v1.1/constants.js";
-import type { AuthConfig } from "../../src/console/auth-middleware.js";
+import type { AuthConfig } from "../../src/dashboard/auth-middleware.js";
 
 const IDENTITY_ID = "did:example:operator-drill-hub";
 const FORTRESS_ID = "fortress-drill-hub";
@@ -219,7 +220,7 @@ async function startDrillRig(): Promise<DrillRig> {
   };
 }
 
-function withAuth(headers: HeadersInit, token: string): HeadersInit {
+function withAuth(headers: Record<string, string>, token: string): Record<string, string> {
   return { ...headers, Authorization: `Bearer ${token}` };
 }
 

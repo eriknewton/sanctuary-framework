@@ -1,7 +1,7 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 import { describe, expect, it } from "vitest";
 import type { MemoryProvenanceCompanion } from "../../src/sdw/memory-provenance-contract.js";
 import {
-  clusterMemoryProvenanceForContext,
   isMemoryProvenanceOutboundSyncEligible,
 } from "../../src/sdw/memory-provenance-routing.js";
 
@@ -34,16 +34,5 @@ describe("C4 provenance routing", () => {
     expect(isMemoryProvenanceOutboundSyncEligible({ state: "state_COMPLETE", companionVerified: true, companion: foreign, quarantined: false })).toBe(true);
     expect(isMemoryProvenanceOutboundSyncEligible({ state: "state_MIGRATING", companionVerified: true, companion: foreign, quarantined: false })).toBe(false);
     expect(isMemoryProvenanceOutboundSyncEligible({ state: "state_COMPLETE", companionVerified: true, companion: companion("legacy_unattested", "legacy", "signer"), quarantined: false })).toBe(false);
-  });
-
-  it("groups by admission lineage before mintable signer DID and retains quarantine vectors", () => {
-    const result = clusterMemoryProvenanceForContext([
-      { companion: companion("foreign_direct", "same-lineage", "did:key:one"), quarantined: false },
-      { companion: companion("foreign_direct", "same-lineage", "did:key:two"), quarantined: true },
-    ]);
-    expect(result.primaryGrouping).toBe("admission_lineage");
-    expect(result.clusterCount).toBe(1);
-    expect(result.largestClusterSize).toBe(2);
-    expect(result.quarantinedVectorCount).toBe(1);
   });
 });

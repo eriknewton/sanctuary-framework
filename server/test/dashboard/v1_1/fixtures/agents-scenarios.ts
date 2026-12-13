@@ -3,6 +3,7 @@ import type { HubActivityFeedEntry, HubApprovalPendingItem } from '../../../../s
 import type { HubPolicySummary } from '../../../../src/hub/types.js';
 import { buildPostureAgentRows, buildAgentReach } from '../../../../src/principal-policy/posture.js';
 import type { PostureHome } from '../../../../src/principal-policy/posture-home-types.js';
+import { confirmedProof } from './agent-proof.js';
 
 // The capture and wired-client tests consume the same typed, public-metadata fixtures.
 export function agentsScenario(name = 'protected', now = Date.now()) {
@@ -18,7 +19,7 @@ export function agentsScenario(name = 'protected', now = Date.now()) {
   };
   const agents = name === 'empty' ? [] : [agent];
   const home: Partial<PostureHome> = {
-    origin_machine: 'fixture-linux',
+    origin_machine: 'fixture-linux', server_now: at(0),
     agents: buildPostureAgentRows({ originMachine: 'fixture-linux', records: agents }),
     protection_requested_count: agents.length, enforcement_confirmed_count: 0,
     castle_wall: { origin_machine: 'fixture-linux', arm_state: 'unknown', platform: 'linux', evidence_basis: 'no_evidence',
@@ -35,7 +36,7 @@ export function agentsScenario(name = 'protected', now = Date.now()) {
   };
   // This additional capture fixture has scoped, current enforcement evidence; roster intent alone stays unknown.
   if (name === 'evidenced-protected') {
-    home.agents = home.agents!.map(row => ({ ...row, enforcement_active: 'active', last_enforcement_evidence_at: at(0), freshness_window_ms: 5 * minute }));
+    home.agents = home.agents!.map(row => ({ ...row, ...confirmedProof(now, 5 * minute) }));
     home.enforcement_confirmed_count = agents.length;
   }
   const approval: HubApprovalPendingItem = {

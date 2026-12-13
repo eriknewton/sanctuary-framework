@@ -1,95 +1,17 @@
-// fail-before-exempt: Slice 6a retargets the existing inspect-panel call assertion to the entity Overview; no new behavior test.
-/**
- * Sanctuary v1.2 Dashboard — Concierge surface (WP-V1.2-4)
- *
- * v1.1.7 shipped a static "What you can do today" landing card on the
- * Dashboard view (Finding EE follow-up to v1.1.6's half-built chat
- * affordance). v1.2 replaces it with the operator-facing concierge
- * surface: chat panel as the central Dashboard surface, "Sanctuary
- * Fortress concierge" persona, suggested-action chips at the bottom.
- *
- * The substrate selector (WP-V1.2-5) backs the LLM call; until the
- * operator picks a substrate or until Ollama is reachable, the
- * concierge surfaces the honest "substrate not configured" state in
- * the badge so the operator knows exactly what is happening.
- *
- * These assertions cover the embedded client script's emitted shape
- * for the dashboard route. Visual verification is operator-side at
- * acceptance via the spawn-prompt's mandatory real-browser drill.
- */
+// fail-before-exempt: simplification: Wave 1A feature museum excision
+/** Dashboard render caching and retained agent-inspection surfaces. */
 
 import { describe, expect, it } from "vitest";
 import { getClientScript } from "../../../src/dashboard/v1_1/index.js";
 
-describe("v1.2 dashboard concierge surface (WP-V1.2-4)", () => {
-  it("dashboard route invokes renderDashboardConcierge (replaces v1.1.7 welcome card)", () => {
-    const script = getClientScript();
-    // v1.2.0-rc.1 Finding UU: route dispatch was refactored to write
-    // through a route dispatcher. Talk now keeps a mounted owner; normal
-    // routes continue to use the render cache.
-    expect(script).toContain('case "dashboard": nextHtml = renderDashboardConcierge();');
-    expect(script).toContain("function renderDashboardConcierge()");
-  });
+describe("dashboard route cache and retired copy", () => {
 
-  it("keeps normal-route caching and hydrates a mounted Talk view without replacing its input", () => {
+  it("keeps normal-route caching", () => {
     const script = getClientScript();
     expect(script).toContain("__renderCache");
-    expect(script).toContain("const mountedTalk = talkMain && talkOwner && talkOwner.host === main && talkOwner.input.isConnected");
-    expect(script).toContain("if (mountedTalk) {");
-    expect(script).toContain("hydrateTalkHost(main);");
-    expect(script).toContain("__renderCache.route !== state.route || __renderCache.html !== nextHtml || talkMain");
+    expect(script).toContain("__renderCache.route !== state.route || __renderCache.html !== nextHtml");
     expect(script).toContain("__renderCache.route = state.route");
     expect(script).toContain("main.innerHTML = nextHtml");
-  });
-
-  it("concierge surface presents the 'Sanctuary Fortress concierge' persona inline", () => {
-    const script = getClientScript();
-    expect(script).toContain("Sanctuary Fortress concierge");
-    expect(script).toContain("read-only over fortress state");
-  });
-
-  it("concierge surface renders chat history + composer + send button + suggestion chips", () => {
-    const script = getClientScript();
-    // Chat history container (host the rendered messages).
-    expect(script).toContain('id="concierge-history"');
-    // Composer is a form so the Enter-key submits naturally.
-    expect(script).toContain('class="concierge-composer"');
-    expect(script).toContain('data-action="concierge-submit"');
-    // Send button + composer input both wired through data-action.
-    expect(script).toContain('data-action="concierge-send"');
-    expect(script).toContain('data-action="concierge-input"');
-    // Suggestion chips are hardcoded at v1.2 per spawn-prompt section 4.1
-    // (LLM-suggested chips defer to v1.3+).
-    expect(script).toContain("CONCIERGE_SUGGESTIONS");
-    expect(script).toContain('data-action="concierge-suggestion"');
-    expect(script).toContain("summarize the last hour");
-  });
-
-  it("concierge submit handler hits POST /chat/concierge through the hub api", () => {
-    const script = getClientScript();
-    expect(script).toContain('async function onConciergeSend()');
-    expect(script).toContain('await api("/chat/concierge", {');
-    expect(script).toContain('method: "POST"');
-    expect(script).toContain('await refreshPanel(HUB + "/chat/concierge/history");');
-  });
-
-  it("concierge boot path hydrates history on every fetchAll cycle", () => {
-    const script = getClientScript();
-    expect(script).toContain('await refreshPanel(HUB + "/chat/concierge/history");');
-    // Direct-agent surface removed in the v1.2 reshape; the inspect
-    // panel is fetched lazily on click rather than maintained in state.
-    expect(script).not.toContain('await fetchActiveSessions();');
-  });
-
-  it("concierge surface uses no em-dashes (public-facing copy hard gate)", () => {
-    const script = getClientScript();
-    // The em-dash rule applies to operator-visible copy. Locate the
-    // concierge render function and assert no U+2014 inside.
-    const fnMatch = script.match(/function renderDashboardConcierge\(\)\s*\{[\s\S]+?\.join\("\\\\n"|function renderDashboardConcierge\(\)\s*\{[\s\S]+?\.join\("\\n"|function renderDashboardConcierge\(\)\s*\{[\s\S]+?return\s*\[[\s\S]+?\]\.join/);
-    expect(fnMatch).toBeTruthy();
-    if (fnMatch) {
-      expect(fnMatch[0]).not.toMatch(/—/);
-    }
   });
 
   it("retires the v1.1.6 'Suggestion to concierge' stub copy", () => {

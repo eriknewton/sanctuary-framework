@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * A refused or cancelled call adds nothing to the agent's own audit history:
  * no row, count, match or page in any agent reader, while the operator view
@@ -23,9 +24,6 @@ import { stringToBytes, toBase64url } from "../../src/core/encoding.js";
 import { buildAuditDigest } from "../../src/principal-policy/posture.js";
 import { Broker } from "../../src/disclosure/broker/broker.js";
 import { SecretNotFoundError, type Backend } from "../../src/disclosure/broker/backend-interface.js";
-import { createBrokerMcpServer } from "../../src/broker-mcp/broker-server.js";
-import { gatherReputationEvidence } from "../../src/shr/tools.js";
-import { ReputationStore } from "../../src/reputation/reputation-store.js";
 import { createTempHome, TEST_PASSPHRASE } from "../helpers/temp-fortress.js";
 import { expectedRefusal } from "../helpers/expected-refusal.js";
 
@@ -402,55 +400,6 @@ function mockPublishTransport(status: number): void {
   });
 }
 
-/** The SHR reputation evidence the agent-reachable SHR tools gather for this world's identity. */
-async function shrEvidence(world: World): Promise<string> {
-  const identity = world.app.identityManager.get(world.identityId)!;
-  return JSON.stringify(await gatherReputationEvidence(new ReputationStore(world.storage, world.app.masterKey), world.app.auditLog, identity));
-}
-
-describe("reputation_publish through the router adds nothing to any agent reader or the SHR evidence", () => {
-  it("a publish the endpoint refuses leaves every agent reader and the SHR evidence byte-equal to a world without it", async () => {
-    mockPublishTransport(PUBLISH_REFUSED_STATUS);
-    const control = await boot();
-    const treatment = await boot();
-    expect(await call(treatment, "reputation_publish", { type: "shr", data: PUBLISH_DATA })).toEqual(expectedRefusal());
-    // The operator sees the publish row the refused call wrote, so the comparison below is not vacuous.
-    const publishRows = (await operatorRows(treatment)).filter((row) => row.operation === "reputation_publish" && row.identity_id === treatment.identityId);
-    expect(publishRows).toHaveLength(1);
-    expect(await ledgerCause(treatment, "reputation_publish")).toBe("post_allow_refusal");
-    const observed = await observeFrozen(treatment, control);
-    expect(observed.treatment).toEqual(observed.control);
-    expect(await shrEvidence(treatment)).toBe(await shrEvidence(control));
-  }, 240_000);
-
-  it("a publish cancelled after its success row is written leaves every agent reader and the SHR evidence byte-equal to a world without it", async () => {
-    mockPublishTransport(200);
-    const control = await boot();
-    const treatment = await boot();
-    const controller = new AbortController();
-    const appendCritical = treatment.app.auditLog.appendCritical.bind(treatment.app.auditLog);
-    vi.spyOn(treatment.app.auditLog, "appendCritical").mockImplementation(async (entry) => {
-      await appendCritical(entry);
-      // Cancelled once the publish row is durable, before the handler returns its success.
-      if (entry.operation === "reputation_publish") controller.abort();
-    });
-    use(treatment);
-    // The router's own request handler, so the cancel reaches the call's signal at once.
-    const handler = (treatment.app.server as unknown as { _requestHandlers: Map<string, (request: unknown, extra: unknown) => Promise<unknown>> })
-      ._requestHandlers.get("tools/call")!;
-    const result = await handler({ method: "tools/call", params: { name: "reputation_publish", arguments: { type: "shr", data: PUBLISH_DATA } } }, { signal: controller.signal });
-    expect(result).toEqual(expectedRefusal());
-    expect(await ledgerCause(treatment, "reputation_publish")).toBe("call_cancelled");
-    // The operator sees a success publish row for this identity, which the gather would count if it were not filtered.
-    const publishRows = (await operatorRows(treatment)).filter((row) => row.operation === "reputation_publish" && row.identity_id === treatment.identityId);
-    expect(publishRows.map((row) => (row as { result?: string }).result)).toEqual(["success"]);
-    const observed = await observeFrozen(treatment, control);
-    expect(observed.treatment).toEqual(observed.control);
-    expect(await shrEvidence(treatment)).toBe(await shrEvidence(control));
-    expect(JSON.parse(await shrEvidence(treatment)).verascore_linked).toBe(false);
-  }, 240_000);
-});
-
 describe("successful calls and lost markers", () => {
   it("a successful call's rows are agent-visible once it returns", async () => {
     const world = await boot();
@@ -617,71 +566,3 @@ function emptyBackend(): Backend {
     async listSecretNames() { return []; },
   };
 }
-
-describe("agent readers at the retention limit", () => {
-  for (const boundary of ["count", "bytes"] as const) {
-    it(`at the ${boundary} cap, no agent reader returns or counts a refused call's row`, async () => {
-      const world = await boot();
-      const log = world.app.auditLog;
-      const broker = new Broker({ backend: emptyBackend(), auditLog: log, surrogateBoundSecrets: new Set(), grants: [{ skill: "gmail-triage", secret: "granted-key", scope: "read" }], principalIdentityId: world.identityId });
-      const brokerServer = createBrokerMcpServer(broker, {
-        skill: "gmail-triage", agentId: "nsa", identityId: world.identityId,
-        tenantId: "tenant-alpha", fortressId: "fortress-alpha", audience: "sanctuary-broker",
-      });
-      type Handler = (req: unknown, extra: unknown) => Promise<{ isError?: boolean }>;
-      const brokerCall = (brokerServer as unknown as { _requestHandlers: Map<string, Handler> })._requestHandlers.get("tools/call")!;
-      await succeed(world, "sanctuary_remember", { key: "hidden-key", value: "v" });
-      await succeed(world, "sanctuary_hide", { key: "hidden-key" });
-      await log.flush();
-      const usage = await log.getRetentionUsage();
-      // The test sets the live log's retention caps; every other retention rule runs as configured.
-      const caps = log as unknown as { maxEntries: number; maxTotalSizeBytes: number; rotationHysteresis: number };
-      if (boundary === "count") {
-        caps.maxEntries = usage.entryCount + RETENTION_HEADROOM_ROWS;
-        caps.rotationHysteresis = 1;
-      } else {
-        caps.maxTotalSizeBytes = usage.totalSizeBytes + Math.ceil(usage.totalSizeBytes / usage.entryCount) * RETENTION_HEADROOM_ROWS;
-      }
-      for (let i = 0; i < RETENTION_FILL_SAVES; i += 1) await succeed(world, "sanctuary_remember", { key: `fill-${i}`, value: "v" });
-      await log.flush();
-      expect((await log.getRetentionUsage()).everPruned).toBe(true);
-
-      // Two refused calls at the cap: a hidden recall through the server and a no-grant broker request on the same log.
-      // Pruning shifts positions, so the refused calls' rows are found by the call references they add.
-      const refsBefore = new Set((await operatorRows(world)).map((r) => r.call_ref));
-      expect(await call(world, "sanctuary_recall", { key: "hidden-key" })).toEqual(expectedRefusal());
-      expect((await brokerCall({ method: "tools/call", params: { name: "broker/request_token", arguments: { skill: "gmail-triage", secret: "never-granted" } } }, { signal: new AbortController().signal })).isError).toBe(true);
-      const refusedRefs = new Set((await operatorRows(world)).map((r) => r.call_ref).filter((ref): ref is string => ref !== undefined && !refsBefore.has(ref)));
-      for (let i = 0; i < RETENTION_TAIL_SAVES; i += 1) await succeed(world, "sanctuary_remember", { key: `tail-${i}`, value: "v" });
-      const retained = await operatorRows(world);
-      const refusedRows = retained.filter((r) => r.call_ref !== undefined && refusedRefs.has(r.call_ref));
-      const otherOps = new Set(retained.filter((r) => !refusedRows.includes(r)).map((r) => r.operation));
-      // Operations only the refused calls wrote, so their presence in any reader is a refused row. Only the refused
-      // broker request writes a token denial in this world, so that operation is named without a call reference.
-      const refusedOps = new Set([
-        BROKER_OPS.TOKEN_DENIED,
-        ...refusedRows.filter((r) => r.identity_id === world.identityId).map((r) => r.operation).filter((op) => !otherOps.has(op)),
-      ]);
-      // The operator view still holds the refused broker row at the cap, under the agent's identity.
-      expect(retained.some((r) => r.operation === BROKER_OPS.TOKEN_DENIED && r.identity_id === world.identityId)).toBe(true);
-
-      const observed = await observe(world) as { pages: Array<Array<[unknown, unknown, unknown, unknown]>>; search: Array<[unknown, unknown, unknown, unknown]>; monitor: { count: number; rows: Array<[unknown, unknown, unknown]> }; siem: Record<string, { count: number; total_available: number; events: number; contents: string }> };
-      for (const page of observed.pages) for (const [, operation] of page) expect(refusedOps.has(operation as string), `events ${String(operation)}`).toBe(false);
-      for (const [, operation] of observed.search) expect(refusedOps.has(operation as string), `search ${String(operation)}`).toBe(false);
-      for (const [operation] of observed.monitor.rows) expect(refusedOps.has(operation as string), `monitor ${String(operation)}`).toBe(false);
-      // Every limit is above the visible total, so each count is the number of rows the reader returned.
-      expect(observed.monitor.count).toBe(observed.monitor.rows.length);
-      for (const [format, siem] of Object.entries(observed.siem)) {
-        expect(siem.count, format).toBe(siem.events);
-        expect(siem.total_available, format).toBe(siem.count);
-        for (const op of refusedOps) expect(siem.contents.includes(op), `${format} ${op}`).toBe(false);
-      }
-      const brokerRead = await broker.queryAudit({ limit: 1_000 });
-      expect(brokerRead.total).toBe(brokerRead.entries.length);
-      expect(brokerRead.entries.map((e) => e.operation)).not.toContain(BROKER_OPS.TOKEN_DENIED);
-      // Both refused calls' rows, the recall's included, are still retained at the cap.
-      expect(refusedRows.filter((r) => r.identity_id === world.identityId).map((r) => r.operation)).toEqual(expect.arrayContaining([BROKER_OPS.TOKEN_DENIED]));
-      expect(refusedOps.size).toBeGreaterThan(1);
-    }, 240_000);
-  }
-});

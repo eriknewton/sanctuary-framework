@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 import { buildV11Bindings } from "../dashboard/construction-work-fixture.js";
 /**
  * v1.1.5 (Finding Z) — wrap persists a hub `LocalAgentRecord` so the
@@ -71,10 +72,6 @@ import {
 } from "../../src/wrap/cli.js";
 import type { AutoProvisionSummary } from "../../src/wrap/auto-provision.js";
 import { establishWrapCustody } from "../../src/wrap/custody-flow.js";
-import {
-  WORKLOAD_LIFECYCLE_OPS,
-  WorkloadRegistry,
-} from "../../src/workload-lifecycle/index.js";
 import type { DashboardHandle } from "../../src/dashboard/index.js";
 import type { LocalAgentRecord } from "../../src/contracts/v1.1/local-agent-records.js";
 import { randomBytes } from "node:crypto";
@@ -402,37 +399,7 @@ describe("runWrap persists a LocalAgentRecord (Finding Z)", () => {
     );
   }
 
-  async function expectRecordedWorkloadRegistration(
-    persisted: LocalAgentRecord,
-  ): Promise<void> {
-    const auditLog = await workloadAuditLog();
-    const registered = await auditLog.query({
-      operation_type: WORKLOAD_LIFECYCLE_OPS.REGISTERED,
-    });
-    expect(registered.entries).toHaveLength(1);
-    expect(registered.entries[0]!.identity_id).toBe(
-      fortressIdFromStoragePath(storagePath()),
-    );
-    expect(registered.entries[0]!.details).toMatchObject({
-      workload_id: persisted.agent_id,
-      instance_id: persisted.agent_id,
-      workload_class: "wrapped-agent-harness",
-      consent_ref: null,
-      consent_status: "absent",
-      state_disposition: "running",
-      manufactured_preference_caveat: true,
-    });
-
-    const registry = await WorkloadRegistry.fromAuditLog(auditLog);
-    expect(registry.get(persisted.agent_id)).toMatchObject({
-      workload_id: persisted.agent_id,
-      state: "registered",
-      consent_status: "absent",
-      consent_ref: null,
-    });
-  }
-
-  it("first wrap creates state/_hub/local-agents.json and records a lifecycle declaration", async () => {
+  it("first wrap creates state/_hub/local-agents.json and persists the wrapped agent", async () => {
     await installFixture(".claude.json", "flat-mcp.json");
     await runWrap(options(), deps());
 
@@ -453,7 +420,6 @@ describe("runWrap persists a LocalAgentRecord (Finding Z)", () => {
     expect(persisted[0]!.capabilities.can_lockdown).toBe(
       persisted[0]!.protection_subject !== undefined,
     );
-    await expectRecordedWorkloadRegistration(persisted[0]!);
   });
 
   it("derives can_lockdown from the auto-provisioned confinement subject", async () => {
@@ -692,13 +658,12 @@ describe("runWrap persists a LocalAgentRecord (Finding Z)", () => {
     expect(record!.capabilities.can_lockdown).toBe(false);
   });
 
-  it("no-dashboard wrap records the harness as a declared workload in the audit chain", async () => {
+  it("no-dashboard wrap persists the harness record", async () => {
     await installFixture(".claude.json", "flat-mcp.json");
     await runWrap(options({ noDashboard: true }), deps());
 
     const [persisted] = readPersistedLocalAgents(storagePath());
     expect(persisted).toBeDefined();
-    await expectRecordedWorkloadRegistration(persisted!);
   });
 
   it("second wrap of a different harness against the same fortress appends a second record", async () => {

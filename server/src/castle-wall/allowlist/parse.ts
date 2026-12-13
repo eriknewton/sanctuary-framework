@@ -14,7 +14,7 @@
 import { sha256 } from "@noble/hashes/sha256";
 import { isStrictEd25519PointEncoding, verify } from "../../core/identity.js";
 import { fromBase64url, stringToBytes, toBase64url } from "../../core/encoding.js";
-import { canonicalize } from "../../mesh/canonical-json.js";
+import { canonicalize } from "../../core/canonical-json.js";
 import {
   CASTLE_WALL_SCHEMA_VERSION_V1,
   CASTLE_WALL_SIGNATURE_SCHEME_V1,

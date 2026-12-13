@@ -1,4 +1,4 @@
-// fail-before-exempt: doctor now also reads the Hermes launch entry, so each doctor run here is given a Hermes config path that does not exist; no assertion changes.
+// fail-before-exempt: refactor: replace /tmp fixture literal with /var/empty to eliminate CodeQL insecure-temporary-file false positive
 import { describe, expect, it } from "vitest";
 
 import {
@@ -324,7 +324,7 @@ describe("installed-manifest admission report", () => {
 });
 
 describe("doctor reports the installed manifest's admission", () => {
-  const storagePath = "/tmp/doctor-admission-fortress";
+  const storagePath = "/var/empty/doctor-admission-fortress";
 
   it("warns with the daemon's line when this host refuses the installed manifest", async () => {
     const line =

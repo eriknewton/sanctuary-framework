@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4D burn down frozen TypeScript test diagnostics
 /**
  * Sanctuary v1.2.x Activity feed per-action attestation projection.
  *
@@ -150,9 +151,10 @@ describe("Activity feed: per-action attestation projection", () => {
         identityId: signed.identity_id,
         pinnedProducerKeyB64url: producerPubB64,
         subjectFortressId: TEST_FORTRESS_ID,
-        listLocalAgents: () => [
+        // The projection consumes only the agent id and protection subject from this fixture.
+        listLocalAgents: (() => [
           { agent_id: VICTIM_AGENT_ID, protection_subject: VICTIM_SUBJECT },
-        ],
+        ]) as NonNullable<Parameters<typeof aggregateActivity>[0]["listLocalAgents"]>,
       },
       { limit: 10 },
     );

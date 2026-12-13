@@ -1,5 +1,5 @@
-import type { OperatorCredentialInput } from "../http/operator-credential.js";
 import type { ProtectionRuntimeSources } from "../agent-native/protection-observations.js";
+import type { OperatorCredentialInput } from "../http/operator-credential.js";
 /**
  * Sanctuary Sovereignty Dashboard — public surface.
  *
@@ -21,54 +21,44 @@ import type { ProtectionRuntimeSources } from "../agent-native/protection-observ
  * principal-policy dashboard instead.
  */
 
-import type { AuditLog } from "../operational/audit-log.js";
+import type { ResolvedEnforcementAvailability } from "../castle-wall/runtime/enforcement-availability.js";
 import type { IdentityManager } from "../cognitive/tools.js";
-import type { ClientManager } from "../proxy/client-manager.js";
+import type { AuditLog } from "../operational/audit-log.js";
 import type { BaselineTracker } from "../principal-policy/baseline.js";
+import type { FleetRoster } from "../principal-policy/fleet-roster.js";
 import type { PrincipalPolicy } from "../principal-policy/types.js";
+import type { ClientManager } from "../proxy/client-manager.js";
 import type {
   ActivityEntry,
   PendingApproval,
-  ReputationLookup,
 } from "./aggregator.js";
-import type { ReputationEvidence } from "../shr/generator.js";
+import { composeAggregatorSources } from "./aggregator.js";
+import type { ApprovalHandlers } from "./api.js";
 import {
   startDashboardServer,
   type DashboardHandle,
   type DashboardServerOptions,
 } from "./server.js";
-import type { ApprovalHandlers } from "./api.js";
-import { composeAggregatorSources } from "./aggregator.js";
-import type { FleetRoster } from "../principal-policy/fleet-roster.js";
-import type { ResolvedEnforcementAvailability } from "../castle-wall/runtime/enforcement-availability.js";
 
-export { getProtectionSnapshot, composeAggregatorSources } from "./aggregator.js";
+export { composeAggregatorSources, getProtectionSnapshot } from "./aggregator.js";
 export type { AggregatorSourcesInput } from "./aggregator.js";
-export { renderDashboardHTML, HERO_COPY } from "./html.js";
-export { handleRequest, isAuthorized, extractToken, constantTimeEquals } from "./api.js";
+export { constantTimeEquals, extractToken, handleRequest, isAuthorized } from "./api.js";
 export { startDashboardServer } from "./server.js";
 
 export type {
-  ActivityEntry,
-  PendingApproval,
-  ProtectionSnapshot,
-  ReputationLookup,
-} from "./aggregator.js";
-export type {
-  AggregatorSources,
-  CognitiveStatus,
-  OperationalStatus,
-  DisclosureStatus,
-  ReputationStatus,
+  ActivityEntry, AggregatorSources,
+  CognitiveStatus, DisclosureStatus,
   // Back-compat aliases (L1-L4 rename PR-3): kept exported so downstream
   // imports keep working.
   L1Status,
   L2Status,
   L3Status,
-  L4Status,
+  L4Status, OperationalStatus, PendingApproval,
+  ProtectionSnapshot,
+  ReputationLookup, ReputationStatus
 } from "./aggregator.js";
-export type { DashboardHandle, DashboardServerOptions } from "./server.js";
 export type { ApprovalHandlers, StreamEvent } from "./api.js";
+export type { DashboardHandle, DashboardServerOptions } from "./server.js";
 
 export interface StartDashboardOptions {
   port?: number;
@@ -85,20 +75,12 @@ export interface StartDashboardOptions {
   clientManager?: ClientManager;
   baseline?: BaselineTracker;
   policy?: PrincipalPolicy;
-  reputation?: ReputationLookup;
   teeAvailable?: boolean;
   approvals?: ApprovalHandlers;
   /** Seed activity entries (most recent first). Runtime entries arrive via publishActivity. */
   initialActivity?: ActivityEntry[];
   /** Seed pending approvals. Runtime approvals arrive via publishApproval. */
   initialPendingApprovals?: PendingApproval[];
-  /**
-   * Pre-computed L4 reputation evidence. When provided the dashboard
-   * renders the L4 evidence widget (attestation count, tier distribution,
-   * disputes, freshness, active degradations). Typically supplied by the
-   * server after L4 tools are constructed.
-   */
-  l4Evidence?: ReputationEvidence;
   /**
    * HIGH never-overclaim fix (honesty/dashboard-rollup seam #2): the reader's
    * pinned producer public key (base64url-no-pad), resolved lazily so a
@@ -173,14 +155,14 @@ export async function startDashboard(
     auditLog: options.auditLog,
     identityManager: options.identityManager,
     // Must match ProtectionRuntimeProvider in protection-observations.ts: observe sources at composition time.
-    protectionRuntime: () => ({ identityManager: options.identityManager, stateStore: options.stateStore,
-      responseScreen: options.responseScreen, currentSessionBinding: options.currentSessionBinding }),
+    protectionRuntime: () => ({
+      identityManager: options.identityManager, stateStore: options.stateStore,
+      responseScreen: options.responseScreen, currentSessionBinding: options.currentSessionBinding
+    }),
     clientManager: options.clientManager,
     baseline: options.baseline,
     policy: options.policy,
-    reputation: options.reputation,
     teeAvailable: options.teeAvailable,
-    l4Evidence: options.l4Evidence,
     resolvePinnedProducerKey: options.resolvePinnedProducerKey,
     producerKeyExpectedButUnavailable: options.producerKeyExpectedButUnavailable,
     resolveBrokerPinnedProducerKey: options.resolveBrokerPinnedProducerKey,

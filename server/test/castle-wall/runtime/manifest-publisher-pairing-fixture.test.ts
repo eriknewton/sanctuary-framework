@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * Manifest publisher pairing fixture (TS half).
  *
@@ -17,7 +18,7 @@ import { describe, expect, it } from "vitest";
 import { readFile } from "node:fs/promises";
 import { ed25519 } from "@noble/curves/ed25519";
 
-import { canonicalize } from "../../../src/mesh/canonical-json.js";
+import { canonicalize } from "../../../src/core/canonical-json.js";
 import {
   MANIFEST_PAIRING_FIXTURE_PATH,
   PAIRING_GENERATION,

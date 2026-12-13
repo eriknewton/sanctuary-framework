@@ -29,7 +29,6 @@ import { join } from "node:path";
 import { MemoryStorage } from "../../../src/storage/memory.js";
 import { AuditLog } from "../../../src/operational/audit-log.js";
 import { generateRandomKey } from "../../../src/core/random.js";
-import { SubstrateSelector } from "../../../src/intelligence/selector.js";
 import { dispatchV11Request } from "../../../src/dashboard/v1_1/dispatch.js";
 import {
   type V11Bindings,
@@ -37,7 +36,6 @@ import {
 
 export interface DashboardHarness {
   url: string;
-  selector: SubstrateSelector;
   auditLog: AuditLog;
   bindings: V11Bindings;
   /**
@@ -80,20 +78,11 @@ async function startHarness(opts: DashboardHarnessOptions = {}): Promise<Dashboa
   const masterKey = generateRandomKey();
   const auditLog = new AuditLog(storage, masterKey);
   const storagePath = await mkdtemp(join(tmpdir(), "sanctuary-e2e-dashboard-"));
-  const selector = new SubstrateSelector({
-    storage,
-    masterKey,
-    auditLog,
-    identityId: IDENTITY,
-    fetchImpl: opts.fetchImpl,
-  });
-  await selector.load();
   const bindings = await buildV11Bindings({
     identityId: IDENTITY,
     fortressId: FORTRESS,
     auditLog,
     storagePath,
-    intelligenceSelector: selector,
     storage,
     masterKey,
   });
@@ -135,7 +124,6 @@ async function startHarness(opts: DashboardHarnessOptions = {}): Promise<Dashboa
   if (!addr || typeof addr !== "object") throw new Error("no address");
   return {
     url: `http://127.0.0.1:${addr.port}`,
-    selector,
     auditLog,
     bindings,
     authToken: OPERATOR_TOKEN,
@@ -185,7 +173,7 @@ export const test = base.extend<{
  * so the e2e and unit-level harnesses stay consistent.
  */
 export function ollamaTagsStub(modelNames: string[]): typeof fetch {
-  return (async (input: RequestInfo | URL): Promise<Response> => {
+  return (async (input: Parameters<typeof fetch>[0]): Promise<Response> => {
     const url = typeof input === "string" ? input : input.toString();
     if (url.includes("/api/tags")) {
       return new Response(

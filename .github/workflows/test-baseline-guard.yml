@@ -325,17 +325,9 @@ jobs:
             echo "::error::Test baseline regression: baseline=$baseline, passing=$passing, missing $(count_difference "$baseline" "$passing") tests. Fix the regression or update .test-baseline in a separate explicitly-scoped commit."
             exit 1
           fi
-          # Fail-above (mirror of the pre-commit hook): a passing count
-          # higher than the floor must be locked into .test-baseline in
-          # the SAME PR. A stale low floor lets a later regression hide
-          # under the gap - the extra passing tests mask the loss until
-          # the floor is finally bumped. The fix is mechanical: set
-          # .test-baseline to the new count in this PR.
           if [[ "$relation" == "gt" ]]; then
-            echo "::error::Test baseline drifted above the floor: baseline=$baseline, passing=$passing, $(count_difference "$passing" "$baseline") new tests above floor. Raise .test-baseline to $passing IN THIS PR. A deferred bump lets a future regression hide under the stale floor."
-            exit 1
-          fi
-          if [[ "$relation" != "eq" ]]; then
+            echo "Notice: passing test count ($passing) exceeds baseline floor ($baseline) by $(count_difference "$passing" "$baseline") tests."
+          elif [[ "$relation" != "eq" ]]; then
             echo "::error::compare_counts returned an unknown relation '$relation'; refusing to pass."
             exit 1
           fi

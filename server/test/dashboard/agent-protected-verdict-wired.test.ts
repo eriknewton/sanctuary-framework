@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { agreeingHermesParity, installHermesParityHook, clearHermesParityHook } from "../helpers/hermes-parity.js";
 import { POSTURE_AUDIT_TIMESTAMP_PARSER_SOURCE } from "../../src/principal-policy/posture-home-types.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -20,9 +21,10 @@ import { readPersistedLocalAgents, writePersistedLocalAgents, localAgentsFilePat
 import { fortressIdFromStoragePath } from "../../src/dashboard/v1_1/wiring.js";
 import { MacOSFlowEventConsumer } from "../../src/castle-wall/runtime/macos-flow-events.js";
 import { frame, parseFrame } from "../../src/castle-wall/ipc/framing.js";
-import { canonicalize } from "../../src/mesh/canonical-json.js";
+import { canonicalize } from "../../src/core/canonical-json.js";
 import { producerSigningBytes, toBase64url } from "../../src/castle-wall/runtime/producer-signature.js";
 import { CASTLE_WALL_PRODUCER_SIG_KEY_ID_V1 } from "../../src/castle-wall/constants.js";
+import { agentTableRow, bootAgentPage, visibleText } from "./v1_1/fixtures/agent-page-rig.js";
 import { createTempFortress, TEST_PASSPHRASE } from "../helpers/temp-fortress.js";
 import { availabilitySnapshot, makeAvailabilityProducerKey, signAvailabilityReport } from "../castle-wall/runtime/availability-report-helper.js";
 import { DEFAULT_ENFORCEMENT_AVAILABILITY_FRESHNESS_MS as LIVE_MS } from "../../src/castle-wall/runtime/enforcement-availability.js";
@@ -74,7 +76,7 @@ function signedFlow(privateKey: Uint8Array, capturedAt: number, uid = UID, negat
   return flow;
 }
 
-async function rig(options: { evidenceAge?: number; evidenceUid?: number; unsigned?: boolean; noKey?: boolean; duplicate?: boolean; ownerMismatch?: boolean; initialized?: boolean; noEvidence?: boolean; reportAge?: number; olderDaemon?: boolean; readerNoKey?: boolean; negativeEvidence?: boolean; nonGreen?: boolean; egressFailure?: boolean } = {}) {
+async function rig(options: { evidenceAge?: number; evidenceUid?: number; unsigned?: boolean; noKey?: boolean; duplicate?: boolean; ownerMismatch?: boolean; initialized?: boolean; noEvidence?: boolean; reportAge?: number; olderDaemon?: boolean; readerNoKey?: boolean; negativeEvidence?: boolean; nonGreen?: boolean; egressFailure?: boolean; hermes?: boolean } = {}) {
   const fortress = await createTempFortress("av"); cleanups.push(fortress.cleanup);
   if (options.initialized) {
     // Real init seeds operator identity and the vault note; the suite's injected keychain never reaches the OS.
@@ -100,7 +102,7 @@ async function rig(options: { evidenceAge?: number; evidenceUid?: number; unsign
   await mkdir(policyPath, { recursive: true });
   await writeFile(join(policyPath, "agent-origin.json"), JSON.stringify({ mode: "uid", agent_uid: UID, system_uid_allow_ceiling: 500 }));
   if (!options.noKey && !options.readerNoKey) await writeFile(join(policyPath, "audit-producer.pub"), key.publicKey);
-  const record = options.initialized ? readPersistedLocalAgents(fortress.storagePath)[0] : { ...buildLocalAgentRecord({ storagePath: fortress.storagePath, platform: "claude-code" }), protection_subject: `${fortressId}/uid-${UID}` };
+  const record = options.initialized ? readPersistedLocalAgents(fortress.storagePath)[0] : { ...buildLocalAgentRecord({ storagePath: fortress.storagePath, platform: options.hermes ? "hermes" : "claude-code" }), protection_subject: `${fortressId}/uid-${UID}` };
   if (options.ownerMismatch) record.identity_id = "another-operator";
   record.capabilities.can_lockdown = true;
   const second = { ...record, agent_id: "second", protection_subject: `${fortressId}/uid-${SECOND_UID}` };
@@ -116,6 +118,9 @@ async function rig(options: { evidenceAge?: number; evidenceUid?: number; unsign
   await writePersistedLocalAgents(fortress.storagePath, [record, second]); // Fixture observations follow completed custody writes.
   type Internals = { auditLog: AuditLog; panelStore: PosturePanelStore; httpServer: Server; v11Bindings: V11Bindings; identityManager: IdentityManager };
   let internals = dashboard as unknown as Internals;
+  // The macOS key lookup prefers the machine-wide pin, so a Mac with a real Castle Wall installed would judge the fixture's
+  // proofs by its own key. The page case supplies the fixture key; the other cases keep exercising the lookup itself.
+  if (options.hermes) (dashboard as unknown as { injectedResolvePinnedProducerKey: () => string | null }).injectedResolvePinnedProducerKey = () => key.publicKeyB64url;
   const audit = internals.auditLog;
   let now = Date.now(); const initialNow = now;
   const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -294,6 +299,37 @@ ${AGENT_PILL_FN_SOURCE}; ({ acceptAgentClock, agentPill, agentRequestClock })`, 
     expect(home.enforcement_confirmed_count).toBe(0);
   });
 
+});
+
+describe("the served v1.1 page over the standalone dashboard", () => {
+  it("names Hermes as protected and gives the second agent its own reason, then lets go when the proof ends", async () => {
+    const f = await rig({ hermes: true });
+    // As on an operator's machine: both agents enrolled long ago, so the roster read serves them as "unknown".
+    const quiet = new Date(f.initialNow - 60 * 60 * SECOND).toISOString();
+    writePersistedLocalAgents(f.storagePath, readPersistedLocalAgents(f.storagePath).map(row => ({ ...row, last_activity_at: quiet })));
+    const served = await (await fetch(`${f.url}/`, { headers: auth })).text();
+    const script = served.match(/<script type="module">([\s\S]*?)<\/script>/)?.[1];
+    expect(script).toContain("function agentVerdictNow(");
+    let homeReads = 0;
+    const page = bootAgentPage({ script: script!, wall: f.initialNow - 2 * 60 * 60 * SECOND, fetch: (path, init) => {
+      // One real posture answer; a second would renew the proof this test lets run out.
+      if (path === "/api/posture/home" && ++homeReads > 1) return new Promise(() => {});
+      return fetch(f.url + path, { ...init, headers: { ...init?.headers as Record<string, string>, ...auth } });
+    } });
+    // Real HTTP answers arrive on real time while the page's own clocks stand still.
+    await vi.waitFor(() => expect(page.run('sourceLoaded("/api/posture/home") && sourceLoaded("/api/hub/agents")')).toBe(true), { timeout: 10 * SECOND });
+    const agents = JSON.parse(page.run<string>("JSON.stringify(state.agents)")) as Array<{ agent_id: string; harness: string; status: string }>;
+    expect(agents.find(row => row.agent_id === f.record.agent_id)).toMatchObject({ harness: "hermes", status: "unknown" });
+    const row = (id: string) => agentTableRow(page.show("agents"), id);
+    expect(visibleText(row(f.record.agent_id))).toContain("Protected by the Castle Wall, as of");
+    expect(row(f.record.agent_id)).toContain(`<time title="${new Date(f.initialNow).toISOString()}"`);
+    expect(row(f.record.agent_id)).toContain(">ENROLLED<");
+    expect(visibleText(row("second"))).toContain("This agent runs under a different account from the one the wall protects.");
+    expect(row("second")).not.toMatch(/state-chip good|>PROTECTED</);
+    await page.advance(LIVE_MS);
+    expect(visibleText(row(f.record.agent_id))).toContain("The last proof has expired. Waiting for a new one.");
+    expect(page.main).not.toContain(">PROTECTED<");
+  });
 });
 
 describe("ordinary enrollment and durable HTTP controls", () => {

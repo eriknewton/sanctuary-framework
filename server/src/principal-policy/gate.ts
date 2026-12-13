@@ -31,7 +31,6 @@ import {
   extractOperationName,
   FORCED_TIER3_OPERATIONS,
   NON_RELAXABLE_CLOUD_TIER1_OPERATIONS,
-  NON_RELAXABLE_FILE_GRANT_TIER1_OPERATIONS,
   NON_RELAXABLE_CASTLE_WALL_OBSERVE_TIER1_OPERATIONS,
   NON_RELAXABLE_ENFORCEMENT_EXPORT_TIER1_OPERATIONS,
   NON_RELAXABLE_MEMORY_INTEGRITY_TIER1_OPERATIONS,
@@ -39,7 +38,6 @@ import {
   NON_RELAXABLE_MEMORY_PLAINTEXT_TIER1_OPERATIONS,
   NON_RELAXABLE_STATE_DISCLOSURE_TIER1_OPERATIONS,
   NON_RELAXABLE_SDW_VAULT_TIER1_OPERATIONS,
-  NON_RELAXABLE_VERASCORE_PUBLISH_TIER1_OPERATIONS,
 } from "./loader.js";
 import type { AuditLog } from "../operational/audit-log.js";
 import { InjectionDetector, type DetectionResult } from "../security/injection-detector.js";
@@ -136,7 +134,6 @@ export type ProxyTierResolver = (toolName: string) => (1 | 2 | 3) | null;
 const FORCED_TIER1_OPERATIONS = [
   "memory_delete",
   ...NON_RELAXABLE_CLOUD_TIER1_OPERATIONS,
-  ...NON_RELAXABLE_FILE_GRANT_TIER1_OPERATIONS,
   ...NON_RELAXABLE_CASTLE_WALL_OBSERVE_TIER1_OPERATIONS,
   ...NON_RELAXABLE_ENFORCEMENT_EXPORT_TIER1_OPERATIONS,
   ...NON_RELAXABLE_MEMORY_INTEGRITY_TIER1_OPERATIONS,
@@ -147,7 +144,6 @@ const FORCED_TIER1_OPERATIONS = [
   // Verascore publish: a Tier 3 listing in an on-disk policy was written by
   // Sanctuary's own pre-1.9.0 default, not chosen by the operator, so it is
   // not honored (see the set's comment in loader.ts).
-  ...NON_RELAXABLE_VERASCORE_PUBLISH_TIER1_OPERATIONS,
 ] as const;
 
 /**

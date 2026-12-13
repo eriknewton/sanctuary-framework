@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * Unit tests for the root-owned signed-freshness-token liveness oracle (Slice 5
  * S5-3). Real Ed25519 keys; injected clock/probe/IO. The gate verifies a
@@ -247,6 +248,7 @@ describe("egress-gate/liveness-oracle sign + verify", () => {
     const probe = createOracleLivenessProbe({ source: h.source, publicKey, binding, now: () => 1_500 });
     expect(Object.isFrozen(probe.binding)).toBe(true);
     expect(Object.isFrozen(probe)).toBe(true);
+    if (!probe.binding) throw new Error("Expected liveness probe binding");
     // Attempting to mutate the advertised binding to a different principal is a
     // no-op (frozen); the check-at-construction value and the runtime value stay
     // the same 502/51000, so the divergence bypass is structurally impossible.

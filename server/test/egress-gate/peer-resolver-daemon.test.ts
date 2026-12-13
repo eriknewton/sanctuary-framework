@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * Tests for the privileged peer-resolver DAEMON (Unified Protect Slice 5
  * S5-3 fix, 2026-07-24): the label/plist renderer's refusal set, the
@@ -456,7 +457,8 @@ describe("egress-gate/peer-resolver-daemon runPeerResolverDaemon (real UDS, host
         // No group/other bits, even though the test's ambient umask was 0
         // (maximally permissive): the daemon's own process.umask(0o077)
         // around listen() is what actually restricted socket creation.
-        expect((observedModeBeforeChmod as number) & 0o077).toBe(0);
+        if (observedModeBeforeChmod === null) throw new Error("Socket mode was not observed");
+        expect(observedModeBeforeChmod & 0o077).toBe(0);
       } finally {
         await handle.close();
       }

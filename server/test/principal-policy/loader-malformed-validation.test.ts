@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * Regression tests for loadPrincipalPolicy error handling.
  *
@@ -44,7 +45,7 @@ describe("loadPrincipalPolicy error handling (XXX)", () => {
       DEFAULT_POLICY.tier3_always_allow
     );
 
-    expect(policy.tier1_always_approve).toContain("file_grant");
+    expect(policy.tier1_always_approve).toContain("state_export");
     expect(Object.isFrozen(policy.tier1_always_approve)).toBe(true);
 
     // File was written
@@ -138,7 +139,7 @@ describe("loadPrincipalPolicy error handling (XXX)", () => {
         enforceForcedTiers(DEFAULT_POLICY).tier1_always_approve
       );
 
-      expect(policy.tier1_always_approve).toContain("file_grant");
+      expect(policy.tier1_always_approve).toContain("state_export");
       expect(Object.isFrozen(policy.tier1_always_approve)).toBe(true);
 
       // Warning was logged

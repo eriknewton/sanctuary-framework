@@ -1,3 +1,5 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * IC-30: strict-vs-permissive --fortress behavior parity, verb by verb.
  *
@@ -58,19 +60,12 @@ import {
 } from "../../src/cli/argv.js";
 import { runIdentityCommand } from "../../src/cli/identity.js";
 import { runAuditCommand } from "../../src/cli/audit.js";
-import { runCheckpointCommand } from "../../src/cli/checkpoint.js";
-import { runLicenseCommand } from "../../src/cli/license.js";
 import {
   parseExportArgs,
   runExport as runAuditChainExport,
 } from "../../src/cli/audit-chain-export.js";
 import { parseRepairPlanArgs } from "../../src/cli/audit-chain-repair-plan.js";
 import { runRestoreAttestCommand } from "../../src/cli/restore-attest.js";
-import {
-  runTransparencyCommand,
-  runVerifyTransparencyCommand,
-} from "../../src/cli/transparency.js";
-import { runIntelligenceCommand } from "../../src/cli/intelligence.js";
 import { runCli, CLI_SUBPROCESS_TEST_TIMEOUT_MS } from "./helpers/run-cli";
 
 class StringWritable extends Writable {
@@ -151,102 +146,6 @@ describe("IC-30: strict --fortress parity across migrated verbs", () => {
       const { out, err } = streams();
       const code = await runAuditCommand({
         argv: ["search", "--fortress", "/a", "--type", "x", "--fortress", "/b"],
-        out,
-        err,
-      });
-      expect(code).toBe(FORTRESS_FLAG_USAGE_EXIT_CODE);
-      expect(err.text).toBe(expectedLine(DUPLICATE));
-    });
-  });
-
-  describe("checkpoint create (bootstrap-discriminant shape)", () => {
-    it("refuses a missing value with the exact canonical shape", async () => {
-      const { out, err } = streams();
-      const code = await runCheckpointCommand({ argv: ["create", "--fortress"], out, err });
-      expect(code).toBe(FORTRESS_FLAG_USAGE_EXIT_CODE);
-      expect(err.text).toBe(expectedLine(MISSING_VALUE));
-    });
-
-    it("refuses a duplicate occurrence with the exact canonical shape", async () => {
-      const { out, err } = streams();
-      const code = await runCheckpointCommand({
-        argv: ["create", "--fortress", "/a", "--fortress", "/b"],
-        out,
-        err,
-      });
-      expect(code).toBe(FORTRESS_FLAG_USAGE_EXIT_CODE);
-      expect(err.text).toBe(expectedLine(DUPLICATE));
-    });
-
-    it("an UNRELATED bootstrap failure (no passphrase) still exits 1, not 2", async () => {
-      // Regression guard for the bootstrap-discriminant refactor itself: a
-      // number return from bootstrap() means "exit with this code", and the
-      // fortress-parse case is the ONLY one that should map to
-      // FORTRESS_FLAG_USAGE_EXIT_CODE; every other bootstrap failure here
-      // must keep its pre-existing exit 1 (an operation that ran and
-      // failed, not a malformed invocation).
-      const { out, err } = streams();
-      const savedPass = process.env.SANCTUARY_PASSPHRASE;
-      const savedKey = process.env.SANCTUARY_RECOVERY_KEY;
-      delete process.env.SANCTUARY_PASSPHRASE;
-      delete process.env.SANCTUARY_RECOVERY_KEY;
-      try {
-        const code = await runCheckpointCommand({
-          argv: ["create"],
-          out,
-          err,
-          env: {},
-        });
-        expect(code).toBe(1);
-        expect(err.text).toContain("requires SANCTUARY_PASSPHRASE");
-      } finally {
-        if (savedPass !== undefined) process.env.SANCTUARY_PASSPHRASE = savedPass;
-        else delete process.env.SANCTUARY_PASSPHRASE;
-        if (savedKey !== undefined) process.env.SANCTUARY_RECOVERY_KEY = savedKey;
-        else delete process.env.SANCTUARY_RECOVERY_KEY;
-      }
-    });
-  });
-
-  describe("license issue / list / revoke (positional-interaction shape)", () => {
-    it("issue refuses a missing value with the exact canonical shape", async () => {
-      const { out, err } = streams();
-      const code = await runLicenseCommand({ argv: ["issue", "--fortress"], out, err });
-      expect(code).toBe(FORTRESS_FLAG_USAGE_EXIT_CODE);
-      expect(err.text).toBe(expectedLine(MISSING_VALUE));
-    });
-
-    it("issue refuses a duplicate occurrence with the exact canonical shape", async () => {
-      const { out, err } = streams();
-      const code = await runLicenseCommand({
-        argv: ["issue", "--fortress", "/a", "--fortress", "/b"],
-        out,
-        err,
-      });
-      expect(code).toBe(FORTRESS_FLAG_USAGE_EXIT_CODE);
-      expect(err.text).toBe(expectedLine(DUPLICATE));
-    });
-
-    it("list refuses a missing value with the exact canonical shape (no more 'list: ' prefix)", async () => {
-      const { out, err } = streams();
-      const code = await runLicenseCommand({ argv: ["list", "--fortress"], out, err });
-      expect(code).toBe(FORTRESS_FLAG_USAGE_EXIT_CODE);
-      expect(err.text).toBe(expectedLine(MISSING_VALUE));
-    });
-
-    it("revoke refuses a missing value before the <licenseId> positional check", async () => {
-      const { out, err } = streams();
-      const code = await runLicenseCommand({ argv: ["revoke", "--fortress"], out, err });
-      expect(code).toBe(FORTRESS_FLAG_USAGE_EXIT_CODE);
-      expect(err.text).toBe(expectedLine(MISSING_VALUE));
-      // Not the (later, now-unreachable) positional-argument error.
-      expect(err.text).not.toContain("<licenseId> argument is required");
-    });
-
-    it("revoke refuses a duplicate --fortress occurrence before the <licenseId> positional check", async () => {
-      const { out, err } = streams();
-      const code = await runLicenseCommand({
-        argv: ["revoke", "--fortress", "/a", "--fortress", "/b"],
         out,
         err,
       });
@@ -389,85 +288,6 @@ describe("IC-30: strict --fortress parity across migrated verbs", () => {
       expect(err.text).not.toContain("Unknown flag");
       expect(code).toBe(0);
       expect(out.text).toContain("Usage: sanctuary restore-attest");
-    });
-  });
-
-  describe("transparency export / verify (shared local parseFlags, --fortress pre-extracted)", () => {
-    it("export refuses a missing value with the exact canonical shape", async () => {
-      const { out, err } = streams();
-      const code = await runTransparencyCommand({ argv: ["export", "--fortress"], out, err });
-      expect(code).toBe(FORTRESS_FLAG_USAGE_EXIT_CODE);
-      expect(err.text).toBe(expectedLine(MISSING_VALUE));
-    });
-
-    it("export refuses a duplicate occurrence with the exact canonical shape", async () => {
-      const { out, err } = streams();
-      const code = await runTransparencyCommand({
-        argv: ["export", "--fortress", "/a", "--fortress", "/b"],
-        out,
-        err,
-      });
-      expect(code).toBe(FORTRESS_FLAG_USAGE_EXIT_CODE);
-      expect(err.text).toBe(expectedLine(DUPLICATE));
-    });
-
-    it("verify refuses a missing --fortress value before the --input check", async () => {
-      const { out, err } = streams();
-      const code = await runVerifyTransparencyCommand({
-        argv: ["--fortress"],
-        out,
-        err,
-      });
-      expect(code).toBe(FORTRESS_FLAG_USAGE_EXIT_CODE);
-      expect(err.text).toBe(expectedLine(MISSING_VALUE));
-      expect(err.text).not.toContain("--input <path> is required");
-    });
-  });
-
-  describe("intelligence diagnose (--fortress/--fortress-path alias, no err stream)", () => {
-    async function runDiagnoseCapturingConsoleError(
-      argv: string[],
-    ): Promise<{ code: number; text: string }> {
-      const errSpy: string[] = [];
-      const orig = console.error;
-      console.error = (...args: unknown[]) => {
-        errSpy.push(args.join(" "));
-      };
-      try {
-        const code = await runIntelligenceCommand({ argv });
-        return { code, text: errSpy.join("\n") };
-      } finally {
-        console.error = orig;
-      }
-    }
-
-    it("refuses a missing --fortress value with the exact canonical shape", async () => {
-      const { code, text } = await runDiagnoseCapturingConsoleError(["diagnose", "--fortress"]);
-      expect(code).toBe(FORTRESS_FLAG_USAGE_EXIT_CODE);
-      expect(text).toBe(fortressFlagRefusalText(MISSING_VALUE));
-    });
-
-    it("refuses a missing --fortress-path value (the alias) with the exact canonical shape", async () => {
-      const { code, text } = await runDiagnoseCapturingConsoleError([
-        "diagnose",
-        "--fortress-path",
-      ]);
-      expect(code).toBe(FORTRESS_FLAG_USAGE_EXIT_CODE);
-      expect(text).toBe(fortressFlagRefusalText("--fortress-path requires a value"));
-    });
-
-    it("finding #3: --fortress and --fortress-path TOGETHER refuse, in either order", async () => {
-      const bothOrders = [
-        ["diagnose", "--fortress", "/a", "--fortress-path", "/b"],
-        ["diagnose", "--fortress-path", "/b", "--fortress", "/a"],
-      ];
-      for (const argv of bothOrders) {
-        const { code, text } = await runDiagnoseCapturingConsoleError(argv);
-        expect(code).toBe(FORTRESS_FLAG_USAGE_EXIT_CODE);
-        expect(text).toBe(
-          fortressFlagRefusalText(aliasConflictMessage("--fortress", "--fortress-path")),
-        );
-      }
     });
   });
 });

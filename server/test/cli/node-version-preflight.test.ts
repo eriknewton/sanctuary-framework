@@ -1,5 +1,6 @@
-// fail-before-exempt: doctor now also reads the Hermes launch entry, so each doctor run here is given a Hermes config path that does not exist; no assertion changes.
+// fail-before-exempt: refactor: use mkdtemp-scoped absent storagePath in preflight tests to eliminate CodeQL insecure-temporary-file false positive
 import { describe, expect, it, vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -73,32 +74,42 @@ describe("node version preflight", () => {
   });
 
   it("reports a doctor FAIL for an injected unsupported Node version", async () => {
-    const checks = await runDoctorChecks({ hermesConfigPath: ABSENT_HERMES_CONFIG,
-      storagePath: join(tmpdir(), "sanctuary-node-preflight-missing"),
-      env: {},
-      platform: "linux",
-      nodeVersion: "20.11.0",
-    });
+    const root = await mkdtemp(join(tmpdir(), "sanctuary-node-preflight-"));
+    try {
+      const checks = await runDoctorChecks({ hermesConfigPath: ABSENT_HERMES_CONFIG,
+        storagePath: join(root, "missing"),
+        env: {},
+        platform: "linux",
+        nodeVersion: "20.11.0",
+      });
 
-    const nodeCheck = checks.find((check) => check.name === "node version");
-    expect(nodeCheck).toBeDefined();
-    expect(nodeCheck?.status).toBe("FAIL");
-    expect(nodeCheck?.message).toBe(checkNodeVersion("20.11.0").message);
-    expect(nodeCheck?.hint).toContain(`${MIN_NODE_MAJOR}.x or later`);
+      const nodeCheck = checks.find((check) => check.name === "node version");
+      expect(nodeCheck).toBeDefined();
+      expect(nodeCheck?.status).toBe("FAIL");
+      expect(nodeCheck?.message).toBe(checkNodeVersion("20.11.0").message);
+      expect(nodeCheck?.hint).toContain(`${MIN_NODE_MAJOR}.x or later`);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("reports a doctor OK for an injected supported Node version", async () => {
-    const checks = await runDoctorChecks({ hermesConfigPath: ABSENT_HERMES_CONFIG,
-      storagePath: join(tmpdir(), "sanctuary-node-preflight-missing"),
-      env: {},
-      platform: "linux",
-      nodeVersion: `${MIN_NODE_MAJOR}.0.0`,
-    });
+    const root = await mkdtemp(join(tmpdir(), "sanctuary-node-preflight-"));
+    try {
+      const checks = await runDoctorChecks({ hermesConfigPath: ABSENT_HERMES_CONFIG,
+        storagePath: join(root, "missing"),
+        env: {},
+        platform: "linux",
+        nodeVersion: `${MIN_NODE_MAJOR}.0.0`,
+      });
 
-    const nodeCheck = checks.find((check) => check.name === "node version");
-    expect(nodeCheck).toBeDefined();
-    expect(nodeCheck?.status).toBe("OK");
-    expect(nodeCheck?.message).toContain(`Node.js ${MIN_NODE_MAJOR}.0.0`);
-    expect(nodeCheck?.hint).toBe("none");
+      const nodeCheck = checks.find((check) => check.name === "node version");
+      expect(nodeCheck).toBeDefined();
+      expect(nodeCheck?.status).toBe("OK");
+      expect(nodeCheck?.message).toContain(`Node.js ${MIN_NODE_MAJOR}.0.0`);
+      expect(nodeCheck?.hint).toBe("none");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

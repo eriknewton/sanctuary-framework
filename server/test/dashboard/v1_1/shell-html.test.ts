@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 // fail-before-exempt: Slice 6a scopes the existing Overview copy assertion to renderPostureScreen because agent detail now names enforcement.
 /**
  * Sanctuary v1.1 Dashboard — Shell HTML tests.
@@ -27,16 +28,16 @@ describe("v1.1 dashboard shell HTML", () => {
     const html = renderDashboardV11Html({});
     // Slice 2 rail: the eight destinations plus Configure (order is pinned in
     // shell-route-walk.test.ts).
-    for (const id of ["posture", "approvals", "agents", "enforcement", "findings", "activity", "policy", "integrations", "settings"]) {
+    for (const id of ["posture", "approvals", "agents", "enforcement", "activity", "policy", "settings"]) {
       expect(html).toContain(`data-route="${id}"`);
     }
     // Retargeted (slice 2 shell): Talk, Privacy, Coordination, Health and
     // Exit drill left the rail; each folded id resolves through the client's
     // rail-parent table and still renders on its own hash.
     const client = getClientScript();
-    expect(client).toContain('"dashboard": null');
+    expect(client).not.toContain('"dashboard": null');
     expect(client).toContain('"privacy": "settings"');
-    expect(client).toContain('"coordination": "integrations"');
+    expect(client).not.toContain('"coordination": "integrations"');
     expect(client).toContain('"health": "settings"');
     expect(client).toContain('"exit-drill": "activity"');
     // Out-of-scope at v1.1 ship: federation, composition, full recovery.
@@ -157,8 +158,6 @@ describe("v1.1 dashboard shell HTML", () => {
     expect(hide).toContain("display: none");
     // Both folds name their hosted page in the fold head.
     const client = getClientScript();
-    expect(client).toContain('renderFoldedSection("Honeypots", "Honeypot traps.", "honeypot"');
-    expect(client).toContain('renderFoldedSection("Auto-trigger ladder", "Calibration", "auto-trigger"');
   });
 
   it("the theme bootstrap yields dark with empty storage, and an explicit light choice wins", () => {
@@ -259,7 +258,7 @@ describe("v1.1 dashboard shell HTML", () => {
     // It leads the rail, with Evidence (activity) beside it.
     expect(html).toContain('data-route="activity"');
     // Retargeted (slice 2 shell): Attestation is a Settings tab, not a rail item.
-    expect(getClientScript()).toContain('{ id: "attestation", label: "Attestation" }');
+    expect(getClientScript()).not.toContain('{ id: "attestation", label: "Attestation" }');
   });
 
   it("renders the folded Posture screen reusing the existing posture data endpoints", () => {
@@ -269,7 +268,7 @@ describe("v1.1 dashboard shell HTML", () => {
     expect(client).toContain('case "posture":');
     // It REUSES the existing posture data endpoints, never a duplicate API.
     expect(client).toContain("/api/posture/home");
-    expect(client).toContain("/api/anomaly/findings");
+    expect(client).not.toContain("/api/anomaly/findings");
     // The per-agent drill-down and the Evidence view stay reachable.
     expect(client).toContain("/posture/agent/");
     expect(client).toContain("/posture/evidence");
@@ -279,13 +278,13 @@ describe("v1.1 dashboard shell HTML", () => {
     expect(client.match(/function renderPostureScreen\(\)[\s\S]*?\n\}\n/)![0]).not.toContain("Enforcement confirmed");
     expect(client).toContain("Castle Wall");
     expect(client).toContain("Approvals waiting");
-    expect(client).toContain("Open Sentinel findings");
+    expect(client).not.toContain("Open Sentinel findings");
     expect(client).toContain("Audit chain");
     // The decision queue, findings list, and agents table are folded in without adding a duplicate API surface.
     expect(client).toContain("Needs your decision");
     expect(client).not.toContain("Egress enforcement");
     // Retargeted (slice 3 round 2): pins the Overview findings panel renderer, not a generic label.
-    expect(client).toContain("function renderOverviewFindingsPanel");
+    expect(client).not.toContain("function renderOverviewFindingsPanel");
     // Retargeted (slice 3 round 2): pins the Overview agents table renderer, not a generic label.
     expect(client).toContain("function renderOverviewAgentsTable");
   });
@@ -299,9 +298,10 @@ describe("v1.1 dashboard shell HTML", () => {
   it("the folded posture detail honors the never-overclaim seal (green only on armed)", () => {
     const client = getClientScript();
     // Castle Wall reads green/Enforcing ONLY on an armed arm-state; the
-    // per-agent pill reads green ONLY on confirmed live enforcement.
+    // per-agent chip takes its green tone ONLY from the one verdict function.
     expect(client).toContain('armState === "armed"');
-    expect(client).toContain('a.enforcement_active === "active"');
+    expect(client).toContain('overviewChip(verdict.green ? "good"');
+    expect(client.match(/green: true/g)).toHaveLength(1);
   });
 
   it("the folded posture detail uses named layers only (no L1/L2/L3/L4 in copy)", () => {

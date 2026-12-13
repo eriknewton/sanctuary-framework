@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * Hermes config.yaml MCP injection — D4 Hermes drill staging, Bug 2
  *
@@ -456,7 +457,7 @@ describe("Wrap --hermes config.yaml atomicity + symlink refusal (D4 P1-1, P2-3)"
   let tmpHome: string;
   let originalHome: string | undefined;
   let originalStoragePath: string | undefined;
-  let errSpy: ReturnType<typeof vi.spyOn>;
+  let errSpy: import("vitest").MockInstance<typeof console.error>;
   let exitSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(async () => {

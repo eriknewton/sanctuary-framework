@@ -1,11 +1,11 @@
+// fail-before-exempt: refactor: Wave 4D burn down frozen TypeScript test diagnostics
 import { describe, it, expect, beforeEach } from "vitest";
 import { ApprovalGate } from "../../src/principal-policy/gate.js";
 import { BaselineTracker } from "../../src/principal-policy/baseline.js";
 import {
   CallbackApprovalChannel,
-  type ApprovalRequest,
 } from "../../src/principal-policy/approval-channel.js";
-import type { PrincipalPolicy } from "../../src/principal-policy/types.js";
+import type { PrincipalPolicy, ApprovalRequest, ApprovalResponse } from "../../src/principal-policy/types.js";
 import { AuditLog } from "../../src/operational/audit-log.js";
 import { MemoryStorage } from "../../src/storage/memory.js";
 import { generateRandomKey } from "../../src/core/random.js";
@@ -49,11 +49,11 @@ describe("Approval gate redacts secrets from the approval context (SIEM-1)", () 
     const channel = new CallbackApprovalChannel(async (req: ApprovalRequest) => {
       captured = req;
       return {
-        request_id: req.request_id,
+        request_id: (req as ApprovalRequest & { request_id?: string }).request_id,
         decision: "deny" as const,
         decided_by: "test",
         reason: "captured",
-      };
+      } as unknown as ApprovalResponse; // Keep the legacy partial denial; this test inspects the request.
     });
     const gate = new ApprovalGate(policy, baseline, channel, auditLog);
 

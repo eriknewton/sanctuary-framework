@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * THE STRUCTURAL GUARD for the claim register (fix-round 3, 2026-07-19).
  *
@@ -76,7 +77,7 @@ function scanRunStateProse(fileName: string, sourceText: string): string[] {
     needle: normalizeRunStateProse(phrase),
   }));
   const source = ts.createSourceFile(fileName, sourceText, ts.ScriptTarget.ESNext, true);
-  const isProseLiteral = (node: ts.Node): boolean =>
+  const isProseLiteral = (node: ts.Node) =>
     ts.isStringLiteral(node) ||
     ts.isNoSubstitutionTemplateLiteral(node) ||
     ts.isTemplateHead(node) ||

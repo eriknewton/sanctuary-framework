@@ -184,7 +184,7 @@ registerFixture(
       ? join(process.cwd(), "server", "src")
       : join(process.cwd(), "src");
     const sites: Array<[string, RegExp]> = [
-      ["principal-policy/dashboard.ts", /await this\.auditLog\.appendCritical\(/],
+      ["principal-policy/dashboard-settings.ts", /await this\.auditLog\.appendCritical\(/],
       ["hub/hub-service.ts", /await this\.deps\.activitySources\.auditLog\.appendCritical\(/],
     ];
     const present = sites.every(([path, pattern]) =>

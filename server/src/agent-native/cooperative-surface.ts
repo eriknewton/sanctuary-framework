@@ -1036,10 +1036,6 @@ export function createAgentNativeCooperativeTools(
           // The audit row names the identity from the same read, so the manager is consulted once per call.
           const auditRef = await audit("sanctuary_active_protections", {}, "success",
             view.state === "session_BOUND" ? view.identity.identity_id : "system");
-          // Must match the dashboard accessor: this key pins broker heartbeat signatures, not agent identity.
-          const brokerKey = await Promise.resolve().then(() => options.resolveBrokerProducerKey?.()).catch(() => null);
-          // Must match withDerivedKeyRestriction in posture-routes.ts: only observed presence or absence is conclusive.
-          const brokerKeyUnavailable = brokerKey?.observation !== "present" && brokerKey?.observation !== "absent";
           // Must match custodyObservation in protectionEvidenceSchema (protection-layers.ts): age starts before the audit read.
           const custodyObservation = { state: "fresh" as const, completed_at: new Date(Date.now()).toISOString() };
           const [health, custody, chain] = await Promise.allSettled([
@@ -1047,10 +1043,8 @@ export function createAgentNativeCooperativeTools(
               auditLog: options.auditLog,
               originMachine: "local",
               // Include daemon observations so a reported stop overrides recent token activity on both surfaces.
-              registry: SLICE1_FEATURE_REGISTRY.filter(feature => feature.liveness === "event_driven" || feature.id === "secret_broker_daemon"),
+              registry: SLICE1_FEATURE_REGISTRY.filter(feature => feature.liveness === "event_driven"),
               protectionClaimSubject: null,
-              brokerPinnedProducerKeyB64url: brokerKey?.keyB64url ?? null,
-              brokerProducerKeyExpectedButUnavailable: brokerKeyUnavailable,
               // Agent readers ask for agent-visible rows only; must match agentVisible in BuildFeatureHealthInput.
               agentVisible: true,
             }),

@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * Cross-language canonical-JSON parity (TS <-> Python sidecar) — Fix #18.
  *
@@ -21,7 +22,7 @@ import { describe, it, expect } from "vitest";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { canonicalizeToBytes } from "../../src/mesh/canonical-json.js";
+import { canonicalizeToBytes } from "../../src/core/canonical-json.js";
 
 const SIDECAR_DIR = resolve(
   new URL(".", import.meta.url).pathname,

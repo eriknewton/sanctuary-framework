@@ -15,30 +15,14 @@
     "mcp-server": "dist/cli.js",
     "sanctuary-linux-policy-sign": "bin/sanctuary-linux-policy-sign",
     "sanctuary-mcp-server": "dist/cli.js",
-    "sanctuary": "dist/cli.js",
-    "verify-transparency": "dist/verify-transparency.js",
-    "verify-exit-bundle": "dist/cli.js",
-    "import-exit-bundle": "dist/cli.js"
+    "sanctuary": "dist/cli.js"
   },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "require": "./dist/index.cjs"
-    },
-    "./intelligence": {
-      "types": "./dist/intelligence/index.d.ts",
-      "import": "./dist/intelligence/index.js",
-      "require": "./dist/intelligence/index.cjs"
-    },
-    "./intelligence/catalog-v3/schemas/catalog-body.v3.schema.json": "./dist/intelligence/catalog-v3/schemas/catalog-body.v3.schema.json",
-    "./intelligence/catalog-v3/schemas/catalog-index.v1.schema.json": "./dist/intelligence/catalog-v3/schemas/catalog-index.v1.schema.json",
-    "./intelligence/catalog-v3/schemas/overlay-body.v1.schema.json": "./dist/intelligence/catalog-v3/schemas/overlay-body.v1.schema.json",
-    "./intelligence/catalog-v3/schemas/schema-digests.json": "./dist/intelligence/catalog-v3/schemas/schema-digests.json",
-    "./intelligence/catalog-v3/schemas/signed-catalog.v3.schema.json": "./dist/intelligence/catalog-v3/schemas/signed-catalog.v3.schema.json",
-    "./intelligence/catalog-v3/schemas/signed-overlay.v1.schema.json": "./dist/intelligence/catalog-v3/schemas/signed-overlay.v1.schema.json",
-    "./intelligence/catalog-v3/spdx/spdx-expression-3.0.1.abnf": "./dist/intelligence/catalog-v3/spdx/spdx-expression-3.0.1.abnf",
-    "./intelligence/model-manifest/model-manifest.v2.json": "./dist/intelligence/model-manifest/model-manifest.v2.json"
+    }
   },
   "files": [
     "dist",
@@ -48,12 +32,10 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
-    "build": "node scripts/copy-catalog-v3-assets.mjs --verify-only && node scripts/copy-model-manifest-v2-asset.mjs --verify-only && node scripts/copy-verify-release-trusted-root.mjs --verify-only && node scripts/sign-reference-plugin.mjs && node --max-old-space-size=3072 node_modules/tsup/dist/cli-default.js --no-dts && node --max-old-space-size=3072 node_modules/tsup/dist/cli-default.js --dts-only --no-clean && npm run build:boot-runtime && node scripts/copy-templates.js && node scripts/copy-catalog-v3-assets.mjs && node scripts/copy-verify-release-trusted-root.mjs && node scripts/copy-model-manifest-v2-asset.mjs",
-    "build:evidence-pack": "node scripts/build-evidence-pack.mjs",
+    "build": "node scripts/copy-verify-release-trusted-root.mjs --verify-only && node scripts/sign-reference-plugin.mjs && node --max-old-space-size=3072 node_modules/tsup/dist/cli-default.js --no-dts && node --max-old-space-size=3072 node_modules/tsup/dist/cli-default.js --dts-only --no-clean && npm run build:boot-runtime && node scripts/copy-verify-release-trusted-root.mjs && node scripts/copy-runtime-assets.mjs",
     "build:boot-runtime": "tsup --config tsup.boot-runtime.config.ts",
     "sign-reference-plugin": "node scripts/sign-reference-plugin.mjs",
     "sign-release": "tsx scripts/sign-release-manifest.mjs",
-    "sign-model-manifest": "tsx scripts/sign-model-manifest-v2.mjs",
     "dev": "tsup --watch",
     "start": "node dist/cli.js",
     "pretest": "npm run build",
@@ -64,10 +46,6 @@
     "demo:reset": "bash scripts/demo/reset.sh",
     "test:integration": "vitest run test/integration",
     "test:conformance": "vitest run test/conformance",
-    "test:zero-pii-regression": "vitest run test/query-anonymity/zero-pii-regression.test.ts",
-    "test:qla-perf-budget": "vitest run test/query-anonymity/performance-budget.test.ts",
-    "test:timing": "SANCTUARY_TIMING_GATE=1 vitest run test/local-recompile/agent-timing.test.ts --maxWorkers=1",
-    "test:mutation": "stryker run",
     "synthetic-coverage": "tsx ../scripts/synthetic-coverage/run.ts",
     "synthetic-coverage:parity": "tsx ../scripts/synthetic-coverage/parity-cli.ts",
     "synthetic-coverage:baseline": "tsx ../scripts/synthetic-coverage/gen-coverage-baseline.ts",
@@ -80,7 +58,7 @@
     "typecheck:tests": "node scripts/check-typecheck-baseline.mjs",
     "typecheck:tests:raw": "tsc -p tsconfig.typecheck.json --pretty false",
     "typecheck:tests:update": "node scripts/check-typecheck-baseline.mjs --update",
-    "lint": "sh -c 'eslint src/ --max-warnings 0 \"$@\" && node scripts/promise-hygiene/run.mjs' --",
+    "lint": "sh -c 'eslint src/ --max-warnings 0 \"$@\" && npx tsx scripts/check-code-hygiene.ts' --",
     "refresh-reorg-evidence": "tsx scripts/refresh-reorg-evidence.ts",
     "check-import-cycles": "tsx scripts/check-import-cycles.ts",
     "check-import-cycles:baseline": "tsx scripts/check-import-cycles.ts > test/fixtures/import-cycle-baseline.txt",
@@ -102,35 +80,16 @@
     "@sigstore/verify": "4.1.4",
     "hash-wasm": "4.12.0",
     "lmdb": "3.5.9",
-    "tar": "8.0.2",
-    "uint8arrays": "6.1.1",
-    "viem": "2.58.10"
+    "tar": "8.1.7"
   },
   "devDependencies": {
-    "@chainsafe/libp2p-gossipsub": "14.1.2",
-    "@chainsafe/libp2p-noise": "16.1.5",
-    "@chainsafe/libp2p-yamux": "7.0.4",
     "@eslint/js": "10.0.1",
-    "@libp2p/crypto": "5.2.0",
-    "@libp2p/identify": "3.0.39",
-    "@libp2p/interface": "2.11.0",
-    "@libp2p/kad-dht": "16.4.9",
-    "@libp2p/mdns": "11.0.47",
-    "@libp2p/peer-id": "5.1.9",
-    "@libp2p/ping": "3.1.17",
-    "@libp2p/tcp": "10.1.19",
-    "@multiformats/multiaddr": "12.5.1",
     "@playwright/test": "1.64.1",
-    "@stryker-mutator/core": "10.1.1",
-    "@stryker-mutator/vitest-runner": "10.1.1",
     "@types/node": "26.6.6",
     "@vitest/coverage-v8": "4.1.11",
     "ajv": "8.20.0",
     "eslint": "10.14.0",
-    "it-length-prefixed": "10.0.2",
-    "it-pipe": "3.0.1",
     "js-yaml": "5.5.0",
-    "libp2p": "2.10.0",
     "tsup": "8.5.1",
     "tsx": "4.23.15",
     "typescript": "5.9.3",
@@ -158,13 +117,11 @@
     "audit",
     "encryption",
     "identity",
-    "reputation",
     "privacy"
   ],
   "author": "Erik Newton",
   "overrides": {
     "esbuild": "^0.28.1"
   },
-  "//promise-hygiene": "lint must match the command contract in test/structure/promise-hygiene-wiring.test.ts; pinned tool versions must match POLICY.versions in scripts/promise-hygiene/policy.mjs",
-  "//runtime-dependencies": "Development-only networking placement must match the invariant in test/structure/runtime-dependencies.test.ts; shipped imports must be declared in dependencies."
+  "//runtime-dependencies": "The absence of retired networking packages must match the invariant in test/structure/runtime-dependencies.test.ts; shipped imports must be declared in dependencies."
 }

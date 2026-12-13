@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * Reload-amplification bound (the REAL Slice-M daemon OOM on a large on-disk
  * log; #821 fixed a smaller APPEND-path leak).
@@ -28,11 +29,6 @@ import {
 import { bytesToString, stringToBytes } from "../../src/core/encoding.js";
 import { generateRandomKey } from "../../src/core/random.js";
 import { MemoryStorage } from "../../src/storage/memory.js";
-import {
-  WORKLOAD_LIFECYCLE_OPS,
-  WorkloadLifecycleSchemaError,
-  WorkloadRegistry,
-} from "../../src/workload-lifecycle/index.js";
 
 const IN_MEMORY_FLOOR = 256;
 
@@ -224,36 +220,11 @@ describe("AuditLog reload amplification bound", () => {
     ).rejects.toBeInstanceOf(AuditIntegrityError);
   }, HEAVY_TIMEOUT_MS);
 
-  it("propagates a CONSUMER's rejection AS ITSELF, not relabeled as a decrypt/storage finding", async () => {
-    // A consumer (here workload replay) that throws on a malformed-but-decrypted
-    // entry must surface its REAL error, not be miscategorized. Before the hoist,
-    // onEntry ran inside the decrypt try/catch, so a consumer throw was relabeled
-    // `entry_decrypt_failed` (decrypt actually SUCCEEDED) and, under a lenient
-    // pass, would be silently skipped (the #504 under-report). The hoist makes the
-    // consumer error propagate verbatim.
+  it("propagates a consumer rejection without relabeling it as audit corruption", async () => {
     const { log } = createLog();
-    // A clean lifecycle entry first, then a lifecycle op with malformed details
-    // (decrypts fine; fails validateWorkloadLifecyclePayload). appendCritical
-    // does NOT validate the lifecycle payload shape, so the malformed details
-    // reach the chain decrypted and intact, exercising exactly the consumer path.
-    await log.appendCritical({
-      layer: "l1",
-      operation: WORKLOAD_LIFECYCLE_OPS.REGISTERED,
-      identity_id: "id-good",
-      result: "success",
-      details: { lifecycle_schema: "definitely-not-the-real-schema", junk: true },
-    });
-    await log.flush();
-
-    // The registry consumer streams the verified chain and calls apply ->
-    // validateWorkloadLifecyclePayload, which throws WorkloadLifecycleSchemaError.
-    await expect(WorkloadRegistry.fromAuditLog(log)).rejects.toBeInstanceOf(
-      WorkloadLifecycleSchemaError
-    );
-    // It must NOT be swallowed/relabeled as an integrity finding.
-    await expect(WorkloadRegistry.fromAuditLog(log)).rejects.not.toBeInstanceOf(
-      AuditIntegrityError
-    );
+    await seed(log, IN_MEMORY_FLOOR + 1); // Exceed the in-memory window to exercise disk streaming.
+    const failure = new Error("consumer rejected a verified row");
+    await expect(log.streamVerifiedChain({ onEntry: () => { throw failure; } })).rejects.toBe(failure);
   });
 
   it("a genuinely undecryptable entry STILL surfaces as a decrypt finding (decrypt-error semantics preserved)", async () => {

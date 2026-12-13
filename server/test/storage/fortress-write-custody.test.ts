@@ -9,7 +9,7 @@ import { randomBytes } from "node:crypto";
 import { writePersistedLocalAgents, localAgentsFilePath } from "../../src/hub/agent-registry-persistence.js";
 import { atomicRootWrite } from "../../src/egress-gate/arming-wiring.js";
 import { buildProvisionedEgressRules, egressRulesDir, HERMES_ENDPOINT_SET, publishProvisionedEgressRules, restoreProvisionedEgressRules } from "../../src/castle-wall/provision/egress.js";
-import { canonicalize } from "../../src/mesh/canonical-json.js";
+import { canonicalize } from "../../src/core/canonical-json.js";
 import { CUSTODY_ATOMIC_WRITE_NONCE_BYTES, prepareFortressDirectoryCustody } from "../../src/storage/custody-fs.js";
 
 vi.mock("node:fs/promises", async importOriginal => ({ ...await importOriginal<typeof fs>(), open: vi.fn((...args: Parameters<typeof fs.open>) => fsOriginal.open(...args)), chmod: vi.fn((...args: Parameters<typeof fs.chmod>) => fsOriginal.chmod(...args)) }));

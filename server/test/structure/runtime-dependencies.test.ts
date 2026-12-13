@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 // fail-before-exempt: This round changes dependency placement and built artifacts, which the source-only rollback does not restore; both boundaries have recorded mutation witnesses.
 import { existsSync, readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { isBuiltin } from "node:module";
@@ -158,8 +159,8 @@ function undeclaredImports(useDist: boolean, dist = join(SERVER, "dist")): strin
   return [...problems].sort();
 }
 
-it("keeps unused networking packages in development dependencies", () => {
-  expect(Object.keys(manifest.dependencies).filter(name => DEVELOPMENT_NETWORKING.test(name))).toEqual([]);
+it("excludes retired networking packages from the dependency manifest", () => {
+  expect(Object.keys({ ...manifest.dependencies, ...manifest.devDependencies }).filter(name => DEVELOPMENT_NETWORKING.test(name))).toEqual([]);
 });
 
 it("pins the complete named bundle exemption set to the build configuration", () => {

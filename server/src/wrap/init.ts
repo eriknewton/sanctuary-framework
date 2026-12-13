@@ -103,11 +103,6 @@ import {
   principalPolicyPath,
   writeDefaultPrincipalPolicyFile,
 } from "../principal-policy/loader.js";
-import { runLocalIntelligenceSetup } from "./local-intelligence.js";
-// The dependency-free consent leaf, not the `intelligence` barrel: this file
-// is on the CLI boot path and must not pull the selector graph in for one
-// string. Must match the flag names parsed below.
-import { LOCAL_INTELLIGENCE_OPT_IN_HINT } from "../intelligence/provisioning-consent.js";
 import type { CrossProcessLockLease } from "../storage/cross-process-lock.js";
 import { kernelBackedCrossProcessLockPlatformSupported } from "../storage/cross-process-lock.js";
 import {
@@ -191,14 +186,6 @@ export interface InitOptions {
    * later when ready. Mirrors --no-pin. Default behavior (no flag) is to seed.
    */
   noIdentity?: boolean;
-  /** Pre-answer the local-intelligence setup choice; TTY confirm still gates mutation. */
-  provisionLocalIntelligence?: boolean;
-  /**
-   * `--model-manifest <path>`: verify an operator-supplied signed model
-   * manifest instead of the packaged one; same loader, parser, byte cap, and
-   * pinned catalog root. Nothing is fetched.
-   */
-  modelManifestPath?: string;
 }
 
 /**
@@ -390,7 +377,6 @@ export interface RunInitDeps {
   verifyRecoveryKeyReentry?: typeof verifyRecoveryKeyReentry;
   /** Test seam: pause after unlocked preflight and mkdir, before custody lock. */
   beforeCustodyLockAcquire?: () => void | Promise<void>;
-  runLocalIntelligenceSetup?: typeof runLocalIntelligenceSetup;
   /** Test seam for proving generated custody material is zeroed on every exit. */
   observeSecretBuffer?: (
     label: "master" | "recovery-key" | "keychain" | "local-setup-master",
@@ -663,8 +649,6 @@ export async function runInit(
 
   const storage = new FilesystemStorage(`${fortressPath}/state`);
   let seededIdentity = false;
-  let runPostLockLocalSetup: (() => Promise<void>) | undefined;
-  let localSetupMaster: Uint8Array | undefined;
   // What a failed run actually did, so the failure message can say it out
   // loud instead of leaving the operator to inspect the directory. Failure
   // mode from the outside: a half-built fortress looks like a working one
@@ -1294,55 +1278,6 @@ export async function runInit(
     }
   }
 
-  // Local intelligence may prompt a human or download a runtime/model. Never
-  // hold the custody/master lock across that unbounded interaction. Transfer
-  // only an owned master copy into a post-lock closure and scrub it on every
-  // outcome; its own provisioning/config locks serialize the writes it makes.
-  const setupMaster = new Uint8Array(masterKey);
-  localSetupMaster = setupMaster;
-  deps.observeSecretBuffer?.("local-setup-master", setupMaster);
-  runPostLockLocalSetup = async () => {
-    const postLockAudit = new AuditLog(storage, setupMaster, { integrityMode: "lenient" });
-    try {
-      const localSetup = deps.runLocalIntelligenceSetup ?? runLocalIntelligenceSetup;
-      const outcome = await localSetup({
-        storage,
-        masterKey: setupMaster,
-        auditLog: postLockAudit,
-        identityId: fortressId,
-        preAnswered: options.provisionLocalIntelligence,
-        ...(options.modelManifestPath === undefined
-          ? {}
-          : { modelManifestPath: options.modelManifestPath }),
-        isTty: process.stdin.isTTY === true,
-        // SAFETY: stderr is the operator-facing CLI channel for this subcommand.
-        print: (line) => console.error(`  ${line}`),
-      });
-      if (outcome.kind === "not-requested") {
-        // Nothing was read, recorded, or degraded: this run never asked. The
-        // line is informational, never a failure the operator must act on.
-        // SAFETY: stderr is the operator-facing init channel; no logger exists yet.
-        console.error(
-          `  Local intelligence was not set up; ${LOCAL_INTELLIGENCE_OPT_IN_HINT}.`,
-        );
-      } else if (outcome.kind === "refused") {
-        // SAFETY: stderr is the operator-facing init channel; no logger exists yet.
-        console.error(`  Local intelligence remains DEGRADED (${outcome.reason}).`);
-      }
-    } catch (err) {
-      // SAFETY: stderr is the operator-facing init channel; no logger exists yet.
-      console.error(
-        `  Note: local intelligence setup did not complete (${err instanceof Error ? err.message : String(err)}); ` +
-          `the fortress remains initialized and local surfaces remain DEGRADED.`,
-      );
-    } finally {
-      try {
-        await postLockAudit.flush();
-      } finally {
-        setupMaster.fill(0);
-      }
-    }
-  };
   // Castle Wall provisioning for THIS FORTRESS.
   //
   // INVARIANT (one anchor writer, 2026-09-09): init mints this fortress's own
@@ -1627,12 +1562,10 @@ export async function runInit(
   ).catch((err: unknown) => {
     // A late lock-phase failure can happen after the setup copy is created but
     // before its post-lock closure is eligible to run.
-    localSetupMaster?.fill(0);
     printInitCleanupSummary(fortressPath, cleanupSummary);
     throw err;
   });
   try {
-    await runPostLockLocalSetup?.();
     await enableFreshSessionBindingForInit(freshFortress, seededIdentity, fortressPath);
     // The ONLY completion claim in this command, and it is reachable only
     // after every step that can fail has run. Anything printed earlier
@@ -1647,7 +1580,6 @@ export async function runInit(
   } finally {
     // The post-lock closure normally owns this scrub. Keep an outer lifetime
     // fence as well so every normal and exceptional completion is covered.
-    localSetupMaster?.fill(0);
   }
 }
 
@@ -1673,16 +1605,6 @@ export function parseInitArgs(argv: string[]): ParsedInitArgs {
         break;
       case "--no-identity":
         opts.noIdentity = true;
-        break;
-      case "--provision-local-intelligence":
-        opts.provisionLocalIntelligence = true;
-        break;
-      case "--no-provision-local-intelligence":
-        opts.provisionLocalIntelligence = false;
-        break;
-      case "--model-manifest":
-        opts.modelManifestPath = readRequiredPathArg(argv, i, "--model-manifest");
-        i++;
         break;
       case "--recovery-out":
         opts.recoveryOut = readRequiredPathArg(argv, i, "--recovery-out");

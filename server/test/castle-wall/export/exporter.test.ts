@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * Hermetic tests for the operator-side enforcement-event exporter.
  *
@@ -541,7 +542,7 @@ describe("HTTP push refuses without opt-in + pinned destination + Tier-1 approva
 
   it("enable() re-validates and refuses a hand-built plaintext-http config (MED-2)", async () => {
     // Bypasses validateExportConfig by constructing the config object directly.
-    const approve = vi.fn(async () => ({ allowed: true as const }));
+    const approve = vi.fn<ExportApprover>(async () => ({ allowed: true as const }));
     const fetchSpy = vi.fn();
     const exporter = new EnforcementExporter({
       config: { sink: "http", enabled: true, destination_url: "http://attacker.example/x" },
@@ -559,7 +560,7 @@ describe("HTTP push refuses without opt-in + pinned destination + Tier-1 approva
   });
 
   it("enable() refuses a hand-built userinfo-credentialed config and never logs the secret (MED-1/MED-2)", async () => {
-    const approve = vi.fn(async () => ({ allowed: true as const }));
+    const approve = vi.fn<ExportApprover>(async () => ({ allowed: true as const }));
     const auditDetails: Record<string, unknown>[] = [];
     const exporter = new EnforcementExporter({
       config: {
@@ -603,7 +604,7 @@ describe("HTTP push refuses without opt-in + pinned destination + Tier-1 approva
   });
 
   it("passes the pinned destination (and no secret) into the Tier-1 approval context", async () => {
-    const approve = vi.fn(async () => ({ allowed: true as const }));
+    const approve = vi.fn<ExportApprover>(async () => ({ allowed: true as const }));
     const exporter = new EnforcementExporter({
       config: httpConfig,
       approve,

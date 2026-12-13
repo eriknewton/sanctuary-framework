@@ -1,7 +1,6 @@
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
 import vm from "node:vm";
 import { describe, expect, it } from "vitest";
-import { getProtectionSnapshot } from "../../src/dashboard/aggregator.js";
-import { renderDashboardHTML } from "../../src/dashboard/html.js";
 import { renderPostureAgentHTML } from "../../src/principal-policy/posture-agent-html.js";
 import { renderPostureEvidenceHTML } from "../../src/principal-policy/posture-evidence-html.js";
 import { renderPostureHomeHTML } from "../../src/principal-policy/posture-home-html.js";
@@ -13,24 +12,10 @@ function inlineScripts(html: string): string[] {
 
 describe("legacy page inline scripts parse", () => {
   it("parses every inline script emitted by the legacy dashboard and posture pages", async () => {
-    const snapshot = await getProtectionSnapshot({
-      mode: "standalone",
-      server_version: "script-parse-test",
-    });
-    snapshot.audit = [
-      {
-        timestamp: new Date(Date.UTC(2026, 9, 14, 12)).toISOString(),
-        layer: "l1",
-        operation: "identity_create",
-        identity_id: "id-1",
-        result: "success",
-      },
-    ];
     const pages = {
       "posture agent": renderPostureAgentHTML(),
       "posture home": renderPostureHomeHTML(),
       "posture evidence": renderPostureEvidenceHTML(),
-      "dashboard v1.0": renderDashboardHTML({ snapshot }),
     };
 
     for (const [name, html] of Object.entries(pages)) {

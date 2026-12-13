@@ -1,3 +1,5 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 import ts from "typescript";
 import { dashboardSecurityShim } from "./helpers/dashboard-security-shim.js";
 import { tmpdir } from "node:os";
@@ -64,11 +66,10 @@ async function fixture(keychainKey?: Uint8Array) {
 // session ceremony uses its own signed credentials and is intentionally not an operator bearer gate.
 const ROUTE_FAMILIES = [
   ["session", "/auth/session", "POST"], ["unlock", "/api/unlock", "POST"],
-  ["legacy", "/api/pending", "GET"], ["approvals", "/api/approve/fixture", "POST"],
-  ["fleet", "/api/fleet/activate", "POST"], ["posture", "/api/posture/home", "GET"],
+  ["legacy", "/api/pending", "GET"], ["approvals", "/api/approve/fixture", "POST"], ["posture", "/api/posture/home", "GET"],
   ["hub", "/api/hub/inbox", "GET"], ["identities", "/api/identities", "GET"],
-  ["intelligence", "/api/hub/intelligence", "GET"], ["console", "/api/console/status", "GET"],
-  ["anomaly", "/api/anomaly", "GET"], ["english-policy", "/api/policy/current", "GET"],
+  ["intelligence", "/api/hub/intelligence", "GET"],
+  ["anomaly", "/api/anomaly", "GET"],
   ["pii", "/api/query-anonymity/pii", "GET"], ["query-anonymity", "/api/query-anonymity/status", "GET"],
   ["sentinel", "/api/sentinels", "GET"], ["auto-trigger", "/api/auto-trigger", "GET"],
   ["honeypot", "/api/honeypot", "GET"], ["approval-inbox", "/api/approval-inbox", "GET"],
@@ -211,7 +212,7 @@ it("in-memory default policy equals the persisted forced-tier policy and freezes
   await loadPrincipalPolicy(f.fortress);
   const disk = await loadPrincipalPolicy(f.fortress);
   expect(memory).toEqual(disk);
-  expect(memory.tier1_always_approve).toContain("file_grant");
+  expect(memory.tier1_always_approve).not.toContain("file_grant");
   for (const policy of [memory, disk]) {
     expect(Object.isFrozen(policy)).toBe(true);
     for (const value of Object.values(policy)) if (typeof value === "object") expect(Object.isFrozen(value)).toBe(true);

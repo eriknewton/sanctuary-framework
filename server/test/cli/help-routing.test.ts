@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 // fail-before-exempt: the observer verbs help case reaches the built CLI, and the fail-before check does not rebuild dist from base, so base passes; the same help text is witnessed against the source in watch-constants
 import { describe, it, expect } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -58,15 +59,6 @@ describe("CLI help routing", () => {
     } finally {
       await rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
-  }, CLI_SUBPROCESS_TEST_TIMEOUT_MS);
-
-  it("sanctuary exit --help prints exit-specific help", async () => {
-    const { code, stdout } = await runCli("exit", "--help");
-
-    expect(code).toBe(0);
-    expect(stdout).toContain("Usage: sanctuary exit <command> [options]");
-    expect(stdout).toContain("SANCTUARY_EXIT_BUNDLE_V1");
-    expect(stdout).not.toContain("Sovereignty infrastructure for agents");
   }, CLI_SUBPROCESS_TEST_TIMEOUT_MS);
 
   it("sanctuary castle-wall prints castle-wall help instead of starting MCP", async () => {

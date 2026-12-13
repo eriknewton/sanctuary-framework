@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cp, lstat, mkdir, mkdtemp, rm, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -44,9 +45,9 @@ const fixturesDir = join(__dirname, "..", "harness", "fixtures");
 
 function deferred<T = void>(): {
   promise: Promise<T>;
-  resolve: (value?: T | PromiseLike<T>) => void;
+  resolve: (value: T | PromiseLike<T>) => void;
 } {
-  let resolve!: (value?: T | PromiseLike<T>) => void;
+  let resolve!: (value: T | PromiseLike<T>) => void;
   const promise = new Promise<T>((res) => {
     resolve = res;
   });

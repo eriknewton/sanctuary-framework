@@ -78,7 +78,7 @@ import {
   type OriginActor,
   type ProvenanceStamp,
   type SealedProvenanceStamp,
-} from "../exit/memory-class.js";
+} from "../cognitive/memory-class.js";
 
 // The envelope, its verifier and its refusal type moved to state-entry-open.ts;
 // re-exported here under their existing names for every current importer.
@@ -464,7 +464,7 @@ export const RESERVED_NAMESPACE_PREFIXES = [
   // verified at import time (own key or a signer resolved from an earlier
   // bundle's known_signers table), persisted here so a LATER export can
   // rebuild a known_signers table without re-deriving trust. Written only
-  // by server/src/reputation/known-signers-store.ts, under the exit-import
+  // by server/src/cognitive/known-signers-store.ts, under the exit-import
   // journal/write set (server/src/exit/bundle.ts activationSnapshotLocations)
   // so #1301's rollback and writer-guard cover it the same as `_reputation`.
   "_known_signers",
@@ -1083,7 +1083,7 @@ function normalizeDerivedEdgesForRemint(
 ): readonly DerivedFromEdge[] | null {
   if (stamp.origin_actor === "unattributed") {
     // An empty lineage is canonical only for an unattributed origin, and it is that origin's one sealable shape:
-    // shared_entangled, no derived_from, no derived_from_edges key (must match mintProvenanceStamp in exit/memory-class.ts).
+    // shared_entangled, no derived_from, no derived_from_edges key (must match mintProvenanceStamp in cognitive/memory-class.ts).
     return stamp.memory_class === "shared_entangled" &&
       stamp.derived_from.length === 0 &&
       stamp.derived_from_edges === undefined
@@ -1944,7 +1944,7 @@ export class StateStore {
   ): Promise<WriteResult> {
     // A write must name its origin before anything is read or stored: a JS caller or a cast can omit options or
     // provenance, and that is refused with the minter's own typed origin refusal (must match assertOriginActor in
-    // exit/memory-class.ts), never a raw TypeError from a later field read.
+    // cognitive/memory-class.ts), never a raw TypeError from a later field read.
     assertOriginActor((options as Partial<WriteOptions> | undefined)?.provenance?.origin_actor);
     return this.withStateMutationLock(async () => {
     // N4 (coordinator gate, 2026-08-22): while a durable exit-import

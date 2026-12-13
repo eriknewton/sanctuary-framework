@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * Sanctuary v1.1 Dashboard — Privacy panel safety tests.
  *
@@ -28,7 +29,7 @@ function liftPrivacyRenderer(): {
   const src = getClientScript();
   // Lift the chunk from the start through the end of the
   // renderPrivacyPage definition. Stop before the boot-time API calls.
-  let beforeBoot = src.slice(0, src.indexOf("// ── Render: coordination"));
+  let beforeBoot = src.slice(0, src.indexOf("// ── Render: health"));
   // The client declares `const state = {...}` at module top. Rewriting
   // to `var state` lets the test fixture reassign it via the wrapper
   // below. This is test-only sandboxing; production code stays const.

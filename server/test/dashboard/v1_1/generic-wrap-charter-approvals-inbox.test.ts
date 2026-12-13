@@ -1,3 +1,5 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 import { buildV11Bindings } from "../construction-work-fixture.js";
 // fail-before-exempt: this change opts the real insert-hold fixture into always; W3 proves opt-in enforcement.
 /**
@@ -48,12 +50,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { DashboardApprovalChannel } from "../../../src/principal-policy/dashboard.js";
 import {
-  buildConciergeContextProviders,
   type V11Bindings,
 } from "../../../src/dashboard/v1_1/wiring.js";
 import { AuditLog } from "../../../src/operational/audit-log.js";
 import { MemoryStorage } from "../../../src/storage/memory.js";
-import { OperatorAuthorizationSpentStore } from "../../../src/v1/operator-authorization-spent-store.js";
 import {
   CHARTER_DECIDED_HISTORY_LIMIT,
   HUB_API_PREFIX,
@@ -138,9 +138,6 @@ async function startRig(): Promise<Rig> {
     baseline: { load: async () => {}, save: async () => {} } as never,
     auditLog,
   });
-  await dashboard.setOperatorAuthorizationSpentStore(
-    OperatorAuthorizationSpentStore.durableFromBoot(storage, masterKey),
-  );
 
   // Deliberately NO writePersistedLocalAgents call: a generic wrap registers
   // no named agent, so the hub agent registry rehydrates empty. Any inbox
@@ -280,16 +277,6 @@ function hubInboxStore(service: V11Bindings["hubService"]): {
       nowIso: string,
     ) => Promise<HubInboxItem>;
   } }).inboxStore;
-}
-
-async function assembledConciergeContext(
-  bindings: V11Bindings,
-): Promise<string> {
-  const service = bindings.operatorChatService as unknown as {
-    assembleConciergeContext: () => Promise<string>;
-  };
-  expect(service).toBeTruthy();
-  return service.assembleConciergeContext();
 }
 
 /**
@@ -528,82 +515,6 @@ describe("live Charter holds are projected under the caller's stated bound", () 
     const defaulted = await getJson(rig, `${HUB_API_PREFIX}/inbox`);
     expect(inboxItems(defaulted.body)).toHaveLength(HUB_INBOX_DEFAULT_LIMIT);
     expect(counting.calls.listLimits).toEqual([5, HUB_INBOX_DEFAULT_LIMIT]);
-  });
-
-  it("threads the same open inbox projection into concierge context", async () => {
-    const counting = countingBridge(1);
-    rig.bindings.hubService.setCharterApprovalBridge(counting.bridge);
-
-    const providers = buildConciergeContextProviders({
-      auditLog: rig.auditLog,
-      identityId: IDENTITY_ID,
-      registry: new InMemoryLocalAgentRegistry(),
-      resolveAuditAttribution: async () => ({}),
-      hubService: rig.bindings.hubService,
-    });
-
-    const context = await providers.openInbox();
-
-    expect(context).toContain("1 approval waiting");
-    expect(context).not.toContain(charterApprovalItemId("hold-0"));
-    expect(context).not.toContain("tier=");
-    expect(context).not.toBe("(no open inbox items)");
-    expect(counting.calls.listLimits).toEqual([5]);
-  });
-
-  it("filters resolved inbox entries before applying the concierge context bound", async () => {
-    const store = hubInboxStore(rig.bindings.hubService);
-    const resolvedIds = Array.from({ length: 5 }, (_, index) => `resolved-${index}`);
-    for (const [index, id] of resolvedIds.entries()) {
-      store.upsertFromSource(
-        blockedEgressItem(id, `2026-10-10T00:0${index}:00.000Z`, false),
-      );
-    }
-    await markStoreItemsResolved(rig.bindings.hubService, resolvedIds);
-    store.upsertFromSource(
-      blockedEgressItem("open-after-resolved", "2026-10-10T00:06:00.000Z", false),
-    );
-
-    const context = await assembledConciergeContext(rig.bindings);
-
-    expect(context).toContain("blocked_egress");
-    expect(context).toContain("open-after-resolved");
-    expect(context).not.toContain("(no open inbox items)");
-  });
-
-  it("keeps approval context count-only for concierge history readers", async () => {
-    const decision = raiseMemoryInsertHold(rig, "release182_context_1");
-    const [approval] = await waitForUnresolvedApprovals(rig, 1);
-
-    const context = await assembledConciergeContext(rig.bindings);
-
-    expect(context).toContain("1 approval waiting");
-    expect(context).not.toContain(approval.item_id);
-    expect(context).not.toContain("tier=");
-
-    const res = await postInboxAction(rig, approval.item_id, "deny");
-    expect(res.status).toBe(200);
-    await decision;
-  });
-
-  it("qualifies approval totals when the concierge page reaches its bound", async () => {
-    const counting = countingBridge(
-      CONCIERGE_CONTEXT_PAGE_SIZE + EXTRA_PENDING_APPROVALS_BEYOND_PAGE,
-    );
-    rig.bindings.hubService.setCharterApprovalBridge(counting.bridge);
-
-    const context = await assembledConciergeContext(rig.bindings);
-
-    expect(context).toContain(
-      `at least ${CONCIERGE_CONTEXT_PAGE_SIZE} approvals waiting`,
-    );
-    expect(context).not.toMatch(
-      new RegExp(`^${CONCIERGE_CONTEXT_PAGE_SIZE} approvals waiting$`, "m"),
-    );
-    expect(context).toContain(
-      `(showing first ${CONCIERGE_CONTEXT_PAGE_SIZE} open items; more may exist)`,
-    );
-    expect(counting.calls.listLimits).toEqual([CONCIERGE_CONTEXT_PAGE_SIZE]);
   });
 
   it("resolves a card by key, never by scanning the queue", async () => {

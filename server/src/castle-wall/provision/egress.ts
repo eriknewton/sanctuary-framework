@@ -47,7 +47,7 @@ import { egressPolicyWriterLock } from "./lockfile.js";
 
 import { sha256 } from "@noble/hashes/sha256";
 
-import { canonicalize } from "../../mesh/canonical-json.js";
+import { canonicalize } from "../../core/canonical-json.js";
 import { stringToBytes } from "../../core/encoding.js";
 import { CASTLE_WALL_SCHEMA_VERSION_V1 } from "../constants.js";
 import type { AllowlistRule } from "../allowlist/schema.js";

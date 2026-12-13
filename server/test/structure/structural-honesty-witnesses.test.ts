@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A+1B feature museum excision
 import { readFileSync, readdirSync } from "node:fs";
 import { join, posix, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,10 +48,8 @@ function stringLiteralValue(node: ts.Node | undefined): string | undefined {
     : undefined;
 }
 
-function expectedHelper(id: string): WitnessHelper {
-  return id === "evidence-pack.inventory.empty-verified"
-    ? "verifiedEmptyFrom"
-    : "observing";
+function expectedHelper(_id: string): WitnessHelper {
+  return "observing";
 }
 
 function allowedLiteralHelpers(id: string): readonly WitnessHelper[] {
@@ -111,6 +110,7 @@ function importTypeNamesWitnessBrand(
   fromRel: string,
   node: ts.ImportTypeNode,
 ): boolean {
+  if (!ts.isLiteralTypeNode(node.argument)) return false;
   const literal = node.argument.literal;
   if (!ts.isStringLiteral(literal)) return false;
   if (!moduleSpecifierTargetsClaimWitness(fromRel, literal.text)) return false;
@@ -264,6 +264,7 @@ describe("structural honesty witnesses", () => {
           const parent = node.parent;
           const witnessed =
             parent !== undefined &&
+            ts.isCallExpression(parent) &&
             allowedLiteralHelpers(literal).some((helper) => isHelperCall(parent, helper)) &&
             parent.arguments[0] === node;
           if (!witnessed) {
@@ -310,22 +311,5 @@ describe("structural honesty witnesses", () => {
     expect(exclusiveArm).not.toMatch(/ops\.audit\(\s*"exclusive_egress_boot_release"/);
     expect(exclusiveArm).not.toMatch(/coarseCompositionRestored\s*=\s*true/);
     expect(exclusiveArm).not.toMatch(/coarseCompositionRestored\s*:\s*true/);
-  });
-
-  it("requires a verified-empty witness for scoped definitive-none render paths", () => {
-    const observe = readSource("server/src/cli/castle-wall-observe.ts");
-    const inventory = readSource("server/src/evidence-pack/inventory.ts");
-
-    const noCandidatesIndex = observe.indexOf(`"No candidates. Turn on observe mode`);
-    const noCandidatesGateIndex = observe.lastIndexOf("claimFromVerifiedEmpty(", noCandidatesIndex);
-    expect(noCandidatesIndex).toBeGreaterThanOrEqual(0);
-    expect(noCandidatesGateIndex).toBeGreaterThanOrEqual(0);
-    expect(noCandidatesIndex - noCandidatesGateIndex).toBeLessThan(200);
-    expect(observe).toContain("Pending candidates: ${formatPendingCandidateCount(census)}");
-
-    expect(inventory).toContain(`verifiedEmptyFrom("evidence-pack.inventory.empty-verified"`);
-    expect(inventory).toContain("claimFromVerifiedEmpty(witness, emptyVerified())");
-    expect(inventory).not.toMatch(/return\s+emptyVerified\(\);/);
-    expect(inventory).not.toMatch(/:\s*emptyVerified\(\)/);
   });
 });

@@ -583,9 +583,35 @@ $APPENDED_ASSERTION"
   assert_empty_or_absent "$root" .fail-before-overrides.log
 }
 
+case_pure_src_deletion_passes() {
+  local root="$1"
+  setup_fixture "$root"
+  write_file "$root" "server/src/obsolete.ts" "export const obsolete = true;\n"
+  commit_all "$root" "base carries obsolete src file"
+  rm -f "$root/server/src/obsolete.ts"
+  commit_all "$root" "delete obsolete src file"
+  run_verify "$root"
+  assert_status "$root" 0
+  assert_contains "$root" stdout.log "Only deletions in server/src"
+}
+
+case_simplification_exempt_passes() {
+  local root="$1"
+  setup_fixture "$root"
+  stage_source_change "$root"
+  stage_exempt "$root" "// fail-before-exempt: simplification: remove dead wiring and preserve behavior"
+  commit_all "$root" "explicit simplification exemption"
+  run_verify "$root"
+  assert_status "$root" 0
+  assert_contains "$root" stdout.log "PASS: simplification/refactor change explicitly exempted"
+  assert_contains "$root" .fail-before-overrides.log "reason=simplification: remove dead wiring and preserve behavior"
+}
+
 run_case "exempt file with reason is skipped and logged" case_exempt_logs
 run_case "empty exemption reason is a hard error" case_empty_reason_errors
 run_case "all-exempt source change is a hard error" case_all_exempt_errors
+run_case "pure server/src deletion passes without artificial pin" case_pure_src_deletion_passes
+run_case "explicit simplification/refactor exemption passes" case_simplification_exempt_passes
 run_case "mixed real pin plus exempt file passes" case_mixed_passes
 run_case "an inherited exemption does not exempt a later change" case_inherited_exemption_is_ignored
 run_case "a marker introduced by this change still exempts" case_marker_introduced_here_still_exempts

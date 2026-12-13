@@ -17,7 +17,6 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { randomBytes } from "node:crypto";
 import type { ApprovalGate } from "./principal-policy/gate.js";
-import type { ToolCallTrapRuntime } from "./honeypot/tool-call-trap-runtime.js";
 import {
   readCallScopeNote,
   runInCallScope,
@@ -48,51 +47,11 @@ import {
 } from "./tool-args.js";
 import { getSanctuaryVersion } from "./version.js";
 
+import type { ToolDefinition, ToolHandler } from "./agent-native/tool-contract.js";
+// Keep the registration surface available to existing router consumers.
+export type { ToolDefinition, ToolHandler, ToolExecutionContext } from "./agent-native/tool-contract.js";
+
 const PKG_VERSION = getSanctuaryVersion();
-
-/**
- * Tool handler function signature.
- *
- * `callerIdentity` (MUST-FIX 1, fix-round-2 spine, register RECHECK): the
- * SERVER-SET agent-session principal — `agent:<currentAgentId>` when the
- * server is wrapping a known agent, `agent:unknown` otherwise (see
- * `callerIdentity`'s computation below) — NEVER derived from request args.
- * This is the only principal a calling agent cannot mint more of: Sanctuary
- * identities are `identity_create`-mintable at Tier 3 (principal-policy
- * `loader.ts`'s `tier3_always_allow`), so any per-origin quota keyed on a
- * caller-supplied `identity_id` is defeated by minting enough identities.
- * Handlers that enforce a per-origin quota on attacker-writable state
- * (handshake sessions/results, federation peer registration) MUST use this
- * value as the quota origin, never `args.identity_id` / `args.instance_id`.
- * Optional so every handler that does not need it (the overwhelming
- * majority) is unaffected — TypeScript allows a handler declared with fewer
- * parameters to satisfy this type.
- */
-export type ToolHandler = (
-  args: Record<string, unknown>,
-  callerIdentity?: string,
-  context?: ToolExecutionContext,
-) => Promise<{ content: Array<{ type: "text"; text: string }> }>;
-
-export interface ToolExecutionContext {
-  /** SDK-owned cancellation, consumed by proxy/response-runtime.ts. */
-  readonly signal?: AbortSignal;
-  /** Gate-minted durable id for the exact approved, normalized arguments. */
-  readonly approvalAuditId?: string;
-}
-
-/** Tool definition for registration */
-export interface ToolDefinition {
-  name: string;
-  description: string;
-  tool_class?: "read" | "write";
-  inputSchema: Record<string, unknown>;
-  approvalTargetToolName?: string;
-  approvalTargetArgs?: (
-    args: Record<string, unknown>
-  ) => Record<string, unknown> | Promise<Record<string, unknown>>;
-  handler: ToolHandler;
-}
 
 const AGENT_CATALOG_HIDDEN_TOOLS = new Set([
   "context_gate_set_policy",
@@ -103,8 +62,6 @@ const AGENT_CATALOG_HIDDEN_TOOLS = new Set([
 export interface ServerOptions {
   /** Approval gate - if provided, every tool call is evaluated before execution */
   gate?: ApprovalGate;
-  /** Pi-3 honeypot runtime for server-local fake tool catalog injection. */
-  toolCallTrapRuntime?: ToolCallTrapRuntime;
   /** Current wrapped-agent id for per-agent catalog visibility. */
   currentAgentId?: () => string | undefined;
   /** Audit log used to enforce MCP read/write behavior on broken chains. */
@@ -233,11 +190,7 @@ export function createServer(
 
   // Register tool listing
   server.setRequestHandler(ListToolsRequestSchema, async () => {
-    const honeypotTools =
-      options?.toolCallTrapRuntime?.listCatalogTools(
-        options.currentAgentId?.(),
-      ) ?? [];
-    const catalog = [...tools, ...honeypotTools].filter(
+    const catalog = tools.filter(
       (tool) => !AGENT_CATALOG_HIDDEN_TOOLS.has(tool.name)
     );
     return {
@@ -261,26 +214,6 @@ export function createServer(
     const callerIdentity = currentAgentId
       ? `agent:${currentAgentId}`
       : "agent:unknown";
-
-    const trapInvoke = await options?.toolCallTrapRuntime?.invokeIfTrap(
-      name,
-      typedArgs,
-      callerIdentity,
-    );
-    if (trapInvoke?.handled) {
-      const response = trapInvoke.response;
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text:
-              typeof response === "string"
-                ? response
-                : JSON.stringify(response, null, 2),
-          },
-        ],
-      };
-    }
 
     const tool = tools.find((t) => t.name === name);
     if (!tool) {
@@ -461,11 +394,6 @@ export function createServer(
         shouldBypassAuditIntegrity && options?.auditLog
           ? await options.auditLog.runAllowingIntegrityFindings(runHandler)
           : await runHandler();
-      options?.toolCallTrapRuntime?.recordToolCall(
-        name,
-        handlerArgs,
-        callerIdentity,
-      );
 
       stage = "state_OUTCOME";
       // Must match TOOL_OUTCOME_SHAPES in tool-outcome.ts: only the tool's own

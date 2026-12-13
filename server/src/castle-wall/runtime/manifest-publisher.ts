@@ -14,7 +14,7 @@
 
 import { sha256 } from "@noble/hashes/sha256";
 
-import { canonicalize } from "../../mesh/canonical-json.js";
+import { canonicalize } from "../../core/canonical-json.js";
 import { stringToBytes, toBase64url } from "../../core/encoding.js";
 import { sign as identitySign } from "../../core/identity.js";
 import type { EncryptedPayload } from "../../core/encryption.js";

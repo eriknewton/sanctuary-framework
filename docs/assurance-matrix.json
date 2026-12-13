@@ -243,7 +243,7 @@
     {
       "claim": "Health and attestation evidence-based",
       "platform": "Cross-platform server tools",
-      "status": "proven (tests)",
+      "status": "partial",
       "evidence": [
         {
           "label": "PR #273",
@@ -267,7 +267,7 @@
         }
       ],
       "evidence_text": "[PR #273](https://github.com/eriknewton/sanctuary-framework/pull/273); [server/test/attestation-evidence.test.ts](server/test/attestation-evidence.test.ts); [server/test/health-evidence.test.ts](server/test/health-evidence.test.ts); [server/src/health/evidence.ts](server/src/health/evidence.ts); [server/src/index.ts](server/src/index.ts)",
-      "bounds": "`exec_attest` and `monitor_health` now use structured local evidence reports instead of unsupported self-claims. This does not prove TEE-backed execution or remote attestation.",
+      "bounds": "`exec_attest` and `monitor_health` use structured local evidence reports. Unit-test evidence remains; the retired attestation subsystem's synthetic fixture no longer covers this row. This does not prove TEE-backed execution or remote attestation.",
       "next": "Evidence drill that verifies reported checks against independent process, config, storage, and audit observations, plus a separate TEE proof before any hardware-attestation claim."
     },
     {
@@ -389,54 +389,20 @@
     {
       "claim": "Export / exit bundle",
       "platform": "Cross-platform server and CLI",
-      "status": "partial",
-      "evidence": [
-        {
-          "label": "server/test/exit/exit-bundle.test.ts",
-          "href": "server/test/exit/exit-bundle.test.ts"
-        },
-        {
-          "label": "server/test/drills/v1.1-exit-drill.test.ts",
-          "href": "server/test/drills/v1.1-exit-drill.test.ts"
-        },
-        {
-          "label": "server/test/exit/exit-bundle-hardening.test.ts",
-          "href": "server/test/exit/exit-bundle-hardening.test.ts"
-        }
-      ],
-      "evidence_text": "[server/test/exit/exit-bundle.test.ts](server/test/exit/exit-bundle.test.ts); [server/test/drills/v1.1-exit-drill.test.ts](server/test/drills/v1.1-exit-drill.test.ts); [server/test/exit/exit-bundle-hardening.test.ts](server/test/exit/exit-bundle-hardening.test.ts)",
-      "bounds": "CLI export and verifier coverage exist, but the whole exit guarantee is partial: dashboard export is not a complete exit bundle, import does not yet report every entry it skips, and continuity of state across an identity-key rotation is not yet guaranteed. Legacy Operational audit receipts are archive-only in the current verifier and sit outside normal query continuity. Open defect: **IC-07, IC-08, IC-09**.",
-      "next": "External exit drill across fresh and key-rotated fortress directories using shipped CLI and dashboard paths: export, offline verify, import, re-key, visible skipped-entry refusal or warning, conflict refusal, and source-key cleanup verification."
+      "status": "not_implemented",
+      "evidence": [],
+      "evidence_text": "none",
+      "bounds": "Retired in the approved Wave 1B simplification; this capability is not shipped.",
+      "next": "No current claim."
     },
     {
       "claim": "Query anonymity (selective disclosure)",
       "platform": "Cross-platform server outbound payloads",
-      "status": "proven (tests)",
-      "evidence": [
-        {
-          "label": "server/test/query-anonymity/header-strip.test.ts",
-          "href": "server/test/query-anonymity/header-strip.test.ts"
-        },
-        {
-          "label": "server/test/query-anonymity/pii-rewrite.test.ts",
-          "href": "server/test/query-anonymity/pii-rewrite.test.ts"
-        },
-        {
-          "label": "server/test/query-anonymity/smart-mode.test.ts",
-          "href": "server/test/query-anonymity/smart-mode.test.ts"
-        },
-        {
-          "label": "server/test/drills/v1.1-privacy-drill.test.ts",
-          "href": "server/test/drills/v1.1-privacy-drill.test.ts"
-        },
-        {
-          "label": "server/test/drills/v1.x-provider-matrix-privacy-drill.test.ts",
-          "href": "server/test/drills/v1.x-provider-matrix-privacy-drill.test.ts"
-        }
-      ],
-      "evidence_text": "[server/test/query-anonymity/header-strip.test.ts](server/test/query-anonymity/header-strip.test.ts); [server/test/query-anonymity/pii-rewrite.test.ts](server/test/query-anonymity/pii-rewrite.test.ts); [server/test/query-anonymity/smart-mode.test.ts](server/test/query-anonymity/smart-mode.test.ts); [server/test/drills/v1.1-privacy-drill.test.ts](server/test/drills/v1.1-privacy-drill.test.ts); [server/test/drills/v1.x-provider-matrix-privacy-drill.test.ts](server/test/drills/v1.x-provider-matrix-privacy-drill.test.ts)",
-      "bounds": "Coverage is bounded by the magic-string corpus and the shipped adapter list at drill time; novel PII shapes not represented in the corpus and provider adapters added after this drill require corpus and matrix extension.",
-      "next": "Drill-on-add: any new outbound adapter or PII shape requires a matrix-extension PR before merge."
+      "status": "not_implemented",
+      "evidence": [],
+      "evidence_text": "Removed in Wave 1A simplification. Historical source is preserved on the pre-simplification archive branch.",
+      "bounds": "This subsystem is no longer shipped.",
+      "next": "Reintroduction requires new implementation evidence."
     },
     {
       "claim": "Context-gate single source of truth",
@@ -585,20 +551,11 @@
     {
       "claim": "Composition root review surface",
       "platform": "Cross-platform server startup",
-      "status": "planned",
-      "evidence": [
-        {
-          "label": "server/src/index.ts",
-          "href": "server/src/index.ts"
-        },
-        {
-          "label": "server/test/composition/composition-v1.test.ts",
-          "href": "server/test/composition/composition-v1.test.ts"
-        }
-      ],
-      "evidence_text": "[server/src/index.ts](server/src/index.ts); [server/test/composition/composition-v1.test.ts](server/test/composition/composition-v1.test.ts); Wave 4 deferred to v1.4",
-      "bounds": "Composition features have dedicated tests, but the main server composition root remains large and is explicitly deferred to Wave 4 review in v1.4. Reviewability and trust-boundary mapping are not yet proven.",
-      "next": "Wave 4 composition-root review: split startup wiring into bounded modules, add dependency graph tests, and document trust-boundary ownership per module."
+      "status": "not_implemented",
+      "evidence": [],
+      "evidence_text": "Removed in Wave 1A simplification. Historical source is preserved on the pre-simplification archive branch.",
+      "bounds": "This subsystem is no longer shipped.",
+      "next": "Reintroduction requires new implementation evidence."
     },
     {
       "claim": "Hostile-guest containment: macOS box launcher jails uncooperative plugins (B2 inner-confinement, seccomp-deny-AF_VSOCK)",
@@ -629,48 +586,11 @@
     {
       "claim": "Verifiable transparency checkpoint format and offline verifier",
       "platform": "Cross-platform server and CLI; signing custody macOS helper-as-signer",
-      "status": "proven (tests)",
-      "evidence": [
-        {
-          "label": "server/src/transparency/checkpoint.ts",
-          "href": "server/src/transparency/checkpoint.ts"
-        },
-        {
-          "label": "server/src/transparency/emitter.ts",
-          "href": "server/src/transparency/emitter.ts"
-        },
-        {
-          "label": "server/src/transparency/verify.ts",
-          "href": "server/src/transparency/verify.ts"
-        },
-        {
-          "label": "server/src/transparency/against-log.ts",
-          "href": "server/src/transparency/against-log.ts"
-        },
-        {
-          "label": "server/test/transparency/emitter.test.ts",
-          "href": "server/test/transparency/emitter.test.ts"
-        },
-        {
-          "label": "server/test/transparency/verify.test.ts",
-          "href": "server/test/transparency/verify.test.ts"
-        },
-        {
-          "label": "server/test/transparency/against-log.test.ts",
-          "href": "server/test/transparency/against-log.test.ts"
-        },
-        {
-          "label": "server/test/transparency/cli-transparency.test.ts",
-          "href": "server/test/transparency/cli-transparency.test.ts"
-        },
-        {
-          "label": "server/docs/transparency-checkpoints.md",
-          "href": "server/docs/transparency-checkpoints.md"
-        }
-      ],
-      "evidence_text": "[server/src/transparency/checkpoint.ts](server/src/transparency/checkpoint.ts); [server/src/transparency/emitter.ts](server/src/transparency/emitter.ts); [server/src/transparency/verify.ts](server/src/transparency/verify.ts); [server/src/transparency/against-log.ts](server/src/transparency/against-log.ts); [server/test/transparency/emitter.test.ts](server/test/transparency/emitter.test.ts); [server/test/transparency/verify.test.ts](server/test/transparency/verify.test.ts); [server/test/transparency/against-log.test.ts](server/test/transparency/against-log.test.ts); [server/test/transparency/cli-transparency.test.ts](server/test/transparency/cli-transparency.test.ts); [server/docs/transparency-checkpoints.md](server/docs/transparency-checkpoints.md)",
-      "bounds": "Tests prove the format and verifier properties: forged signatures rejected, counter rollback/gap/duplicate and replaced-checkpoint linkage detected, tampered counters detected, fail-closed emission (no unsigned or partial checkpoint on any failure). Offline completeness: a clean PASS / exit 0 means \"verified complete from genesis with the authentic genesis sentinel\" and nothing else. A bundle whose earliest checkpoint is counter N>1 FAILS by default (withheld-prefix `counter_prefix_missing`); a counter-1 record whose `previous_checkpoint_hash` is not the genesis sentinel (`\"GENESIS\"`) FAILS as a forged/withheld origin (`genesis_sentinel_mismatch`) and `--allow-partial` cannot launder it; a misplaced genesis sentinel on a non-earliest record FAILS (`genesis_sentinel_misplaced`). A suffix fragment verifies only under explicit `--allow-partial`, which returns the DISTINCT verdict `PARTIAL` and the dedicated exit code `10` (never PASS / exit 0), so no caller gating on verdict or exit code can read incomplete evidence as a complete-from-genesis verification. Host (`--against-log`) detection: tail truncation, content alteration, and non-prefix in-window deletion are detected against the live log; deletion of the LOWEST covered entry (which mimics rotation by raising the live floor) is detected ONLY when the master-key-MAC'd rotation anchor authenticates the cut (requires the fortress passphrase) and otherwise FAILS closed (`rotation_floor_unauthenticated`). A host PASS therefore means \"the live log matches the signed root over the covered window, OR a pruned prefix was proven by an authenticated rotation anchor\"; a host run that emits only a `merkle root not recomputed` note is NOT evidence the live log matches the signed root. What this row does NOT claim: that the wall was enforcing on the wire (enforcement claims trace to the Castle Wall drill rows, not to this format); the emitting binary hash is self-reported; there is no hosted transparency log and no external anchoring; publishing is a manual operator action. No third-party cross-host verification drill has been captured yet. Under the [Proof-of-Control working draft's tier language](https://github.com/LFDT-ProofOfControl/ov-poc-standard) (C7.1.5, LF Decentralized Trust, public comment to 2026-10-30, not a final standard), a system that evidences evaluation without mediating the effect channel may claim Tier 1 to 2 only; this row does not adopt, implement or claim a tier.",
-      "next": "Cross-host drill: operator publishes a bundle from the enforcement host, an independent party verifies it offline on a different machine with only the published key, and a deliberately truncated log on the host is caught by --against-log; then external anchoring (e.g., Sigstore Rekor) for operator-independent proof."
+      "status": "not_implemented",
+      "evidence": [],
+      "evidence_text": "none",
+      "bounds": "Retired in the approved Wave 1B simplification; this capability is not shipped.",
+      "next": "No current claim."
     },
     {
       "claim": "Sovereign encrypted memory custody (Rung 1, candidate)",
@@ -721,116 +641,29 @@
     {
       "claim": "Signed model-catalog verification (Rung 2 S1, catalog v3)",
       "platform": "Cross-platform server library surface; no host boot-path wiring",
-      "status": "partial",
-      "evidence": [
-        {
-          "label": "PR #1361",
-          "href": "https://github.com/eriknewton/sanctuary-framework/pull/1361"
-        },
-        {
-          "label": "server/src/intelligence/model-catalog-v3.ts",
-          "href": "server/src/intelligence/model-catalog-v3.ts"
-        },
-        {
-          "label": "server/test/intelligence/model-catalog-v3.test.ts",
-          "href": "server/test/intelligence/model-catalog-v3.test.ts"
-        },
-        {
-          "label": "server/test/intelligence/model-catalog-v3-schema.test.ts",
-          "href": "server/test/intelligence/model-catalog-v3-schema.test.ts"
-        },
-        {
-          "label": "server/test/intelligence/model-catalog-v3-package.test.ts",
-          "href": "server/test/intelligence/model-catalog-v3-package.test.ts"
-        }
-      ],
-      "evidence_text": "[PR #1361](https://github.com/eriknewton/sanctuary-framework/pull/1361); [server/src/intelligence/model-catalog-v3.ts](server/src/intelligence/model-catalog-v3.ts); [server/test/intelligence/model-catalog-v3.test.ts](server/test/intelligence/model-catalog-v3.test.ts); [server/test/intelligence/model-catalog-v3-schema.test.ts](server/test/intelligence/model-catalog-v3-schema.test.ts); [server/test/intelligence/model-catalog-v3-package.test.ts](server/test/intelligence/model-catalog-v3-package.test.ts)",
-      "bounds": "The verification API is built and tested: signed catalog v3, catalog-index v1, and overlay v1 structures verify against a compiled key policy and a byte-pinned schema-digest manifest, with every commitment recomputed from bytes and canonical Ed25519 decoding. There is no production consumer yet: the MCP server boot path does not call this module, so a verified result here does not mean any shipped model-selection surface reads it. Publishing a signed catalog asset is an owner-gated decision that has not been made.",
-      "next": "A wired-consumer test against the real server composition root, run once a signed catalog or overlay asset is published, proving a shipped model-selection surface reads and verifies it."
+      "status": "not_implemented",
+      "evidence": [],
+      "evidence_text": "Removed in Wave 1A simplification. Historical source is preserved on the pre-simplification archive branch.",
+      "bounds": "This subsystem is no longer shipped.",
+      "next": "Reintroduction requires new implementation evidence."
     },
     {
       "claim": "Fleet licensing and node-count enforcement (first paid tier)",
       "platform": "Cross-platform server, CLI, and daemon federation roster",
-      "status": "partial",
-      "evidence": [
-        {
-          "label": "PR #868",
-          "href": "https://github.com/eriknewton/sanctuary-framework/pull/868"
-        },
-        {
-          "label": "PR #871",
-          "href": "https://github.com/eriknewton/sanctuary-framework/pull/871"
-        },
-        {
-          "label": "PR #888",
-          "href": "https://github.com/eriknewton/sanctuary-framework/pull/888"
-        },
-        {
-          "label": "PR #889",
-          "href": "https://github.com/eriknewton/sanctuary-framework/pull/889"
-        },
-        {
-          "label": "PR #890",
-          "href": "https://github.com/eriknewton/sanctuary-framework/pull/890"
-        },
-        {
-          "label": "PR #1338",
-          "href": "https://github.com/eriknewton/sanctuary-framework/pull/1338"
-        },
-        {
-          "label": "server/test/entitlement",
-          "href": "server/test/entitlement"
-        },
-        {
-          "label": "server/test/cli/fleet.test.ts",
-          "href": "server/test/cli/fleet.test.ts"
-        },
-        {
-          "label": "server/test/cli/license.test.ts",
-          "href": "server/test/cli/license.test.ts"
-        },
-        {
-          "label": "server/test/principal-policy/fleet-daemon-enforcement.test.ts",
-          "href": "server/test/principal-policy/fleet-daemon-enforcement.test.ts"
-        },
-        {
-          "label": "server/test/principal-policy/fleet-roster.test.ts",
-          "href": "server/test/principal-policy/fleet-roster.test.ts"
-        }
-      ],
-      "evidence_text": "[PR #868](https://github.com/eriknewton/sanctuary-framework/pull/868); [PR #871](https://github.com/eriknewton/sanctuary-framework/pull/871); [PR #888](https://github.com/eriknewton/sanctuary-framework/pull/888); [PR #889](https://github.com/eriknewton/sanctuary-framework/pull/889); [PR #890](https://github.com/eriknewton/sanctuary-framework/pull/890); [PR #1338](https://github.com/eriknewton/sanctuary-framework/pull/1338); [server/test/entitlement](server/test/entitlement); [server/test/cli/fleet.test.ts](server/test/cli/fleet.test.ts); [server/test/cli/license.test.ts](server/test/cli/license.test.ts); [server/test/principal-policy/fleet-daemon-enforcement.test.ts](server/test/principal-policy/fleet-daemon-enforcement.test.ts); [server/test/principal-policy/fleet-roster.test.ts](server/test/principal-policy/fleet-roster.test.ts)",
-      "bounds": "License issuance, the tamper-evident ledger with anti-rollback anchoring, signed revocation, and node-count enforcement on the daemon federation roster are built and tested, including restart durability for the roster itself. The public roadmap states a durable node-count reboot-survival result; no captured drill artifact for that result is checked into this repository, so this row cites the test and PR evidence rather than a drill citation, and the reboot-survival figure should be read as roadmap-asserted rather than matrix-proven. Scope is licensing and node-count enforcement only: the operator add-machine enrollment flow and the signed compliance-attestation export are separate, later slices and are not covered by this row.",
-      "next": "A coordinator-verified reboot-survival result for the node-count enforcement path, recorded in the internal drill register; the add-machine enrollment flow and the compliance-attestation export reaching their own proven or partial rows once they ship."
+      "status": "not_implemented",
+      "evidence": [],
+      "evidence_text": "none",
+      "bounds": "Retired in the approved Wave 1B simplification; this capability is not shipped.",
+      "next": "No current claim."
     },
     {
       "claim": "Signed model manifest verified at provisioning (Rung 2 activation)",
       "platform": "Cross-platform server and CLI (`sanctuary init` and `sanctuary protect` with `--provision-local-intelligence`); interactive terminal required; Windows needs a manual Ollama install",
-      "status": "partial",
-      "evidence": [
-        {
-          "label": "server/src/intelligence/packaged-model-manifest.ts",
-          "href": "server/src/intelligence/packaged-model-manifest.ts"
-        },
-        {
-          "label": "server/test/intelligence/packaged-model-manifest.test.ts",
-          "href": "server/test/intelligence/packaged-model-manifest.test.ts"
-        },
-        {
-          "label": "server/test/wrap/local-intelligence.test.ts",
-          "href": "server/test/wrap/local-intelligence.test.ts"
-        },
-        {
-          "label": "server/test/scripts/sign-model-manifest-v2.test.ts",
-          "href": "server/test/scripts/sign-model-manifest-v2.test.ts"
-        },
-        {
-          "label": "docs/local-intelligence.md",
-          "href": "docs/local-intelligence.md"
-        }
-      ],
-      "evidence_text": "[server/src/intelligence/packaged-model-manifest.ts](server/src/intelligence/packaged-model-manifest.ts); [server/test/intelligence/packaged-model-manifest.test.ts](server/test/intelligence/packaged-model-manifest.test.ts); [server/test/wrap/local-intelligence.test.ts](server/test/wrap/local-intelligence.test.ts); [server/test/scripts/sign-model-manifest-v2.test.ts](server/test/scripts/sign-model-manifest-v2.test.ts); [docs/local-intelligence.md](docs/local-intelligence.md); exact-artifact activation drill on the signed v1.8.4 build on a clean macOS host, 2026-09-06 (twelve pre-declared observation classes incl. verification before pull, tampered and foreign-signed refusal before any download, dashboard route attribution, and restoration; record held in the internal drill register)",
-      "bounds": "The provisioning ceremony reads the Sanctuary-signed model manifest shipped inside the package, applies a byte cap and the shared V2 parser, verifies the Ed25519 signature against a dedicated model-catalog root key pinned in the build, checks the build-time byte pin, and refuses with a named audited reason before any model pull; an operator may supply a newer signed manifest by path, verified identically. Tests prove the loader, the wired composition root, and the signing tool round trip. Bounds: light assurance only (the check confirms the digest Ollama reports for each model, not every model byte on disk); no network discovery of newer manifests, so a packaged manifest can be stale; the byte pin covers an altered asset inside an otherwise intact package, and only the package's release provenance covers a rewritten package. Host evidence exists for macOS only (the 2026-09-06 exact-artifact drill); Linux and Windows activation have no host evidence, and the row stays `partial` because the verification is digest-level, not byte-level.",
-      "next": "Byte-level model verification (reading every model layer on disk against the signed manifest) before the bound can be lifted; activation drills on Linux and Windows hosts before the platform column widens."
+      "status": "not_implemented",
+      "evidence": [],
+      "evidence_text": "Removed in Wave 1A simplification. Historical source is preserved on the pre-simplification archive branch.",
+      "bounds": "This subsystem is no longer shipped.",
+      "next": "Reintroduction requires new implementation evidence."
     },
     {
       "claim": "Credential surrogacy at the egress gate (agent is never issued a bound secret)",

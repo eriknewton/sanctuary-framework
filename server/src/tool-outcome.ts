@@ -119,33 +119,12 @@ const OUTCOME_PREDICATES = {
     const texts = textItems(result);
     return texts !== undefined && texts.length === 2 && isSuccessBody(texts[1]!);
   },
-  // One JSON object. A preview whose trust-record write was refused for
-  // ownership or admission carries verification.record_error; whether this
-  // call was permitted to record is a verdict, so that body is a refusal even
-  // though its attestation was signed. Must match the record_error field
-  // handshake_exchange builds in handshake/tools.ts.
-  handshake_preview: (result: unknown): boolean => {
-    const body = standardBody(result);
-    if (body === undefined) return false;
-    const verification = body.verification;
-    return !(typeof verification === "object" && verification !== null
-      && Object.hasOwn(verification, "record_error"));
-  },
   // One JSON object. A signal the hourly admission limit refused says
   // ok: false, and an admission verdict is a refusal. Must match the
   // rate-limited body sanctuary_distress builds in distress/tools.ts.
   distress_signal: (result: unknown): boolean => {
     const body = standardBody(result);
     return body !== undefined && body.ok !== false;
-  },
-  // One JSON object. A signing request the key-17 policy or the operator
-  // denied says status: "denied", on the request path and the poll path
-  // alike, and a policy verdict is a refusal; pending_approval stays the
-  // documented answer that carries the request id to poll. Must match the
-  // Erc8004ToolResponse status values in key-17/erc8004-tools.ts.
-  erc8004_signing: (result: unknown): boolean => {
-    const body = standardBody(result);
-    return body !== undefined && body.status !== "denied";
   },
 } as const;
 
@@ -162,13 +141,6 @@ export const TOOL_OUTCOME_PREDICATE_NAMES = Object.freeze(
  */
 export const TOOL_OUTCOME_SHAPES: Readonly<Record<string, ToolOutcomeShape>> = Object.freeze({
   "audit_export_siem": "siem_export",
-  "bootstrap_create_escrow": "standard",
-  "bootstrap_provide_guarantee": "standard",
-  "bridge_attest": "standard",
-  "bridge_commit": "standard",
-  "bridge_verify": "standard",
-  "compliance_eu_ai_act_annex_iii_classify": "standard",
-  "compliance_generate_eu_ai_act_bundle": "standard",
   "context_gate_apply_template": "standard",
   "context_gate_enforcer_configure": "standard",
   "context_gate_enforcer_status": "standard",
@@ -179,18 +151,8 @@ export const TOOL_OUTCOME_SHAPES: Readonly<Record<string, ToolOutcomeShape>> = O
   "disclosure_evaluate": "standard",
   "disclosure_set_policy": "standard",
   "exec_attest": "standard",
-  "federation_peers": "standard",
-  "federation_status": "standard",
-  "federation_trust_evaluate": "standard",
   "governor_reset": "standard",
   "governor_status": "standard",
-  "handshake_abort": "standard",
-  "handshake_complete": "standard",
-  "handshake_exchange": "handshake_preview",
-  "handshake_initiate": "standard",
-  "handshake_respond": "standard",
-  "handshake_status": "standard",
-  "handshake_verify_attestation": "standard",
   "identity_create": "standard",
   "identity_import": "standard",
   "identity_list": "standard",
@@ -221,14 +183,6 @@ export const TOOL_OUTCOME_SHAPES: Readonly<Record<string, ToolOutcomeShape>> = O
   "principal_policy_view": "standard",
   "proof_commitment": "standard",
   "proof_reveal": "standard",
-  "reputation_export": "standard",
-  "reputation_import": "standard",
-  "reputation_publish": "standard",
-  "reputation_query": "standard",
-  "reputation_query_weighted": "standard",
-  "reputation_record": "standard",
-  "sanctuary/resolve_erc8004_identity": "standard",
-  "sanctuary/sign_erc8004_identity": "erc8004_signing",
   "sanctuary_active_protections": "standard",
   "sanctuary_audit_search": "standard",
   "sanctuary_bootstrap": "standard",
@@ -243,7 +197,6 @@ export const TOOL_OUTCOME_SHAPES: Readonly<Record<string, ToolOutcomeShape>> = O
   "sanctuary_help": "standard",
   "sanctuary_hide": "standard",
   "sanctuary_link_to_human": "standard",
-  "sanctuary_local_task": "standard",
   "sanctuary_policy_status": "standard",
   "sanctuary_recall": "standard",
   "sanctuary_remember": "standard",
@@ -256,9 +209,6 @@ export const TOOL_OUTCOME_SHAPES: Readonly<Record<string, ToolOutcomeShape>> = O
   "sdw_memory_provenance_migrate": "standard",
   "sdw_memory_provenance_migration_status": "standard",
   "sdw_memory_provenance_repair_completion_marker": "standard",
-  "shr_gateway_export": "standard",
-  "shr_generate": "standard",
-  "shr_verify": "standard",
   "sovereignty_audit": "sovereignty_report",
   "sovereignty_profile_generate_prompt": "standard",
   "sovereignty_profile_get": "standard",

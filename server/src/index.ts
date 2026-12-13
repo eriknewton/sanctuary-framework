@@ -18,9 +18,8 @@ import { readDistressConfig } from "./distress/config.js";
 import { deliverDistressLocally } from "./distress/local-delivery.js";
 import { loadOrCreateLocalListenerSecret } from "./distress/local-secret.js";
 import { AuditLog } from "./operational/audit-log.js";
-import { recoverInterruptedExitImportsOrThrow } from "./exit/bundle.js";
+import { recoverInterruptedExitImportsOrThrow } from "./sdw/memory-provenance-signer-prune-journal.js";
 import { createDisclosureTools } from "./disclosure/tools.js";
-import { createReputationTools } from "./reputation/tools.js";
 import { loadPrincipalPolicy, MalformedPrincipalPolicyError } from "./principal-policy/loader.js";
 import type { IdentityManager } from "./cognitive/tools.js";
 import {
@@ -49,16 +48,6 @@ import {
   makeRedirectResolverFromPolicySupplier,
 } from "./principal-policy/channels/aggregator-backed-channel.js";
 import { AggregatorPayloadStore } from "./principal-policy/aggregator-store.js";
-import { SentinelFindingStore } from "./sentinel/sentinel-finding-store.js";
-import { SentinelRegistry } from "./sentinel/sentinel-registry.js";
-import { SentinelDispatcher } from "./sentinel/sentinel-dispatcher.js";
-import { AnomalyPipelineDispatcher } from "./anomaly-detection/anomaly-pipeline.js";
-import { ThresholdConfigStore } from "./auto-trigger/threshold-config-store.js";
-import {
-  ActionDispatcher,
-  AutoTriggerActionRegistry,
-} from "./auto-trigger/action-dispatcher.js";
-import { CalibrationSuggester } from "./auto-trigger/calibration-suggester.js";
 import { UnifiedInboxBridge } from "./principal-policy/unified-inbox-bridge.js";
 import { UnifiedInboxPrefsStore } from "./principal-policy/unified-inbox-prefs-store.js";
 import { UnifiedInboxStore } from "./principal-policy/unified-inbox-store.js";
@@ -66,19 +55,8 @@ import {
   UnifiedInboxRetentionPolicyStore,
 } from "./principal-policy/unified-inbox-retention-policy.js";
 import { UnifiedInboxScheduler } from "./principal-policy/unified-inbox-scheduler.js";
-import { HandoffLog } from "./coordination/handoff-log.js";
-import { HandoffEventBridge } from "./coordination/handoff-routes.js";
-import { WorkflowStateTracker } from "./coordination/workflow-state-tracker.js";
-import { TrapRegistry } from "./honeypot/trap-registry.js";
-import { TrapStore } from "./honeypot/trap-store.js";
-import { ToolCallTrapRuntime } from "./honeypot/tool-call-trap-runtime.js";
-import { CredentialTrapRuntime } from "./honeypot/credential-trap-runtime.js";
-import { HONEYPOT_AUDIT_OPS } from "./honeypot/types.js";
-import { PHI1_BASELINE_CATALOG } from "./sentinel/sentinels/index.js";
-import { loadSentinelSubscriptions } from "./sentinel/subscription-store.js";
 import { createPrincipalPolicyTools } from "./principal-policy/tools.js";
 import { createServer, type ToolDefinition } from "./router.js";
-import { composeLocalTask, type ComposedLocalTask, type LocalTaskStatus, type LocalTaskTestSeams } from "./local-recompile/compose.js";
 import { assertToolOutcomesRegistered } from "./tool-outcome.js";
 import { DenialLedger } from "./agent-native/denial-ledger.js";
 import { toolResult } from "./router.js";
@@ -88,10 +66,6 @@ import {
 import { createAgentNativeCooperativeTools } from "./agent-native/cooperative-surface.js";
 import { buildServerInstructions, type InstructionsSession } from "./agent-native/capabilities-catalog.js";
 import type { SessionBindingState } from "./agent-native/session-binding-state.js";
-import { createSHRTools } from "./shr/tools.js";
-import { createHandshakeTools } from "./handshake/tools.js";
-import { createFederationTools } from "./federation/tools.js";
-import { createBridgeTools } from "./bridge/tools.js";
 import { createAuditTools } from "./audit/tools.js";
 import {
   consumeResetHistoryMarker,
@@ -107,7 +81,6 @@ import { createOperationalHardeningTools } from "./operational/hardening-tools.j
 import { SovereigntyProfileStore } from "./sovereignty-profile.js";
 import { createSovereigntyProfileTools } from "./sovereignty-profile-tools.js";
 import { InjectionDetector } from "./security/injection-detector.js";
-import { createDispatcherWiredCompiledContextScanner } from "./compiled-context/runtime.js";
 import { ClientManager } from "./proxy/client-manager.js";
 import { ProxyRouter } from "./proxy/proxy-router.js";
 import {
@@ -140,22 +113,12 @@ import {
 import { createMemoryProvenanceBadSignerTools } from "./sdw/memory-provenance-bad-signer-tools.js";
 import { MemoryProvenanceSignerPruner } from "./sdw/memory-provenance-signer-prune.js";
 import { createMemoryProvenanceSignerPruneTool } from "./sdw/memory-provenance-signer-prune-tools.js";
-import { KnownSignersStore } from "./reputation/known-signers-store.js";
+import { KnownSignersStore } from "./cognitive/known-signers-store.js";
 import { StorageSnapshotSdwInventorySource } from "./sdw/export.js";
 import { fromBase64url } from "./core/encoding.js";
-import { initializedFortressExists } from "./evidence-pack/existing-fortress.js";
+import { initializedFortressExists } from "./core/existing-fortress.js";
 import { FORTRESS_STATE_DIRECTORY } from "./core/custody-markers.js";
 import { join as joinPath, resolve as resolvePath } from "node:path";
-import { createComplianceTools } from "./compliance/eu_ai_act/generator.js";
-import { createErc8004Tools } from "./key-17/erc8004-tools.js";
-import { createErc8004ResolveTools } from "./key-17/erc8004-resolve.js";
-import {
-  erc8004RpcDestination,
-  type Erc8004RegistryEgressGate,
-} from "./key-17/erc8004-registry-confirm.js";
-import { DefaultPolicyGate } from "./key-17/policy-gate.js";
-import { evaluateEgressGate } from "./policy-engine/egress-gate.js";
-import { buildNullPolicy } from "./policy-engine/null-policy.js";
 import {
   establishMaster,
   checkCastlePinCustody,
@@ -168,12 +131,10 @@ import {
   isOperatorSuppliedCredential,
   resolveHostLocalBootCredential,
 } from "./wrap/custody-credential.js";
-import { decrypt } from "./core/encryption.js";
 import { derivePurposeKey, IDENTITY_ENCRYPTION_PURPOSE } from "./core/key-derivation.js";
 import {
   observeWitnessEpoch,
   evaluateAndEnforceRollback,
-  evaluateAndEnforceRekorCounterFloor,
 } from "./core/anti-rollback.js";
 import { crossCheckConfigBaseline } from "./core/config-baseline.js";
 import {
@@ -187,12 +148,6 @@ import {
   buildV11Bindings,
   fortressIdFromStoragePath,
 } from "./dashboard/v1_1/wiring.js";
-import { OperatorAuthorizationSpentStore } from "./v1/operator-authorization-spent-store.js";
-import { SubstrateSelector } from "./intelligence/selector.js";
-import { installConsentGatedRedactor } from "./intelligence/privacy-tier2-redactor.js";
-// Boot refuses on every local-intelligence wiring failure; this names which
-// condition refused it (see the checkpoint site below).
-import { describeIntelligenceBootFailure } from "./intelligence/policy-store.js";
 // Agent-facing audit redaction (property #11, no-policy-inference). Single-sourced
 // in operational/agent-audit-redaction.ts so the redact-key set is shared by
 // the agent-facing audit READ here (monitor_audit_log) and the agent-facing audit
@@ -222,9 +177,8 @@ export interface SanctuaryServer {
   auditLog: AuditLog;
   policy: PrincipalPolicy;
   /** The local task tool's arming state and worker liveness, for operator surfaces only. */
-  localTask: LocalTaskStatus;
   /**
-   * Idempotent async cleanup: stop MCP admission, sentinel/anomaly/inbox
+   * Idempotent async cleanup: stop MCP admission, inbox
    * ticks, the selected approval channel (dashboard or webhook), and proxy
    * clients; then flush inbox persistence, save the baseline, and flush the
    * audit log. Aggregates errors rather than swallowing them. Does NOT
@@ -374,15 +328,6 @@ export async function createSanctuaryServer(options?: {
   __testReadStoredPassphrase?: typeof readStoredPassphrase;
   /** TEST ONLY: fake the machine-local custody-key read used by hands-free boot. */
   __testReadKeychainCustody?: typeof readKeychainCustodyKeyStatus;
-  /**
-   * TEST ONLY, honoured only when process.env.VITEST is set: the local task
-   * tool's composition seams. `spawnWorker` opts in to starting the worker;
-   * `auditLogConfig` passes retention caps to the shared audit log. No other
-   * src/ file names this option (test/structure/local-task-test-seams.test.ts).
-   */
-  __testLocalTask?: LocalTaskTestSeams & {
-    auditLogConfig?: { maxEntries?: number; maxTotalSizeBytes?: number };
-  };
   // MUST MATCH the same pair of seams on the standalone dashboard boot:
   // `__testReadStoredPassphrase` / `__testReadKeychainCustody` on
   // `StandaloneDashboardOptions` in `src/dashboard-standalone.ts`. Both boots
@@ -533,9 +478,7 @@ export async function createSanctuaryServer(options?: {
   }
   const constructionWork = new ConstructionWork();
   let startupScreen: ResponseScreen | undefined;
-  let startupLocalTask: ComposedLocalTask | undefined;
   // The local task seams exist only for the test suite; a production boot ignores them.
-  const testLocalTask = process.env.VITEST ? options?.__testLocalTask : undefined;
   try {
   const responseScreen = new ResponseScreen(); // Host lifetime begins tainted, independent of proxy configuration.
   startupScreen = responseScreen;
@@ -545,12 +488,7 @@ export async function createSanctuaryServer(options?: {
   const recoveryKey = custody.mintedRecoveryKey;
 
   // 5. Initialize audit log
-  const auditLog = new AuditLog(storage, masterKey, testLocalTask?.auditLogConfig);
-
-  // 5b. G-2 (coordinator gate, 2026-08-22): roll back any interrupted
-  // exit-import BEFORE any other subsystem below reads or writes storage,
-  // and refuse to boot if that rollback cannot be confirmed complete
-  // (register id EXIT-JOURNAL-DIVERGE-01).
+  const auditLog = new AuditLog(storage, masterKey);
   await recoverInterruptedExitImportsOrThrow(storage, auditLog);
 
   // 5rb. Anti-rollback Stage 1 boot cross-check. Compare the on-disk custody
@@ -623,58 +561,6 @@ export async function createSanctuaryServer(options?: {
     // does), so a detector bug cannot become a lockout generator.
     console.error(
       "Sanctuary: anti-rollback boot cross-check could not complete: " +
-        (err instanceof Error ? err.message : String(err))
-    );
-  }
-
-  // 5rb2. Anti-rollback Stage 2 boot cross-check (Rekor counter-floor).
-  // Applies when transparency anchoring is ENABLED *or* anchor receipts are
-  // present on disk (so a disk-write attacker cannot dodge Stage 2 by deleting
-  // or rolling back the config while preserving receipts). Compares the on-disk
-  // transparency counter floor against the highest LOCALLY-RECORDED anchored
-  // counter (the highest counter for which a valid local anchor receipt — whose
-  // counter the external Rekor log also remembers — survives on disk; resolved
-  // OFFLINE, no network). A floor below it is a transparency-floor rollback of
-  // an anchored fortress that preserved its receipts; it WARNS LOUD, emits the
-  // same P1-shaped `custody_rollback_suspected` finding, and FREEZES
-  // trust-bearing writes via the SAME marker Stage 1 uses (cleared by
-  // `restore-attest`). Boot is NEVER refused. OFFLINE-ONLY: a coordinated
-  // rollback that also deletes the higher receipts needs online Rekor
-  // enumeration (Stage 2b) or Stage-4 hardware. Composes with the Stage 1
-  // cross-check above; either freeze gates enforceCustodyFloor.
-  try {
-    const rekorFloor = await evaluateAndEnforceRekorCounterFloor({
-      storage,
-      master: masterKey,
-      fortressId: fortressIdFromStoragePath(config.storage_path),
-    });
-    if (rekorFloor.verdict.kind === "rollback-suspected") {
-      await auditLog.appendCritical({
-        layer: "l2",
-        operation: "custody_rollback_suspected",
-        identity_id: fortressIdFromStoragePath(config.storage_path),
-        result: "failure",
-        details: {
-          stage: 2,
-          witness_source: "external Rekor transparency counter floor",
-          on_disk_transparency_floor: rekorFloor.verdict.onDiskFloor,
-          highest_externally_anchored_counter:
-            rekorFloor.verdict.highestAnchoredCounter,
-          notes: rekorFloor.verdict.notes,
-          trust_bearing_writes_frozen: true,
-          remediation: "sanctuary restore-attest (fortress passphrase required)",
-        },
-      });
-      // SAFETY: stderr is the operator-facing channel for boot diagnostics.
-      if (rekorFloor.banner) console.error(rekorFloor.banner);
-    }
-  } catch (err) {
-    // Same fail-safe as Stage 1: a failure to RUN the Stage 2 cross-check must
-    // never block boot (it does not by itself freeze writes — only a positive
-    // detection does).
-    console.error(
-      "Sanctuary: anti-rollback Stage 2 (Rekor counter-floor) boot cross-check " +
-        "could not complete: " +
         (err instanceof Error ? err.message : String(err))
     );
   }
@@ -965,7 +851,7 @@ export async function createSanctuaryServer(options?: {
       // and the disclosure/reputation layers report configured-vs-verified, not
       // observed enforcement. Describe what the tool actually returns.
       description:
-        "Report this instance's health and sovereignty posture: overall state (healthy/degraded/compromised), versions, Castle Wall status (active/unknown/not_configured depending on what runtime detector is wired in), and audit/state/egress posture, plus any active degradations. The castle_wall block also carries vault_provision when this vault records one: not_yet_walled means this vault is not on this machine's Castle Wall, which is a separate question from whether a wall is running here, so a healthy wall runtime is not protection for this vault while that value stands. Disclosure and reputation layers report configured-but-unverified posture, not observed enforcement. Read-only, unsigned local status: for a signed, shareable sovereignty advertisement use shr_generate instead. The castle_wall_liveness field is the evaluator's wall, agent and coverage verdict at report time, not a continuously fresh badge.",
+        "Report this instance's health and sovereignty posture: overall state (healthy/degraded/compromised), versions, Castle Wall status (active/unknown/not_configured depending on what runtime detector is wired in), and audit/state/egress posture, plus any active degradations. The castle_wall block also carries vault_provision when this vault records one: not_yet_walled means this vault is not on this machine's Castle Wall, which is a separate question from whether a wall is running here, so a healthy wall runtime is not protection for this vault while that value stands. Disclosure and reputation layers report configured-but-unverified posture, not observed enforcement. Read-only, unsigned local status; signed sovereignty reports are not available. The castle_wall_liveness field is the evaluator's wall, agent and coverage verdict at report time, not a continuously fresh badge.",
       inputSchema: { type: "object", properties: {} },
       handler: async () => {
         const { buildHealthEvidenceReport, castleWallSnapshotForHealthReport } =
@@ -1117,34 +1003,28 @@ export async function createSanctuaryServer(options?: {
             },
           },
           l4: {
-            implemented: true,
-            interfaces: ["ReputationStore", "TrustBootstrap"],
-            modes: [config.reputation.mode],
+            implemented: false,
+            interfaces: [],
+            modes: [],
             properties: {
-              // Honest grades: the reputation/SHR/attestation surfaces now
-              // report "unknown" when telemetry is unavailable, and there is no
-              // "proven" ASSURANCE_MATRIX row for earned-reputation or
-              // trust-bootstrapping. "partial" matches the live surfaces rather
-              // than over-declaring a fully-realized capability the human-facing
-              // tools were just corrected to stop claiming.
-              "S4.1_earned_reputation": "partial",
-              "S4.2_participant_owned": "partial",
-              "S4.5_sybil_resistance": "documented",
-              "S4.7_trust_bootstrapping": "partial",
+              "S4.1_earned_reputation": "not_implemented",
+              "S4.2_participant_owned": "not_implemented",
+              "S4.5_sybil_resistance": "not_implemented",
+              "S4.7_trust_bootstrapping": "not_implemented",
             },
           },
         },
         composition: {
           sim_version: "1.0",
           spf_supported: false,
-          shr_supported: true,
+          shr_supported: false,
           delegation_depth: 1,
         },
         limitations: [
           "Cognitive sovereignty provides local identity signing and encrypted state; hardware-backed key custody and complete state integrity and portability are not proven.",
           "Operational isolation reports process-level evidence; confidential execution in a TEE is not established.",
           "Selective disclosure exposes tools for hash commitments, Pedersen commitments, proofs of knowledge and range proofs. These do not show that a committed value is true, and no general-purpose proof system is offered.",
-          "Verifiable reputation records are locally signed and self-held. Escrow entries are local intent records that hold no collateral, and Sybil resistance is not established.",
+          "Reputation, escrow, trust bootstrapping, and signed sovereignty reports are not implemented.",
           "Spec license: CC-BY-4.0 | Code license: Apache-2.0",
         ],
       });
@@ -1153,75 +1033,6 @@ export async function createSanctuaryServer(options?: {
 
   // 11. Create L3 tools
   const { tools: l3Tools } = createDisclosureTools(storage, masterKey, auditLog);
-
-  // 12. Create Handshake tools (sovereignty handshake protocol)
-  // Must be created before L4 so handshakeResults can feed tier resolution
-  const { tools: handshakeTools, handshakeResults, handshakeResultWriterOrigins } = createHandshakeTools(
-    config,
-    identityManager,
-    masterKey,
-    auditLog,
-    {
-      autoPublishHandshakes: config.verascore.auto_publish_handshakes,
-      verascoreUrl: config.verascore.url,
-    }
-  );
-
-  // 13. Create L4 tools (reputation with sovereignty-gated tiers)
-  // Produces the ReputationStore that feeds SHR L4 evidence, so create
-  // this before the SHR tools.
-  const { tools: l4Tools, reputationStore } = createReputationTools(
-    storage,
-    masterKey,
-    identityManager,
-    auditLog,
-    handshakeResults,
-    config.verascore.url,
-    config
-  );
-
-  // 14. Create SHR tools (machine-readable sovereignty health report).
-  // Receives the reputationStore so the generator can emit L4 degradation
-  // evidence (NO_REPUTATION_HISTORY, LOW_TIER_DOMINANCE, STALE_REPUTATION,
-  // DISPUTE_ON_RECORD, NO_VERASCORE_LINK).
-  const { tools: shrTools } = createSHRTools(
-    config,
-    identityManager,
-    masterKey,
-    auditLog,
-    reputationStore
-  );
-
-  // 14b. Create Federation tools (MCP-to-MCP)
-  const { tools: federationTools } = createFederationTools(
-    auditLog,
-    handshakeResults,
-    identityManager,
-    handshakeResultWriterOrigins
-  );
-
-  // 14c. Create Bridge tools (Concordia integration). `reputationStore` is
-  // the SAME instance createReputationTools (step 13) constructed and
-  // returned — NOT a second `new ReputationStore(...)` (LD3 gate
-  // fix-round-2, MUST-FIX 2). Before this fix, createBridgeTools built its
-  // own ReputationStore internally, so this live server ran TWO independent
-  // in-memory admission locks and quota views over the SAME `_reputation`
-  // storage backend: a concurrent reputation_record (through step 13's
-  // store) and bridge_attest (through this factory's OWN, separate store)
-  // could each observe pre-write headroom on their own store's view and
-  // both write, overshooting MAX_REPUTATION_RECORDS(_PER_ORIGIN) together —
-  // a per-instance admission lock only serializes callers that share the
-  // SAME instance. Injecting the one store built at step 13 makes this the
-  // only ReputationStore construction reachable in the live server's
-  // composition graph.
-  const { tools: bridgeTools } = createBridgeTools(
-    storage,
-    masterKey,
-    identityManager,
-    auditLog,
-    reputationStore,
-    handshakeResults
-  );
 
   // 14d2. Create SIEM Export tools (Tier 1: CEF, OCSF, ECS, and raw Cortex events for XDM modeling)
   const { tools: siemTools } = createSIEMTools(auditLog, currentSessionBinding);
@@ -1267,33 +1078,6 @@ export async function createSanctuaryServer(options?: {
   // 14h. Create Sovereignty Profile tools
   const { tools: profileTools } = createSovereigntyProfileTools(profileStore, auditLog);
 
-  // 14i. Construct the per-fortress Sentinel/Anomaly finding store HERE,
-  // ahead of both the embedded-dashboard wiring below (which used to
-  // construct its OWN independent instance inside `buildV11Bindings`) and
-  // the sentinel-dispatch boot path further down (step "v1.3 WP-V1.3-1
-  // Phi-1"). MUST-FIX 5 (fix-round-2 RECHECK): those were previously TWO
-  // separate `SentinelFindingStore` objects reading/writing the SAME
-  // storage namespace for the SAME fortress, each with its own in-memory
-  // filter index (sentinel-finding-store.ts's `this.index`) — a write
-  // through one instance never updated the other's index, so a query
-  // against whichever instance did NOT receive the write (e.g. the
-  // dashboard's anomaly binding reading findings the boot-path sentinel
-  // dispatcher persisted, or vice versa) silently missed them. One shared
-  // instance closes this: every production consumer of this fortress's
-  // finding store now reads/writes the SAME index. `fortressIdFromStoragePath`
-  // is a pure function of `config.storage_path` (used identically at both
-  // this store's original construction site and in `buildV11Bindings`'s
-  // call below), so calling it here ahead of `fortressIdForAggregator`
-  // (declared later) is behavior-preserving — same value either way.
-  const sentinelFindingStore = new SentinelFindingStore({
-    storage,
-    masterKey,
-    fortressId: fortressIdFromStoragePath(config.storage_path),
-    auditLog,
-  });
-  // The boot prune is session-owned so it settles before final persistence and release, and a rejection changes no outcome; must match the shared-store prune skip in dashboard/v1_1/wiring.ts.
-  constructionWork.track(sentinelFindingStore.pruneExpired());
-
   // 15. Load Principal Policy and create approval gate
   let policy: PrincipalPolicy;
   try {
@@ -1322,81 +1106,6 @@ export async function createSanctuaryServer(options?: {
   let approvalChannel: ApprovalChannel;
   let dashboard: DashboardApprovalChannel | undefined;
 
-  // WP-V1.3-5 Pi-2: the Intelligence Substrate Selector is hoisted to
-  // outer function scope so the honeypot wiring below (after the
-  // dashboard/webhook/stderr branch closes) can pass it into
-  // `setHoneypotRegistry`. Pi-1 deferred this forwarding because the
-  // selector was scoped to the `if (config.dashboard.enabled)` block;
-  // the boot-path persistence work in Pi-2 needs the selector in scope
-  // alongside the trap registry + trap store, so the declaration moves
-  // here and the dashboard branch only assigns to it.
-  let intelligenceSelector: SubstrateSelector;
-  // Rho-2.5: whether the consent-gated Tier B redactor was installed on
-  // the selector above. Threaded into the v1.1 PII binding so the
-  // `/api/query-anonymity/pii` route reports the truthful
-  // `effective_tier_b_enabled`.
-  //
-  // No `= false` seed, and that is deliberate: the wiring block below either
-  // completes or throws, so a boot that reaches this point always installed
-  // the redactor. The old seed described a third state, "booted with the
-  // redactor absent and the route reporting inactive", which no longer exists
-  // and must not be implied by a dead initializer.
-  let tierBPiiRedactorInstalled: boolean;
-
-  // Identity binding for every intelligence-layer construction below. Pure
-  // function of state already resolved above, so computing it here rather
-  // than inside the dashboard branch is value-identical.
-  // Must match aggregatorIdentityId in index.ts because the hub filters its audit rows by this identity.
-  const intelligenceIdentityId =
-    identityManager.getPrimaryIdentityId() ??
-    `fortress:${config.storage_path}`;
-
-  // WP-V1.2-5: construct the Intelligence Substrate Selector against the
-  // unlocked fortress. The selector reads / writes its config under the
-  // fortress storage namespace `_intelligence`, encrypted with the master
-  // key.
-  //
-  // INVARIANT: this runs ONCE, for EVERY approval channel, before the channel
-  // switch below. `selector.load()` IS the boot-time local-intelligence load-
-  // integrity checkpoint: it classifies the persisted record as armed, absent
-  // (the honest legacy-unarmed default), or integrity-invalid, and emits the
-  // audit row for what it found. Constructing it only on the dashboard branch
-  // meant a fortress on any other approval channel never ran the checkpoint,
-  // so a tampered armed record was neither refused nor audited and the boot
-  // printed a healthy startup line. The approval channel an operator picked
-  // has nothing to do with whether their armed model state is intact, so the
-  // checkpoint must not be reachable only through one of them.
-  try {
-    intelligenceSelector = new SubstrateSelector({
-      storage,
-      masterKey,
-      auditLog,
-      identityId: intelligenceIdentityId,
-    });
-    await intelligenceSelector.load();
-    // Rho-2.5: install the consent-gated Tier B PII redactor on the
-    // production selector via THE shared chokepoint. The fortressId MUST
-    // match the one threaded into buildV11Bindings below so the route's
-    // PATCH and the live scrub read the same encrypted config.
-    tierBPiiRedactorInstalled = installConsentGatedRedactor({
-      selector: intelligenceSelector,
-      storage,
-      masterKey,
-      fortressId: fortressIdFromStoragePath(config.storage_path),
-    });
-  } catch (err) {
-    // ALLOWLIST, not denylist: `describeIntelligenceBootFailure` is the single
-    // classifier both composition roots share, and no condition in it is
-    // degradable, so every failure of this block refuses startup. The previous
-    // shape refused only `LocalIntegrityStateLoadError` and degraded on
-    // anything else, which meant an unknown or wrapped tamper error started a
-    // fortress with local intelligence quietly off. Absent state never reaches
-    // here at all: it loads as the honest legacy-unarmed default.
-    // SAFETY: no structured logger module is wired in server/src/ yet; until one lands, raw stderr is the runtime warning channel for this site.
-    console.error(`\nSanctuary cannot start.\n${describeIntelligenceBootFailure(err)}\n`);
-    throw err;
-  }
-
   const selectedApprovalChannel = selectApprovalChannelByPolicy({
     config,
     policy,
@@ -1416,27 +1125,18 @@ export async function createSanctuaryServer(options?: {
       currentSessionBinding,
       stateStore,
       responseScreen,
-      handshakeResults,
-      shrOpts: { config, identityManager, masterKey },
       sanctuaryConfig: config,
       profileStore,
       // Recognition panel (P5): storage for the local bridge-commitment list +
       // local attestation-store reputation evidence (counts, never a score).
       storage,
     });
-    await dashboard.setOperatorAuthorizationSpentStore(
-      OperatorAuthorizationSpentStore.durableFromBoot(storage, masterKey),
-    );
     // v1.1.1 hotfix: bind the v1.1 dashboard at /v1.1 + hub API at
     // /api/hub/* on the embedded dashboard path so operators see the
     // v1.1 surface whether they boot via `sanctuary --dashboard` or
     // `sanctuary dashboard` (standalone). Legacy routes at / continue
     // to serve.
-    // The selector and its identity binding were constructed once above, for
-    // every approval channel; this branch consumes THAT instance so the
-    // dashboard, the honeypot wiring and the MCP tool graph all read and
-    // write the same `_intelligence` config through one object.
-    const embeddedHubIdentityId = intelligenceIdentityId;
+    const embeddedHubIdentityId = identityManager.getPrimaryIdentityId() ?? `fortress:${config.storage_path}`;
     dashboard.setV11Bindings(
       buildV11Bindings({
         constructionWork,
@@ -1452,13 +1152,11 @@ export async function createSanctuaryServer(options?: {
         // dashboard surfaces wraps performed by prior `sanctuary wrap`
         // invocations against this same fortress.
         storagePath: config.storage_path,
-        ...(intelligenceSelector ? { intelligenceSelector } : {}),
         // WP-V1.2-4: forward storage + master key so chat service is
         // constructed and the /api/hub/chat/* routes light up.
         storage,
         masterKey,
         identityManager,
-        reputationStore,
         policy,
         config,
         // MUST-FIX 5 (fix-round-2): share the ONE SentinelFindingStore
@@ -1466,11 +1164,9 @@ export async function createSanctuaryServer(options?: {
         // `buildV11Bindings` construct its own — see that construction
         // site's comment for why a second independent instance silently
         // hides findings from whichever one did not receive a given write.
-        sentinelFindingStore,
         // Rho-2.5: the consent-gated Tier B redactor is installed on the
         // selector above, so the /api/query-anonymity/pii route reports
         // the truthful `effective_tier_b_enabled`.
-        tierBPiiRedactorInstalled,
       }),
     );
     // Loopback auto-auth (parity with `sanctuary dashboard`,
@@ -1525,8 +1221,7 @@ export async function createSanctuaryServer(options?: {
       // deny outcome still holds either way; only the immediacy does not.
       //
       // `dashboard` itself stays assigned below: the `if (dashboard)`
-      // wiring blocks (SSE broadcast, sentinel dispatcher, honeypot
-      // registry, unified inbox) still run and attach to it. They do not
+      // wiring blocks (SSE broadcast and unified inbox) still run and attach to it. They do not
       // no-op; they attach to an object with no bound listener, so it has
       // no route through which to receive or deliver an approval
       // decision. `cleanup()` still calls this channel's `stop()`
@@ -1601,7 +1296,7 @@ export async function createSanctuaryServer(options?: {
   // surface that lets operator decisions through the inbox actually
   // resolve a blocked Tier 1/2 gate call.
   const fortressIdForAggregator = fortressIdFromStoragePath(config.storage_path);
-  // Must match intelligenceIdentityId in index.ts so aggregator audit rows reach the embedded hub.
+  // Must match embeddedHubIdentityId in index.ts so aggregator audit rows reach the embedded hub.
   const aggregatorIdentityId =
     identityManager.getPrimaryIdentityId() ?? `fortress:${config.storage_path}`;
   // v1.3 WP-V1.3-10 Upsilon-3: at-rest payload persistence so the operator
@@ -1626,32 +1321,6 @@ export async function createSanctuaryServer(options?: {
   // suggester is advisory only; it evaluates local action history and emits
   // recommendations. Rung changes happen only via operator accept/promote
   // routes, never from the scheduled tick.
-  const autoTriggerStore = new ThresholdConfigStore({
-    storage,
-    masterKey,
-    fortressId: fortressIdForAggregator,
-  });
-  const autoTriggerAction = AutoTriggerActionRegistry.withDefaults(
-    auditLog,
-    aggregatorIdentityId,
-    fortressIdForAggregator,
-  );
-  const autoTriggerDispatcher = new ActionDispatcher({
-    store: autoTriggerStore,
-    action: autoTriggerAction,
-    auditLog,
-    fortressId: fortressIdForAggregator,
-    identityId: aggregatorIdentityId,
-  });
-  const autoTriggerSuggester = new CalibrationSuggester({
-    store: autoTriggerStore,
-    dispatcher: autoTriggerDispatcher,
-    auditLog,
-    fortressId: fortressIdForAggregator,
-    identityId: aggregatorIdentityId,
-  });
-  autoTriggerSuggester.start();
-
   const unifiedInboxStore = new UnifiedInboxStore({
     storage,
     masterKey,
@@ -1748,200 +1417,6 @@ export async function createSanctuaryServer(options?: {
     });
   }
 
-  // v1.3 WP-V1.3-1 Phi-1: Sentinel Baseline Pack (Castle Layer 2 anchor).
-  // Construct the per-fortress dispatcher, register the Phi-1 catalog, and
-  // re-subscribe whatever the operator opted into on a prior boot. The
-  // dispatcher's auto-tick is enabled so subscribed sentinels run
-  // periodically; tick interval is fixed at the coordinator-CTO default
-  // until per-fortress override lands. No new outbound surface; sentinels
-  // read server-local audit data only. `sentinelFindingStore` itself is
-  // constructed earlier (step 14i, MUST-FIX 5 fix-round-2) and shared with
-  // the embedded dashboard's anomaly binding — do not construct a second
-  // instance here.
-  const sentinelRegistry = new SentinelRegistry();
-  for (const entry of PHI1_BASELINE_CATALOG) {
-    sentinelRegistry.register(entry);
-  }
-  const sentinelDispatcher = new SentinelDispatcher({
-    registry: sentinelRegistry,
-    findingStore: sentinelFindingStore,
-    auditLog,
-    fortressId: fortressIdForAggregator,
-    identityId: aggregatorIdentityId,
-  });
-  try {
-    const persistedSubscriptions = await loadSentinelSubscriptions(
-      config.storage_path,
-    );
-    for (const sentinelId of persistedSubscriptions) {
-      try {
-        await sentinelDispatcher.subscribeSentinel(sentinelId);
-      } catch {
-        // Unknown sentinel id from a prior version: skip silently.
-      }
-    }
-  } catch {
-    // Subscription file missing or unreadable: dispatcher starts empty.
-  }
-  sentinelDispatcher.start();
-  sentinelDispatcher.onEvent((event) => {
-    if (event.type !== "finding") return;
-    void autoTriggerDispatcher.handleFinding(event.finding, "sentinel");
-  });
-  // Memory Integrity Slice B: every typed selector invocation now screens its
-  // fully assembled artifact before local or remote substrate selection. Route
-  // findings through this SAME dispatcher so durable store, critical audit,
-  // dashboard subscribers, and the auto-trigger ladder all observe them.
-  if (intelligenceSelector) {
-    intelligenceSelector.setCompiledContextScanner(
-      createDispatcherWiredCompiledContextScanner({
-        detector: injectionDetector,
-        detectorEnabled: true,
-        dispatcher: sentinelDispatcher,
-      }),
-    );
-  }
-  if (dashboard) {
-    dashboard.setSentinelDispatcher(sentinelDispatcher);
-    dashboard.setAutoTrigger({
-      store: autoTriggerStore,
-      dispatcher: autoTriggerDispatcher,
-      suggester: autoTriggerSuggester,
-    });
-  }
-
-  // v1.3 WP-V1.3-2 Chi-1: Anomaly Detection Pipeline (Castle Layer 2
-  // statistical-drift complement to the rule-based Sentinel pack).
-  // Construct the per-fortress dispatcher; reuse Phi-1 finding store
-  // so anomaly findings flow through the same operator surface.
-  // Detectors are NOT auto-registered; operator-visible registration
-  // UI ships with Chi-3. Sovereignty invariant: classifier state
-  // stays per-fortress, encrypted at rest, never centrally aggregated.
-  const anomalyDispatcher = new AnomalyPipelineDispatcher({
-    findingStore: sentinelFindingStore,
-    auditLog,
-    storage,
-    masterKey,
-    fortressId: fortressIdForAggregator,
-    identityId: aggregatorIdentityId,
-  });
-  anomalyDispatcher.start();
-  anomalyDispatcher.onEvent((event) => {
-    if (event.type !== "finding") return;
-    void autoTriggerDispatcher.handleFinding(event.finding, "anomaly");
-  });
-  // Keep a reference so the GC doesn't collect the dispatcher even
-  // when no detectors are registered. Tests that need access mount
-  // their own; runtime callers reach the dispatcher via the future
-  // dashboard-side accessor (Chi-3).
-  void anomalyDispatcher;
-
-  // v1.3 WP-V1.3-3 Omega-1: Coordination Handoff Visualization.
-  // Read-only data API + dashboard view over the existing audit log.
-  // No new outbound surface; new audit ops are operator-action
-  // observability only.
-  const handoffLog = new HandoffLog({
-    auditLog,
-    fortressId: fortressIdForAggregator,
-  });
-  const handoffEventBridge = new HandoffEventBridge();
-  // v1.3 WP-V1.3-3 Omega-3 workflow state tracker. Per-fortress
-  // instance so transition emissions stay scoped to the fortress that
-  // observed them. The HandoffLog instance is already per-fortress;
-  // the tracker rides the same scope.
-  const workflowStateTracker = new WorkflowStateTracker();
-  if (dashboard) {
-    dashboard.setHandoffLog({
-      handoffLog,
-      eventBridge: handoffEventBridge,
-      auditLog,
-      operatorId: aggregatorIdentityId,
-      workflowStateTracker,
-    });
-  }
-
-  // v1.3 WP-V1.3-5 Pi-1/Pi-2: Honeypot Authoring. Construct the per-
-  // fortress trap registry, encrypted at-rest trap store, and bind to
-  // the dashboard alongside the existing sentinel finding store +
-  // audit log.
-  //
-  // Pi-2 closes Pi-1's two deferred items:
-  //   (a) Boot-path selector forwarding. `intelligenceSelector` is now
-  //       hoisted to outer function scope and is in scope here; we
-  //       forward it to the management routes so the LLM compile path
-  //       fires from the API surface AND from any embedded caller.
-  //   (b) Fortress-config persistence. A `TrapStore` encrypts deployed
-  //       TrapSpecs under an HKDF subkey of the fortress master key
-  //       (info string `l2-honeypot-trap-v1`, AAD bound to trap_id),
-  //       parallels the Phi-1 SentinelFindingStore shape, and lets the
-  //       fortress restore deployed traps after restart. We call
-  //       `store.loadAll()` to repopulate the in-memory registry
-  //       BEFORE binding to the dashboard so trap dispatch is live
-  //       from the first request the dashboard serves.
-  //
-  // Boot reload is best-effort: a store error (storage corruption,
-  // missing namespace) logs to stderr and the registry stays empty;
-  // operators can re-deploy via the management API. A registry with
-  // no specs is operationally indistinguishable from a fresh fortress.
-  const honeypotRegistry = new TrapRegistry();
-  const honeypotStore = new TrapStore({
-    storage,
-    masterKey,
-    fortressId: fortressIdForAggregator,
-  });
-  const toolCallTrapRuntime = new ToolCallTrapRuntime({
-    registry: honeypotRegistry,
-    findingStore: sentinelFindingStore,
-    auditLog,
-    operatorId: aggregatorIdentityId,
-    fortressId: fortressIdForAggregator,
-  });
-  const credentialTrapRuntime = new CredentialTrapRuntime({
-    registry: honeypotRegistry,
-    findingStore: sentinelFindingStore,
-    auditLog,
-    operatorId: aggregatorIdentityId,
-    fortressId: fortressIdForAggregator,
-  });
-  try {
-    const persistedSpecs = await honeypotStore.loadAll();
-    for (const spec of persistedSpecs) {
-      honeypotRegistry.deploy(spec);
-    }
-    if (persistedSpecs.length > 0) {
-      await auditLog.append(
-        "l2",
-        HONEYPOT_AUDIT_OPS.LOADED,
-        aggregatorIdentityId,
-        {
-          fortress_id: fortressIdForAggregator,
-          trap_count: persistedSpecs.length,
-        },
-      );
-    }
-  } catch (err) {
-    // SAFETY: same logging story as the intelligence selector site;
-    // raw stderr until a structured logger lands.
-    console.error(
-      `  Note: honeypot trap store unavailable (${(err as Error).message}). ` +
-        `Deployed traps from prior runs will not be restored; re-deploy via the management API.`,
-    );
-  }
-  if (dashboard) {
-    dashboard.setHoneypotRegistry({
-      registry: honeypotRegistry,
-      findingStore: sentinelFindingStore,
-      auditLog,
-      operatorId: aggregatorIdentityId,
-      fortressId: fortressIdForAggregator,
-      ...(intelligenceSelector ? { selector: intelligenceSelector } : {}),
-      store: honeypotStore,
-      toolCallRuntime: toolCallTrapRuntime,
-      credentialRuntime: credentialTrapRuntime,
-    });
-  }
-
-  // 16. Create Principal Policy tools (read-only)
   const policyTools = createPrincipalPolicyTools(policy, baseline, auditLog);
 
   // 16a. Create Sanctuary bootstrap + identity + policy-status tools
@@ -1952,7 +1427,6 @@ export async function createSanctuaryServer(options?: {
     auditLog,
     policy,
     keyProtection,
-    reputationStore,
   });
 
   // 16b. Create memory attestation tools (L1 cognitive sovereignty)
@@ -2156,116 +1630,6 @@ export async function createSanctuaryServer(options?: {
     isolationGuard: sdwMemoryIsolationGuard,
   });
 
-  // 16b2. Create EU AI Act compliance bundle tools (Tier 3 auto-allow —
-  // read-only; emits Annex IV/Art. 12/13/14/15/26 artifacts signed by
-  // the primary identity)
-  const { tools: complianceTools } = createComplianceTools({
-    config,
-    identityManager,
-    masterKey,
-    auditLog,
-    policy,
-  });
-
-  // 16b. ERC-8004 Identity Registry operator UX (Key 17 PR 3)
-  const erc8004PolicyGate = new DefaultPolicyGate({
-    global_default: "operator_approval_required",
-    erc8004: {
-      default_decision: "operator_approval_required",
-      counterparty_rules: [],
-    },
-  });
-  const { tools: erc8004Tools } = createErc8004Tools({
-    masterKey,
-    policyGate: erc8004PolicyGate,
-    auditLog,
-    identityId: aggregatorIdentityId,
-    operatorId: aggregatorIdentityId,
-    inboxBridge: unifiedInboxBridge,
-    fortressId: fortressIdForAggregator,
-  });
-
-  const erc8004RegistryEgressGate: Erc8004RegistryEgressGate = (req) => {
-    const registryConfig = config.erc8004.registry_confirmation;
-    const configuredDestination = erc8004RpcDestination(registryConfig.rpc_url);
-    if (!registryConfig.enabled || !configuredDestination) {
-      return {
-        decision: "deny",
-        reason_code: "egress_rpc_not_configured",
-        explanation: "ERC-8004 registry confirmation RPC is not enabled/configured",
-      };
-    }
-    if (req.destination !== configuredDestination) {
-      return {
-        decision: "deny",
-        reason_code: "egress_destination_denied",
-        explanation: "ERC-8004 registry confirmation RPC destination is not allowlisted",
-      };
-    }
-
-    const identity = identityManager.getDefault();
-    if (!identity) {
-      return {
-        decision: "deny",
-        reason_code: "egress_gate_identity_unavailable",
-        explanation: "No primary identity is available to sign the egress gate receipt",
-      };
-    }
-
-    const identityEncryptionKey = derivePurposeKey(masterKey, IDENTITY_ENCRYPTION_PURPOSE);
-    const nodeSigningKey = decrypt(
-      identity.encrypted_private_key,
-      identityEncryptionKey,
-    );
-    try {
-      const gatePolicy = buildNullPolicy({
-        agent_id: aggregatorIdentityId,
-        fortress_id: fortressIdForAggregator,
-      });
-      gatePolicy.policy_version = 1;
-      gatePolicy.source_english =
-        "ERC-8004 registry confirmation may POST only to the operator-configured RPC destination.";
-      gatePolicy.egress = {
-        allowlist: [{ destination: configuredDestination, methods: ["POST"] }],
-      };
-
-      const gateResult = evaluateEgressGate(
-        {
-          policy: gatePolicy,
-          nodeSigningKey,
-          nodeId: identity.identity_id,
-          fortressId: fortressIdForAggregator,
-        },
-        {
-          agent_id: aggregatorIdentityId,
-          destination: req.destination,
-          method: req.method,
-        },
-      );
-
-      return {
-        decision: gateResult.decision === "allow" ? "allow" : "deny",
-        reason_code: gateResult.reason_code,
-        explanation: gateResult.explanation,
-      };
-    } finally {
-      nodeSigningKey.fill(0);
-      identityEncryptionKey.fill(0);
-    }
-  };
-
-  // 16b-read. ERC-8004 Identity verifier (read side). Default is fully local:
-  // verifies a presented record's signature/shape with NO outbound surface. If
-  // the operator enables registry confirmation and sets an RPC endpoint, it
-  // performs a gated Verascore-derived ownerOf read and reports it separately.
-  const { tools: erc8004ResolveTools } = createErc8004ResolveTools({
-    auditLog,
-    identityId: aggregatorIdentityId,
-    fortressId: fortressIdForAggregator,
-    registryConfirmation: config.erc8004.registry_confirmation,
-    egressGate: erc8004RegistryEgressGate,
-  });
-
   const { tools: cooperativeTools } = createAgentNativeCooperativeTools({
     identityManager,
     namespaceRegistry,
@@ -2275,8 +1639,6 @@ export async function createSanctuaryServer(options?: {
     storage,
     stateStore,
     responseScreen,
-    resolveBrokerProducerKey: () => dashboard?.resolveBrokerProducerKey()
-      ?? Promise.resolve({ keyB64url: null, observation: "unknown" }),
     approvalProofStore,
     baselineNamespaceInserts,
   });
@@ -2328,39 +1690,12 @@ export async function createSanctuaryServer(options?: {
       : {}),
   });
 
-  // 16z. Arm the local task tool: the worker starts only over boot-owned
-  // filesystem storage, and the tool is listed either way, disarmed with its
-  // cause on any failure. Must match the arming rules in local-recompile/compose.ts.
-  const localTask = await composeLocalTask({
-    bootOwnsStorage,
-    storage: storage as FilesystemStorage,
-    storageRoot: resolvePath(`${config.storage_path}/${FORTRESS_STATE_DIRECTORY}`),
-    masterKey,
-    auditLog,
-    binding: intelligenceSelector,
-    policy,
-    identities: () => identityManager.list().flatMap((identity) => {
-      const stored = identityManager.get(identity.identity_id);
-      return stored ? [stored] : [];
-    }),
-    underVitest: process.env.VITEST !== undefined,
-    ...(testLocalTask ? { test: testLocalTask } : {}),
-  });
-  startupLocalTask = localTask;
-  // The operator-only local task routes; the dashboard authenticates them before they run.
-  dashboard?.setLocalSurface(localTask.operator);
-
   // 17. Assemble all tools
   let allTools: ToolDefinition[] = [
     ...l1Tools,
     ...l2Tools,
     ...l3Tools,
-    ...l4Tools,
     ...policyTools,
-    ...shrTools,
-    ...handshakeTools,
-    ...federationTools,
-    ...bridgeTools,
     ...auditTools,
     ...siemTools,
     ...contextGateTools,
@@ -2375,13 +1710,9 @@ export async function createSanctuaryServer(options?: {
     sdwMemorySignerPruneTool,
     ...sdwMemoryFileTools,
     ...sdwVaultTools,
-    ...complianceTools,
-    ...erc8004Tools,
-    ...erc8004ResolveTools,
     ...cooperativeTools,
     ...distressTools,
     manifestTool,
-    localTask.tool,
   ];
 
   // 17a. Initialize proxy layer for upstream MCP servers (if configured)
@@ -2514,7 +1845,6 @@ export async function createSanctuaryServer(options?: {
     gate,
     auditLog,
     denialLedger,
-    toolCallTrapRuntime,
     currentAgentId: () => process.env.SANCTUARY_AGENT_ID,
     currentSessionBinding: sessionBindingAccessors.cooperative,
     instructions: buildServerInstructions(instructionsSessionFor(sessionBindingAccessors.bootState())),
@@ -2548,17 +1878,8 @@ export async function createSanctuaryServer(options?: {
         // server.close() is async (SDK Protocol.close); awaiting it ensures the
         // transport is fully torn down before we flush persistence below.
         try { await server.close(); } catch (e) { errors.push(e); }
-        // The local worker stops after admission closes and before the final audit flush.
-        try { await localTask.close(); } catch (e) { errors.push(e); }
-        // Stop future ticks independently so a failure in one does not block others.
+        // Stop future inbox ticks before the final audit flush.
         try { unifiedInboxScheduler.stop(); } catch (e) { errors.push(e); }
-        // Stop future calibration audit production before the final flush.
-        try { autoTriggerSuggester.stop(); } catch (e) { errors.push(e); }
-        try { await sentinelDispatcher.dispose(); } catch (e) { errors.push(e); }
-        try { await anomalyDispatcher.dispose(); } catch (e) { errors.push(e); }
-        // Dispose the auto-trigger dispatcher's pending timers/listeners after
-        // its event sources (sentinel, anomaly) have been stopped above.
-        try { autoTriggerDispatcher.dispose(); } catch (e) { errors.push(e); }
         // Stop the selected approval channel. Dispose may emit audit entries.
         if (selectedApprovalChannel.type === "dashboard") {
           try { await selectedApprovalChannel.channel.stop(); } catch (e) { errors.push(e); }
@@ -2632,7 +1953,6 @@ export async function createSanctuaryServer(options?: {
     masterKey,
     auditLog,
     policy,
-    localTask: localTask.status,
     cleanup,
   };
   } catch (error) {
@@ -2641,7 +1961,6 @@ export async function createSanctuaryServer(options?: {
     // Scanner cleanup cannot skip the custody scrub if cleanup itself fails.
     try { await startupScreen?.close(); } catch { /* Preserve the startup failure below. */ }
     // A worker started before the failure is stopped, so a failed start leaves no process behind.
-    try { await startupLocalTask?.close(); } catch { /* Preserve the startup failure below. */ }
     // Startup never transferred the master session to a live server. Release
     // its shared rotation barrier only after every attempted startup write has
     // settled, then scrub the unowned master before surfacing the root cause.
@@ -2663,23 +1982,11 @@ export async function createSanctuaryServer(options?: {
 
 const WRITE_MCP_TOOLS: ReadonlySet<string> = new Set([
   "audit_export_siem",
-  "bootstrap_create_escrow",
-  "bootstrap_provide_guarantee",
-  "bridge_attest",
-  "bridge_commit",
-  "compliance_generate_eu_ai_act_bundle",
   "context_gate_enforcer_configure",
   "context_gate_filter",
   "disclosure_evaluate",
   "disclosure_set_policy",
-  "federation_trust_evaluate",
   "governor_reset",
-  "handshake_abort",
-  "handshake_complete",
-  "handshake_exchange",
-  "handshake_initiate",
-  "handshake_respond",
-  "handshake_verify_attestation",
   "identity_create",
   "identity_import",
   "identity_rotate",
@@ -2704,11 +2011,6 @@ const WRITE_MCP_TOOLS: ReadonlySet<string> = new Set([
   // its handlers actually reach is unchecked (ABC-READCLASS-01, open).
   "proof_commitment",
   "proof_reveal",
-  "reputation_export",
-  "reputation_import",
-  "reputation_publish",
-  "reputation_record",
-  "sanctuary/sign_erc8004_identity",
   "sanctuary_bootstrap",
   "sanctuary_export_identity_bundle",
   "sanctuary_link_to_human",
@@ -2721,8 +2023,6 @@ const WRITE_MCP_TOOLS: ReadonlySet<string> = new Set([
   "memory_provenance_mark_bad_signer",
   "memory_provenance_clear_bad_signer",
   "memory_provenance_prune_signers",
-  "shr_gateway_export",
-  "shr_generate",
   "state_delete",
   // Classified `write`, not `read`, and the conservative direction is the
   // deliberate one. It reads no more than `state_read` does, but membership in
@@ -2776,16 +2076,11 @@ const OPERATOR_TERMINAL_ONLY_MCP_TOOLS: ReadonlySet<string> = new Set([
  * cover both halves; a review that reads only this table has read half the set.
  */
 const READ_MCP_TOOLS: ReadonlySet<string> = new Set([
-  "bridge_verify",
-  "compliance_eu_ai_act_annex_iii_classify",
   "context_gate_enforcer_status",
   "context_gate_list_policies",
   "context_gate_recommend",
   "exec_attest",
-  "federation_peers",
-  "federation_status",
   "governor_status",
-  "handshake_status",
   "identity_list",
   "identity_verify",
   "l2_hardening_status",
@@ -2799,12 +2094,9 @@ const READ_MCP_TOOLS: ReadonlySet<string> = new Set([
   "monitor_health",
   "principal_baseline_view",
   "principal_policy_view",
-  "reputation_query",
-  "reputation_query_weighted",
   "sanctuary_policy_status",
   "sdw_memory_provenance",
   "sdw_memory_provenance_migration_status",
-  "shr_verify",
   "sovereignty_audit",
   "sovereignty_profile_get",
   "state_list",
@@ -2875,20 +2167,6 @@ export type {
   ZKRangeProof,
 } from "./disclosure/zk-proofs.js";
 export { PolicyStore } from "./disclosure/policies.js";
-export { ReputationStore } from "./reputation/reputation-store.js";
-export {
-  resolveTier,
-  computeWeightedScore,
-  tierDistribution,
-  TIER_WEIGHTS,
-} from "./reputation/tiers.js";
-export type { SovereigntyTier, TierMetadata, TieredAttestation } from "./reputation/tiers.js";
-export { FederationRegistry } from "./federation/registry.js";
-export type {
-  FederationPeer,
-  FederationCapabilities,
-  PeerTrustEvaluation,
-} from "./federation/types.js";
 export { ContextGatePolicyStore } from "./operational/context-gate.js";
 export {
   TEMPLATES as CONTEXT_GATE_TEMPLATES,
@@ -2941,7 +2219,6 @@ export type { ProxyRouterOptions } from "./proxy/proxy-router.js";
 export { generateSystemPrompt } from "./system-prompt-generator.js";
 export { MemoryStorage } from "./storage/memory.js";
 export { FilesystemStorage } from "./storage/filesystem.js";
-export * from "./exit/index.js";
 export { ApprovalGate } from "./principal-policy/gate.js";
 export { BaselineTracker } from "./principal-policy/baseline.js";
 export { loadPrincipalPolicy, MalformedPrincipalPolicyError } from "./principal-policy/loader.js";
@@ -2955,52 +2232,12 @@ export { DashboardApprovalChannel } from "./principal-policy/dashboard.js";
 export type { DashboardConfig } from "./principal-policy/dashboard.js";
 export { WebhookApprovalChannel, signPayload, verifySignature } from "./principal-policy/webhook.js";
 export type { WebhookConfig, WebhookPayload, WebhookCallbackPayload } from "./principal-policy/webhook.js";
-export { generateSHR } from "./shr/generator.js";
-export { verifySHR } from "./shr/verifier.js";
-export type { SignedSHR, SHRBody, SHRVerificationResult } from "./shr/types.js";
-export {
-  initiateHandshake,
-  respondToHandshake,
-  completeHandshake,
-  verifyCompletion,
-} from "./handshake/protocol.js";
-export type {
-  HandshakeChallenge,
-  HandshakeResponse,
-  HandshakeCompletion,
-  HandshakeResult,
-} from "./handshake/types.js";
-export {
-  generateAttestation,
-  verifyAttestation,
-  ATTESTATION_VERSION,
-} from "./handshake/attestation.js";
-export type { SHRGeneratorOptions } from "./shr/generator.js";
-export type {
-  SignedAttestation,
-  AttestationBody,
-  AttestationVerificationResult,
-} from "./handshake/attestation.js";
-export {
-  createBridgeCommitment,
-  verifyBridgeCommitment,
-  canonicalize,
-} from "./bridge/bridge.js";
-export type {
-  ConcordiaOutcome,
-  BridgeCommitment,
-  BridgeVerificationResult,
-  BridgeAttestationRequest,
-  BridgeAttestationResult,
-} from "./bridge/types.js";
 
 // ── Sovereignty Dashboard ───────────────────────────────────────────
 export {
   startDashboard,
   startDashboardServer,
   getProtectionSnapshot,
-  renderDashboardHTML,
-  HERO_COPY,
 } from "./dashboard/index.js";
 export type {
   StartDashboardOptions,

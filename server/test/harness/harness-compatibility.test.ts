@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4D burn down frozen TypeScript test diagnostics
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   access,
@@ -431,7 +432,7 @@ function deps(
         mode: "co-located",
         stop: async () => {},
         createSessionUrl: () => `http://127.0.0.1:${startOpts.port}?session=fixture-session`,
-      } as DashboardHandle;
+      } as unknown as DashboardHandle; // This fixture exercises only URL creation and shutdown.
       opts.dashboardUrls?.push(handle.createSessionUrl?.() ?? handle.url);
       return handle;
     });

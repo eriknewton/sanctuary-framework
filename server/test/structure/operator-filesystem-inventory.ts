@@ -9,7 +9,7 @@ const ts = createRequire(import.meta.url)("typescript") as typeof import("typesc
 export const ROOT_ENTRIES = [
   "wrap/cli.ts", "wrap/auto-provision.ts", "cli/castle-wall.ts", "cli/castle-wall-custody.ts",
   "cli/castle-wall-observe.ts", "castle-wall/runtime/macos-daemon.ts", "egress-gate/arming-wiring.ts",
-  "file-grant/fs-ops.ts", "hub/hub-service.ts", "storage/directory-capability-worker.ts", "storage/operator-fs-worker.ts",
+  "hub/hub-service.ts", "storage/directory-capability-worker.ts", "storage/operator-fs-worker.ts",
   "cli/castle-wall-boot-daemon.ts", "cli/uninstall.ts",
 ];
 const fileTool = /^(?:rm|rmdir|mv|cp|ln|chmod|chown|chgrp|mkdir|install|ditto|tar|bsdtar|gtar|setfacl|touch|truncate|dd|rsync|tee|unlink)$/;
@@ -161,6 +161,8 @@ export const ALLOWLIST: Record<string, string> = {
   "egress-gate/arming-wiring.ts": "Root system paths /Library/LaunchDaemons, /var/run/sanctuary-provision.lock and /var/db/sanctuary; only the gate home entry is created in its checked root-owned parent; every change inside the home and runtime state directory dispatches as the gate, and fortress removals dispatch as the operator.",
   "operational/audit-log.ts": "Non-root executor for operator fortress audit namespaces; root mkdir, lock publication, recovery and removal dispatch with the declared createOwner.",
   "storage/cross-process-lock.ts": "Root runtime rendezvous in root-owned /tmp or /run/user/0; target lock files and scaffolds dispatch to the operator helper; raw target operations require non-root.",
+  "storage/lock-runtime.ts": "Root runtime rendezvous in checked private root-owned /tmp or /run/user/0; target directory creation dispatches to the operator helper.",
+  "storage/master-write-barrier.ts": "Process-owned Unix domain socket listeners and guards inside the checked private invoking-uid runtime directory.",
   "storage/custody-fs.ts": "Shared executor: root operator writes dispatch before mutation; declared root system paths /Library/Application Support/Sanctuary, /Library/LaunchDaemons and /var/db/sanctuary retain root writes, and custody transfer uses checked descriptors only.",
   "storage/filesystem.ts": "Non-root directory-capability executor for the operator fortress; root claims, deletion and held-directory work use operator workers; other opens are read-only.",
   "storage/fresh-fortress.ts": "Non-root directory-capability executor for fresh operator fortresses; mutating entry points refuse root.",

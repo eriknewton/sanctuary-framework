@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * INDEPENDENT round-3 refute suite (Family-A final pass). Attacks the two
  * round-3 fixes:
@@ -152,6 +153,7 @@ describe("round-3 fix (2) refute: gate uid can never collide with the agent uid"
   it("does NOT break a legitimate provision (agent uid distinct from a valid dedicated gate uid)", () => {
     const plan = planGateAccountProvision(base({ ceiling: 400 }), { existingUid: undefined, highestAssignedUid: 700 });
     expect(plan.action).toBe("create");
+    if (plan.action !== "create") throw new Error("Expected account creation plan");
     expect(plan.uid).toBe(701);
     expect(plan.uid).not.toBe(AGENT_UID);
   });

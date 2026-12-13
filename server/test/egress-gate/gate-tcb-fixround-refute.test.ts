@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * INDEPENDENT refute suite for the S5-3 TCB fix-round (Codex F1/F2/F3/F4).
  * Every test is an ATTACK on one of the four new guards; the assertion is that
@@ -127,6 +128,7 @@ describe("F2 refute: gate-uid collision exclusion", () => {
   it("does NOT falsely refuse a legitimate distinct create uid (control)", () => {
     const plan = planGateAccountProvision(opts([AGENT_UID, 501]), { existingUid: undefined, highestAssignedUid: 700 });
     expect(plan.action).toBe("create");
+    if (plan.action !== "create") throw new Error("Expected account creation plan");
     expect(plan.uid).toBe(701);
   });
 

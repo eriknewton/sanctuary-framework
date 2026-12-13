@@ -126,6 +126,18 @@ export const REVIEWED_FILESYSTEM_CALLS: Record<string, readonly string[]> = {
   "cli/castle-wall-trust-anchor.ts": [
     "ec8eac3336085502cc1821499df082420a09b0b5434eee2d496b16c94dccf7cf"
   ],
+  "cli/castle-wall-watch-collectors.ts": [
+    "4b40a7f199d87b12d0cd5150f376336f70442d2d3826b9cd893579bbaf175838",
+    "91804b7f5c56595b3e19081aee7301bf90eb59a1ea05fd52f589afebc751fa75",
+    "ec83e3fd6e8ab9ec6e690cc5d394f4699f2dbb7200473f1b599ec6b701f90cfd"
+  ],
+  "cli/castle-wall-watch.ts": [
+    "50fdeee638cd53f47c93d68d8a644df420f49847df500d2ffbdc1d7cebcfa31b",
+    "8ecd924e926df0925cec7de99100f0fd427eb9f7698d4857dbdc9091420f9d7a",
+    "9463fd3cdd8321e4fda6a518c0ee65bfd7ce7a37adb15bf0cf15190b802d806a",
+    "a01d302af2594c31e8d597fa371b0d07b5daf60d8bbf3f7b96524bc816bdb795",
+    "fd32318678c83017f488766a8727efbbf2f194d23f9781eeca0238d77f087fee"
+  ],
   "cli/castle-wall.ts": [
     "0d5925c3a36b11b706f9113d2995dabd7fa46dd6e7f9b8d83edd8cae7e4e6cbd",
     "1f01fc03f6ff6121e0bac9ef6cd7b5d7aeda88938db672c3da655596b3a9283c",
@@ -138,6 +150,16 @@ export const REVIEWED_FILESYSTEM_CALLS: Record<string, readonly string[]> = {
     "783608b04eb259b67877bd26c4d87aa78d48657c84c54db753816158fd44d6d3",
     "b311a064309b1445c39eddf67e723c435dcb47a095d697c819ae50736c86a4e0",
     "c533019746e73ce2a2dd9bff7d2bb2e52adcbffaa54a5057ac0efc3817786de6"
+  ],
+  "cli/dashboard-service-state.ts": [
+    "a01d302af2594c31e8d597fa371b0d07b5daf60d8bbf3f7b96524bc816bdb795"
+  ],
+  "cli/dashboard-service.ts": [
+    "22b1e64a5c69e10822b31d65cba79fbf96698067b35ab68e9b84505a110b2ac5",
+    "6e718ed308c14ffca306efd0b26db0a0a374bfa2a00e867e4cedf17f2297a12b",
+    "ae28eba4dca8f3c814a99868d84a5bc6484bf3b6a21904235c1d692e1cca906d",
+    "d5b99b97eab3332949b00ee00f241622b7e0c12b385939665fc299a527eee908",
+    "d897ea48fdf5b1001bde222d107a554fff54a4eee2e13ece2c78fa2d5eace444"
   ],
   "cli/doctor.ts": [
     "7d3976d72e2ca66d800a9f7561b72a428886d1639ba814e05ca3e18571fbcda7"
@@ -282,16 +304,10 @@ export const REVIEWED_FILESYSTEM_CALLS: Record<string, readonly string[]> = {
     "fdabb6d45bb04bd46d8cd7ddabf77220dc3014d6894a5bd359fdb5728420ec55"
   ],
   "storage/cross-process-lock.ts": [
-    "2381a8386ef14d92895b8cef1fc28a995ca7671de41a0309771bef8c425f8291",
-    "26049875f77e32d812daf3fa36c654033957fb5ebba19394d54262a4a2c27f92",
-    "30bf42c6da02353a56c00e90d7f556e4fd20f1ab2b50ff38407c98a021ce14c9",
-    "98c7b2454442de35ff894ec4864d1a71c0a6215282d5b577ba369e9c156cd646",
-    "ae16a492fd64cbc257bc742e23ec80076abe70d910be628edfdb9e51f34b2451",
-    "afcfd7298e9d2062aaaf784dc21e04cecd98e543c1e175b8543b4ce653333675",
-    "b1dc42512dc6cabba534102f824db1710e5abbd31f00fa0f369136e31a3a415d",
-    "c18cac100a3f00023908b147f86e1f18982cc5c6895a947221edfaf12a4fe6bc",
-    "ceec72e037fe547b68615ade6d7e181befaeb781b6e334d630f2f920f8a2e1fe",
-    "e48abe55a8210433c8a1592ee5b7230e25d5a0ccad512265a462073248100b2d"
+    "17e7564102bd82349c9dda23209362bbfb5f6c91da64c64ab4367a3853915784",
+    "2a624c0a55266c670193191ec25a648707b0fe333c0590afc8b7b9470e3db4d2",
+    "70b7dbdd1badc278326a3acca5555b09e71afd572340a6b9c62c62170be4e83a",
+    "b1362cb40b859e35b230ec11b7c8b7afd5774fb704e8203f42d637bc77a7ee0d"
   ],
   "storage/custody-fs.ts": [
     "263da921446b7e32980b26fe55064355a699931a71268de2a25e3cd63aa0c12c",
@@ -306,9 +322,8 @@ export const REVIEWED_FILESYSTEM_CALLS: Record<string, readonly string[]> = {
     "d7b908aef4d0282f7342aaffe9bf26821333b6f75bf7dac1b0ecea9f47b2ff60"
   ],
   "storage/custody-lock-scaffold.ts": [
-    "32b102d8f450126492670e70fa6b8d84f129687d1b4911c27c9d08ee2430e2e2",
-    "5f50146b4f4f2a4c9a00ecc3416b8e92d87817ae45a8d7d3d7b72bdd485127eb",
-    "e48abe55a8210433c8a1592ee5b7230e25d5a0ccad512265a462073248100b2d"
+    "246c3926109dd6e2dac12295ccf8f3d95713dbf5625c773be164c3c5f0ef6937",
+    "5f50146b4f4f2a4c9a00ecc3416b8e92d87817ae45a8d7d3d7b72bdd485127eb"
   ],
   "storage/directory-capability-worker.ts": [
     "34b8f1939c4823ed28c0499242cd92968da00de0d50295799e5826913736abe6",
@@ -328,6 +343,15 @@ export const REVIEWED_FILESYSTEM_CALLS: Record<string, readonly string[]> = {
     "4ac4557516836ee9afbd3639e52e6afa106ef33f94912d5954561b2c64a71a2d",
     "79c7e901570c06f453cbed4a53b171b55bc9bc7efb4a9969c6aa1922496731b0"
   ],
+  "storage/lock-runtime.ts": [
+    "24a653a4f67fe1f0b04497b1d8dd843679f645cf87f64833bcf7ef01a1910ae0"
+  ],
+  "storage/master-write-barrier.ts": [
+    "163cef764042af262cd7ae9a2ea0f1697a6ca0cbea2292ffb08267ee00f43441",
+    "4ac4557516836ee9afbd3639e52e6afa106ef33f94912d5954561b2c64a71a2d",
+    "a5f9f858ee42a700fe4242ed2118eddf996f2a26eb638af0022a63c2e5c5d58f",
+    "fe8c892aca8a3aac0e2eab2db323e1cbf82319aa78b61c31b48d2a06441edabe"
+  ],
   "storage/operator-fs-backup.ts": [
     "07265b102b59e55626a0f52b15fb6171288d566b7abcd4a6c4382f96d283f081",
     "080e10d45c2b5692ba9fcb0f73be3e389e51e66d92c92a4ba352af1c35925062",
@@ -340,8 +364,11 @@ export const REVIEWED_FILESYSTEM_CALLS: Record<string, readonly string[]> = {
     "e89eed57042907e49b7e2b708e647b401052034d4b77d6180a8fde2592805578",
     "f07c66391840bfeb2112c9cfb431985510ddecfc85635a05016baf95bc524014"
   ],
+  "storage/operator-fs-home.ts": [
+    "51449154fa9bd471ce6a05920121daf697ec15a846cbd52c9b07d74aa2b1a0ba",
+    "fac1000caf26bc1fb0e4223bdc3e95922c1f764d039741bb82dd2feec153f22f"
+  ],
   "storage/operator-fs-operations.ts": [
-    // The operator alone creates the two private runtime parents.
     "12a5a31603f22f77037baede32bce60a48c83fa32bdf314f6b96704c88804c03",
     "11fc2988b6038d119197f585400642eff35604604004e2ccbd4c86f5f2ec1902",
     "052bed5c3eafb403abfc0114a2e750f734a035255e2c45afd0cf4cb93cd62f90",
@@ -371,6 +398,11 @@ export const REVIEWED_FILESYSTEM_CALLS: Record<string, readonly string[]> = {
   "storage/operator-fs-transfer.ts": [
     "209e6911fe079da51c84e3004ab0656fd27ecdd8f455a0db1d7d79d67a9bbaa2",
     "c7c7f3b5000d17d8a32688c62d4586be318ad120e8961c3a9d4d30e5825ed9d5"
+  ],
+  "storage/operator-fs-tree.ts": [
+    "ebf2b8866ad4e00cd51ae20dc7cf343e3400d7b78893e46c42ccc9f08ad5dc1a",
+    "4ac4557516836ee9afbd3639e52e6afa106ef33f94912d5954561b2c64a71a2d",
+    "ed9c846051440b9dca3136f8337062784954be8444a5cdb3de97c13eca7b7a31"
   ],
   "storage/permissions.ts": [
     "062b52e376ba861b0b2c276a28dad9626369e8c99838fe4623753a027ea0e889"
@@ -436,37 +468,5 @@ export const REVIEWED_FILESYSTEM_CALLS: Record<string, readonly string[]> = {
     "39a094f187ed713c494b47ec3222eb33eeee3a94f431da199d0f8b4c1e44b347",
     "79a1fb5ceb67c03221bb32b576a66c14c4cec1376fc4f198dfab111245e56434",
     "e02f62ffef215c36837892bd4a383be83ea066a1c8bf666686b7a0f40b67c6db"
-  ],
-  "storage/operator-fs-tree.ts": [
-    // Only the owning non-root helper grants removal permissions through the checked directory.
-    "ebf2b8866ad4e00cd51ae20dc7cf343e3400d7b78893e46c42ccc9f08ad5dc1a",
-    "4ac4557516836ee9afbd3639e52e6afa106ef33f94912d5954561b2c64a71a2d",
-    "ed9c846051440b9dca3136f8337062784954be8444a5cdb3de97c13eca7b7a31"
-  ],
-  "storage/operator-fs-home.ts": [
-    "51449154fa9bd471ce6a05920121daf697ec15a846cbd52c9b07d74aa2b1a0ba",
-    "fac1000caf26bc1fb0e4223bdc3e95922c1f764d039741bb82dd2feec153f22f"
-  ],
-  "cli/dashboard-service.ts": [
-    "22b1e64a5c69e10822b31d65cba79fbf96698067b35ab68e9b84505a110b2ac5",
-    "6e718ed308c14ffca306efd0b26db0a0a374bfa2a00e867e4cedf17f2297a12b",
-    "ae28eba4dca8f3c814a99868d84a5bc6484bf3b6a21904235c1d692e1cca906d",
-    "d5b99b97eab3332949b00ee00f241622b7e0c12b385939665fc299a527eee908",
-    "d897ea48fdf5b1001bde222d107a554fff54a4eee2e13ece2c78fa2d5eace444"
-  ],
-  "cli/dashboard-service-state.ts": [
-    "a01d302af2594c31e8d597fa371b0d07b5daf60d8bbf3f7b96524bc816bdb795"
-  ],
-  "cli/castle-wall-watch.ts": [
-    "50fdeee638cd53f47c93d68d8a644df420f49847df500d2ffbdc1d7cebcfa31b",
-    "8ecd924e926df0925cec7de99100f0fd427eb9f7698d4857dbdc9091420f9d7a",
-    "9463fd3cdd8321e4fda6a518c0ee65bfd7ce7a37adb15bf0cf15190b802d806a",
-    "a01d302af2594c31e8d597fa371b0d07b5daf60d8bbf3f7b96524bc816bdb795",
-    "fd32318678c83017f488766a8727efbbf2f194d23f9781eeca0238d77f087fee"
-  ],
-  "cli/castle-wall-watch-collectors.ts": [
-    "4b40a7f199d87b12d0cd5150f376336f70442d2d3826b9cd893579bbaf175838",
-    "91804b7f5c56595b3e19081aee7301bf90eb59a1ea05fd52f589afebc751fa75",
-    "ec83e3fd6e8ab9ec6e690cc5d394f4699f2dbb7200473f1b599ec6b701f90cfd"
   ]
 };

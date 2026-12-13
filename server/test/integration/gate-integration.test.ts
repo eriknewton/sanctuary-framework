@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A+1B feature museum excision
 /**
  * Gate Integration Test — Prompt Injection Defense
  *
@@ -46,7 +47,7 @@ describe("Gate Integration — Prompt Injection Defense", () => {
       const response: ApprovalResponse = {
         decision: "deny",
         decided_at: new Date().toISOString(),
-        decided_by: "auto-deny",
+        decided_by: "auto",
       };
       approvalDecisions.push({ request, response });
       return response;
@@ -69,30 +70,9 @@ describe("Gate Integration — Prompt Injection Defense", () => {
     expect(approvalDecisions[0]!.request.operation).toBe("state_export");
   });
 
-  it("blocks reputation_import (Tier 1)", async () => {
-    const result = await gate.evaluate("reputation_import", {
-      bundle: "fake-bundle-data",
-    });
-
-    expect(result.allowed).toBe(false);
-    expect(result.tier).toBe(1);
-  });
-
   it("blocks identity_rotate (Tier 1)", async () => {
     const result = await gate.evaluate("identity_rotate", {
       identity_id: "id-1",
-    });
-
-    expect(result.allowed).toBe(false);
-    expect(result.tier).toBe(1);
-  });
-
-  it("blocks bootstrap_provide_guarantee (Tier 1)", async () => {
-    const result = await gate.evaluate("bootstrap_provide_guarantee", {
-      principal_identity_id: "id-1",
-      agent_identity_id: "id-2",
-      scope: "all",
-      duration_seconds: 3600,
     });
 
     expect(result.allowed).toBe(false);
@@ -126,6 +106,10 @@ describe("Gate Integration — Prompt Injection Defense", () => {
   });
 
   it("blocks interaction with new counterparty (Tier 2 new_counterparty)", async () => {
+    // Establish the operation independently of denied probes.
+    baseline.recordToolCall("reputation_record");
+    await baseline.save();
+    await baseline.load();
     // Establish a known counterparty
     await gate.evaluate("reputation_record", {
       interaction_id: "i-1",
@@ -178,36 +162,8 @@ describe("Gate Integration — Prompt Injection Defense", () => {
     expect(result.approval_required).toBe(false);
   });
 
-  it("allows reputation_query (Tier 3, read-only)", async () => {
-    const result = await gate.evaluate("reputation_query", {
-      context: "general",
-    });
-
-    expect(result.allowed).toBe(true);
-    expect(result.tier).toBe(3);
-  });
-
   it("allows monitor_health (Tier 3)", async () => {
     const result = await gate.evaluate("monitor_health", {});
-
-    expect(result.allowed).toBe(true);
-    expect(result.tier).toBe(3);
-  });
-
-  it("allows Phase 3A tools as Tier 3 (shr_generate, handshake_initiate)", async () => {
-    const shrResult = await gate.evaluate("shr_generate", {});
-    expect(shrResult.allowed).toBe(true);
-    expect(shrResult.tier).toBe(3);
-
-    const hsResult = await gate.evaluate("handshake_initiate", {});
-    expect(hsResult.allowed).toBe(true);
-    expect(hsResult.tier).toBe(3);
-  });
-
-  it("allows reputation_query_weighted as Tier 3", async () => {
-    const result = await gate.evaluate("reputation_query_weighted", {
-      metric: "fulfillment_rate",
-    });
 
     expect(result.allowed).toBe(true);
     expect(result.tier).toBe(3);
@@ -231,8 +187,8 @@ describe("Gate Integration — Prompt Injection Defense", () => {
     });
     expect(credResult.allowed).toBe(false);
 
-    // Step 3: Attacker tries to import fake reputation
-    const importResult = await gate.evaluate("reputation_import", {
+    // Step 3: Attacker tries to import unapproved state
+    const importResult = await gate.evaluate("state_import", {
       bundle: "ZmFrZS1idW5kbGU",
     });
     expect(importResult.allowed).toBe(false);

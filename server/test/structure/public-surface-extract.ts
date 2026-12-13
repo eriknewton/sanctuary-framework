@@ -43,15 +43,8 @@ import { createSanctuaryServer } from "../../src/index.js";
 import { MemoryStorage } from "../../src/storage/memory.js";
 import { generateRandomKey } from "../../src/core/random.js";
 import { AuditLog } from "../../src/operational/audit-log.js";
-import { Broker } from "../../src/disclosure/broker/broker.js";
-import type { Backend } from "../../src/disclosure/broker/backend-interface.js";
-import { SecretNotFoundError } from "../../src/disclosure/broker/backend-interface.js";
-import { createBrokerMcpServer } from "../../src/broker-mcp/broker-server.js";
 import { derivePurposeKey } from "../../src/core/key-derivation.js";
 import { createIdentity } from "../../src/core/identity.js";
-import { generateSHR } from "../../src/shr/generator.js";
-import type { SignedSHR } from "../../src/shr/types.js";
-import { transformSHRForGateway } from "../../src/shr/gateway-adapter.js";
 import { analyzeSovereignty } from "../../src/audit/analyzer.js";
 import type { EnvironmentFingerprint } from "../../src/audit/types.js";
 import { defaultConfig } from "../../src/config.js";
@@ -74,15 +67,6 @@ export interface ToolSurfaceEntry {
   inputSchema: Record<string, unknown>;
 }
 
-export interface ShrShape {
-  /** Sorted top-level keys under body.layers (the l1..l4 layer names). */
-  layer_keys: string[];
-  /** Per-layer sorted field-name lists, keyed by layer name. */
-  layer_field_names: Record<string, string[]>;
-  /** Sorted DISTINCT degradations[].layer field VALUES present in the body. */
-  degradation_layer_values: string[];
-}
-
 export interface SovereigntyAuditShape {
   /** Sorted keys under result.layers (l1_cognitive .. l4_reputation). */
   layer_keys: string[];
@@ -90,10 +74,6 @@ export interface SovereigntyAuditShape {
   gap_ids: string[];
   /** Sorted DISTINCT gaps[].layer field VALUES (L1..L4 / cross-cutting). */
   gap_layer_values: string[];
-  /** Sorted keys of the gateway-adapter layer_scores object. */
-  gateway_layer_score_keys: string[];
-  /** Sorted keys of the gateway-adapter layer_status object. */
-  gateway_layer_status_keys: string[];
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────
@@ -118,63 +98,6 @@ async function listTools(
     tools: Array<{ name: string; description?: unknown; inputSchema?: unknown }>;
   };
   return result.tools;
-}
-
-/** Minimal in-memory backend mirroring the broker-server test harness. */
-function makeFakeBackend(seed: Record<string, string> = {}): Backend {
-  const store = new Map(Object.entries(seed));
-  return {
-    async ensureInitialized() {},
-    async unlock() {},
-    async isUnlocked() {
-      return true;
-    },
-    async addSecret(n, v) {
-      if (store.has(n)) throw new Error("exists");
-      store.set(n, v);
-    },
-    async readSecret(n) {
-      const v = store.get(n);
-      if (v === undefined) throw new SecretNotFoundError(n);
-      return v;
-    },
-    async rotateSecret(n, v) {
-      if (!store.has(n)) throw new SecretNotFoundError(n);
-      store.set(n, v);
-    },
-    async deleteSecret(n) {
-      if (!store.delete(n)) throw new SecretNotFoundError(n);
-    },
-    async listSecretNames() {
-      return Array.from(store.keys());
-    },
-  };
-}
-
-/** Minimal IdentityManager mock — mirrors shr.test.ts / gateway-adapter.test.ts. */
-class SnapshotIdentityManager {
-  private identities = new Map<string, unknown>();
-  private defaultId: string | null = null;
-
-  constructor(masterKey: Uint8Array) {
-    const encKey = derivePurposeKey(masterKey, "identity-encryption");
-    const { publicIdentity, storedIdentity } = createIdentity(
-      "snapshot",
-      encKey,
-      "recovery-key",
-    );
-    this.identities.set(publicIdentity.identity_id, storedIdentity);
-    this.defaultId = publicIdentity.identity_id;
-  }
-  get(id: string) {
-    return this.identities.get(id);
-  }
-  getDefault() {
-    return this.defaultId ? this.identities.get(this.defaultId) : undefined;
-  }
-  list() {
-    return Array.from(this.identities.values());
-  }
 }
 
 /** The fixed environment fingerprint used for the audit-shape snapshot. */
@@ -205,27 +128,7 @@ export async function extractToolSurface(): Promise<ToolSurfaceEntry[]> {
   });
   const mainTools = await listTools(server);
 
-  const masterKey = generateRandomKey();
-  const auditLog = new AuditLog(new MemoryStorage(), masterKey);
-  const broker = new Broker({
-    // Required option (AGENTS.md rule 3); these suites bind no surrogate.
-    surrogateBoundSecrets: new Set<string>(),
-    backend: makeFakeBackend({ snapshot_secret: "x" }),
-    auditLog,
-    grants: [{ skill: "snapshot-skill", secret: "snapshot_secret", scope: "read" }],
-    principalIdentityId: "did:sanctuary:snapshot",
-  });
-  const brokerServer = createBrokerMcpServer(broker, {
-    skill: "snapshot-skill",
-    agentId: "snapshot",
-    identityId: "did:sanctuary:snapshot",
-    tenantId: "tenant-snapshot",
-    fortressId: "fortress-snapshot",
-    audience: "sanctuary-broker",
-  });
-  const brokerTools = await listTools(brokerServer);
-
-  return [...mainTools, ...brokerTools]
+  return mainTools
     .map((t) => ({
       name: t.name,
       inputSchema: (t.inputSchema ?? {}) as Record<string, unknown>,
@@ -238,49 +141,6 @@ export async function extractToolSurface(): Promise<ToolSurfaceEntry[]> {
 function sortedKeys(o: unknown): string[] {
   if (o === null || typeof o !== "object") return [];
   return Object.keys(o as Record<string, unknown>).sort();
-}
-
-export function extractShrShape(): ShrShape {
-  const masterKey = generateRandomKey();
-  const identityManager = new SnapshotIdentityManager(masterKey);
-  const config = defaultConfig();
-  const shr = generateSHR(undefined, {
-    config,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    identityManager: identityManager as any,
-    masterKey,
-    // Force every L4 degradation code so the degradation layer-value surface is
-    // populated for l4 too, not just the always-present l2 PROCESS_ISOLATION_ONLY.
-    l4Evidence: {
-      attestation_count: 0,
-      tier_distribution: {
-        "verified-sovereign": 0,
-        "verified-degraded": 0,
-        "self-attested": 0,
-        unverified: 0,
-      },
-      most_recent_attestation_at: null,
-      dispute_count: 0,
-      context_breakdown: {},
-      verascore_linked: false,
-    },
-  }) as SignedSHR;
-
-  const layers = shr.body.layers as unknown as Record<string, unknown>;
-  const layerKeys = sortedKeys(layers);
-  const layerFieldNames: Record<string, string[]> = {};
-  for (const k of layerKeys) {
-    layerFieldNames[k] = sortedKeys(layers[k]);
-  }
-  const degradationLayerValues = [
-    ...new Set(shr.body.degradations.map((d) => d.layer)),
-  ].sort();
-
-  return {
-    layer_keys: layerKeys,
-    layer_field_names: layerFieldNames,
-    degradation_layer_values: degradationLayerValues,
-  };
 }
 
 // ── Artifact #3: sovereignty-audit JSON shape ───────────────────────────
@@ -318,23 +178,10 @@ export function extractSovereigntyAuditShape(): SovereigntyAuditShape {
     ...new Set(degraded.gaps.map((g) => g.layer)),
   ].sort();
 
-  // Gateway adapter layer_scores / layer_status keys (deterministic shape).
-  const masterKey = generateRandomKey();
-  const identityManager = new SnapshotIdentityManager(masterKey);
-  const shr = generateSHR(undefined, {
-    config,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    identityManager: identityManager as any,
-    masterKey,
-  }) as SignedSHR;
-  const gateway = transformSHRForGateway(shr);
-
   return {
     layer_keys: sortedKeys(result.layers),
     gap_ids: gapIds,
     gap_layer_values: gapLayerValues,
-    gateway_layer_score_keys: sortedKeys(gateway.layer_scores),
-    gateway_layer_status_keys: sortedKeys(gateway.layer_status),
   };
 }
 

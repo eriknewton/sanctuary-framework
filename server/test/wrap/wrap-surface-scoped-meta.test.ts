@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * 2026-07-02 install-path hardening, Group B: surface-scoped wrap-meta and
  * backup discrimination, non-destructive meta removal, the orphan-wrap
@@ -174,7 +175,7 @@ describe("surface-scoped wrap-meta + backups, orphan guard, banner gate, pin pro
   let tmpHome: string;
   let originalHome: string | undefined;
   let originalStoragePath: string | undefined;
-  let errSpy: ReturnType<typeof vi.spyOn>;
+  let errSpy: import("vitest").MockInstance<typeof console.error>;
 
   beforeEach(async () => {
     // mkdtemp: atomic fresh 0o700 dir (CodeQL js/insecure-temporary-file).

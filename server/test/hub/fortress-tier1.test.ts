@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4E burn down frozen TypeScript test diagnostics
 // fail-before-exempt: fixture type widened so the HTTP helper can present a raw token; no tested behavior changed.
 // fail-before-exempt: IC-11 adds only the required refusing lift fixture method; this suite does not exercise per-agent restoration.
 /**
@@ -29,8 +30,6 @@ import { generateRandomKey } from "../../src/core/random.js";
 import { AuditLog } from "../../src/operational/audit-log.js";
 import { StateStore } from "../../src/cognitive/state-store.js";
 import { createL1Tools } from "../../src/cognitive/tools.js";
-import { createL4Tools } from "../../src/reputation/tools.js";
-import { exportExitBundle, verifyExitBundle } from "../../src/exit/index.js";
 import { DEFAULT_POLICY } from "../../src/principal-policy/loader.js";
 import { defaultConfig } from "../../src/config.js";
 import { HUB_API_PREFIX } from "../../src/hub/constants.js";
@@ -48,7 +47,7 @@ import type {
 } from "../../src/contracts/v1.1/hub-events.js";
 import type { LocalAgentRecord } from "../../src/contracts/v1.1/local-agent-records.js";
 import type { HubAgentStatus } from "../../src/contracts/v1.1/constants.js";
-import type { AuthConfig } from "../../src/console/auth-middleware.js";
+import type { AuthConfig } from "../../src/dashboard/auth-middleware.js";
 import { readLockdownStatus } from "../../src/lockdown/status.js";
 
 const IDENTITY_ID = "operator-fortress-001";
@@ -267,7 +266,7 @@ async function startRig(options: RigOptions = {}): Promise<TestRig> {
   return rig;
 }
 
-function withAuth(headers: HeadersInit, token: string): HeadersInit {
+function withAuth(headers: Record<string, string>, token: string): Record<string, string> {
   return { ...headers, Authorization: `Bearer ${token}` };
 }
 
@@ -655,136 +654,6 @@ describe("Fortress lockdown stacked rejection (Test 4)", () => {
       { method: "POST", headers: withAuth({}, rig.authToken) },
     );
     expect(third.status).toBe(202);
-  });
-});
-
-describe("Fortress exit-bundle export happy path (Test 5)", () => {
-  const tempDirs: string[] = [];
-  let rig: TestRig;
-
-  beforeEach(async () => {
-    // Wire a real exportExitBundle through the fortressExportBundle
-    // callback so we can assert manifest signature verifies.
-    const bundleStorage = new MemoryStorage();
-    const bundleMasterKey = generateRandomKey();
-    const bundleAuditLog = new AuditLog(bundleStorage, bundleMasterKey);
-    const bundleStateStore = new StateStore(bundleStorage, bundleMasterKey);
-    const { tools: l1Tools, identityManager } = createL1Tools(
-      bundleStateStore,
-      bundleStorage,
-      bundleMasterKey,
-      "recovery-key",
-      bundleAuditLog,
-    );
-    await identityManager.load();
-    const { reputationStore } = createL4Tools(
-      bundleStorage,
-      bundleMasterKey,
-      identityManager,
-      bundleAuditLog,
-    );
-    const sourceIdentity = await l1Tools
-      .find((t) => t.name === "identity_create")!
-      .handler({ label: "fortress-source-agent" });
-    const sourceIdentityId = (
-      JSON.parse(sourceIdentity.content[0]!.text) as {
-        identity_id: string;
-      }
-    ).identity_id;
-    await bundleAuditLog.append("l2", "wrap", sourceIdentityId, {
-      agent_id: "agent-alpha",
-    });
-
-    const fortressExportImpl = async (): Promise<HubFortressExportResult> => {
-      const bundleDir = await mkdtemp(
-        join(tmpdir(), "sanctuary-fortress-bundle-"),
-      );
-      tempDirs.push(bundleDir);
-      const exported = await exportExitBundle({
-      unpartitionedLegacyExport: true,
-        bundleDir,
-        storage: bundleStorage,
-        masterKey: bundleMasterKey,
-        identityManager,
-        auditLog: bundleAuditLog,
-        reputationStore,
-        policy: DEFAULT_POLICY,
-        config: defaultConfig(),
-        keySource: "recovery-key",
-      });
-      return {
-        bundle_dir: bundleDir,
-        manifest_hash: exported.manifest_hash,
-        artifact_count: exported.artifact_count,
-        // A7: carry state_entry_count from the real export result.
-        state_entry_count: exported.state_entry_count,
-      };
-    };
-
-    rig = await startRig({
-      agentIds: ["agent-alpha"],
-      fortressExportImpl,
-    });
-  });
-  afterEach(async () => {
-    await rig.stop();
-    for (const dir of tempDirs.splice(0)) {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("approve runs exportExitBundle, attaches bundle_dir + manifest_hash to resolution, and the manifest verifies", async () => {
-    const enqueueRes = await fetch(
-      `${rig.url}${HUB_API_PREFIX}/fortress/exit-bundle/export`,
-      { method: "POST", headers: withAuth({}, rig.authToken) },
-    );
-    expect(enqueueRes.status).toBe(202);
-    const enqueueBody = (await enqueueRes.json()) as {
-      ok: true;
-      data: {
-        inbox_item_id: string;
-        status: "approval_pending";
-        operation_category: "exit_bundle_export";
-        fortress_scope: true;
-      };
-    };
-    expect(enqueueBody.data.fortress_scope).toBe(true);
-    expect(enqueueBody.data.operation_category).toBe("exit_bundle_export");
-
-    // Callback not invoked until approval.
-    expect(rig.fortressExportCalls).toBe(0);
-
-    const approveRes = await fetch(
-      `${rig.url}${HUB_API_PREFIX}/inbox/${encodeURIComponent(enqueueBody.data.inbox_item_id)}/approve`,
-      { method: "POST", headers: withAuth({}, rig.authToken) },
-    );
-    expect(approveRes.status).toBe(200);
-    const approveBody = (await approveRes.json()) as {
-      ok: true;
-      data: { item: HubApprovalPendingItem };
-    };
-
-    // exportExitBundle ran exactly once.
-    expect(rig.fortressExportCalls).toBe(1);
-
-    // Resolution payload carries bundle_dir + manifest_hash + artifact_count.
-    const payload = approveBody.data.item.resolution_payload;
-    expect(payload).toBeDefined();
-    expect(typeof payload!.bundle_dir).toBe("string");
-    expect(typeof payload!.manifest_hash).toBe("string");
-    expect((payload!.manifest_hash ?? "").length).toBeGreaterThan(16);
-    expect(typeof payload!.artifact_count).toBe("number");
-    expect((payload!.artifact_count ?? 0)).toBeGreaterThan(0);
-
-    // A7: state_entry_count must be a nonnegative number so the dashboard
-    // can surface a truthful count. A fixture with zero state entries should
-    // carry state_entry_count: 0, not null/undefined.
-    expect(typeof payload!.state_entry_count).toBe("number");
-    expect(payload!.state_entry_count).toBeGreaterThanOrEqual(0);
-
-    // Manifest signature verifies (sanity check; PR #70 owns the primitive).
-    const verified = await verifyExitBundle(payload!.bundle_dir!);
-    expect(verified.passed).toBe(true);
   });
 });
 

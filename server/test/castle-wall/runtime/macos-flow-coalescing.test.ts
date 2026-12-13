@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /** Admitted live flows share counted windows with fixed storage and work bounds. */
 // fail-before-exempt: these assertions witness behavior the source already has; each is proven by a named mutation that fails it, so the file passes against unchanged source by construction.
 import { describe, it, expect, vi, onTestFinished } from "vitest";
@@ -145,7 +146,7 @@ import { ed25519 } from "@noble/curves/ed25519";
 import { AuditLog } from "../../../src/operational/audit-log.js";
 import { FilesystemStorage } from "../../../src/storage/filesystem.js";
 import { MacOSFlowIpcListener } from "../../../src/castle-wall/runtime/macos-ipc-listener.js";
-import { canonicalize } from "../../../src/mesh/canonical-json.js";
+import { canonicalize } from "../../../src/core/canonical-json.js";
 import { producerSigningBytes } from "../../../src/castle-wall/runtime/producer-signature.js";
 import { CASTLE_WALL_PRODUCER_SIG_KEY_ID_V1 } from "../../../src/castle-wall/constants.js";
 import { EmissionLivenessWatchdog } from "../../../src/castle-wall/audit/emission-liveness.js";
@@ -872,7 +873,6 @@ const PRESSURE_CONNECTION_BYTES = PRESSURE_GLOBAL_BYTES / 8; // One eighth belon
 const PRESSURE_TASK_BYTES = 4 * 1024; // Four KiB per routed task.
 const PRESSURE_CHARACTER_BYTES = 8; // Eight bytes per JSON character.
 const PRESSURE_PADDING_CHARACTERS = Math.floor(PRESSURE_CONNECTION_BYTES / (2 * PRESSURE_CHARACTER_BYTES)); // Whitespace occupies half a connection allowance.
-
 it.each(["channel", "pinned"])("listener pressure retains bounded charges through disconnect and stop: %s", async mode => {
   let selected = false;
   const f = await ownedFixture(mode, { holdMs: SHORT_HOLD_DEADLINE_MS, setupMs: SMALL_SETUP_MS, slackMs: SMALL_SLACK_MS, cleanupMs: SMALL_CLEANUP_MS,

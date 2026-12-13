@@ -26,7 +26,7 @@
  * signed admin path uses (`canonicalJson` + `core/identity.verify`).
  */
 
-import { canonicalJson } from "./v1/operator-signed.js";
+import { canonicalJson } from "./core/canonical-json.js";
 import {
   ED25519_PUBLIC_KEY_BYTES,
   ED25519_SIGNATURE_BYTES,
