@@ -52,6 +52,7 @@ describe("kernel socket lock release and successor isolation", () => {
     const successor = createServer();
     await new Promise<void>((resolve, reject) => {
       successor.once("error", reject);
+      // port-discipline: ignore - Unix domain socket path in isolated mkdtemp directory
       successor.listen(socketPath, () => resolve());
     });
     try {
