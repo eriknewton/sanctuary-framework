@@ -6,6 +6,14 @@ import { join, dirname, basename } from "node:path";
 const HASH_BUFFER_BYTES = 64 * 1024; // A bounded sixty-four KiB read buffer.
 const PERMISSION_BITS = 0o7777; // All POSIX permission and special mode bits.
 
+async function openTreeReadHandle(target: string) {
+  return open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+}
+
+async function openTreeDirectoryHandle(target: string) {
+  return open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY, 0o600);
+}
+
 export interface TreeFingerprint { legacy: string; comparison: string; skippedPaths?: string[] }
 
 /** Preserve the provenance digest while also comparing regular-file permission bits. */
@@ -24,7 +32,7 @@ export async function fingerprintTree(path: string, progress?: () => void): Prom
       comparison.update(JSON.stringify(["symlink", name, text]));
       return;
     }
-    const handle = await open(current, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const handle = await openTreeReadHandle(current);
     try {
       const stats = await handle.stat();
       if (stats.isDirectory()) {
@@ -103,7 +111,7 @@ export async function removeTreeWithProgress(path: string, force: boolean, progr
   catch (error) { if (force && (error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
   // Removing a non-directory by name never opens its data or follows its link.
   if (!entry.isDirectory()) { await unlink(path); progress?.(); return; }
-  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);
+  const handle = await openTreeDirectoryHandle(path);
   try {
     const held = await handle.stat();
     // Removal may change permissions only through the same directory owned by this account.

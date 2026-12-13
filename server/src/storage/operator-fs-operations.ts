@@ -20,7 +20,7 @@ export async function performOperatorChange(change: OperatorChange, progress?: (
     let completed = false;
     try {
       const copy = async (source: string, name: string, mode: number): Promise<string> => {
-        const input = await open(source, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        const input = await open(source, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
         try {
           if (!(await input.stat()).isFile()) throw new Error(`Runtime copy requires a regular file at ${source}`);
           const target = join(directory, name);
@@ -44,7 +44,7 @@ export async function performOperatorChange(change: OperatorChange, progress?: (
       const makeRuntimeSubdir = async (name: string): Promise<void> => {
         const subPath = join(directory, name);
         await mkdir(subPath, { mode: 0o755 });
-        const sub = await open(subPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);
+        const sub = await open(subPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY, 0o600);
         try { await sub.chmod(0o755); }
         finally { await sub.close(); }
       };
@@ -53,7 +53,7 @@ export async function performOperatorChange(change: OperatorChange, progress?: (
       if (change.copyWorker) await makeRuntimeSubdir("worker");
       const node = change.copyNode ? await copy(change.path, "bin/node", 0o555) : change.path;
       const worker = change.copyWorker ? await copy(change.worker, "worker/worker.mjs", 0o444) : change.worker;
-      const folder = await open(directory, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);
+      const folder = await open(directory, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY, 0o600);
       try { await folder.chmod(0o755); await folder.sync(); }
       finally { await folder.close(); }
       completed = true;
@@ -69,7 +69,7 @@ export async function performOperatorChange(change: OperatorChange, progress?: (
   if (change.op === "removeRuntime") {
     const path = resolve(change.path);
     if (!["/tmp", "/private/tmp"].includes(dirname(path)) || !basename(path).startsWith("sanctuary-fs-")) throw new Error(`Runtime cleanup path refused at ${path}`);
-    const folder = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);
+    const folder = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY, 0o600);
     try {
       // Runtime cleanup is limited to this operator's temporary directory.
       if ((await folder.stat()).uid !== process.getuid?.()) throw new Error(`Runtime cleanup owner refused at ${path}`);
@@ -114,7 +114,7 @@ export async function performOperatorChange(change: OperatorChange, progress?: (
       // Exclusive reservation preserves an entry created while the transfer was in progress.
       if (staged.isDirectory()) {
         await mkdir(change.destination, { mode: 0o700 });
-        reservation = await open(change.destination, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);
+        reservation = await open(change.destination, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY, 0o600);
       } else reservation = await open(change.destination, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error(`Tree publication refused at ${change.destination}: destination exists`, { cause: error });
@@ -154,7 +154,7 @@ export async function performOperatorChange(change: OperatorChange, progress?: (
   }
   if (change.op === "append") {
     await prepareFortressDirectoryCustody(change.base, dirname(change.path), false);
-    const handle = await open(change.path, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const handle = await open(change.path, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
     try {
       const held = await handle.stat();
       // Appends may change only a single-name regular file owned by this operator.
@@ -191,7 +191,7 @@ export async function performOperatorChange(change: OperatorChange, progress?: (
   }
   if (change.op === "mode") {
     await prepareFortressDirectoryCustody(change.base, resolve(change.path) === resolve(change.base) ? change.path : dirname(change.path), false);
-    const handle = await open(change.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const handle = await open(change.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
     try {
       const metadata = await handle.stat();
       // Mode changes require an operator-owned directory or a single-name regular file.

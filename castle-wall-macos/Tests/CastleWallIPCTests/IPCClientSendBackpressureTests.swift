@@ -50,9 +50,12 @@ final class IPCClientSendBackpressureTests: XCTestCase {
         _ = try await client.start()
 
         let errors = ErrorLog()
+        let admitGate = DispatchSemaphore(value: 0)
+        client.queue.async { admitGate.wait() }
         for index in 0..<Self.burstFrames {
             client.send(Self.marker(index), onError: errors.record)
         }
+        admitGate.signal()
         await fulfillment(of: [closed], timeout: 3)
         XCTAssertEqual(errors.all, [], "held frames are dropped with the link, not reported one by one")
         guard case .sendFailed(let detail)? = reason.all.first else {
@@ -141,9 +144,12 @@ final class IPCClientSendBackpressureTests: XCTestCase {
         _ = try await client.start()
 
         let errors = ErrorLog()
+        let admitGate = DispatchSemaphore(value: 0)
+        client.queue.async { admitGate.wait() }
         for index in 0..<Self.burstFrames {
             client.send(Self.marker(index), onError: errors.record)
         }
+        admitGate.signal()
         await fulfillment(of: [closed], timeout: 3)
         guard case .sendFailed(let detail)? = reason.all.first else {
             return XCTFail("expected sendFailed, got \(reason.all)")

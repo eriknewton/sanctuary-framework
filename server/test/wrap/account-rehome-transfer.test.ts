@@ -9,6 +9,7 @@ const BACKUPS = "/var/root/.sanctuary-rehome-backups";
 const ACCOUNT = "/var/sanctuary-agents/fixture";
 const owner = { uid: process.getuid!(), gid: process.getgid!() };
 const account = { uid: owner.uid + 1, gid: owner.gid + 1 }; // Distinct declared account credentials.
+const readUtf8 = (file: string) => fs.readFile(file, "utf8");
 function mapped(path: unknown): any {
   if (typeof path !== "string") return path;
   if (path.startsWith(BACKUPS)) return join(state.root, "backups") + path.slice(BACKUPS.length);
@@ -220,7 +221,7 @@ it("a refused rename records no move and a second run uses the whole source", as
   await expect(fs.stat(destination)).rejects.toMatchObject({ code: "ENOENT" });
   state.beforeChange = undefined;
   await executeRehomePlan(singlePlan(source, destination), operations(), account);
-  expect(await fs.readFile(destination, "utf8")).toBe("original");
+  expect(await readUtf8(destination)).toBe("original");
 });
 
 it("partial cleanup is recorded and rollback restores the complete original name", async () => {

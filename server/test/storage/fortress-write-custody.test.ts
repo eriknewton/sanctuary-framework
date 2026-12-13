@@ -18,6 +18,7 @@ vi.mock("node:crypto", async importOriginal => ({ ...await importOriginal<typeof
 const fsOriginal = await vi.importActual<typeof fs>("node:fs/promises");
 const syncOriginal = await vi.importActual<typeof syncFs>("node:fs");
 const PRIVATE_FILE = 0o600; // Owner read and write only.
+const readUtf8 = (file: string) => fs.readFile(file, "utf8");
 const PRIVATE_DIR = 0o700; // Owner read, write and traversal only.
 const PERMISSION_BITS = 0o777; // The three POSIX permission triplets.
 const FIXED_TIME = Date.parse("2026-12-10T00:00:00Z");
@@ -93,7 +94,7 @@ describe.each(sites)("%s fortress custody publication", site => {
       await fs.writeFile(join(real, "unchanged.json"), "unchanged", { mode: PRIVATE_FILE });
     }
     await expect(write(site)).rejects.toThrow(kind === "ancestor" ? "directory_symlink_rejected" : "symlink_rejected");
-    expect(await fs.readFile(target, "utf8")).toBe("unchanged");
+    expect(await readUtf8(target)).toBe("unchanged");
     expect((await fs.stat(target)).mode).toBe(before.mode);
     if (kind === "ancestor") expect(await fs.readdir(join(base, "real-directory"))).toEqual(["unchanged.json"]);
   });
@@ -137,7 +138,7 @@ it.each(["publish", "restore"] as const)("%s applies declared metadata to a repl
   const after = await fs.stat(path);
   expect(after.mode & PERMISSION_BITS).toBe(PRIVATE_FILE);
   expect([after.uid, after.gid]).toEqual([before.uid, before.gid]);
-  expect(await fs.readFile(path, "utf8")).toBe(canonicalize(rule));
+  expect(await readUtf8(path)).toBe(canonicalize(rule));
 });
 
 it("a rule write refusal stops before reload", async () => {

@@ -13,7 +13,7 @@ export async function ensureInertLockScaffold(
   const root = process.getuid?.() === 0 || process.geteuid?.() === 0;
   if (root && !systemOwned) throw new Error(`Lock scaffold at ${directory} requires the operator executor`);
   if (root) {
-    const dirHandle = await open(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    const dirHandle = await open(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW, 0o600);
     try {
       const held = await dirHandle.stat();
       if (!held.isDirectory() || held.uid !== 0 || (held.mode & 0o077) !== 0) {

@@ -352,7 +352,7 @@ export async function readFileCustodyWithStats(
 async function fsyncDirectoryLegacy(dir: string): Promise<void> {
   let handle;
   try {
-    handle = await open(dir, fsConstants.O_RDONLY);
+    handle = await open(dir, fsConstants.O_RDONLY, 0o600);
     await handle.sync();
   } catch (err) {
     if (!isBenignDirectoryFsyncError(err)) throw err;

@@ -20,6 +20,7 @@ import { socketCoordinates } from "../../src/storage/master-write-barrier.js";
 const operator = { uid: process.getuid!(), gid: process.getgid!() };
 const foreignUid = operator.uid + 1;
 const privateMode = 0o600;
+const readUtf8 = (file: string) => readFile(file, "utf8");
 const roots: string[] = [];
 async function fixture(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "wi-")); roots.push(root); return root;
@@ -131,7 +132,7 @@ it("daemon discovery uses its declared fortress owner without sudo variables", a
   vi.spyOn(filesystem, "lstat").mockResolvedValue(Object.assign(observed, { uid: foreignUid }));
   await writeActiveConfig(path, { socket_path: join(root, "castle.sock"), fortress_id: "fixture", pid: process.pid, started_at: "2026-12-10T00:00:00Z", pinned_pubkey_sha256: "fixture" }, undefined, operator);
   expect(calls.fork).toHaveBeenCalledWith(expect.any(String), [String(operator.uid), String(operator.gid)], expect.objectContaining({ uid: operator.uid, gid: operator.gid }));
-  expect(worker.send).toHaveBeenCalled(); expect(await readFile(path, "utf8")).toBe("prior");
+  expect(worker.send).toHaveBeenCalled(); expect(await readUtf8(path)).toBe("prior");
 });
 
 
