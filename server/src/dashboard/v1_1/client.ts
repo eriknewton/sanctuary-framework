@@ -1,3 +1,4 @@
+import { script as hermesMemoryEvidence } from "./client/hermes-memory-evidence.js";
 import { castleWallLocalPlatformSubject } from "../../castle-wall/provision-state.js";
 import { script as section3 } from "./client/agent-initials.js";
 import { script as section7 } from "./client/agent-proof.js";
@@ -27,6 +28,7 @@ export function getClientScript(platform: NodeJS.Platform = process.platform): s
     section3,
     section4,
     section5,
+    hermesMemoryEvidence,
     section6,
     section7,
     section8,

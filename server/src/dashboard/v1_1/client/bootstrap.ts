@@ -90,7 +90,7 @@ const DASHBOARD_MODE_NOT_SERVED_MESSAGE = ${JSON.stringify(DASHBOARD_CLIENT_MODE
 // Protection additionally requires fresh evidence. Fixed sources never evict.
 const sourceReads = new Map([
   INBOX_PREFS, HUB + "/agents", HUB + "/inbox", HUB + "/activity",
-  "/api/posture/evidence",
+  "/api/posture/evidence", "/api/posture/hermes-memory",
   HUB + "/policies", HUB + "/activity?category=privacy", HUB + "/activity?category=handoff", POLICY + "/current",
   "/api/sovereignty", "/api/posture/home", "/api/fleet/roster",
 ].map(function (path) { return [readKey(path), { state: "state_UNREAD", refreshing: false, error: null, failures: 0, nextReadAt: 0, revision: 0, lastReadAt: 0 }]; }));
@@ -98,6 +98,7 @@ const READ_BACKOFF_MAX_MS = 60 * 1000; // At most one automatic retry per minute
 function readKey(url) {
   const parsed = new URL(url, location.origin);
   parsed.searchParams.delete("_t"); parsed.searchParams.delete("session");
+  if (parsed.pathname === "/api/posture/hermes-memory") parsed.searchParams.delete("retry");
   // Filter changes share one bounded read slot; queuePanel invalidates the old revision.
   if (parsed.pathname === "/api/posture/evidence") {
     ["agent", "since", "operation_type", "layer", "result", "limit"].forEach(function (key) {
@@ -198,6 +199,7 @@ const state = {
   },
   activity: [],
   evidence: {
+    hermesMemory: { view: null },
     view: null,
     filters: { query: "", layer: "", agent: "", event: "", result: "", from: "" },
     selectedIndex: 0

@@ -1,3 +1,4 @@
+import type { HermesMemoryDashboardReader } from "../hermes-memory-bridge/dashboard-activity-contract.js";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import type { ProtectionRuntimeSources } from "../agent-native/protection-observations.js";
@@ -66,7 +67,6 @@ import {
 } from "./unified-inbox-retention-policy.js";
 export { APPROVAL_CLOSED_LIMIT, APPROVAL_CLOSED_TTL_MS, GuardianDisableGateRefusedError, type DashboardConfig, type UnlockCredential } from "./dashboard-contracts.js";
 export { ipv6Slash64Prefix, isDashboardViewRoute, isFoldedOperatorReadRoute, isOperatorOnlyReadRoute } from "./dashboard-route-policy.js";
-
 import { expireApproval, handleDecision, recordOwnedApproval, requestApproval, resolveApprovalDecision, sendDecision } from "./dashboard-approvals.js";
 import { checkAuth, checkRateLimit, cleanupSessions, createSession, denyAuth, getRemoteAddr, hasOperatorBearer, isAuthenticated, isLoopbackAddr, parseCookie, pruneRateLimits, rateLimitKey, rateLimitPolicy, resolveAuthAdmission, validateSession } from "./dashboard-auth.js";
 import type { DashboardContext } from "./dashboard-context.js";
@@ -78,8 +78,8 @@ import { handleLegacyRequest } from "./dashboard-legacy-routes.js";
 import { handleSessionExchange, handleUnlockRequest } from "./dashboard-session.js";
 import { handleProxyServers, handleProxyServersUpdate, handleSovereigntyProfileGet, handleSovereigntyProfileUpdate, serveFleetSwitcher } from "./dashboard-settings.js";
 import { broadcastSSE, buildAggregatorSources, handleDashboardStream, handleSnapshot, handleSSE, pendingApprovalRedactionCount, redactDashboardStreamDataForAdmission, redactLegacySSEDataForAdmission } from "./dashboard-stream.js";
-
 export class DashboardApprovalChannel implements ApprovalChannel {
+  hermesMemoryReader?: HermesMemoryDashboardReader;
   private config: Omit<DashboardConfig, "auth_token">;
   private postureStreamRegistry: PostureStreamRegistry =
     createPostureStreamRegistry();

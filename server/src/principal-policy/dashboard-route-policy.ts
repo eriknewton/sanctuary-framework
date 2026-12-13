@@ -1,3 +1,5 @@
+import { isHermesMemoryPostureReadRoute } from "../hermes-memory-bridge/dashboard-activity-contract.js";
+export { isHermesMemoryPostureReadRoute } from "../hermes-memory-bridge/dashboard-activity-contract.js";
 import {
   POSTURE_AGENT_PATH_PREFIX,
   POSTURE_EVIDENCE_PATH,
@@ -182,6 +184,7 @@ export function isFleetPostureReadRoute(method: string, path: string): boolean {
  */
 export function isOperatorOnlyReadRoute(method: string, path: string): boolean {
   return (
+    isHermesMemoryPostureReadRoute(method, path) ||
     isFoldedOperatorReadRoute(method, path) ||
     isFleetPostureReadRoute(method, path) ||
     isApprovalQueueReadRoute(method, path)

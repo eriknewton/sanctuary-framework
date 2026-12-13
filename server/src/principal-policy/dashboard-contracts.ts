@@ -1,3 +1,4 @@
+import type { HermesMemoryDashboardOptions } from "../hermes-memory-bridge/dashboard-activity-reader.js";
 import { randomBytes } from "node:crypto";
 import { type ServerResponse } from "node:http";
 import {
@@ -7,6 +8,8 @@ import { type OperatorCredentialInput } from "../http/operator-credential.js";
 import type { ApprovalRequest, ApprovalResponse } from "./types.js";
 
 export interface DashboardConfig {
+  /** Dedicated memory sources; tests inject credentials without accessing operator stores. */
+  hermes_memory_options?: HermesMemoryDashboardOptions;
   /** Platform seam for local-socket integration tests; production uses platform(). */
   enforcement_platform?: () => NodeJS.Platform;
   port: number;

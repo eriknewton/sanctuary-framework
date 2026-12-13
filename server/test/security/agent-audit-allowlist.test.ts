@@ -1,29 +1,5 @@
-// fail-before-exempt: refactor: Wave 4E burn down frozen TypeScript test diagnostics
-// fail-before-exempt: simplification: Wave 1A feature museum excision
-// fail-before-exempt: cognitive tools now take a session binding together with its boot decision, so this file supplies a named boot decision beside its existing binding; it also passes an empty surrogateBoundSecrets set to its Broker constructions. Neither edit asserts new behavior.
-/**
- * Agent-facing audit redaction ALLOWLIST — acceptance + structure tripwire.
- *
- * Covers the CISO 2026-06-15 findings that motivated inverting the agent-facing
- * audit redaction from a DENYLIST to an ALLOWLIST:
- *
- *   HIGH-1 (LIVE leak): the free-text `reason` field carried anomaly THRESHOLDS
- *     ("Signing frequency (7/min) exceeds limit (5/min)", "… threshold: 50", "3×
- *     above average", "not classified in any policy tier"). `reason` was never on
- *     the denylist, so it shipped to agents via monitor_audit_log. The allowlist
- *     view drops `details` entirely → no reason, no threshold.
- *   MED-1: audit_export_siem formatted from raw details (tier, agent DID, session
- *     id) with no redaction. Now routed through the allowlist + own-identity.
- *   MED-2: the router catch-all returned raw err.message (fail-open info
- *     disclosure). Now logs the full error operator-side, returns a generic
- *     payload + audit_ref.
- *   MED-3 / LOW-1: own-identity filter on monitor_audit_log + audit_export_siem;
- *     search needle restricted to the allowlisted fields.
- *
- * STRUCTURE TRIPWIRE: asserts NO agent-facing audit path emits a raw `details`
- * object or any non-allowlisted field — the regression guard that makes the
- * inversion durable (a new operator-attribution detail key cannot leak).
- */
+// fail-before-exempt: Register the new eager operator-only Hermes metadata reader.
+/** Agent audit projections use an explicit field allowlist; operator readers are classified separately. */
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { recordingNamespaceInserts } from "../helpers/cooperative-test-options.js";
@@ -831,6 +807,7 @@ describe("agent-audit-allowlist: STRUCTURE TRIPWIRE (comprehensive — agent-fac
   // explicitly so that adding a NEW audit reader forces a conscious classification
   // (asserted by the auto-discovery closure test below).
   const OPERATOR_INTERNAL_AUDIT_READS = [
+    "hermes-memory-bridge/dashboard-activity-reader.ts",
     // operator dashboards / hub / activity feed — human-facing HTTP surfaces
     "dashboard/aggregator.ts",
     "dashboard/audit-tail.ts",
