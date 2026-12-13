@@ -1354,7 +1354,10 @@ export function resolvePolicyDaemonActionForAutoProvision(
 
 /** Refuse a linked fortress at the start of each privileged account entry point. */
 export async function refuseLinkedProvisionFortress(path: string): Promise<void> {
-  const target = pathResolve(path);
+  const rawAbs = path.startsWith("/") ? path : `${process.cwd()}/${path}`;
+  const parts = rawAbs.split("/");
+  if (parts.includes("..")) throw new Error(`Nothing has changed. Linked fortress refused at ${path}; use its real directory before running under sudo.`);
+  const target = `/${parts.filter(part => part.length > 0 && part !== ".").join("/")}`;
   for (let current = target;;) {
     if (current !== target && ["/var", "/tmp", "/etc"].includes(current)) break;
     let entry;
@@ -1390,10 +1393,7 @@ export async function runAutoProvisionForWrap(
     return { ran: false };
   }
 
-  // SAFETY: stderr is the operator-facing CLI channel for this subcommand;
-  // this is only the default when no `print` override is supplied (the
-  // production `runWrap` caller always supplies one). Never used to print
-  // secrets or key material.
+  // SAFETY: operator-facing CLI stderr default; never prints secrets or key material.
   const print = options.print ?? ((line: string) => console.error(line));
   const agentId = "hermes";
   const accountName = deriveAgentAccountName(agentId);

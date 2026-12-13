@@ -136,6 +136,7 @@ it("refuses trailing-slash symlinked fortress paths and symlinked intermediate p
   try {
     await expect(refuseLinkedProvisionFortress(`${alias}/`)).rejects.toThrow(`Nothing has changed. Linked fortress refused at ${alias}`);
     await expect(refuseLinkedProvisionFortress(join(alias, ".sanctuary"))).rejects.toThrow("Nothing has changed. Linked fortress refused");
+    await expect(refuseLinkedProvisionFortress(`${alias}/../actual`)).rejects.toThrow("Nothing has changed. Linked fortress refused");
   } finally {
     await rm(root, { recursive: true, force: true });
   }

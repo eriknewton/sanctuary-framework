@@ -103,7 +103,7 @@ export async function directoryWitness(
     expectedUid = uid ?? resolvedOperator.uid;
     await operatorChange({ op: "mkdir", path, base: path, mode: 0o700 }, resolvedOperator);
   }
-  const initial = await stat(path); // FilesystemStorage supplies descriptor-bound /proc paths on Linux.
+  const initial = runtimeOwnedByProcess ? await lstat(path) : await stat(path); // FilesystemStorage supplies descriptor-bound /proc paths on Linux.
   assertPrivateDirectory(initial, expectedUid);
   await assertLocalFilesystem(path, host);
   const canonical = await realpath(path);
@@ -113,10 +113,12 @@ export async function directoryWitness(
     chain.push([current, await lstat(current)]);
     if (current === dirname(current)) break;
   }
+  const readHeld = () => (runtimeOwnedByProcess ? lstatSync(path) : statSync(path));
   return { identity: `${initial.dev}:${initial.ino}`, assertHeld() {
     try {
-      assertPrivateDirectory(statSync(path), expectedUid);
-      if (!same(initial, statSync(path))) throw new Error("changed target");
+      const currentStats = readHeld();
+      assertPrivateDirectory(currentStats, expectedUid);
+      if (!same(initial, currentStats)) throw new Error("changed target");
       for (const [name, prior] of chain) if (!same(prior, lstatSync(name))) throw new Error("changed ancestry");
     } catch (cause) { throw new CrossProcessLockError("custody directory identity changed or was lost", "holder-lost", { cause }); }
   } };
