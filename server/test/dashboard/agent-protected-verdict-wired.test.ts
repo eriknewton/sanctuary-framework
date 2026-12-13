@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: await async writePersistedLocalAgents custody write in post-merge test fixture
 import { agreeingHermesParity, installHermesParityHook, clearHermesParityHook } from "../helpers/hermes-parity.js";
 import { POSTURE_AUDIT_TIMESTAMP_PARSER_SOURCE } from "../../src/principal-policy/posture-home-types.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -306,7 +306,7 @@ describe("the served v1.1 page over the standalone dashboard", () => {
     const f = await rig({ hermes: true });
     // As on an operator's machine: both agents enrolled long ago, so the roster read serves them as "unknown".
     const quiet = new Date(f.initialNow - 60 * 60 * SECOND).toISOString();
-    writePersistedLocalAgents(f.storagePath, readPersistedLocalAgents(f.storagePath).map(row => ({ ...row, last_activity_at: quiet })));
+    await writePersistedLocalAgents(f.storagePath, readPersistedLocalAgents(f.storagePath).map(row => ({ ...row, last_activity_at: quiet })));
     const served = await (await fetch(`${f.url}/`, { headers: auth })).text();
     const script = served.match(/<script type="module">([\s\S]*?)<\/script>/)?.[1];
     expect(script).toContain("function agentVerdictNow(");

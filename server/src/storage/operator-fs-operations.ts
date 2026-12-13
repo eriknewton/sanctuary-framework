@@ -61,7 +61,7 @@ export async function performOperatorChange(change: OperatorChange, progress?: (
     } finally {
       if (!completed) {
         try { await removeTreeWithProgress(directory, true, progress); }
-        // Cleanup evidence must not replace the original runtime preparation error.
+        // SAFETY: operator-facing runtime cleanup warning; carries only temporary path and error message, never secrets.
         catch (error) { console.warn(`Warning: runtime copy remains at ${directory}: ${(error as Error).message}`); }
       }
     }

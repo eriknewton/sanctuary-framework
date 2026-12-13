@@ -65,6 +65,7 @@ export async function withAccountFilesystemRuntime<T>(operator: OperatorIdentity
     try {
       if (directory) await change({ op: "removeRuntime", path: directory }, operator);
     } catch (error) {
+      // SAFETY: operator-facing runtime cleanup warning; carries only temporary path and error message, never secrets.
       (dependencies.warn ?? console.warn)(`Warning: runtime copy remains at ${directory}: ${(error as Error).message}`);
     } finally { await closeOperatorFilesystem(); }
   }
