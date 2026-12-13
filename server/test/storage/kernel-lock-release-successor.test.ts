@@ -1,3 +1,4 @@
+// fail-before-exempt: contract witness for Wave 2A direct Unix socket lock isolation.
 /**
  * Verifies that releasing a kernel-backed Unix domain socket lock closes only
  * its own listener and leaves any successor socket bound at the same path intact.

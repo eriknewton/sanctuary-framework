@@ -6,12 +6,12 @@
     "url": "https://github.com/eriknewton/sanctuary-framework",
     "source": "github"
   },
-  "version": "1.9.0-rc.5",
+  "version": "1.9.0-rc.6",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@sanctuary-framework/mcp-server",
-      "version": "1.9.0-rc.5",
+      "version": "1.9.0-rc.6",
       "transport": {
         "type": "stdio"
       }
