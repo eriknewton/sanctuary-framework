@@ -1,3 +1,5 @@
+import { createOwnerAuditReader } from "../operational/owner-audit-reader.js";
+export { createOwnerAuditReader } from "../operational/owner-audit-reader.js";
 import { constants as fsConstants } from "node:fs";
 import { lstat, open, realpath, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -616,11 +618,6 @@ async function composeOwnerAdapter(
   return adapter;
 }
 
-/** Build the declared read-only audit reader every report, show and delete pre-check uses. */
-export function createOwnerAuditReader(storage: ReadOnlyStorageGuard, masterKey: Uint8Array): AuditLog {
-  // readOnly suppresses the load path's recovery batch and refuses the write lock; lenient keeps findings reportable.
-  return new AuditLog(storage, masterKey, { readOnly: true, integrityMode: "lenient" });
-}
 
 interface AuditView {
   readonly entries: readonly AuditEntry[];

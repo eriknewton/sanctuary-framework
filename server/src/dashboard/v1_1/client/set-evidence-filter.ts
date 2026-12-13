@@ -283,6 +283,7 @@ function renderActivityScreen() {
         // recorded here (inbox decisions stay in the inbox), and integrity is the strip's to state.
         '<p class="sub">The audit log this fortress keeps. Integrity is shown only from the server verification read.</p>',
       '</div></div>',
+      renderHermesMemoryEvidenceSection(),
       renderEvidenceIntegrity(view),
       renderEvidenceQueryBar(),
       renderSourceRead("/api/posture/evidence"),

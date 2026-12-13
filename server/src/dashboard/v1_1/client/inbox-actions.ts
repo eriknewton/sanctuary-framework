@@ -66,6 +66,7 @@ const TIME_RANGE_ROUTES = ["activity"];
 // route-walk test asserts this for every hash id but "dashboard".
 const ROUTE_FULL = Object.keys(ROUTE_RAIL_PARENT);
 function setRoute(route) {
+  if (route === "evidence") route = "activity";
   if (!Object.prototype.hasOwnProperty.call(ROUTE_RAIL_PARENT, route)) route = "posture";
   if (state.route !== route) clearExitRekey();
   // A queued reach read belongs to the open detail route, never to a remembered selection; a cleared subject was

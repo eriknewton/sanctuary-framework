@@ -166,7 +166,8 @@ function rerender() {
 // ── Wire-up: events ────────────────────────────────────────────────────
 function bindHashRoute() {
   function fromHash() {
-    const h = (location.hash || "#posture").slice(1);
+    const raw = (location.hash || (location.pathname === "/posture/evidence" ? "#evidence" + location.search : "#posture")).slice(1);
+    const h = raw.replace(/^evidence(?=\?|$)/, "activity");
     const previousUrl = evidenceReadUrl();
     applyEvidenceHashFilters(h);
     if (evidenceReadUrl() !== previousUrl) { state.evidence.selectedIndex = 0; queueEvidenceRead(); }

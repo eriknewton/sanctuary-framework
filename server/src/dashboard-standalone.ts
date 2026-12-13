@@ -1022,10 +1022,8 @@ export async function startStandaloneDashboard(
     generatedParkAuthToken = true;
   }
 
-  // 8. Create the dashboard channel. Constructed BEFORE the master-key-derived
-  // deps so the SAME instance can be used by both the unlocked boot path and
-  // the parked boot path (which attaches the unlocked deps later, in-process).
   const dashboard = new DashboardApprovalChannel({
+    hermes_memory_options: { home: options.discoveryOptions?.home ?? process.env.HOME, operatorStoragePath: config.storage_path },
     enforcement_platform: options.__testEnforcementPlatform,
     port: dashboardPort,
     host: dashboardHost,

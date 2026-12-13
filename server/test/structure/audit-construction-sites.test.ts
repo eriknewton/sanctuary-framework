@@ -1,5 +1,5 @@
+// fail-before-exempt: relocate lenient read-only audit reader helper to operational/owner-audit-reader.ts
 /** Audit log construction options are confined to a reviewed set of files. */
-// fail-before-exempt: this test pins the reviewed set of construction sites, which the base already satisfies; its witness is the mutant that adds an unreviewed site.
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,8 +10,8 @@ const sourceRoot = fileURLToPath(new URL("../../src/", import.meta.url));
 const reviewedFiles = [
   "cli/audit-chain-repair-plan.ts",
   "cli/castle-wall.ts",
-  // The hermes owner verbs' declared read-only reader reports chain findings instead of throwing them.
-  "cli/hermes-memory.ts",
+  // The hermes owner verbs' and dashboard reader's declared read-only reader reports chain findings instead of throwing them.
+  "operational/owner-audit-reader.ts",
   "operational/audit-store-split.ts",
   "wrap/cli.ts",
   "wrap/init.ts",
