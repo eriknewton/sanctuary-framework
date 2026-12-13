@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * Dashboard aggregator tests — verify getProtectionSnapshot() returns
  * the correct shape and traffic-light status across healthy, degraded,
@@ -180,12 +181,11 @@ describe("getProtectionSnapshot", () => {
       identityManager: stubIdentityManager(identity),
       auditLog: stubAuditLog([]),
       teeAvailable: false,
-      reputation: { score: 82, profile_url: "https://verascore.ai/p/abc" },
     });
     const snap = await getProtectionSnapshot(sources);
     expect(snap.layers.l1.state).toBe("full");
     expect(snap.layers.l3.state).toBe("full");
-    expect(snap.layers.l4.state).toBe("full");
+    expect(snap.layers.l4.state).toBe("degraded");
     expect(snap.overall.light).toBe("yellow");
     expect(snap.overall.status).toBe("degraded");
     expect(snap.overall.headline).toMatch(/Castle Wall enforcement not confirmed/);
@@ -196,7 +196,6 @@ describe("getProtectionSnapshot", () => {
       identityManager: stubIdentityManager(stubIdentity()),
       auditLog: stubAuditLog([cwArmEntry()]),
       teeAvailable: true,
-      reputation: { score: 95, profile_url: "https://verascore.ai/p/xyz" },
       resolveProtectionClaimSubject: () => CLAIM_SUBJECT,
     });
     const snap = await getProtectionSnapshot(sources);
@@ -204,6 +203,24 @@ describe("getProtectionSnapshot", () => {
     expect(snap.overall.light).toBe("green");
     expect(snap.overall.status).toBe("healthy");
     expect(snap.overall.headline).toBe("All layers full, Castle Wall enforcing");
+  });
+
+  it.each([
+    [true, "unknown", "yellow", "not_yet_walled"],
+    [true, "consistent", "green", "walled"],
+    [false, "unknown", "yellow", "not_yet_walled"],
+    [false, "consistent", "yellow", "not_yet_walled"],
+  ] as const)("vault provision gate: armed=%s anchor=%s", async (armed, anchor, light, provision) => {
+    const snap = await getProtectionSnapshot(baseSources({
+      identityManager: stubIdentityManager(stubIdentity()),
+      auditLog: stubAuditLog(armed ? [cwArmEntry()] : []),
+      teeAvailable: true,
+      resolveProtectionClaimSubject: () => CLAIM_SUBJECT,
+      resolveVaultProvisionClaimed: async () => true,
+      resolveTrustAnchor: () => anchor,
+    }));
+    expect(snap.castle_wall_provision).toBe(provision);
+    expect(snap.overall.light).toBe(light);
   });
 
   // Codex lens A round 2 (2026-09-10): on OTHERWISE IDENTICAL fully-armed,
@@ -221,7 +238,6 @@ describe("getProtectionSnapshot", () => {
         identityManager: stubIdentityManager(stubIdentity()),
         auditLog: stubAuditLog([cwArmEntry()]),
         teeAvailable: true,
-        reputation: { score: 95, profile_url: "https://verascore.ai/p/xyz" },
         resolveProtectionClaimSubject: () => CLAIM_SUBJECT,
         ...(resolveVaultProvisionClaimed ? { resolveVaultProvisionClaimed } : {}),
       });
@@ -260,7 +276,6 @@ describe("getProtectionSnapshot", () => {
       identityManager: stubIdentityManager(stubIdentity()),
       auditLog: stubAuditLog([cwArmEntry()]),
       teeAvailable: true,
-      reputation: { score: 95, profile_url: "https://verascore.ai/p/xyz" },
       resolveProtectionClaimSubject: () => CLAIM_SUBJECT,
       resolveEnforcementAvailability: () => UNDETERMINED_AVAILABILITY,
     });
@@ -275,7 +290,6 @@ describe("getProtectionSnapshot", () => {
       identityManager: stubIdentityManager(stubIdentity()),
       auditLog: stubAuditLog([cwArmEntry(60_000, subjectForUid(602))]),
       teeAvailable: true,
-      reputation: { score: 95, profile_url: "https://verascore.ai/p/xyz" },
       resolveProtectionClaimSubject: () => subjectForUid(601),
     });
     const snap = await getProtectionSnapshot(sources);
@@ -293,7 +307,6 @@ describe("getProtectionSnapshot", () => {
         { kind: "entry_hash_mismatch", message: "tampered" },
       ]),
       teeAvailable: true,
-      reputation: { score: 95, profile_url: "https://verascore.ai/p/xyz" },
     });
     const snap = await getProtectionSnapshot(sources);
     expect(snap.overall.light).toBe("red");
@@ -318,7 +331,7 @@ describe("getProtectionSnapshot", () => {
     expect(snap.agent.display_name).toBe("Unclaimed agent");
     expect(snap.agent.did).toBeNull();
     expect(snap.agent.did_fingerprint).toBeNull();
-    expect(snap.layers.l4.claim_cta).toMatch(/verascore/);
+    expect(snap.layers.l4.claim_cta).toBeNull();
   });
 
   it("fingerprints the DID to a short display form", async () => {
@@ -405,27 +418,26 @@ describe("getProtectionSnapshot", () => {
     expect(snap.privacy.last_filtered_at).toBe(now);
   });
 
-  it("attaches a Verascore score when reputation is provided", async () => {
-    const sources = baseSources({
-      identityManager: stubIdentityManager(stubIdentity()),
-      auditLog: stubAuditLog([]),
-      reputation: { score: 72, profile_url: "https://verascore.ai/p/12" },
-    });
-    const snap = await getProtectionSnapshot(sources);
-    expect(snap.layers.l4.state).toBe("full");
-    expect(snap.layers.l4.score).toBe(72);
-    expect(snap.layers.l4.profile_url).toBe("https://verascore.ai/p/12");
-    expect(snap.layers.l4.claim_cta).toBeNull();
-  });
-
-  it("shows claim CTA when identity exists but no reputation yet", async () => {
+  it("keeps the legacy reputation slot unavailable after excision", async () => {
     const sources = baseSources({
       identityManager: stubIdentityManager(stubIdentity()),
       auditLog: stubAuditLog([]),
     });
     const snap = await getProtectionSnapshot(sources);
     expect(snap.layers.l4.state).toBe("degraded");
-    expect(snap.layers.l4.claim_cta).toContain("verascore.ai");
+    expect(snap.layers.l4.score).toBeNull();
+    expect(snap.layers.l4.profile_url).toBeNull();
+    expect(snap.layers.l4.claim_cta).toBeNull();
+  });
+
+  it("does not offer a retired reputation setup action", async () => {
+    const sources = baseSources({
+      identityManager: stubIdentityManager(stubIdentity()),
+      auditLog: stubAuditLog([]),
+    });
+    const snap = await getProtectionSnapshot(sources);
+    expect(snap.layers.l4.state).toBe("degraded");
+    expect(snap.layers.l4.claim_cta).toBeNull();
   });
 
   it("degrades gracefully without auditLog or identityManager (standalone)", async () => {
@@ -635,113 +647,6 @@ describe("getProtectionSnapshot", () => {
     });
   });
 
-  // ─── v0.9.1: L4 evidence widget ──────────────────────────────────
-  describe("L4 evidence widget", () => {
-    function zeroTiers() {
-      return {
-        "verified-sovereign": 0,
-        "verified-degraded": 0,
-        "self-attested": 0,
-        "unverified": 0,
-      };
-    }
-
-    it("omits evidence when no l4Evidence is supplied (backward-compat)", async () => {
-      const snap = await getProtectionSnapshot(
-        baseSources({ identityManager: stubIdentityManager(stubIdentity()) })
-      );
-      expect(snap.layers.l4.evidence).toBeUndefined();
-      expect(snap.layers.l4.active_degradations).toBeUndefined();
-      expect(snap.layers.l4.layer_score).toBeUndefined();
-    });
-
-    it("populates evidence + degradations when l4Evidence is supplied", async () => {
-      const snap = await getProtectionSnapshot(
-        baseSources({
-          identityManager: stubIdentityManager(stubIdentity()),
-          l4Evidence: {
-            attestation_count: 0,
-            tier_distribution: zeroTiers(),
-            most_recent_attestation_at: null,
-            dispute_count: 0,
-            context_breakdown: {},
-            verascore_linked: false,
-          },
-        })
-      );
-      expect(snap.layers.l4.evidence).toBeDefined();
-      expect(snap.layers.l4.evidence?.attestation_count).toBe(0);
-      const codes = (snap.layers.l4.active_degradations ?? []).map((d) => d.code);
-      expect(codes).toContain("NO_REPUTATION_HISTORY");
-      expect(codes).toContain("NO_VERASCORE_LINK");
-      expect(typeof snap.layers.l4.layer_score).toBe("number");
-      expect(snap.layers.l4.layer_score!).toBeLessThan(100);
-    });
-
-    it("downgrades L4 state to 'degraded' when evidence fires degradations even if Verascore is attached", async () => {
-      const snap = await getProtectionSnapshot(
-        baseSources({
-          identityManager: stubIdentityManager(stubIdentity()),
-          reputation: { score: 85, profile_url: "https://verascore.ai/p/x" },
-          l4Evidence: {
-            attestation_count: 0,
-            tier_distribution: zeroTiers(),
-            most_recent_attestation_at: null,
-            dispute_count: 0,
-            context_breakdown: {},
-            verascore_linked: false,
-          },
-        })
-      );
-      expect(snap.layers.l4.state).toBe("degraded");
-    });
-
-    it("keeps L4 state 'full' when evidence is healthy AND Verascore is attached", async () => {
-      const snap = await getProtectionSnapshot(
-        baseSources({
-          identityManager: stubIdentityManager(stubIdentity()),
-          reputation: { score: 85, profile_url: "https://verascore.ai/p/x" },
-          l4Evidence: {
-            attestation_count: 10,
-            tier_distribution: {
-              "verified-sovereign": 8,
-              "verified-degraded": 2,
-              "self-attested": 0,
-              "unverified": 0,
-            },
-            most_recent_attestation_at: new Date().toISOString(),
-            dispute_count: 0,
-            context_breakdown: { commerce: 10 },
-            verascore_linked: true,
-          },
-        })
-      );
-      expect(snap.layers.l4.state).toBe("full");
-      expect(snap.layers.l4.layer_score).toBeGreaterThanOrEqual(100);
-      expect(snap.layers.l4.active_degradations).toEqual([]);
-    });
-
-    it("surfaces mitigation text in active_degradations", async () => {
-      const snap = await getProtectionSnapshot(
-        baseSources({
-          identityManager: stubIdentityManager(stubIdentity()),
-          l4Evidence: {
-            attestation_count: 0,
-            tier_distribution: zeroTiers(),
-            most_recent_attestation_at: null,
-            dispute_count: 0,
-            context_breakdown: {},
-            verascore_linked: false,
-          },
-        })
-      );
-      const noHistory = (snap.layers.l4.active_degradations ?? []).find(
-        (d) => d.code === "NO_REPUTATION_HISTORY"
-      );
-      expect(noHistory?.mitigation).toBeTruthy();
-    });
-  });
-
   // ─── Castle Wall arm-state → overall light (seam #2 honesty) ─────────
   describe("Castle Wall enforcement gates the overall light", () => {
     function fullConfigSources(
@@ -752,7 +657,6 @@ describe("getProtectionSnapshot", () => {
         identityManager: stubIdentityManager(stubIdentity()),
         auditLog,
         teeAvailable: true,
-        reputation: { score: 90, profile_url: "https://verascore.ai/p/x" },
         resolveProtectionClaimSubject: () => CLAIM_SUBJECT,
         ...overrides,
       });
@@ -948,7 +852,6 @@ describe("getProtectionSnapshot", () => {
         identityManager: stubIdentityManager(stubIdentity()),
         auditLog: log,
         teeAvailable: true,
-        reputation: { score: 90, profile_url: "https://verascore.ai/p/x" },
         resolvePinnedProducerKey: () => daemonPubB64,
         resolveProtectionClaimSubject: () => CLAIM_SUBJECT,
         ...overrides,

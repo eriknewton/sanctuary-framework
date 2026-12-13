@@ -143,7 +143,7 @@ function deriveAuditReaders(source: string): string[] {
   }
   // These independent callbacks do not receive the log. Their exact shapes are checked, not skipped by id.
   const independent: Record<string, string> = {
-    agents_roster: "deps.listAgents()",
+    agents_roster: "({ records: deps.listAgents(), all: deps.listEnforcementRoster?.() })",
     exclusive_egress: "deps.exclusiveEgressPosture?.() ?? null",
     protection_subject: "deps.resolveProtectionClaimSubject?.() ?? null",
     enforcement_availability: "deps.resolveEnforcementAvailability ? deps.resolveEnforcementAvailability() : resolveEnforcementAvailability(deps)",

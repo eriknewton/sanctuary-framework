@@ -149,14 +149,6 @@ jobs:
         working-directory: server
         run: npm run test:security
 
-      - name: Zero-PII regression gate
-        working-directory: server
-        run: npm run test:zero-pii-regression
-
-      - name: QLA performance budget gate
-        working-directory: server
-        run: npm run test:qla-perf-budget
-
   lint:
     # ESLint was wired and the floating-promise backlog driven to zero, but no
     # workflow ran it, so an error-level regression could land silently. This

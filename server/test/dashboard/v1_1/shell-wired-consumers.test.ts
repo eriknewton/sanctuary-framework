@@ -1,29 +1,7 @@
-/**
- * Slice 2 shell: wired-consumer tests for the top bar and the rail.
- *
- * Each test boots the real client script in a minimal DOM that carries the
- * shell's elements, lets its reads settle against fixture responses, and
- * asserts what the operator would see: the waiting count on the rail pill and
- * the bell is Unknown until the queue read loads and "n of N" with the read's
- * age after; the seal wears its own unknown tone before any evidence; the
- * time range is live only on Evidence and says why when it is not; Talk mounts
- * the concierge in its panel; search answers from loaded groups and marks the
- * rest Unknown. A capability with no consumer reaching it is not shipped, so
- * these drive the boot path and the event listeners rather than a renderer in
- * isolation.
- *
- * Slice 2b adds: Machines inside the shell (the saved fleet with its
- * denominator and check age, an unanswered machine Unknown and never counted
- * online, no credential on a probe, no non-web address linked); the Sentinels
- * layer line Unknown without a Sentinel report; the agent controls and every
- * other rendered screen free of the retired wrap vocabulary; the Policies
- * subtitle saying only what the edit path does; agent state marks that keep
- * Unknown apart from a working state; the Evidence filter form as labelled
- * fields; activity rows without a verdict wearing no pass mark; and the
- * auto-trigger trend naming each bar shape in words.
- */
-import { mfpScenario } from "./fixtures/mfp-scenarios.js";
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+
 import { agentsScenario } from "./fixtures/agents-scenarios.js";
+import { confirmedProof } from "./fixtures/agent-proof.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createContext, runInContext } from "node:vm";
 import { HUB_AGENT_STATUSES } from "../../../src/contracts/v1.1/constants.js";
@@ -278,6 +256,7 @@ function boot(overrides: Record<string, (init?: RequestInit, url?: string) => un
     window: { addEventListener: (name: string, fn: () => void) => { winListeners[name] = fn; } },
     location, sessionStorage: { getItem: () => null, setItem() {} },
     URLSearchParams, URL, AbortController, TextDecoder, Date, Element: FakeElement, HTMLInputElement: FakeInput, Blob,
+    performance: { now: () => Date.now() }, // Elapsed time follows the fake clock; clock-skew cases live in agent-named-reason.test.ts.
     setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
     EventSource: class { addEventListener() {} close() {} },
     fetch: (url: string, init?: RequestInit) => {
@@ -373,24 +352,6 @@ describe("slice 2 shell wired consumers", () => {
     expect(range.getAttribute("title")).toBe("Time range for the Evidence list: all time.");
     h.navigate("enforcement");
     expect(range.disabled).toBe(true);
-  });
-
-  it("the Talk button mounts the concierge renderer in the panel beside the current screen", async () => {
-    vi.useFakeTimers();
-    const h = boot();
-    await settle();
-    expect(h.el["talk-panel"]!.hidden).toBe(true);
-    h.click({ "data-action": "talk-toggle" });
-    expect(h.el["talk-panel"]!.hidden).toBe(false);
-    expect(h.el["btn-talk"]!.getAttribute("aria-expanded")).toBe("true");
-    const concierge = runInContext("renderDashboardConcierge()", h.context) as string;
-    expect(concierge.length).toBeGreaterThan(0);
-    expect(h.el["talk-panel-body"]!.innerHTML).toBe(concierge);
-    // The screen underneath is still the one the operator was on.
-    expect(runInContext("state.route", h.context)).toBe("posture");
-    h.click({ "data-action": "talk-close" });
-    expect(h.el["talk-panel"]!.hidden).toBe(true);
-    expect(h.el["talk-panel-body"]!.innerHTML).toBe("");
   });
 
   it("global search answers from loaded groups and marks an unloaded group Unknown", async () => {
@@ -1670,7 +1631,9 @@ describe("slice 2b shell wired consumers", () => {
     const unwrappingGlyph = STATUS_MAPPING.unwrapping.glyph;
     const { dot: unwrappingDot, tone: unwrappingTone } = GLYPH_TO_MARK[unwrappingGlyph]!;
     expect(chip("no-evidence")).toContain('state-chip unknown');
-    expect(chip("no-evidence")).toContain("UNKNOWN");
+    expect(chip("no-evidence")).toContain("NOT CONFIRMED");
+    expect(chip("no-evidence")).toContain("ENROLLED");
+    expect(chip("no-evidence")).not.toContain("UNKNOWN");
     expect(chip("paused-one")).toContain("PAUSED");
     expect(chip("unwrapping-one")).toContain(unwrappingLabel.toUpperCase());
     expect(chip("locked-one")).toContain('state-chip locked');
@@ -1693,14 +1656,14 @@ describe("slice 2b shell wired consumers", () => {
 
   it("every wire agent status agrees with the status table mark in each agent view", async () => {
     vi.useFakeTimers();
-    const now = new Date().toISOString();
     const model_provider = { vendor: "fixture-vendor", model_id: "fixture-model" };
     const agents = HUB_AGENT_STATUSES.map((status) => ({ agent_id: `agent-${status}`, status, harness: "h", model_provider }));
     const h = boot({
       "/api/hub/agents": () => Promise.resolve(response({ data: { agents } })),
       "/api/posture/home": () => Promise.resolve(response({
         ...home(),
-        agents: [{ agent_id: "agent-active", enforcement_active: "active", last_enforcement_evidence_at: now, freshness_window_ms: 60000 }],
+        server_now: new Date().toISOString(),
+        agents: [{ agent_id: "agent-active", ...confirmedProof(Date.now(), 60_000) }],
       })),
     });
     await settle();
@@ -1716,13 +1679,18 @@ describe("slice 2b shell wired consumers", () => {
       expect(runInContext("STATUS_MAP[__agentStatus].glyph", h.context), status).toBe(expectedGlyph);
       expect(runInContext("agentStateClass(__agentStatus)", h.context), status).toBe(expectedDot);
       const listHtml = h.el.main!.innerHTML;
-      expect(agentListRowHtml(listHtml, id), status).toContain(status === "active" ? "RUNNING" : STATUS_MAPPING[status].label.toUpperCase());
+      // Being listed means enrolled, never running. The roster read serves a quiet enrolled agent as "unknown".
+      const enrolled = status === "active" || status === "unknown";
+      const stateCell = agentListRowHtml(listHtml, id).split("<td>")[6]; // The State column: the sixth plain cell; the reach column carries a class.
+      expect(stateCell, status).toContain(enrolled ? "ENROLLED" : STATUS_MAPPING[status].label.toUpperCase());
+      expect(stateCell, status).not.toContain("state-chip good");
+      expect(listHtml, status).not.toContain("RUNNING");
       runInContext("state.chat.inspect.panelByAgentId[__agentId] = { recent_activity: [], pending_approvals: [], policy_summary: null, opened_at: '2026-10-14T00:00:00.000Z' }; state.selectedAgentId = __agentId;", h.context);
       const pane = runInContext("renderAgentInspectPanel(state.agents.find(function (a) { return a.agent_id === __agentId; }))", h.context) as string;
       const detail = runInContext("renderAgentDetail()", h.context) as string;
       const fortress = runInContext("renderFortressAgentsCard()", h.context) as string;
       expect(pane, status).toContain(`<span class="state-dot ${expectedDot}"`);
-      expect(detail, status).toContain(`<span class="glyph ${expectedGlyph}"></span>`);
+      expect(detail, status).toContain(enrolled ? "<dt>Status</dt><dd>Enrolled</dd>" : `<span class="glyph ${expectedGlyph}"></span>`);
       expect(fortressAgentRowHtml(fortress, id), status).toContain(`<span class="glyph ${expectedGlyph}"`);
     }
   });
@@ -1739,24 +1707,10 @@ describe("slice 2b shell wired consumers", () => {
     expect(bar, "filter bar").toBeTruthy();
     const labels = [...bar![1]!.matchAll(/<label class="field"><span class="field-label">([^<]+)<\/span><(input|select) class="input"/g)].map((m) => m[1]);
     // The activity route's first filter bar is now the Evidence query bar; the kept inbox bar's six labels are
-    // pinned in "keeps the old Activity inbox, agent, Recognition and batch controls on Evidence".
+    // pinned in "keeps the Activity inbox, agent and batch controls on Evidence".
     expect(labels).toEqual(["Layer", "Agent", "Event", "Result", "From"]);
     expect(bar![1]).toContain("Query");
     expect(bar![1]).not.toContain("<br>");
-  });
-
-  it("the auto-trigger trend names each bar shape with its count", async () => {
-    vi.useFakeTimers();
-    const h = boot();
-    await settle();
-    const out = runInContext(`renderAutoTriggerTrend([
-      { outcome: "auto_proceeded", observed_at: "2026-10-13T00:00:00.000Z" },
-      { outcome: "operator_approved", observed_at: "2026-10-13T00:01:00.000Z" },
-      { outcome: "operator_canceled", observed_at: "2026-10-13T00:02:00.000Z" },
-      { outcome: "awaiting_operator", observed_at: "2026-10-13T00:03:00.000Z" }
-    ])`, h.context) as string;
-    expect(out.match(/<span class="trend-bar (good|warn|pending)"/g)).toHaveLength(4);
-    expect(textOf(out).replace(/\s+/g, " ").trim()).toBe("2 went ahead 1 stopped 1 other");
   });
 });
 
@@ -2154,7 +2108,7 @@ describe("slice 5 Evidence wired consumers", () => {
     }
   });
 
-  it("keeps the old Activity inbox, agent, Recognition and batch controls on Evidence", async () => {
+  it("keeps the Activity inbox, agent and batch controls on Evidence", async () => {
     vi.useFakeTimers(); vi.setSystemTime(new Date(now));
     const inboxItems = [
       { ...heldItem, item_id: "t1", tier: "tier1", created_at: "2026-10-14T16:50:00.000Z" },
@@ -2181,7 +2135,7 @@ describe("slice 5 Evidence wired consumers", () => {
     const bar = html.match(/aria-label="Filter the inbox">([\s\S]*?)<\/div>/)![1]!;
     expect([...bar.matchAll(/field-label">([^<]+)/g)].map(m => m[1])).toEqual(["Search", "Source", "Severity", "Agent", "From", "To"]);
     expect(html).toContain('data-action="agent-lockdown"');
-    expect(html).toContain("Recognition Layer health");
+    expect(html).not.toContain("Recognition Layer health");
     runInContext(`state.inboxOps.selected = { "privacy-1": true }; rerender();`, h.context);
     const selectedHtml = h.el.main!.innerHTML;
     expect(selectedHtml).toContain('data-action="inbox-batch-archive"');
@@ -2421,6 +2375,7 @@ describe("slice 5 Evidence wired consumers", () => {
 describe("slice 3 Overview wired consumers", () => {
   const now = "2026-10-14T17:00:00.000Z";
   const evidence = { last_enforcement_evidence_at: "2026-10-14T16:59:20.000Z", freshness_window_ms: 10 * 60 * 1000 };
+  const proof = confirmedProof(Date.parse(evidence.last_enforcement_evidence_at), evidence.freshness_window_ms);
   const model_provider = { vendor: "fixture-vendor", model_id: "fixture-model", runs_locally: false };
   const unwrapped = { origin_machine: "fixture-mac", detection_method: "config_file_presence", unwrapped: [] };
   const textOnly = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/&[a-z#0-9]+;/gi, " ").replace(/\s+/g, " ").trim();
@@ -2447,8 +2402,9 @@ describe("slice 3 Overview wired consumers", () => {
   const overviewHome = (overrides: Record<string, unknown> = {}, digest: Record<string, unknown> = {}) => ({
     // A verified fixture serves both the verdict and its legacy clean flag.
     ...home({ kernel_blocks: 3, kernel_allows: 7, chain_verdict: "verified", chain_verified: true, window_start: "2026-10-14T16:00:00.000Z", window_end: "2026-10-14T17:00:00.000Z", entry_count: 1284, ...digest }),
+    server_now: now,
     castle_wall: { arm_state: "armed", platform: "macOS kernel", ...evidence },
-    agents: [{ agent_id: "research-agent", status: "active", harness: "claude_code", enforcement_active: "active", policy_protected: true, ...evidence }],
+    agents: [{ agent_id: "research-agent", harness: "claude_code", policy_protected: true, ...proof }],
     unwrapped,
     protection_requested_count: 1,
     enforcement_confirmed_count: 1,
@@ -2476,8 +2432,8 @@ describe("slice 3 Overview wired consumers", () => {
         ...overviewHome({}, { window_end: "2026-10-14T16:59:00.000Z" }),
         castle_wall: { arm_state: "armed", platform: "macOS kernel", ...evidence },
         agents: [
-          { agent_id: "research-agent", status: "active", harness: "claude_code", enforcement_active: "active", policy_protected: true, ...evidence },
-          { agent_id: "doc-reviewer", status: "active", harness: "claude_code", enforcement_active: "active", policy_protected: true, ...evidence },
+          { agent_id: "research-agent", harness: "claude_code", policy_protected: true, ...proof },
+          { agent_id: "doc-reviewer", harness: "claude_code", policy_protected: true, ...proof },
         ],
         unwrapped,
         protection_requested_count: 2,
@@ -2503,7 +2459,7 @@ describe("slice 3 Overview wired consumers", () => {
     expect(html).not.toContain("Unknown means a source");
     expect(html).toContain('<a href="#agent-detail" data-action="open-agent" data-agent-id="research-agent">View reach</a>');
     expect(html).not.toContain("Each tile names the served source it reads");
-    for (const label of ["Castle Wall", "Approvals waiting", "Open Sentinel findings", "Audit chain"]) {
+    for (const label of ["Castle Wall", "Approvals waiting", "Audit chain"]) {
       expect(html).toContain(label);
     }
     expect(html).toContain('class="state-chip good overview-chip"><span class="overview-chip-head"><i aria-hidden="true"></i>VERIFIED');
@@ -2528,8 +2484,8 @@ describe("slice 3 Overview wired consumers", () => {
     const stale = { last_enforcement_evidence_at: "2026-10-14T16:00:00.000Z", freshness_window_ms: 10 * 60 * 1000 };
     const h = boot({
       "/api/posture/home": () => Promise.resolve(response({
-        origin_machine: "fixture-mac",
-        agents: [{ agent_id: "stale-agent", enforcement_active: "active", ...stale }],
+        origin_machine: "fixture-mac", server_now: now,
+        agents: [{ agent_id: "stale-agent", ...confirmedProof(Date.parse(stale.last_enforcement_evidence_at), stale.freshness_window_ms) }],
         castle_wall: { arm_state: "armed", ...stale },
         digest: {},
         unwrapped,
@@ -2546,7 +2502,6 @@ describe("slice 3 Overview wired consumers", () => {
     expect(html).toContain("UNKNOWN");
     expect(html).toContain("Not evaluated");
     expect(html).toContain("approval queue did not answer");
-    expect(html).toContain("Anomaly findings did not answer");
     expect(html).not.toContain("0 approvals waiting");
     expect(html).not.toContain("0 open findings");
     expect(html).not.toContain("ENFORCING");
@@ -2568,12 +2523,14 @@ describe("slice 3 Overview wired consumers", () => {
     const stale = { last_enforcement_evidence_at: "2026-10-14T15:00:00.000Z", freshness_window_ms: 10 * 60 * 1000 };
     const h = await bootOverview({}, {
       ...overviewHome({ protection_requested_count: 1, enforcement_confirmed_count: 1 }),
-      agents: [{ agent_id: "research-agent", status: "active", enforcement_active: "active", ...stale }],
+      agents: [{ agent_id: "research-agent", ...confirmedProof(Date.parse(stale.last_enforcement_evidence_at), stale.freshness_window_ms) }],
     });
     const html = h.el.main!.innerHTML;
     expect(html).toContain("Castle Wall");
     expect(html).not.toContain("Enforcement confirmed");
-    expect(html).toMatch(/data-agent-id="research-agent"[\s\S]*?<span class="state-chip unknown overview-chip"><span class="overview-chip-head"><i aria-hidden="true"><\/i>UNKNOWN<\/span>/);
+    expect(html).toMatch(/data-agent-id="research-agent"[\s\S]*?<span class="state-chip unknown overview-chip"><span class="overview-chip-head"><i aria-hidden="true"><\/i>NOT CONFIRMED<\/span>/);
+    expect(html).toContain("The last proof has expired. Waiting for a new one.");
+    expect(html).not.toContain("Protected by the Castle Wall");
     expect(html).not.toContain("server reports 1");
   });
 
@@ -2662,16 +2619,7 @@ describe("slice 3 Overview wired consumers", () => {
     });
     const html = h.el.main!.innerHTML;
     expect(html).toContain(`showing ${decisionLimit} of ${decisionLimit + 2}`);
-    expect(html).toContain(`showing ${findingLimit} of ${findingLimit + 1}`);
     expect(html).toContain(`showing ${agentLimit} of ${agentLimit + 1}`);
-  });
-
-  it("Open Sentinel findings names the unread anomaly source when the findings read fails", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date(now));
-    const h = await bootOverview({ "/api/anomaly/findings": () => Promise.reject(new Error("no sentinels.")) });
-    expect(h.el.main!.innerHTML).toContain("Anomaly findings did not answer: no sentinels");
-    expect(h.el.main!.innerHTML).toContain("Anomaly findings Unknown");
   });
 
   it("Audit chain findings verdict renders FAILED with finding count", async () => {
@@ -2709,7 +2657,7 @@ describe("slice 3 Overview wired consumers", () => {
     expect(html).toContain("agent not named");
     expect(html).toContain("<td><span>agent not named</span></td>");
     expect(html).not.toContain("fortress-wide");
-    expect(html).toContain("Fortress-wide finding");
+    expect(html).not.toContain("Fortress-wide finding");
     expect(html).not.toContain("Protected agents");
   });
 
@@ -2856,16 +2804,19 @@ describe("slice 3 Overview wired consumers", () => {
     }, {
       ...overviewHome({ protection_requested_count: 2, enforcement_confirmed_count: 1 }),
       agents: [
-        { agent_id: "research-agent", status: "active", enforcement_active: "active", ...evidence },
-        { agent_id: "paused-agent", status: "paused", enforcement_active: "active", ...evidence },
+        { agent_id: "research-agent", ...proof },
+        { agent_id: "paused-agent", ...proof, status: "paused" },
       ],
     });
     const html = h.el.main!.innerHTML;
-    expect(html).toContain("CONFIRMED");
-    expect(html).toContain("40s ago");
-    expect(html).toContain("PAUSED");
+    const tableRow = (id: string) => html.split("<tr>").find(part => part.includes("View reach") && part.includes(`data-agent-id="${id}"`)) ?? "";
+    expect(tableRow("research-agent")).toContain(">PROTECTED</span>");
+    expect(tableRow("research-agent")).toContain(`as of <time title="${evidence.last_enforcement_evidence_at}"`);
+    const paused = tableRow("paused-agent");
+    expect(paused).toContain("PAUSED");
+    expect(paused).toContain("This agent is paused, locked down, being removed or in an error state.");
+    expect(paused).not.toContain("state-chip good");
     expect(html).toContain("no activity reported");
-    expect(html).not.toContain("CONFIRMED · <span>0s ago");
   });
 });
 
@@ -2910,7 +2861,8 @@ describe("slice 6a Agents wired consumers", () => {
       protectedAgent.h.el.main!.innerHTML.match(/<section class="card" aria-label="Standing">([\s\S]*?)<\/section>/)![1]!,
     ]) {
       expect(region).toContain('state-chip good');
-      expect(region).toContain("CONFIRMED");
+      expect(region).toContain(">PROTECTED</span>");
+      expect(region).toContain("Protected by the Castle Wall, as of <time ");
     }
   });
 
@@ -2941,7 +2893,10 @@ describe("slice 6a Agents wired consumers", () => {
     const unknownHeader = h.el.main!.innerHTML.match(/<header class="agent-entity-header">([\s\S]*?)<\/header>/)![1]!;
     const unknownStanding = h.el.main!.innerHTML.match(/<section class="card" aria-label="Standing">([\s\S]*?)<\/section>/)![1]!;
     for (const region of [unknownHeader, unknownStanding]) {
-      expect(region).toContain("UNKNOWN");
+      expect(region).toContain("NOT CONFIRMED");
+      // The fixture's posture read supplied no complete observation, and the page says so instead of a bare Unknown.
+      expect(region).toContain("The last check is out of date.");
+      expect(region).not.toContain("UNKNOWN");
       expect(region).not.toContain('state-chip good');
     }
     runInContext('state.posture.home.agents[0].policy_protected = false; rerender()', h.context);
@@ -2952,14 +2907,15 @@ describe("slice 6a Agents wired consumers", () => {
     expect(missing.h.el.main!.innerHTML).toContain("Total");
     expect(missing.h.el.main!.innerHTML).not.toContain("0 of 0");
     const sc = agentsScenario();
-    const evidence = { ...sc.home.agents![0]!, enforcement_active: "active", last_enforcement_evidence_at: new Date().toISOString(), freshness_window_ms: 1000 };
-    const fresh = await start("protected", { "/api/posture/home": () => Promise.resolve(response({ ...sc.home, agents: [evidence] })) });
+    const evidence = { ...sc.home.agents![0]!, ...confirmedProof(Date.now(), 1000) };
+    const server_now = new Date().toISOString();
+    const fresh = await start("protected", { "/api/posture/home": () => Promise.resolve(response({ ...sc.home, server_now, agents: [evidence] })) });
     detail(fresh.h); await settle();
     expect(fresh.h.el.main!.innerHTML).toContain('state-chip good');
     // A one-second fixture window plus one millisecond proves autonomous header/Standing expiry.
     await vi.advanceTimersByTimeAsync(1001);
     expect(fresh.h.el.main!.innerHTML).not.toContain('state-chip good');
-    expect(fresh.h.el.main!.innerHTML).toContain("UNKNOWN");
+    expect(fresh.h.el.main!.innerHTML).toContain("The last proof has expired. Waiting for a new one.");
   });
 
   it("6a empty fortress has one first-run action and no inventory wall of zeros", async () => {
@@ -2987,7 +2943,7 @@ describe("slice 6a Agents wired consumers", () => {
     }
   });
 
-  for (const [tab, text] of [["overview", "Standing"], ["approvals", "This agent's approvals"], ["activity", "Recent activity"], ["policy", "Effective reach"], ["identity", "Fingerprint"], ["memory", "Memory inventory unavailable"], ["evidence", "Agent evidence"]]) {
+  for (const [tab, text] of [["overview", "Standing"], ["approvals", "This agent's approvals"], ["activity", "Recent activity"], ["policy", "Effective reach"], ["identity", "Evidence age"], ["memory", "Memory inventory unavailable"], ["evidence", "Agent evidence"]]) {
     it(`6a ${tab} tab consumes its served source or states the specific gap`, async () => {
       const { h } = await start("pending-tier1"); detail(h);
       h.click({ "data-action": "agent-tab", "data-tab": tab! });
@@ -3000,8 +2956,12 @@ describe("slice 6a Agents wired consumers", () => {
         expect(html).toContain("Research policy");
         expect(html).toContain("version Unknown");
       }
-      // Custody has no served evidence, matching the other unknown identity fields.
-      if (tab === "identity") expect(html).toContain("Unknown · custody evidence not served");
+      // Facts no read serves are named once as missing, never as a row that looks like a reading.
+      if (tab === "identity") {
+        expect(html).toContain("Not shown here yet: DID, fingerprint, rotation, custody.");
+        expect(html).not.toContain("not served</dd>");
+      }
+      if (tab === "overview") expect(html).toContain("Not shown here yet: account isolation, memory, reputation, last anomaly.");
       if (tab === "activity" || tab === "evidence") {
         // Denial categories do not identify which layer made the decision.
         expect(html).toContain("Layer not served");
@@ -4367,554 +4327,6 @@ describe("Approvals round-one decision and evidence states", () => {
   });
 });
 
-
-describe("slice 6b Machines Findings Policies wired consumers", () => {
-  async function mfpBoot(route: string, change?: (s: ReturnType<typeof mfpScenario>) => void, overrides = {}) {
-    vi.useFakeTimers();
-    const s = mfpScenario();
-    change?.(s);
-    const h = boot({
-      "/api/fleet/roster": () => Promise.resolve(response(s.roster)),
-      "/api/sentinels/findings": () => Promise.resolve(response({ data: { findings: s.findings } })),
-      "/api/policy/current": () => Promise.resolve(response({ data: { view: s.policy } })),
-      "/api/hub/agents": () => Promise.resolve(response({ data: { agents: s.agents } })),
-      ...overrides,
-    });
-    await settle(); h.navigate(route); await settle();
-    return h;
-  }
-  it("reads the authenticated roster separately from browser-saved machines", async () => {
-    const h = await mfpBoot("machines");
-    const html = h.el.main!.innerHTML;
-    expect(html).toContain('data-mfp-roster');
-    expect(html).toContain('Build box');
-    expect(html).toContain('ADMITTED');
-    expect(html).toContain('Saved in this browser');
-    expect(html).toContain('Showing 1 of 1');
-    expect(html).toContain('Enrollment status is not served');
-    expect(html).toContain('Last check');
-  });
-  it("never derives roster trust or drift from attestation or reach", async () => {
-    const h = await mfpBoot("machines", s => {
-      Object.assign(s.roster.nodes[0]!, { trust_state: undefined, policy: undefined, attestation_status: 'verified', reach: 'recent' });
-    });
-    const html = h.el.main!.innerHTML;
-    expect(html).toContain('data-mfp-roster');
-    expect(html).not.toContain('ADMITTED');
-    expect(html).not.toContain('IN SYNC');
-    expect(html.match(/state-chip unknown/g)!.length).toBeGreaterThanOrEqual(3);
-  });
-  it("shows a roster read failure as Unknown without old rows or a zero", async () => {
-    const h = await mfpBoot("machines", undefined, { '/api/fleet/roster': () => Promise.reject(new Error('unavailable')) });
-    expect(h.el.main!.innerHTML).toContain('Fleet roster Unknown');
-    expect(h.el.main!.innerHTML).not.toContain('Showing 0 of 0');
-    expect(h.el.main!.innerHTML).toContain('data-read="/api/fleet/roster"');
-  });
-  it("paginates the roster with a bounded page and an exact denominator", async () => {
-    const h = await mfpBoot("machines", s => { s.roster.nodes = Array.from({ length: 51 }, (_, i) => ({ ...s.roster.nodes[0]!, node_id: 'node-' + i, label: 'Machine ' + i })); });
-    expect(h.el.main!.innerHTML).toContain('Showing 25 of 51');
-    expect(h.el.main!.innerHTML).not.toContain('Machine 25<');
-    h.click({ 'data-action': 'mfp-page', 'data-list': 'roster', 'data-step': '1' });
-    expect(h.el.main!.innerHTML).toContain('Machine 25<');
-  });
-  it("ranks the served Sentinel vocabulary and declares its five-level display scale", async () => {
-    const h = await mfpBoot("findings");
-    const html = h.el.main!.innerHTML;
-    expect(html).toContain('data-mfp-findings');
-    for (const level of ['critical', 'high', 'medium', 'low', 'info']) expect(html).toContain('mfp-severity ' + level);
-    expect(html.indexOf('alert outbound observation')).toBeLessThan(html.indexOf('warn outbound observation'));
-    expect(html.indexOf('warn outbound observation')).toBeLessThan(html.indexOf('info outbound observation'));
-    expect(html).toContain('egress-volume');
-    expect(html).toContain('Read-only');
-    expect(html).toContain('Lifecycle is not served');
-    expect(html).not.toMatch(/data-action="finding-(resolve|dismiss|acknowledge)"/);
-  });
-  it("opens finding evidence in a drawer and escapes hostile text throughout", async () => {
-    const hostile = '<img src=x onerror=alert(1)>';
-    const h = await mfpBoot("findings", s => { s.findings[1]!.summary = hostile; s.findings[1]!.details = { evidence: hostile }; });
-    h.click({ 'data-action': 'mfp-finding', 'data-finding-id': 'finding-alert' });
-    const html = h.el.main!.innerHTML;
-    expect(html).toContain('aria-label="Finding evidence"');
-    expect(html).toContain('baseline');
-    expect(html).toContain('&lt;img');
-    expect(html).not.toContain(hostile);
-    expect(html).toContain('egress_blocked');
-    expect(html).toContain('data-action="mfp-finding-close"');
-  });
-  it("keeps findings Unknown when the Sentinel source fails", async () => {
-    const h = await mfpBoot("findings", undefined, { '/api/sentinels/findings': () => Promise.reject(new Error('offline')) });
-    expect(h.el.main!.innerHTML).toContain('Sentinel findings Unknown');
-    expect(h.el.main!.innerHTML).not.toContain('No findings returned');
-  });
-  it("bounds the findings queue and clears a selected record when its source fails", async () => {
-    let failed = false;
-    const s = mfpScenario();
-    s.findings = Array.from({ length: 51 }, (_, i) => ({ ...s.findings[0]!, finding_id: 'f-' + i }));
-    const h = await mfpBoot("findings", undefined, { '/api/sentinels/findings': () => failed ? Promise.reject(new Error('offline')) : Promise.resolve(response({ data: { findings: s.findings } })) });
-    expect(h.el.main!.innerHTML).toContain('Showing 25 of 51');
-    h.click({ 'data-action': 'mfp-finding', 'data-finding-id': 'f-0' });
-    expect(h.el.main!.innerHTML).toContain('aria-label="Finding evidence"');
-    failed = true;
-    h.click({ 'data-action': 'retry-panel', 'data-read': '/api/sentinels/findings' }); await settle();
-    expect(h.el.main!.innerHTML).not.toContain('aria-label="Finding evidence"');
-  });
-  it("renders policy groups beside the served rule table with truthful metadata", async () => {
-    const h = await mfpBoot("policy");
-    const html = h.el.main!.innerHTML;
-    expect(html).toContain('data-mfp-policy');
-    // The approval group takes its heading from POLICY_SECTION_TITLES, the same name the rule table uses.
-    for (const label of ['What agents may reach', 'Always asks you first', 'What is never allowed', 'Rule table', 'Version 7', 'Signature state is not served']) expect(html).toContain(label);
-    expect(html).toContain('export your saved state off the machine');
-    expect(html).toContain('data-action="template-picker-open"');
-    expect(html).not.toContain('state-chip good');
-  });
-  it("does not retain policy metadata or rules after a failed read", async () => {
-    const h = await mfpBoot("policy", undefined, { '/api/policy/current': () => Promise.reject(new Error('offline')) });
-    expect(h.el.main!.innerHTML).toContain('Policy Unknown');
-    expect(h.el.main!.innerHTML).not.toContain('Version 7');
-    expect(h.el.main!.innerHTML).not.toContain('export your saved state off the machine');
-  });
-  it("bounds served policy lines and escapes their text", async () => {
-    const h = await mfpBoot("policy", s => { s.policy.lines = Array.from({ length: 51 }, () => ({ section: 'approval', text: '<script>bad()</script>' })); });
-    expect(h.el.main!.innerHTML).toContain('Showing 25 of 51');
-    expect(h.el.main!.innerHTML).toContain('&lt;script&gt;');
-    expect(h.el.main!.innerHTML).not.toContain('<script>bad()');
-  });
-  it("shows evidenced empty states for all three screens", async () => {
-    const h = await mfpBoot("machines", s => { s.roster.nodes = []; s.findings = []; s.policy.lines = []; });
-    expect(h.el.main!.innerHTML).toContain('No machines in the roster');
-    h.navigate('findings'); await settle();
-    expect(h.el.main!.innerHTML).toContain('No findings returned');
-    h.navigate('policy'); await settle();
-    expect(h.el.main!.innerHTML).toContain('No policy lines returned');
-  });
-  it("rejects malformed roster entries without claiming a checked empty fleet", async () => {
-    const h = await mfpBoot("machines", s => { s.roster.nodes = [null as never]; });
-    expect(h.el.main!.innerHTML).toContain('Fleet roster Unknown');
-  });
-  it("rejects malformed findings without a lifecycle or empty claim", async () => {
-    const h = await mfpBoot("findings", s => { s.findings = [null as never]; });
-    expect(h.el.main!.innerHTML).toContain('Sentinel findings Unknown');
-  });
-  it("refuses an oversized roster response within its read budget", async () => {
-    const h = await mfpBoot("machines", s => { s.roster.nodes[0]!.label = 'x'.repeat(2 * 1024 * 1024); });
-    expect(h.el.main!.innerHTML).toContain('Fleet roster Unknown');
-  });
-  it("bounds repeated snapshots and exposes records beyond the preview cap", async () => {
-    const h = await mfpBoot("findings", s => { s.findings = Array.from({ length: 501 }, (_, i) => ({ ...s.findings[0]!, finding_id: 'f-' + i })); });
-    expect(h.el.main!.innerHTML).toContain('Showing 25 of 501');
-    expect(h.el.main!.innerHTML).toContain('Only the first 500');
-    for (let i = 0; i < 22; i++) h.click({ 'data-action': 'mfp-page', 'data-list': 'findings', 'data-step': '1' });
-    expect(h.el.main!.innerHTML).toContain('Page 20 of 20');
-    expect(h.el.main!.innerHTML).not.toContain('data-finding-id="f-500"');
-    for (let i = 0; i < 3; i++) { h.click({ 'data-action': 'retry-panel', 'data-read': '/api/sentinels/findings' }); await settle(); }
-    expect(h.el.main!.innerHTML).toContain('Showing 25 of 501');
-  });
-  it("folds Auto-trigger and Honeypots into both Findings and Policies", async () => {
-    const h = await mfpBoot("findings");
-    expect(h.el.main!.innerHTML).toContain('data-folded-route="auto-trigger"');
-    expect(h.el.main!.innerHTML).toContain('data-folded-route="honeypot"');
-    h.navigate('policy'); await settle();
-    expect(h.el.main!.innerHTML).toContain('data-folded-route="auto-trigger"');
-    expect(h.el.main!.innerHTML).toContain('data-folded-route="honeypot"');
-  });
-  it("6b the roster, findings and policy lists render no link into a raw read", async () => {
-    // Read URLs carry the launch session only inside fetch calls (credentialedReadUrl), never in a rendered link.
-    for (const route of ["machines", "findings", "policy"]) {
-      const h = await mfpBoot(route);
-      expect(h.el.main!.innerHTML).toContain('returned records');
-      expect(h.el.main!.innerHTML).not.toMatch(/href="\/api\//);
-    }
-  });
-  it("6b the Findings screen keeps the anomaly findings the Overview tile counts and links to", async () => {
-    const h = await mfpBoot("findings", undefined, { "/api/anomaly/findings": () => Promise.resolve(response({ data: { findings: [
-      { finding_id: "anomaly-1", severity: "medium", detector_id: "egress-volume", summary: "Unusual outbound volume", created_at: "2026-10-14T16:46:00.000Z" },
-    ] } })) });
-    const html = h.el.main!.innerHTML;
-    expect(html).toContain('data-anomaly-findings');
-    expect(html).toContain('1 open');
-    expect(html).toContain('Unusual outbound volume');
-    expect(html).toContain('data-mfp-findings');
-  });
-  it("6b retains at most the record cap from each roster, findings and policy snapshot", async () => {
-    const h = await mfpBoot("findings", s => {
-      s.findings = Array.from({ length: 501 }, (_, i) => ({ ...s.findings[0]!, finding_id: 'f-' + i }));
-      s.roster.nodes = Array.from({ length: 501 }, (_, i) => ({ ...s.roster.nodes[0]!, node_id: 'node-' + i }));
-      s.policy.lines = Array.from({ length: 501 }, (_, i) => ({ ...s.policy.lines[0]!, text: 'Policy line ' + i }));
-    });
-    h.navigate('machines'); await settle();
-    h.navigate('policy'); await settle();
-    // The render pages within the cap too, so only the retained state shows whether a snapshot was cut on arrival.
-    expect(runInContext("state.mfp.findings.length", h.context)).toBe(500);
-    expect(runInContext("state.mfp.totals.findings", h.context)).toBe(501);
-    expect(runInContext("state.mfp.roster.nodes.length", h.context)).toBe(500);
-    expect(runInContext("state.policyView.view.lines.length", h.context)).toBe(500);
-  });
-  it("6b each finding row shows the served alert as High, warn as Medium and info as Info", async () => {
-    const h = await mfpBoot("findings");
-    const html = h.el.main!.innerHTML;
-    const row = (summary: string) => (html.match(new RegExp('<tr[^>]*>(?:(?!</tr>)[\\s\\S])*' + summary + '(?:(?!</tr>)[\\s\\S])*</tr>')) || [''])[0];
-    expect(row('alert outbound observation')).toContain('mfp-severity high');
-    expect(row('alert outbound observation')).toContain('>High<');
-    expect(row('warn outbound observation')).toContain('mfp-severity medium');
-    expect(row('info outbound observation')).toContain('mfp-severity info');
-  });
-  it("6b roster trust verdicts never render a green chip", async () => {
-    const h = await mfpBoot("machines", s => {
-      s.roster.nodes = ['admitted', 'revoked', 'untrusted'].map((trust_state, i) => ({ ...s.roster.nodes[0]!, node_id: 'node-' + i, trust_state, reach: 'recent', policy: { drift_state: 'in_sync' } })) as never;
-    });
-    const roster = (h.el.main!.innerHTML.match(/<section class="card" data-mfp-roster>[\s\S]*?<\/section>/) || [''])[0];
-    expect(roster).toContain('ADMITTED');
-    expect(roster).toContain('REVOKED');
-    expect(roster).not.toContain('state-chip good');
-  });
-  it("6b escapes hostile roster labels and node ids", async () => {
-    const hostile = '<img src=x onerror=alert(1)>';
-    const h = await mfpBoot("machines", s => { s.roster.nodes[0]!.label = hostile; s.roster.nodes[0]!.node_id = hostile + '-id'; });
-    const html = h.el.main!.innerHTML;
-    expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
-    expect(html).not.toContain(hostile);
-  });
-  it("6b the evidence drawer previews at most the evidence character limit", async () => {
-    const h = await mfpBoot("findings", s => { s.findings[1]!.details = { evidence: 'z'.repeat(20 * 1024) }; });
-    h.click({ 'data-action': 'mfp-finding', 'data-finding-id': 'finding-alert' });
-    const pre = (h.el.main!.innerHTML.match(/<pre>([\s\S]*?)<\/pre>/) || ['', ''])[1]!;
-    const previewed = (pre.match(/z/g) || []).length;
-    expect(previewed).toBeGreaterThan(0);
-    expect(previewed).toBeLessThanOrEqual(16 * 1024);
-    expect(h.el.main!.innerHTML).toContain('Evidence preview truncated at ' + 16 * 1024 + ' characters of');
-  });
-  it("6b refuses roster entries whose node id or label is not text", async () => {
-    for (const change of [
-      (n: Record<string, unknown>) => { n.node_id = 7; },
-      (n: Record<string, unknown>) => { n.label = { text: 'Build box' }; },
-    ]) {
-      const h = await mfpBoot("machines", s => { change(s.roster.nodes[0] as never); });
-      expect(h.el.main!.innerHTML).toContain('Fleet roster Unknown');
-    }
-  });
-
-  // Round 2: public read behavior and reachable per-item controls.
-  const r2Sources = [
-    { route: 'machines', path: '/api/fleet/roster', key: 'roster', unknown: 'Fleet roster Unknown', old: 'Build box', read: 'fetchMfpRead("/api/fleet/roster", "roster")' },
-    { route: 'findings', path: '/api/sentinels/findings', key: 'findings', unknown: 'Sentinel findings Unknown', old: 'alert outbound observation', read: 'fetchMfpRead("/api/sentinels/findings", "findings")' },
-    { route: 'policy', path: '/api/policy/current', key: 'policy', unknown: 'Policy Unknown', old: 'export your saved state off the machine', read: 'readPolicyView()' },
-  ];
-  function r2Body(key: string, label?: string) {
-    const s = mfpScenario();
-    if (label) { s.roster.nodes[0]!.label = label; s.findings[0]!.summary = label; s.policy.lines[0]!.text = label; }
-    return key === 'roster' ? s.roster : { data: key === 'findings' ? { findings: s.findings } : { view: s.policy } };
-  }
-  function r2Retry(h: Awaited<ReturnType<typeof mfpBoot>>, path: string) {
-    const button = h.el.main!.querySelector('[data-action="retry-panel"][data-read="' + path + '"]');
-    expect(button, 'rendered retry for ' + path).not.toBeNull();
-    h.click(button!.attrs);
-  }
-  for (const source of r2Sources) {
-    it('6b r2 retries a rejected ' + source.key + ' read exactly once', async () => {
-      const read = vi.fn(() => Promise.reject(new Error('offline')));
-      const h = await mfpBoot(source.route, undefined, { [source.path]: read });
-      expect(h.el.main!.innerHTML).toContain(source.unknown);
-      const before = read.mock.calls.length;
-      r2Retry(h, source.path); await settle();
-      expect(read.mock.calls.length).toBe(before + 1);
-    });
-    it('6b r2 rejects malformed ' + source.key + ' records with a retry control', async () => {
-      const body = source.key === 'roster' ? { available: true, nodes: [null] }
-        : { data: source.key === 'findings' ? { findings: [null] } : { view: { lines: [null] } } };
-      const h = await mfpBoot(source.route, undefined, { [source.path]: () => Promise.resolve(response(body)) });
-      expect(h.el.main!.innerHTML).toContain(source.unknown);
-      expect(runInContext('sourceLoaded(' + JSON.stringify(source.path) + ')', h.context)).toBe(false);
-      expect(h.el.main!.querySelector('[data-action="retry-panel"][data-read="' + source.path + '"]')).not.toBeNull();
-    });
-    it('6b r2 drops the ' + source.key + ' snapshot and total after refresh failure', async () => {
-      let failed = false;
-      const h = await mfpBoot(source.route, undefined, { [source.path]: () => failed ? Promise.reject(new Error('offline')) : Promise.resolve(response(r2Body(source.key))) });
-      expect(h.el.main!.innerHTML).toContain(source.old);
-      failed = true;
-      h.click({ 'data-action': 'retry-panel', 'data-read': source.path }); await settle();
-      expect(h.el.main!.innerHTML).toContain(source.unknown);
-      expect(h.el.main!.innerHTML).not.toContain(source.old);
-      expect(h.el.main!.querySelector('[data-action="retry-panel"][data-read="' + source.path + '"]')).not.toBeNull();
-      expect(runInContext('state.mfp.totals.' + source.key, h.context)).toBe(0);
-      expect(runInContext(source.key === 'policy' ? 'state.policyView.view' : 'state.mfp.' + source.key, h.context)).toEqual(source.key === 'findings' ? [] : null);
-    });
-    it('6b r2 times out the ' + source.key + ' read with a retry control', async () => {
-      const h = await mfpBoot(source.route, undefined, { [source.path]: never });
-      await vi.advanceTimersByTimeAsync(runInContext('DASHBOARD_READ_DEADLINE_MS + 1', h.context));
-      await settle();
-      expect(h.el.main!.innerHTML).toContain(source.unknown);
-      expect(h.el.main!.innerHTML).toContain('Read timed out');
-      expect(runInContext('sourceLoaded(' + JSON.stringify(source.path) + ')', h.context)).toBe(false);
-      expect(h.el.main!.querySelector('[data-action="retry-panel"][data-read="' + source.path + '"]')).not.toBeNull();
-    });
-    it('6b r2 rejects an oversized ' + source.key + ' body with a retry control', async () => {
-      // Padding exceeds the two MiB body budget without relying on a field-length validator.
-      const body = { ...r2Body(source.key), padding: 'x'.repeat(2 * 1024 * 1024) };
-      const h = await mfpBoot(source.route, undefined, { [source.path]: () => Promise.resolve(response(body)) });
-      expect(h.el.main!.innerHTML).toContain(source.unknown);
-      expect(h.el.main!.querySelector('[data-action="retry-panel"][data-read="' + source.path + '"]')).not.toBeNull();
-    });
-    for (const outcome of ['success', 'failure']) {
-      it('6b r2 ignores older ' + source.key + ' ' + outcome + ' after the newer read loads', async () => {
-        let wave = false;
-        const pending: Array<{ resolve: (value: unknown) => void; reject: (error: Error) => void }> = [];
-        const h = await mfpBoot(source.route, undefined, { [source.path]: () => wave ? new Promise((resolve, reject) => pending.push({ resolve, reject })) : Promise.resolve(response(r2Body(source.key))) });
-        wave = true;
-        const a = runInContext(source.read, h.context); await settle();
-        const b = runInContext(source.read, h.context); await settle();
-        expect(pending).toHaveLength(2);
-        pending[1]!.resolve(response(r2Body(source.key, 'newer snapshot'))); await b; await settle();
-        if (outcome === 'success') pending[0]!.resolve(response(r2Body(source.key, 'older snapshot')));
-        else pending[0]!.reject(new Error('old failure'));
-        await a; await settle();
-        runInContext('rerender()', h.context);
-        expect(h.el.main!.innerHTML).toContain('newer snapshot');
-        expect(h.el.main!.innerHTML).not.toContain('older snapshot');
-        expect(runInContext('sourceLoaded(' + JSON.stringify(source.path) + ')', h.context)).toBe(true);
-      });
-    }
-    it('6b keeps the ' + source.key + ' snapshot for the trailing read when a queued refresh supersedes the read', async () => {
-      let wave = false;
-      const pending: Array<{ resolve: (value: unknown) => void; reject: (error: Error) => void }> = [];
-      const h = await mfpBoot(source.route, undefined, { [source.path]: () => wave ? new Promise((resolve, reject) => pending.push({ resolve, reject })) : Promise.resolve(response(r2Body(source.key))) });
-      const total = runInContext('state.mfp.totals.' + source.key, h.context);
-      expect(total).toBeGreaterThan(0);
-      wave = true;
-      const job = source.key === 'policy' ? 'policyPanelJob' : 'panelJobs.find(function (job) { return job.paths[0] === ' + JSON.stringify(source.path) + '; })';
-      // Two refreshes, as two stream events queue them: the first starts a read and the second supersedes it.
-      const first = runInContext('queuePanel(' + job + ')', h.context); await settle();
-      const trailing = runInContext('queuePanel(' + job + ')', h.context); await settle();
-      expect(pending).toHaveLength(1);
-      pending[0]!.resolve(response(r2Body(source.key, 'superseded snapshot'))); await first; await settle();
-      expect(runInContext('sourceRead(' + JSON.stringify(source.path) + ').state', h.context)).not.toBe('state_FAILED');
-      expect(runInContext('state.mfp.totals.' + source.key, h.context)).toBe(total);
-      expect(pending).toHaveLength(2);
-      pending[1]!.resolve(response(r2Body(source.key, 'trailing snapshot'))); await trailing; await settle();
-      runInContext('rerender()', h.context);
-      expect(h.el.main!.innerHTML).toContain('trailing snapshot');
-      expect(h.el.main!.innerHTML).not.toContain('superseded snapshot');
-      expect(runInContext('sourceLoaded(' + JSON.stringify(source.path) + ')', h.context)).toBe(true);
-    });
-    it('6b leaves the ' + source.key + ' read Unknown when an older success lands after a newer failure', async () => {
-      let wave = false;
-      const pending: Array<{ resolve: (value: unknown) => void; reject: (error: Error) => void }> = [];
-      const h = await mfpBoot(source.route, undefined, { [source.path]: () => wave ? new Promise((resolve, reject) => pending.push({ resolve, reject })) : Promise.resolve(response(r2Body(source.key))) });
-      wave = true;
-      const a = runInContext(source.read, h.context); await settle();
-      const b = runInContext(source.read, h.context); await settle();
-      expect(pending).toHaveLength(2);
-      pending[1]!.reject(new Error('newer failure')); await b; await settle();
-      pending[0]!.resolve(response(r2Body(source.key, 'older snapshot'))); await a; await settle();
-      runInContext('rerender()', h.context);
-      expect(h.el.main!.innerHTML).toContain(source.unknown);
-      expect(h.el.main!.innerHTML).not.toContain('older snapshot');
-      expect(runInContext('sourceLoaded(' + JSON.stringify(source.path) + ')', h.context)).toBe(false);
-    });
-    it('6b keeps the ' + source.key + ' snapshot for the trailing read when a superseded read fails', async () => {
-      let wave = false;
-      const pending: Array<{ resolve: (value: unknown) => void; reject: (error: Error) => void }> = [];
-      const h = await mfpBoot(source.route, undefined, { [source.path]: () => wave ? new Promise((resolve, reject) => pending.push({ resolve, reject })) : Promise.resolve(response(r2Body(source.key))) });
-      const total = runInContext('state.mfp.totals.' + source.key, h.context);
-      expect(total).toBeGreaterThan(0);
-      wave = true;
-      const job = source.key === 'policy' ? 'policyPanelJob' : 'panelJobs.find(function (job) { return job.paths[0] === ' + JSON.stringify(source.path) + '; })';
-      const first = runInContext('queuePanel(' + job + ')', h.context); await settle();
-      const trailing = runInContext('queuePanel(' + job + ')', h.context); await settle();
-      expect(pending).toHaveLength(1);
-      // The superseded read fails instead of succeeding; the trailing read still owns the source.
-      pending[0]!.reject(new Error('superseded failure')); await first; await settle();
-      expect(runInContext('sourceRead(' + JSON.stringify(source.path) + ').state', h.context)).not.toBe('state_FAILED');
-      expect(runInContext('state.mfp.totals.' + source.key, h.context)).toBe(total);
-      expect(pending).toHaveLength(2);
-      pending[1]!.resolve(response(r2Body(source.key, 'trailing snapshot'))); await trailing; await settle();
-      runInContext('rerender()', h.context);
-      expect(h.el.main!.innerHTML).toContain('trailing snapshot');
-      expect(runInContext('sourceLoaded(' + JSON.stringify(source.path) + ')', h.context)).toBe(true);
-    });
-  }
-  it('6b keeps an open finding through two activity frames that supersede its read', async () => {
-    let wave = false;
-    const pending: Array<{ resolve: (value: unknown) => void; reject: (error: Error) => void }> = [];
-    const h = await mfpBoot('findings', undefined, { '/api/sentinels/findings': () => wave ? new Promise((resolve, reject) => pending.push({ resolve, reject })) : Promise.resolve(response(r2Body('findings'))) });
-    h.click({ 'data-action': 'mfp-finding', 'data-finding-id': 'finding-alert' });
-    expect(h.el.main!.innerHTML).toContain('aria-label="Finding evidence"');
-    wave = true;
-    // The activity frame handler queues this refresh through queueStreamRefresh; two frames arrive during one read.
-    const first = runInContext('queueStreamRefresh(["/api/sentinels/findings"])', h.context); await settle();
-    const second = runInContext('queueStreamRefresh(["/api/sentinels/findings"])', h.context); await settle();
-    expect(pending).toHaveLength(1);
-    pending[0]!.resolve(response(r2Body('findings'))); await settle();
-    expect(pending).toHaveLength(2);
-    pending[1]!.resolve(response(r2Body('findings'))); await first; await second; await settle();
-    expect(runInContext('state.mfp.findingId', h.context)).toBe('finding-alert');
-    expect(h.el.main!.innerHTML).toContain('aria-label="Finding evidence"');
-  });
-  it('6b keeps an open finding when a read superseded by two activity frames fails', async () => {
-    let wave = false;
-    const pending: Array<{ resolve: (value: unknown) => void; reject: (error: Error) => void }> = [];
-    const h = await mfpBoot('findings', undefined, { '/api/sentinels/findings': () => wave ? new Promise((resolve, reject) => pending.push({ resolve, reject })) : Promise.resolve(response(r2Body('findings'))) });
-    h.click({ 'data-action': 'mfp-finding', 'data-finding-id': 'finding-alert' });
-    expect(h.el.main!.innerHTML).toContain('aria-label="Finding evidence"');
-    wave = true;
-    const first = runInContext('queueStreamRefresh(["/api/sentinels/findings"])', h.context); await settle();
-    const second = runInContext('queueStreamRefresh(["/api/sentinels/findings"])', h.context); await settle();
-    expect(pending).toHaveLength(1);
-    pending[0]!.reject(new Error('superseded failure')); await settle();
-    expect(runInContext('state.mfp.findingId', h.context)).toBe('finding-alert');
-    expect(pending).toHaveLength(2);
-    pending[1]!.resolve(response(r2Body('findings'))); await first; await second; await settle();
-    expect(runInContext('state.mfp.findingId', h.context)).toBe('finding-alert');
-    expect(h.el.main!.innerHTML).toContain('aria-label="Finding evidence"');
-  });
-  it('6b closes the open finding when live updates stop, so a restart cannot reopen it', async () => {
-    let wave = false;
-    const pending: Array<{ resolve: (value: unknown) => void; reject: (error: Error) => void }> = [];
-    const h = await mfpBoot('findings', undefined, { '/api/sentinels/findings': () => wave ? new Promise((resolve, reject) => pending.push({ resolve, reject })) : Promise.resolve(response(r2Body('findings'))) });
-    h.click({ 'data-action': 'mfp-finding', 'data-finding-id': 'finding-alert' });
-    expect(h.el.main!.innerHTML).toContain('aria-label="Finding evidence"');
-    wave = true;
-    // A stop lands while a findings read is in flight; that read then returns the same finding.
-    const read = runInContext('queueStreamRefresh(["/api/sentinels/findings"])', h.context); await settle();
-    expect(pending).toHaveLength(1);
-    runInContext('stopLiveUpdates()', h.context);
-    pending[0]!.resolve(response(r2Body('findings'))); await read; await settle();
-    expect(runInContext('state.mfp.findingId', h.context)).toBe(null);
-    wave = false;
-    // The operator's Retry restarts live updates and rereads every source, the same finding included.
-    await runInContext('retryPanel("/api/sentinels/findings")', h.context); await settle();
-    runInContext('rerender()', h.context);
-    expect(runInContext('sourceLoaded("/api/sentinels/findings")', h.context)).toBe(true);
-    expect(h.el.main!.innerHTML).not.toContain('aria-label="Finding evidence"');
-  });
-  it('6b r2 closes a selected finding through failure and recovery', async () => {
-    let failed = false;
-    const h = await mfpBoot('findings', undefined, { '/api/sentinels/findings': () => failed ? Promise.reject(new Error('offline')) : Promise.resolve(response(r2Body('findings'))) });
-    h.click({ 'data-action': 'mfp-finding', 'data-finding-id': 'finding-alert' });
-    expect(h.el.main!.innerHTML).toContain('aria-label="Finding evidence"');
-    failed = true; h.click({ 'data-action': 'retry-panel', 'data-read': '/api/sentinels/findings' }); await settle();
-    failed = false; r2Retry(h, '/api/sentinels/findings'); await settle();
-    expect(h.el.main!.innerHTML).not.toContain('aria-label="Finding evidence"');
-    expect(runInContext('state.mfp.findingId', h.context)).toBeNull();
-  });
-  it('6b r2 renders only server severity values and keeps all five legend words', async () => {
-    const h = await mfpBoot('findings', s => {
-      s.findings = ['critical', 'low', 'high', 'medium', 'other', 'info', 'warn', 'alert'].map((severity, i) => ({ ...s.findings[0]!, severity, finding_id: 'severity-' + i, summary: 'Observation ' + i })) as never;
-    });
-    const html = h.el.main!.innerHTML;
-    const legend = html.match(/<div class="mfp-legend"[\s\S]*?<\/div>/)![0];
-    for (const word of ['Critical', 'High', 'Medium', 'Low', 'Info']) expect(legend).toContain('>' + word + '<');
-    expect(html).toContain('Critical and Low are display levels not emitted');
-    const rows = html.match(/<tbody>([\s\S]*?)<\/tbody>/)![1]!;
-    for (let i = 0; i < 5; i++) {
-      const row = rows.split('</tr>').find(row => row.includes('Observation ' + i))!;
-      expect(row).toContain('UNKNOWN');
-      expect(row).not.toMatch(/mfp-severity|>Critical<|>High<|>Medium<|>Low<|>Info</);
-    }
-    expect(rows.indexOf('Observation 5')).toBeLessThan(rows.indexOf('Observation 0'));
-    expect(rows).not.toMatch(/>Critical<|>Low</);
-  });
-  for (const agent of [null, '', undefined]) {
-    it('6b r2 leaves unserved agent scope unknown for ' + String(agent), async () => {
-      const h = await mfpBoot('findings', s => { s.findings = [{ ...s.findings[0]!, agent_id: agent }] as never; });
-      expect(h.el.main!.innerHTML).toContain('Unknown · agent not served');
-      h.click({ 'data-action': 'mfp-finding', 'data-finding-id': 'finding-info' });
-      const drawer = h.el.main!.innerHTML.match(/<aside class="mfp-drawer"[\s\S]*?<\/aside>/)![0];
-      expect(drawer).toContain('Unknown · agent not served');
-      expect(h.el.main!.innerHTML).not.toContain('Fortress-wide');
-    });
-  }
-  it('6b r2 distinguishes unevaluable and proven untrusted nodes', async () => {
-    const h = await mfpBoot('machines', s => { s.roster.nodes = [false, true].map((trust_evaluable, i) => ({ ...s.roster.nodes[0]!, node_id: 'node-' + i, trust_state: 'untrusted', trust_evaluable })); });
-    // Main's overviewChip wraps the glyph and word in an overview-chip-head span; the chip state and word are what this pins.
-    expect(h.el.main!.innerHTML).toMatch(/state-chip warn[^>]*><span class="overview-chip-head"><i[^>]*><\/i>NOT EVALUATED/);
-    expect(h.el.main!.innerHTML).toContain('Trust could not be evaluated; treated as untrusted');
-    expect(h.el.main!.innerHTML).toMatch(/state-chip bad[^>]*><span class="overview-chip-head"><i[^>]*><\/i>UNTRUSTED/);
-    expect(h.el.main!.innerHTML).not.toContain('state-chip good');
-  });
-  it('6b r2 rejects a nonboolean trust evaluation flag', async () => {
-    const h = await mfpBoot('machines', s => { Object.assign(s.roster.nodes[0]!, { trust_evaluable: 'false' }); });
-    expect(h.el.main!.innerHTML).toContain('Fleet roster Unknown');
-    expect(h.el.main!.innerHTML).not.toContain('Build box');
-    expect(h.el.main!.querySelector('[data-action="retry-panel"][data-read="/api/fleet/roster"]')).not.toBeNull();
-  });
-  it('6b r2 uses the shared policy heading and template severities', async () => {
-    const h = await mfpBoot('policy');
-    expect(h.el.main!.innerHTML).toContain('<h3>Always asks you first</h3>');
-    expect(h.el.main!.innerHTML).not.toContain('What asks you first');
-    expect(h.el.main!.innerHTML).toContain('<span class="severity medium">MEDIUM</span>');
-    expect(h.el.main!.innerHTML).toContain('<span class="severity low">LOW</span>');
-  });
-
-
-
-  it('A2 empty trap reads omit both pagers while one trap retains its pager', async () => {
-    let populated = false;
-    const h = await mfpBoot('honeypot', undefined, {
-      '/api/honeypot/tool-traps': () => Promise.resolve(response({ data: { traps: populated ? [{ fake_tool_name: 'tool-one' }] : [] } })),
-      '/api/honeypot/credential-traps': () => Promise.resolve(response({ data: { traps: populated ? [{ fake_credential_name: 'credential-one' }] : [] } })),
-    });
-    expect(h.el.main!.innerHTML).toContain('No tool-call traps deployed.');
-    expect(h.el.main!.innerHTML).toContain('No credential traps deployed.');
-    expect(h.el.main!.innerHTML).not.toContain('Showing 0 of 0');
-    expect(h.el.main!.innerHTML).not.toContain('mfp-pager');
-    populated = true;
-    await runInContext('fetchAll(true)', h.context); await settle();
-    expect(h.el.main!.innerHTML.match(/Showing 1 of 1/g)).toHaveLength(2); // One pager for each populated trap list.
-  });
-  it('A2 empty agents omit the Policy rules pager while a populated read retains it', async () => {
-    const h = await mfpBoot('policy', s => { s.agents = []; });
-    const panel = () => h.el.main!.innerHTML.split('<h2>Per-agent rules</h2>')[1]!.split('</section>')[0]!;
-    expect(panel()).toContain('No protected agents yet.');
-    expect(panel()).not.toContain('Showing 0 of 0');
-    expect(panel()).not.toContain('mfp-pager');
-    const populated = await mfpBoot('policy');
-    expect(populated.el.main!.innerHTML.split('<h2>Per-agent rules</h2>')[1]).toContain('Showing 1 of 1');
-  });
-  it('6b r2 leaves an empty policy read without a pager', async () => {
-    const h = await mfpBoot('policy', s => { s.policy.lines = []; });
-    const panel = h.el.main!.innerHTML.split('data-mfp-policy')[1]!.split('Channel templates')[0]!;
-    expect(panel).toContain('No policy lines returned');
-    expect(panel).not.toContain('Showing 0 of 0');
-    expect(panel).not.toContain('mfp-pager');
-  });
-  for (const list of [
-    { key: 'rules', route: 'auto-trigger', path: '/api/auto-trigger/rules', field: 'rules', row: (i: number) => ({ rule_id: 'rule-' + i, history: [] }), marker: 'rule-26', controls: ['auto-trigger-threshold-save'] },
-    { key: 'recommendations', route: 'auto-trigger', path: '/api/auto-trigger/recommendations', field: 'recommendations', row: (i: number) => ({ rule_id: 'recommendation-' + i }), marker: 'recommendation-26', controls: ['auto-trigger-accept', 'auto-trigger-reject'] },
-    { key: 'credentialTraps', route: 'honeypot', path: '/api/honeypot/credential-traps', field: 'traps', row: (i: number) => ({ fake_credential_name: 'credential-' + i }), marker: 'credential-26', controls: [] },
-    { key: 'toolTraps', route: 'honeypot', path: '/api/honeypot/tool-traps', field: 'traps', row: (i: number) => ({ fake_tool_name: 'tool-' + i }), marker: 'tool-26', controls: [] },
-  ]) {
-    it('6b r2 pages all ' + list.key + ' on both folded screens and the standalone route', async () => {
-      const rows = Array.from({ length: 26 }, (_, i) => list.row(i + 1)); // One beyond the 25-row page.
-      const h = await mfpBoot('findings', undefined, { [list.path]: () => Promise.resolve(response({ data: { [list.field]: rows } })) });
-      // Rule detail hydration is serial, so drain its bounded fixture wave before paging.
-      for (let i = 0; i < rows.length; i++) await settle();
-      for (const route of ['findings', 'policy', list.route]) {
-        runInContext('state.mfp.pages.' + list.key + ' = 0', h.context);
-        h.navigate(route); await settle(); runInContext('rerender()', h.context);
-        expect(h.el.main!.innerHTML).not.toContain(list.marker);
-        expect(h.el.main!.querySelector('[data-action="mfp-page"][data-list="' + list.key + '"][data-step="1"]')).not.toBeNull();
-        h.click({ 'data-action': 'mfp-page', 'data-list': list.key, 'data-step': '1' });
-        expect(h.el.main!.innerHTML).toContain(list.marker);
-        for (const action of list.controls) expect(h.el.main!.innerHTML).toContain('data-action="' + action + '" data-rule-id="' + list.marker + '"');
-        runInContext('state.mfp.pages.' + list.key + ' = 999; rerender()', h.context); // Deliberately beyond the last page.
-        expect(h.el.main!.innerHTML).toContain(list.marker);
-        expect(runInContext('state.mfp.pages.' + list.key, h.context)).toBe(1);
-      }
-      // Per-item controls remain reachable beyond the main snapshot cap too.
-      const extra = Array.from({ length: 501 }, (_, i) => list.row(i + 1));
-      h.context.r2Rows = extra;
-      const target = list.route === 'honeypot' ? 'state.honeypot.' + list.key : 'state.autoTrigger.' + list.key;
-      runInContext(target + ' = r2Rows; state.mfp.pages.' + list.key + ' = 19; rerender()', h.context);
-      h.click({ 'data-action': 'mfp-page', 'data-list': list.key, 'data-step': '1' });
-      expect(h.el.main!.innerHTML).toContain(list.marker.replace('26', '501'));
-      expect(h.el.main!.innerHTML).toContain('Page 21 of 21');
-      expect(h.el.main!.innerHTML).not.toContain('Only the first 500');
-    });
-  }
-
-});
-
 describe("Read-only extraction: Approvals follow-ups", () => {
   const pageCap = 100; // One inbox page, must match HUB_INBOX_DEFAULT_LIMIT in hub/constants.ts.
   const tier2 = { ...heldItem, tier: "tier2", operation_category: "state_export" };
@@ -5253,18 +4665,12 @@ describe("Read-only extraction mutation boundaries", () => {
       "/api/honeypot/tool-traps": () => Promise.resolve(response({ data: { traps: Array.from({ length: 26 }, (_, i) => ({ fake_tool_name: `readonly-tool-${i + 1}` })) } })),
     });
     await settle();
-    for (const route of ["approvals", "posture", "dashboard", "policy", "honeypot"]) {
+    for (const route of ["approvals", "posture", "policy"]) {
       h.navigate(route); await settle();
       h.click({ "data-action": "agent-scope-select", "data-agent-id": "outside-agent" });
       expect(h.el.main!.innerHTML).not.toContain("approval-decision-feedback");
       expect(h.el.main!.innerHTML).not.toContain("approval-feedback-open");
     }
-    h.navigate("honeypot"); await settle();
-    expect(h.el.main!.querySelector('[data-action="mfp-page"][data-list="toolTraps"][data-step="1"]')).not.toBeNull();
-    expect(h.el.main!.innerHTML).not.toContain("readonly-tool-26");
-    h.click({ "data-action": "mfp-page", "data-list": "toolTraps", "data-step": "1" });
-    expect(h.el.main!.innerHTML).toContain("readonly-tool-26");
-    expect(runInContext('state.mfp.pages.toolTraps', h.context)).toBe(1);
     runInContext('state.timeRange = "all";', h.context);
     h.navigate("activity"); await settle();
     expect(h.el.main!.innerHTML).toContain('data-action="retry-panel" data-read="/api/posture/evidence"');
@@ -5390,238 +4796,6 @@ describe("Read-only scoped notice evidence boundary", () => {
     expect(entries).not.toContain('data-action="retry-panel"');
   });
 
-});
-
-describe("Talk split draft ownership", () => {
-  it("explicit suggestion updates the live mounted draft before a refused send", async () => {
-    const h = boot({ "/api/hub/chat/concierge": () => Promise.resolve(response({ error: "refused" }, 403)) });
-    await settle();
-    const mounted = Object.assign(new FakeInput({ "data-action": "concierge-input" }), { value: "draft A", isConnected: true });
-    Object.assign(h.context, { mounted });
-    runInContext('state.chat.concierge.composer="draft A"; talkOwner={input:mounted};', h.context);
-    h.click({ "data-action": "concierge-suggestion", "data-suggestion-id": "summarize-hour" });
-    expect(mounted.value).toBe("Summarize what happened in this fortress in the last hour.");
-    await settle();
-    expect(runInContext("state.chat.concierge.composer", h.context)).toBe(mounted.value);
-    expect(h.requests.filter(r => r.url === "/api/hub/chat/concierge" && r.init?.method === "POST")).toHaveLength(1);
-  });
-
-  it("a host change carries an unrevoked send follow to the new host's history", async () => {
-    const h = boot(); await settle();
-    const makeHost = () => {
-      const history = Object.assign(new FakeElement({ id: "concierge-history" }), {
-        scrollTop: 0, clientHeight: 100, scrollHeight: 500,
-        addEventListener() {}, removeEventListener() {}, isConnected: true,
-      });
-      const input = Object.assign(new FakeInput({ "data-action": "concierge-input" }), { isConnected: true });
-      const host = new FakeElement();
-      host.querySelector = (selector: string) => selector === "#concierge-history" ? history
-        : selector === 'input[data-action="concierge-input"]' ? input
-        : selector === "[data-talk-read-status]" || selector === "[data-talk-error]" ? new FakeElement() : null;
-      return { host, history };
-    };
-    const first = makeHost(); const second = makeHost();
-    Object.assign(h.context, { firstHost: first.host, secondHost: second.host });
-    runInContext('attachTalkOwner(firstHost); talkFollowIntent={scrollEpoch:talkUserScrollEpoch}; disposeTalkOwner(); attachTalkOwner(secondHost);', h.context);
-    expect(runInContext("!!talkFollowIntent", h.context)).toBe(true);
-    expect(second.history.scrollTop).toBe(500);
-  });
-
-  it("changed legacy history restores its own mid-thread offset without outer-page scrolling", async () => {
-    const h = boot(); await settle();
-    const history = Object.assign(new FakeElement({ id: "concierge-history" }), {
-      scrollTop: 73, clientHeight: 100, scrollHeight: 500, scrollIntoView: vi.fn(),
-    });
-    Object.assign(h.context, { testHistory: history });
-    runInContext('var snapshot=captureTalkViewport(testHistory); testHistory.scrollTop=0; testHistory.scrollHeight=600; restoreTalkViewport(testHistory,snapshot,false);', h.context);
-    expect(history.scrollTop).toBe(73);
-    expect(history.scrollIntoView).not.toHaveBeenCalled();
-  });
-
-  it("a zero-motion scroll event leaves the follow epoch alone while a moved history bumps it", async () => {
-    const h = boot(); await settle();
-    const listeners: Record<string, (ev: unknown) => void> = {};
-    const history = Object.assign(new FakeElement({ id: "concierge-history" }), {
-      scrollTop: 0, clientHeight: 100, scrollHeight: 500, isConnected: true,
-      addEventListener(name: string, fn: (ev: unknown) => void) { listeners[name] = fn; },
-      removeEventListener() {},
-    });
-    const input = Object.assign(new FakeInput({ "data-action": "concierge-input" }), { isConnected: true });
-    const host = new FakeElement();
-    host.querySelector = (selector: string) => selector === "#concierge-history" ? history
-      : selector === 'input[data-action="concierge-input"]' ? input
-      : selector === "[data-talk-read-status]" || selector === "[data-talk-error]" ? new FakeElement() : null;
-    Object.assign(h.context, { testHost: host });
-    runInContext('attachTalkOwner(testHost); talkFollowIntent={scrollEpoch:talkUserScrollEpoch};', h.context);
-    // The VM DOM has no wheel or layout; the real no-motion wheel is covered by
-    // test/e2e/talk-follow-ownership.e2e.ts (d). This proves only the epoch rule.
-    expect(listeners.scroll).toBeTypeOf("function");
-    listeners.scroll!({ isTrusted: true });
-    expect(runInContext("talkFollowIntent.scrollEpoch===talkUserScrollEpoch", h.context)).toBe(true);
-    history.scrollTop = 10; listeners.scroll!({ isTrusted: true });
-    expect(runInContext("talkFollowIntent.scrollEpoch===talkUserScrollEpoch", h.context)).toBe(false);
-  });
-
-  it("contains a wheel at the history's ends so the outer page never moves under the reader", () => {
-    // Native Chromium chained a no-motion wheel at the bottom of the history to the page (0 to 28 px).
-    const rule = /\.concierge-history \{([^}]*)\}/.exec(renderDashboardV11Html());
-    expect(rule?.[1]).toMatch(/overscroll-behavior:\s*contain;/);
-  });
-
-  it("a hidden history's zero geometry never overwrites the saved reader position", async () => {
-    const h = boot(); await settle();
-    const history = Object.assign(new FakeElement({ id: "concierge-history" }), {
-      scrollTop: 0, clientHeight: 100, scrollHeight: 500, isConnected: true,
-      addEventListener() {}, removeEventListener() {},
-    });
-    const input = Object.assign(new FakeInput({ "data-action": "concierge-input" }), { isConnected: true });
-    const host = new FakeElement();
-    host.querySelector = (selector: string) => selector === "#concierge-history" ? history
-      : selector === 'input[data-action="concierge-input"]' ? input
-      : selector === "[data-talk-read-status]" || selector === "[data-talk-error]" ? new FakeElement() : null;
-    Object.assign(h.context, { testHost: host });
-    runInContext('talkViewportState={top:73,following:false}; attachTalkOwner(testHost);', h.context);
-    expect(history.scrollTop).toBe(73);
-    // panel.hidden = true drops the layout box: every geometry field reads 0.
-    Object.assign(history, { scrollTop: 0, clientHeight: 0, scrollHeight: 0 });
-    runInContext("disposeTalkOwner();", h.context);
-    expect(runInContext("JSON.stringify(talkViewportState)", h.context)).toBe(JSON.stringify({ top: 73, following: false }));
-  });
-
-  it("a legacy reader who scrolls during an in-flight send is not pulled down by the reply", async () => {
-    const posts: Array<(value: unknown) => void> = [];
-    const h = boot({ "/api/hub/chat/concierge": () => new Promise((resolve) => posts.push(resolve)) });
-    await settle();
-    expect(runInContext("talkDomOwnerSupported", h.context)).toBe(false);
-    const listeners: Record<string, (ev: unknown) => void> = {};
-    const history = Object.assign(new FakeElement({ id: "concierge-history" }), {
-      scrollTop: 0, clientHeight: 100, scrollHeight: 500, isConnected: true,
-      addEventListener(name: string, fn: (ev: unknown) => void) { listeners[name] = fn; },
-      removeEventListener() {},
-    });
-    // The VM DOM does not parse innerHTML into elements, so the written history is this one fake.
-    h.el["concierge-history"] = history;
-    const main = h.el.main!;
-    const ownQuery = main.querySelector.bind(main);
-    main.querySelector = (selector: string) => selector === "#concierge-history" ? history : ownQuery(selector);
-    h.navigate("dashboard"); await settle();
-    const send = async (scrollDuringFlight: boolean) => {
-      runInContext('state.chat.concierge.composer="question"; void onConciergeSend();', h.context);
-      await settle();
-      if (scrollDuringFlight) { history.scrollTop = 200; listeners.scroll?.({ isTrusted: true }); }
-      posts.shift()!(response({ data: { reply_text: "answer", served_by: "local" } }));
-      await settle();
-    };
-    await send(false);
-    expect(history.scrollTop, "an unrevoked send follows its reply").toBe(500);
-    await send(true);
-    expect(history.scrollTop, "a real scroll during the send revoked follow").toBe(200);
-  });
-
-  it("a legacy panel-to-full-page move restores the panel reader's current position, not its last write", async () => {
-    const h = boot(); await settle();
-    const makeHistory = () => Object.assign(new FakeElement({ id: "concierge-history" }), {
-      scrollTop: 0, clientHeight: 100, scrollHeight: 500, isConnected: true,
-      addEventListener() {}, removeEventListener() {},
-    });
-    const panelHistory = makeHistory(); const mainHistory = makeHistory();
-    // The VM DOM does not parse innerHTML, so each host answers with its fake
-    // history only once Talk markup has been written into it.
-    const answer = (host: FakeElement, history: FakeElement) => {
-      const ownQuery = host.querySelector.bind(host);
-      host.querySelector = (selector: string) => selector === "#concierge-history"
-        ? (host.innerHTML.includes('id="concierge-history"') ? history : null) : ownQuery(selector);
-    };
-    answer(h.el["talk-panel-body"]!, panelHistory); answer(h.el.main!, mainHistory);
-    h.el["concierge-history"] = panelHistory;
-    h.click({ "data-action": "talk-toggle" });
-    expect(panelHistory.scrollTop, "the panel opens a long thread at its latest message").toBe(500);
-    panelHistory.scrollTop = 200;
-    h.click({ "data-action": "talk-open-full" });
-    h.navigate("dashboard"); await settle();
-    expect(mainHistory.scrollTop).toBe(200);
-  });
-
-  it("an engine missing Node.isConnected or Element.replaceChildren takes the legacy Talk path", async () => {
-    const connectedNode = { prototype: { isConnected: false } };
-    class NoReplaceChildren {}
-    const missingNode = boot({}, {}, { templateContent: true }); await settle();
-    expect(runInContext("talkDomOwnerSupported", missingNode.context)).toBe(false);
-    const missingReplace = boot({}, { Node: connectedNode, Element: NoReplaceChildren }, { templateContent: true }); await settle();
-    expect(runInContext("talkDomOwnerSupported", missingReplace.context)).toBe(false);
-    const complete = boot({}, { Node: connectedNode }, { templateContent: true }); await settle();
-    expect(runInContext("talkDomOwnerSupported", complete.context)).toBe(true);
-  });
-
-  it("a send whose first render throws still settles, so the next send posts", async () => {
-    const h = boot({ "/api/hub/chat/concierge": () => Promise.resolve(response({ data: { reply_text: "ok" } })) });
-    await settle();
-    const main = h.el.main!;
-    let throwOnce = false;
-    Object.defineProperty(h.el, "main", {
-      configurable: true,
-      get() { if (throwOnce) { throwOnce = false; throw new Error("fixture render failure"); } return main; },
-    });
-    const posts = () => h.requests.filter(r => r.url === "/api/hub/chat/concierge" && r.init?.method === "POST").length;
-    throwOnce = true;
-    runInContext('state.chat.concierge.composer="first"; void onConciergeSend().catch(function () {});', h.context);
-    await settle();
-    expect(runInContext("state.chat.concierge.sending", h.context)).toBe(false);
-    expect(posts(), "the failed render happened before any POST").toBe(0);
-    runInContext('state.chat.concierge.composer="second"; void onConciergeSend();', h.context);
-    await settle();
-    expect(posts()).toBe(1);
-  });
-
-  it("a redraw that throws after the POST settled keeps the message sent: draft cleared, no second POST", async () => {
-    // Capability: a Talk send commits when the POST settles, not when the screen
-    // redraws afterwards. F2.
-    let releasePost: ((value: unknown) => void) | null = null;
-    const h = boot({ "/api/hub/chat/concierge": () => new Promise((resolve) => { releasePost = resolve; }) });
-    await settle();
-    const main = h.el.main!;
-    let throwOnce = false;
-    Object.defineProperty(h.el, "main", {
-      configurable: true,
-      get() { if (throwOnce) { throwOnce = false; throw new Error("fixture render failure"); } return main; },
-    });
-    const posts = () => h.requests.filter(r => r.url === "/api/hub/chat/concierge" && r.init?.method === "POST").length;
-    runInContext('state.chat.concierge.composer="question"; void onConciergeSend();', h.context);
-    await settle();
-    expect(posts()).toBe(1);
-    // The first redraw after the POST settles is the one that throws.
-    throwOnce = true;
-    releasePost!(response({ data: { reply_text: "answer", served_by: "local" } }));
-    await settle();
-    expect(throwOnce, "test premise: the redraw after the POST threw").toBe(false);
-    expect(runInContext("state.chat.concierge.sending", h.context)).toBe(false);
-    expect(runInContext("state.chat.concierge.composer", h.context), "the sent draft is cleared").toBe("");
-    const error = runInContext("state.chat.concierge.error", h.context);
-    expect(error, "the redraw failure is reported over a sent message").toMatch(/was sent/);
-    expect(error).not.toMatch(/fixture render failure/);
-    // The operator presses Send again: nothing is left to send.
-    h.click({ "data-action": "concierge-send" }, [], false, { preventDefault() {} });
-    await settle();
-    expect(posts(), "the sent message is never posted twice").toBe(1);
-  });
-
-  it("after a clean send the badge carries the response's display label, not the history's generic one", async () => {
-    // Capability: the substrate badge names what served this reply. The history
-    // refresh writes a generic per-substrate label; the response's label wins.
-    const h = boot({
-      "/api/hub/chat/concierge": () => Promise.resolve(response({ data: { reply_text: "answer", served_by: "local", display_label: "Concierge: Local model (fixture 7B)" } })),
-      "/api/hub/chat/concierge/history": () => Promise.resolve(response({ data: { messages: [
-        { role: "operator", body: "question", created_at: "2026-10-17T00:00:00.000Z" },
-        { role: "concierge", body: "answer", created_at: "2026-10-17T00:00:01.000Z", served_by: "local" },
-      ] } })),
-    });
-    await settle();
-    runInContext('state.chat.concierge.composer="question"; void onConciergeSend();', h.context);
-    await settle();
-    expect(runInContext("state.chat.concierge.sending", h.context)).toBe(false);
-    expect(runInContext("state.chat.concierge.messages.length", h.context), "test premise: the history refresh landed").toBe(2);
-    expect(runInContext("state.chat.concierge.badge.displayLabel", h.context)).toBe("Concierge: Local model (fixture 7B)");
-  });
 });
 
 

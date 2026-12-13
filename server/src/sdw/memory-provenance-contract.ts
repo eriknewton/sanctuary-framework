@@ -25,7 +25,7 @@ import {
   verify as verifyIdentitySignature,
 } from "../core/identity.js";
 import { parseIsoInstantWithOffset } from "../core/time.js";
-import { canonicalizeToBytes } from "../mesh/canonical-json.js";
+import { canonicalizeToBytes } from "../core/canonical-json.js";
 import { MAX_MEMORY_PROVENANCE_CANDIDATES } from "./memory-provenance-limits.js";
 import { SubstrateError } from "../substrate/errors.js";
 import { parseStrictJson } from "../substrate/strict-json.js";

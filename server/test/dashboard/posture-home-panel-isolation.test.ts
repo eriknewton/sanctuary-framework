@@ -1,8 +1,9 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 // fail-before-exempt: the fixture now stalls harness detection instead of its audit append, and the existing assertions are unchanged, so they hold on pre-fix source too.
 /** Production home routes keep independent panels available across repeated producer waves. */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { getFreePort } from "../helpers/free-port.js";
 import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -35,13 +36,6 @@ const TOKEN = "isolated-panel-fixture";
 const TEST_TIMER_MS = 1; // Smallest timer interval, retaining production budget ordering in the wire status.
 const WAVE_SIZE = 20;
 afterEach(() => vi.restoreAllMocks());
-async function freePort() {
-  const server = createServer();
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const port = (server.address() as AddressInfo).port;
-  await new Promise<void>(resolve => server.close(() => resolve()));
-  return port;
-}
 function heldProducer<T>(value: T) {
   const holders: (() => void)[] = [];
   let active = 0, peak = 0;
@@ -55,7 +49,7 @@ async function rig(stalls: string[], options: { syncThrow?: boolean; syncOverrun
   const home = options.homeDirectory ?? await mkdtemp(join(tmpdir(), "posture-panels-"));
   const priorHome = process.env.HOME; process.env.HOME = home;
   const auditLog = options.auditLog ?? new AuditLog(new MemoryStorage(), generateRandomKey());
-  const port = await freePort();
+  const port = await getFreePort();
   const dashboard = new DashboardApprovalChannel({ port, host: "127.0.0.1", timeout_seconds: 30, auth_token: TOKEN, auto_open: false, producer_key_load_options: { platform: "linux" } });
   (dashboard as any)._sanctuaryConfig = { storage_path: home };
   let clock = Date.now();
@@ -143,26 +137,21 @@ describe("production posture home panel isolation", () => {
       }
     } finally { await fixture.stop(); }
   });
-  it.each(["producer", "broker"])("retains both key loads when the %s key load throws", async failed => {
+  it("keeps producer key failures unavailable and private across repeated reads", async () => {
     const fixture = await rig([]);
     (fixture.dashboard as any).injectedResolvePinnedProducerKey = undefined;
-    const held = heldProducer(undefined);
     const rejected = vi.fn(() => { throw new Error("private key load exception"); });
-    (fixture.dashboard as any).ensureProducerKeyLoaded = failed === "producer" ? rejected : held.run;
-    (fixture.dashboard as any).ensureBrokerProducerKeyLoaded = failed === "broker" ? rejected : held.run;
+    (fixture.dashboard as any).ensureProducerKeyLoaded = rejected;
     try {
       for (let wave = 0; wave < 3; wave++) {
-        const responses = await Promise.all(Array.from({ length: WAVE_SIZE }, () => fixture.read()));
-        for (const response of responses) {
-          expect(response.status).toBe(200);
-          expect(response.body.panels.producer_keys).toMatchObject({ state: "unavailable", reason: "budget_exceeded" });
-          expect(response.body.digest.chain_verified).toBe(false);
-          expect(JSON.stringify(response.body)).not.toContain("private key load exception");
-        }
+        const response = await fixture.read();
+        expect(response.status).toBe(200);
+        expect(response.body.panels.producer_keys).toMatchObject({ state: "unavailable", reason: "producer_failed" });
+        expect(response.body.digest.chain_verified).toBe(false);
+        expect(JSON.stringify(response.body)).not.toContain("private key load exception");
       }
-      expect(held.run).toHaveBeenCalledTimes(1); expect(rejected).toHaveBeenCalledTimes(1);
-      expect(held.peak()).toBe(POSTURE_PANEL_SINGLE_FLIGHT_CAP);
-    } finally { held.release(); await fixture.stop(); }
+      expect(rejected).toHaveBeenCalledTimes(3);
+    } finally { await fixture.stop(); }
   });
   it("holds scan admission and its append across twenty-reader timeout waves", async () => {
     const fixture = await rig(["unwrapped"]);
@@ -421,12 +410,12 @@ it("caps a newer HTTP joiner while preserving the leader and one route flight", 
     expect(a.body.digest.chain_verified).toBe(true);
     expect(b.body.panels.digest).toEqual({ state: "stale", completed_at: a.body.panels.digest.completed_at,
       age_ms: a.body.panels.digest.age_ms, budget_ms: POSTURE_PANEL_BUDGETS.digest, reason: "observation_superseded" });
-    for (const id of ["castle_wall", "digest", "feature_health", "query_privacy", "custody_exit", "federation"] as const) expect(b.body.panels[id].state).not.toBe("fresh");
+    for (const id of ["castle_wall", "digest", "feature_health", "custody_exit", "federation"] as const) expect(b.body.panels[id].state).not.toBe("fresh");
     expect(b.body.digest).toMatchObject({ chain_verified: false, window_complete: false });
     expect(b.body.castle_wall.audit_integrity_ok).toBe(false);
     expect(b.body.feature_health.audit_integrity_ok).toBe(false);
     expect(b.body.query_privacy.tier_a_strip_observed).toBe(false);
-    expect(a.body.query_privacy.tier_a_strip_observed).toBe(true);
+    expect(a.body.query_privacy.tier_a_strip_observed).toBe(false);
     expect(a.body.custody_exit.audit_integrity_ok).toBe(true);
     expect(b.body.custody_exit.audit_integrity_ok).toBe(false);
     expect(b.body.custody_exit.clean_exit_guaranteed).toBe(false);

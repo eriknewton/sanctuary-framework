@@ -2,7 +2,6 @@
 /** Shared real-shape scenarios for the wired client and the lane's capture script. */
 import { createFixtureLivenessSource } from "../../../helpers/fixture-liveness-source.js";
 import type { PostureHome } from "../../../../src/principal-policy/posture-home-types.js";
-import type { SovereigntyRoutePayload } from "../../../../src/principal-policy/dashboard.js";
 import type { LocalAgentRecord } from "../../../../src/contracts/v1.1/local-agent-records.js";
 import { buildHome } from "../../../../src/principal-policy/posture-routes.js";
 import { AuditLog } from "../../../../src/operational/audit-log.js";
@@ -73,7 +72,7 @@ export async function overviewScenarios(now: number) {
       castle_wall_arm_state: wall.arm_state, evidence_basis: wall.evidence_basis,
       last_enforcement_evidence_at: wall.last_enforcement_evidence_at,
       freshness_window_ms: wall.freshness_window_ms, audit_integrity_ok: wall.audit_integrity_ok,
-    } satisfies SovereigntyRoutePayload["live_enforcement"];
+    };
     return { ...sc, agents: sc.home.agents.length ? records : [], sovereignty: { live_enforcement }, inbox: [], activity: [], findings: [] };
   });
 }

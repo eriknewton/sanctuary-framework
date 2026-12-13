@@ -1,3 +1,4 @@
+// fail-before-exempt: repairs persisted provider fixtures to their declared contract; control and race assertions are unchanged.
 import { buildV11Bindings } from "../dashboard/construction-work-fixture.js";
 /** Authenticated production bindings for approval feedback. IC-11. */
 import { EventEmitter } from "node:events";
@@ -35,7 +36,7 @@ export async function liftFixture(lift?: Parameters<typeof buildV11Bindings>[0][
   const auditLog = new AuditLog(new MemoryStorage(), randomBytes(32)); // AES-256 fixture key.
   const record: LocalAgentRecord = {
     version: "1.1", agent_id: "fixture-agent", identity_id: "operator-fixture", harness: "claude_code",
-    model_provider: {} as LocalAgentRecord["model_provider"], policy_id: "fixture-policy", status: "locked_down",
+    model_provider: { vendor: "unknown", model_id: "unknown", runs_locally: false }, policy_id: "fixture-policy", status: "locked_down",
     budget_summary: {} as LocalAgentRecord["budget_summary"],
     last_activity_at: new Date().toISOString(), wrapped_at: new Date().toISOString(),
     capabilities: { can_pause: false, can_resume: false, can_restart: false, can_unwrap: false, can_lockdown: true, can_chat: false, can_change_template: false },

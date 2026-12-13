@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * Release-barrier sequence (Unified Protect Slice 5 S5-5): every orchestration
  * branch, host-free over injected ops. The pinned invariants are the design's
@@ -705,7 +706,7 @@ describe("runReleaseBarrierSequence: verify-running (liveness; fix-round HIGH-3)
           calls.push("bootstrap");
           bootstrapped = true;
         },
-        writeHoldFile: async (record) => {
+        writeHoldFile: async (record: HarnessReleaseHoldRecord) => {
           calls.push("writeHold");
           await writeFile(holdPath, `generation=${record.generation_id}\n`);
         },
@@ -999,6 +1000,7 @@ describe("runReleaseBarrierSequence: no abort claims parked over a live process"
     // ...and the run-state claim is the honest one. Before fix-round 4 this
     // outcome came back clean with no claim at all.
     expect(outcome.parkedClaim.state).toBe("alive");
+    if (outcome.parkedClaim.state !== "alive") throw new Error("Expected observed live harness");
     expect(outcome.parkedClaim.observed).toContain("4242");
     // THE RENDERED SENTENCE, which is what a human actually reads.
     expect(outcome.parkedClaim.sentence).toContain("RUNNING (pid 4242)");
@@ -1033,6 +1035,7 @@ describe("runReleaseBarrierSequence: no abort claims parked over a live process"
     // `running: false` with a pid is the crash-looping survivor: the pid check
     // is separate from `running` precisely so this reads ALIVE, not parked.
     expect(outcome.parkedClaim.state).toBe("alive");
+    if (outcome.parkedClaim.state !== "alive") throw new Error("Expected observed live harness");
     expect(outcome.parkedClaim.sentence).toContain("4242");
     expect(outcome.parkedClaim.sentence).not.toContain("PARKED");
   });

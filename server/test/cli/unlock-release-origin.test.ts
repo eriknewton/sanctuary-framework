@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +11,6 @@ import { deriveMasterKey } from "../../src/core/key-derivation.js";
 import { stringToBytes, toBase64url } from "../../src/core/encoding.js";
 import { hashToString } from "../../src/core/hashing.js";
 import { unlockLocalFortress } from "../../src/cli/local-fortress-unlock.js";
-import { runMemoryArchiveExportCommand, runMemoryProvenancePruneSignersCommand } from "../../src/cli/memory-archive.js";
 
 const passphrase = "unlock-release-fixture-passphrase";
 const genericRefusal = "Error: could not open or unlock the fortress.\n";
@@ -99,11 +99,6 @@ function assertRelease(error: unknown, cause: Error, members: unknown[]) {
   expect(failure.errors).toHaveLength(members.length);
   members.forEach((member, index) => expect(failure.errors[index]).toBe(member));
 }
-
-const verbs = [
-  { name: "export", run: runMemoryArchiveExportCommand, argv: (root: string) => ["--archive-id", "a".repeat(32), "--out", join(root, "bundle")] }, // Archive IDs encode 16 bytes as 32 hex digits.
-  { name: "provenance prune", run: runMemoryProvenancePruneSignersCommand, argv: () => [] },
-];
 function args(f: Fixture, argv: string[]) {
   return {
     argv: [...argv, "--owner-ref", "fixture-owner", "--fortress", f.root],
@@ -124,62 +119,6 @@ describe.skipIf(!locks.kernelBackedCrossProcessLockPlatformSupported(process.pla
       expect((error as Error).message).toBe(mode === "operation"
         ? "Fortress unlock and session release failed"
         : "Session release after unlock refusal failed");
-      await f.released();
-    });
-  });
-
-  it.each(verbs.flatMap(verb => ["refusal", "operation"].map(mode => ({ ...verb, mode }))))(
-    "$name rejects typed unlock $mode release failure without printing a refusal", async ({ run, argv, mode }) => {
-      await fixture(async f => {
-        const releaseError = new Error("release rejected");
-        const operationError = new Error("marker read rejected");
-        f.failRelease(releaseError);
-        if (mode === "operation") rejectLegacyMarker(operationError);
-        const error = await run(args(f, argv(f.root))).catch((failure: unknown) => failure);
-        assertRelease(error, releaseError, mode === "operation" ? [operationError, releaseError] : [releaseError]);
-        expect(f.err.text).toBe("");
-        await f.released();
-      });
-    },
-  );
-
-  it.each(verbs)("$name rethrows the original migration release error without printing a refusal", async ({ run, argv }) => {
-    await fixture(async f => {
-      const releaseError = new Error("migration release rejected");
-      f.failRelease(releaseError, true);
-      const resolve = custody.resolveCliMasterKey;
-      let observed: unknown;
-      vi.spyOn(custody, "resolveCliMasterKey").mockImplementation(async (...options) => {
-        try { return await resolve(...options); }
-        catch (error) { observed = error; throw error; }
-      });
-      // Recovery keys contain 32 bytes; the zero key cannot match the derived fixture key.
-      const command = run({ ...args(f, argv(f.root)), env: { SANCTUARY_RECOVERY_KEY: toBase64url(new Uint8Array(32)) } });
-      const error = await command.catch((failure: unknown) => failure);
-      expect(observed).toBeInstanceOf(custody.MasterEstablishmentReleaseError);
-      expect(error).toBe(observed);
-      expect((error as custody.MasterEstablishmentReleaseError).cause).toBe(releaseError);
-      expect((error as custody.MasterEstablishmentReleaseError).errors.at(-1)).toBe(releaseError);
-      expect(f.err.text).toBe("");
-      await f.released();
-    }, true);
-  });
-
-  it.each(verbs)("$name keeps ordinary unlock refusal text and exit one", async ({ run, argv }) => {
-    await fixture(async f => {
-      expect(await run(args(f, argv(f.root)))).toBe(failureExit);
-      expect(f.err.text).toContain(ordinaryRefusal);
-      expect(f.err.text).not.toContain(genericRefusal);
-      await f.released();
-    });
-  });
-
-  it.each(verbs)("$name keeps ordinary non-release throws as generic refusal and exit one", async ({ run, argv }) => {
-    await fixture(async f => {
-      const error = new AggregateError([new Error("ordinary failure")], "Fortress unlock and session release failed");
-      rejectLegacyMarker(error);
-      expect(await run(args(f, argv(f.root)))).toBe(failureExit);
-      expect(f.err.text).toBe(genericRefusal);
       await f.released();
     });
   });

@@ -1,3 +1,4 @@
+import { OperatorCredential, type OperatorCredentialInput } from "../http/operator-credential.js";
 /**
  * Sanctuary Dashboard — Multi-tenant HTTP server
  *
@@ -30,7 +31,7 @@ export interface MultiDashboardOptions {
   /** Bind host. Default 127.0.0.1. */
   host?: string;
   /** Optional bearer token (checked on every route). */
-  authToken?: string;
+  authToken?: OperatorCredentialInput;
   /**
    * Permit non-loopback plaintext HTTP when the network layer already encrypts.
    * Defaults to false.
@@ -57,15 +58,6 @@ export interface MultiDashboardHandle {
 
 const DEFAULT_PORT = 3500;
 const DEFAULT_HOST = "127.0.0.1";
-
-function constantTimeEquals(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) {
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  }
-  return diff === 0;
-}
 
 function extractToken(
   req: import("node:http").IncomingMessage,
@@ -113,6 +105,7 @@ export async function startMultiDashboardServer(
     );
   }
 
+  const credential = OperatorCredential.from(authToken);
   const discovery: { home?: string; root?: string } = {};
   if (options.home !== undefined) discovery.home = options.home;
   if (options.discoveryRoot !== undefined) discovery.root = options.discoveryRoot;
@@ -125,9 +118,9 @@ export async function startMultiDashboardServer(
       const path = url.pathname;
 
       // Token gate (when enabled).
-      if (authToken) {
+      if (credential) {
         const token = extractToken(req, url);
-        if (!token || !constantTimeEquals(token, authToken)) {
+        if (!token || !credential.matches(token)) {
           res.writeHead(401, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: "unauthorized" }));
           return;

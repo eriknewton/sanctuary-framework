@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
 /**
  * Sanctuary Dashboard — Slice 2 (park-not-exit + launchd LaunchAgent) tests.
  *
@@ -117,7 +118,7 @@ describe("Slice 2: park-not-exit (server lifecycle)", () => {
     // when unlocked: "the listener is up" is true in both states.
     const health = await fetch(`http://127.0.0.1:${result.port}/api/health`);
     expect(health.status).toBe(200);
-    const healthBody = await health.json();
+    const healthBody = (await health.json() as Record<string, unknown>);
     expect(healthBody.ok).toBe(true);
     expect(healthBody).toHaveProperty("instance");
     expect(healthBody).toHaveProperty("since");
@@ -151,7 +152,7 @@ describe("Slice 2: park-not-exit (server lifecycle)", () => {
         body: JSON.stringify({ passphrase: PASSPHRASE }),
       });
       expect(unlock.status).toBe(200);
-      expect((await unlock.json()).unlocked).toBe(true);
+      expect(((await unlock.json() as Record<string, unknown>)).unlocked).toBe(true);
     } finally {
       stderr.mockRestore();
     }
@@ -168,7 +169,7 @@ describe("Slice 2: park-not-exit (server lifecycle)", () => {
       headers: { Authorization: "Bearer park-token-ready" },
     });
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = (await res.json() as Record<string, unknown>);
     expect(body.ready).toBe("locked");
   });
 
@@ -186,8 +187,8 @@ describe("Slice 2: park-not-exit (server lifecycle)", () => {
       headers: { Authorization: "Bearer park-token-noprot" },
     });
     expect(res.status).toBe(200);
-    const data = await res.json();
-    const entries = Array.isArray(data) ? data : (data.entries ?? []);
+    const data = (await res.json() as Record<string, unknown>);
+    const entries = Array.isArray(data) ? data : (Array.isArray(data.entries) ? data.entries : []);
     expect(entries.length).toBe(0);
   });
 
@@ -211,7 +212,7 @@ describe("Slice 2: park-not-exit (server lifecycle)", () => {
     const ready = await fetch(`http://127.0.0.1:${result.port}/api/readiness`, {
       headers: { Authorization: "Bearer park-token-tokenless" },
     });
-    expect((await ready.json()).ready).toBe("locked");
+    expect(((await ready.json() as Record<string, unknown>)).ready).toBe("locked");
   });
 
   it("rejects a WRONG-token unlock POST (fail-closed)", async () => {
@@ -249,7 +250,7 @@ describe("Slice 2: park-not-exit (server lifecycle)", () => {
       body: JSON.stringify({ passphrase: "this-is-the-wrong-passphrase" }),
     });
     expect(res.status).toBe(401);
-    const body = await res.json();
+    const body = (await res.json() as Record<string, unknown>);
     // Generic message only — no tier/rule oracle (invariant 7).
     expect(JSON.stringify(body)).not.toMatch(/tier|rule|envelope|MAC|kdf/i);
     expect(dashboard.isParked()).toBe(true);
@@ -304,7 +305,7 @@ describe("Slice 2: park-not-exit (server lifecycle)", () => {
 
     // Pre-unlock: parked + locked.
     expect(dashboard.isParked()).toBe(true);
-    expect((await (await fetch(`${base}/api/readiness`, { headers: auth })).json()).ready).toBe("locked");
+    expect(((await (await fetch(`${base}/api/readiness`, { headers: auth })).json() as Record<string, unknown>)).ready).toBe("locked");
 
     // Correct token + correct credential, but wiring throws after the loads.
     const unlock = await fetch(`${base}/api/unlock`, {
@@ -318,12 +319,12 @@ describe("Slice 2: park-not-exit (server lifecycle)", () => {
     expect(dashboard.isParked()).toBe(true);
 
     const ready = await fetch(`${base}/api/readiness`, { headers: auth });
-    expect((await ready.json()).ready).toBe("locked");
+    expect(((await ready.json() as Record<string, unknown>)).ready).toBe("locked");
 
     const audit = await fetch(`${base}/api/audit-log`, { headers: auth });
     expect(audit.status).toBe(200);
-    const auditData = await audit.json();
-    const entries = Array.isArray(auditData) ? auditData : (auditData.entries ?? []);
+    const auditData = (await audit.json() as Record<string, unknown>);
+    const entries = Array.isArray(auditData) ? auditData : (Array.isArray(auditData.entries) ? auditData.entries : []);
     expect(entries.length).toBe(0);
 
     // Loopback auto-auth MUST be off: an UNAUTHENTICATED loopback request to a
@@ -343,7 +344,7 @@ describe("Slice 2: park-not-exit (server lifecycle)", () => {
     const auth = { Authorization: "Bearer park-token-unlock" };
 
     // Pre-unlock: locked.
-    expect((await (await fetch(`${base}/api/readiness`, { headers: auth })).json()).ready).toBe("locked");
+    expect(((await (await fetch(`${base}/api/readiness`, { headers: auth })).json() as Record<string, unknown>)).ready).toBe("locked");
 
     // Unlock with the operator token + the correct passphrase.
     const unlock = await fetch(`${base}/api/unlock`, {
@@ -352,12 +353,12 @@ describe("Slice 2: park-not-exit (server lifecycle)", () => {
       body: JSON.stringify({ passphrase: PASSPHRASE }),
     });
     expect(unlock.status).toBe(200);
-    expect((await unlock.json()).unlocked).toBe(true);
+    expect(((await unlock.json() as Record<string, unknown>)).unlocked).toBe(true);
 
     // Post-unlock: serving — same process, no restart.
     expect(dashboard.isParked()).toBe(false);
     const ready = await fetch(`${base}/api/readiness`, { headers: auth });
-    expect((await ready.json()).ready).toBe("serving");
+    expect(((await ready.json() as Record<string, unknown>)).ready).toBe("serving");
 
     // And the read surface now serves the seeded identity.
     const ids = await fetch(`${base}/api/identity`, { headers: auth });
@@ -425,7 +426,7 @@ describe("Slice 2: park-not-exit (server lifecycle)", () => {
     for (let i = 0; i < 5; i++) {
       const health = await fetch(`${base}/api/health`);
       expect(health.status).toBe(200);
-      expect((await health.json()).ok).toBe(true);
+      expect(((await health.json() as Record<string, unknown>)).ok).toBe(true);
     }
     // Still parked, still up, never auto-unlocked.
     expect(dashboard.isParked()).toBe(true);

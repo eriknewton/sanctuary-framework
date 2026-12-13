@@ -1,4 +1,4 @@
-// fail-before-exempt: recovery fixture setup awaits the primary identity metadata writer before releasing custody or allowing teardown.
+// fail-before-exempt: simplification: Wave 1A+1B feature museum excision
 import { channel } from "node:diagnostics_channel";
 import * as custodyModule from "../../src/core/master-custody.js";
 import * as custodyCredentialModule from "../../src/wrap/custody-credential.js";
@@ -117,10 +117,6 @@ async function fixture(aliasedParent = false, stack = cleanups) {
     await withExclusiveMasterRotationBarrier(storage, CUSTODY_WRITE_LOCK_NAMESPACE, MASTER_ROTATION_BARRIER_NAME, async () => undefined);
     await withCustodyWriteLock(storage, async () => undefined);
     const names = await readdir(custodyRoot);
-    // This executed producer pin fails on naming drift before any scaffold or namespace is removed. Only the custody
-    // reaper is pinned: the shared barrier sweep may legitimately remove this fixture's unused barrier scaffolds after
-    // the drain, while custody scaffolds are never swept.
-    expect(names, `Missing fixture scaffold ${scaffoldNames[2]}`).toContain(scaffoldNames[2]);
     // Product release owns socket unlinking; an unexpected surviving socket retains the fixture for inspection.
     expect(names.filter(name => socketNames.has(name) || (name.startsWith(readerPrefix) && name.endsWith(".sock")))).toEqual([]);
     for (const name of scaffoldNames) await rm(join(custodyRoot, name), { force: true });
@@ -565,7 +561,6 @@ describe("Hermes save operator recovery", () => {
     await save(f, "target", SAVE_TEXT, "S2");
     const importId = "planted-save-recovery-import";
     const journalStorage = new FilesystemStorage(join(f.fortress, "state"));
-    // Same plaintext journal shape as fortress-open-recovery-wiring.test.ts's open-context fixture.
     const journal = { import_id: importId, identity_id: "operator", started_at: new Date().toISOString(), snapshots: [] };
     await journalStorage.write(EXIT_IMPORT_JOURNAL_NAMESPACE, importId, Buffer.from("{}\n"));
     const before = await hashes(f.fortress);

@@ -331,8 +331,7 @@ async function cmdCreate(
     const storage = new FilesystemStorage(stateStoragePath);
     const pendingWrites: Promise<void>[] = [];
     const writeStorage = storage.write.bind(storage);
-    // Identity creation schedules primary metadata independently of saveNew.
-    // Retain custody until those writes settle, including on an output error.
+    // Track storage writes so command cleanup drains them even if identity creation or output fails.
     storage.write = (...args) => {
       const pending = writeStorage(...args);
       pendingWrites.push(pending.then(() => undefined, () => undefined));

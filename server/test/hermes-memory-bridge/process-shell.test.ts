@@ -1,4 +1,5 @@
-// fail-before-exempt: comment-only change that states the derivation of a key-width literal; no assertion changes, so it passes against pre-fix source by construction.
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 import { SdwWorkingStateStore } from "../../src/sdw/working-state-store.js";
 import { Buffer } from "node:buffer";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -42,7 +43,7 @@ import { AuditForwarder } from "../../src/hermes-memory-bridge/process-shell.js"
 import { HERMES_AUDIT_WAITING_CAP, HERMES_AUDIT_PROCESS_ROWS } from "../../src/hermes-memory-bridge/constants.js";
 import { HermesApprovalLedger } from "../../src/hermes-memory-bridge/approval-ledger.js";
 import { AuditLog } from "../../src/operational/audit-log.js";
-import { TRAP_STORE_KEY_PREFIX, TRAP_STORE_NAMESPACE } from "../../src/honeypot/trap-store.js";
+import { KNOWN_SIGNERS_NAMESPACE, MEMORY_PROVENANCE_SIGNER_PREFIX } from "../../src/cognitive/known-signers-store.js";
 import { SdwDocumentCorpusStore } from "../../src/sdw/document-corpus-store.js";
 import { verifyMemoryProvenanceCompanion } from "../../src/sdw/memory-provenance-contract.js";
 import { createPrimaryMemoryProvenancePublicKeyResolver } from "../../src/sdw/memory-provenance-signing.js";
@@ -62,6 +63,7 @@ import { MemoryStorage } from "../../src/storage/memory.js";
 import { __testListMasterBarrierReaderSockets } from "../../src/storage/cross-process-lock.js";
 import type { StorageBackend, StorageEntryMeta } from "../../src/storage/interface.js";
 import { persistUserProvidedPassphrase } from "../../src/wrap/passphrase.js";
+import { readNodeFrame } from "../helpers/relay-frame-reader.js";
 
 const PASS = "correct horse battery staple hermes";
 const encoder = new TextEncoder();
@@ -73,23 +75,9 @@ const processShellSource = fileURLToPath(new URL("../../src/hermes-memory-bridge
 const cleanups: Array<() => Promise<void>> = [];
 let fortressCounter = 0;
 
-class TrapListingStorage extends FilesystemStorage {
-  constructor(root: string, private readonly trapMode: "present" | "error") {
-    super(root);
-  }
-
-  override async list(namespace: string, prefix?: string): Promise<StorageEntryMeta[]> {
-    if (namespace === TRAP_STORE_NAMESPACE && prefix === TRAP_STORE_KEY_PREFIX) {
-      if (this.trapMode === "error") throw new Error("trap list failed");
-      return [{ namespace, key: `${TRAP_STORE_KEY_PREFIX}truncated`, size_bytes: 1, modified_at: new Date(0).toISOString() }];
-    }
-    return super.list(namespace, prefix);
-  }
-}
-
-class SlowTrapListStorage extends FilesystemStorage {
+class SlowSignerListStorage extends FilesystemStorage {
   private releaseList: (() => void) | undefined;
-  trapListParked = false;
+  signerListParked = false;
   readonly parked = new Promise<void>((resolve) => {
     this.releaseList = resolve;
   });
@@ -99,8 +87,8 @@ class SlowTrapListStorage extends FilesystemStorage {
   }
 
   override async list(namespace: string, prefix?: string): Promise<StorageEntryMeta[]> {
-    if (namespace === TRAP_STORE_NAMESPACE && prefix === TRAP_STORE_KEY_PREFIX) {
-      this.trapListParked = true;
+    if (namespace === KNOWN_SIGNERS_NAMESPACE && prefix === MEMORY_PROVENANCE_SIGNER_PREFIX) {
+      this.signerListParked = true;
       await this.parked;
     }
     return super.list(namespace, prefix);
@@ -372,7 +360,6 @@ describe("Hermes memory process shell", () => {
       expect(await readNodeFrame(pair.relay)).toEqual({ type: "ready" });
       const barrierSocketPath = shell.report.custodyHandlesConstructed[0]?.socketPath;
       expect(shell.report.adapterCount).toBe(1);
-      expect(shell.report.persistedTrapSpecCount).toBe(0);
       expect(shell.report.listeningSockets).toEqual([
         { kind: "master_write_barrier", socketPath: barrierSocketPath },
       ]);
@@ -1108,7 +1095,7 @@ describe("Hermes memory process shell", () => {
   it("keeps startup ownership across the last pre-ready await", async () => {
     const fixture = await seededFortress("last-await-error");
     const pair = await socketPair();
-    const storage = new SlowTrapListStorage(join(fixture.fortressDir, "state"));
+    const storage = new SlowSignerListStorage(join(fixture.fortressDir, "state"));
     const before = await __testListMasterBarrierReaderSockets(storage, CUSTODY_WRITE_LOCK_NAMESPACE, MASTER_ROTATION_BARRIER_NAME);
     let released = false;
     let injected = false;
@@ -1126,7 +1113,7 @@ describe("Hermes memory process shell", () => {
     }).then(async (handle) => { handle.signalStop("SIGTERM"); await handle.exited; return { returned: true, error: undefined }; },
       (error: unknown) => ({ returned: false, error }));
     try {
-      await waitUntil(() => storage.trapListParked);
+      await waitUntil(() => storage.signerListParked);
       const barrierPath = await fortressCustodySocket(storage, before);
       released = true; storage.release();
       const outcome = await result;
@@ -1291,7 +1278,7 @@ describe("Hermes memory process shell", () => {
   ] as const)("refuses observed UNIX EOF while custody is parked through $entry with allowHalfOpen=$allowHalfOpen", async ({ entry, allowHalfOpen }) => {
     const fixture = await seededFortress(`parked-eof-${entry}-${allowHalfOpen}`);
     const pair = await socketPair(allowHalfOpen);
-    const parkedStorage = new SlowTrapListStorage(join(fixture.fortressDir, "state"));
+    const parkedStorage = new SlowSignerListStorage(join(fixture.fortressDir, "state"));
     const before = await __testListMasterBarrierReaderSockets(parkedStorage, CUSTODY_WRITE_LOCK_NAMESPACE, MASTER_ROTATION_BARRIER_NAME);
     const received: Buffer[] = [];
     pair.relay.on("data", (chunk: Buffer) => received.push(chunk));
@@ -1313,7 +1300,7 @@ describe("Hermes memory process shell", () => {
         (error: unknown) => ({ code: undefined, handleReturned: false, error }),
       );
     try {
-      await waitUntil(() => parkedStorage.trapListParked);
+      await waitUntil(() => parkedStorage.signerListParked);
       const barrierSocketPath = await fortressCustodySocket(parkedStorage, before);
       await expect(lstat(barrierSocketPath)).resolves.toBeTruthy();
       let eofObserved = false;
@@ -1328,7 +1315,7 @@ describe("Hermes memory process shell", () => {
         expect(pair.shell.destroyed).toBe(false);
         expect(pair.shell.writable).toBe(true);
       }
-      expect(parkedStorage.trapListParked).toBe(true);
+      expect(parkedStorage.signerListParked).toBe(true);
       parkedStorage.release();
       const outcome = await result;
       await expect(lstat(barrierSocketPath)).rejects.toMatchObject({ code: "ENOENT" });
@@ -1379,7 +1366,7 @@ describe("Hermes memory process shell", () => {
   it("FIN custody witness refuses a transparent public-onread native socket without fixture read or resume", async () => {
     const fixture = await seededFortress("onread-fin");
     const pair = await onreadSocketPair();
-    const storage = new SlowTrapListStorage(join(fixture.fortressDir, "state"));
+    const storage = new SlowSignerListStorage(join(fixture.fortressDir, "state"));
     const reads = vi.spyOn(storage, "read");
     const prior = await __testListMasterBarrierReaderSockets(storage, CUSTODY_WRITE_LOCK_NAMESPACE, MASTER_ROTATION_BARRIER_NAME);
     const bytes: Buffer[] = [];
@@ -1398,7 +1385,7 @@ describe("Hermes memory process shell", () => {
     let exit: number | "deadline" = "deadline";
     let barrierPaths: string[] = [];
     try {
-      parked = await boundedValue((async () => { await waitUntil(() => storage.trapListParked); return true; })().catch(() => false), 3_000, false);
+      parked = await boundedValue((async () => { await waitUntil(() => storage.signerListParked); return true; })().catch(() => false), 3_000, false);
       barrierPaths = (await __testListMasterBarrierReaderSockets(storage, CUSTODY_WRITE_LOCK_NAMESPACE, MASTER_ROTATION_BARRIER_NAME)).filter((path) => !prior.includes(path));
       finCompleted = await boundedValue(new Promise<boolean>((resolve) => pair.relay.end(() => resolve(true))), 1_000, false);
       endBeforeRelease = await boundedObservation(() => endObserved, pair.shell, "end");
@@ -1437,7 +1424,7 @@ describe("Hermes memory process shell", () => {
       process.on("message", message => { if (message === "release") release(); });
       const originalList = FilesystemStorage.prototype.list;
       FilesystemStorage.prototype.list = async function (namespace, prefix) {
-        if (namespace === ${JSON.stringify(TRAP_STORE_NAMESPACE)} && prefix === ${JSON.stringify(TRAP_STORE_KEY_PREFIX)}) {
+        if (namespace === ${JSON.stringify(KNOWN_SIGNERS_NAMESPACE)} && prefix === ${JSON.stringify(MEMORY_PROVENANCE_SIGNER_PREFIX)}) {
           process.send({ kind: "parked", reads });
           await parked;
         }
@@ -1505,12 +1492,13 @@ describe("Hermes memory process shell", () => {
     }
   }, 30_000);
 
-  it("refuses a signal while the trap list is parked before ready and releases the barrier", async () => {
+  it("refuses a signal while the signer list is parked before ready and releases the barrier", async () => {
     const fixture = await seededFortress("signal-before-ready");
     const pair = await socketPair();
+    pair.relay.on("error", () => undefined);
     const shellFd = socketFd(pair.shell);
     let stderrText = "";
-    const parkedStorage = new SlowTrapListStorage(join(fixture.fortressDir, "state"));
+    const parkedStorage = new SlowSignerListStorage(join(fixture.fortressDir, "state"));
     const beforeBarrierSockets = await __testListMasterBarrierReaderSockets(parkedStorage, CUSTODY_WRITE_LOCK_NAMESPACE, MASTER_ROTATION_BARRIER_NAME);
     const exit = hermesBridgeMain({
       argv: ["run", "--relay-fd", String(shellFd)],
@@ -1522,7 +1510,7 @@ describe("Hermes memory process shell", () => {
     });
     let unrelatedCustody: Awaited<ReturnType<typeof establishMaster>> | undefined;
     try {
-      await waitUntil(() => parkedStorage.trapListParked);
+      await waitUntil(() => parkedStorage.signerListParked);
       // Another worker can acquire a same-uid lock while this startup is parked.
       const unrelated = await seededFortress("unrelated-reader");
       unrelatedCustody = await establishMaster({
@@ -1553,12 +1541,13 @@ describe("Hermes memory process shell", () => {
     }
   });
 
-  it("writes one startup line for a crash while the trap list is parked before ready", async () => {
+  it("writes one startup line for a crash while the signer list is parked before ready", async () => {
     const fixture = await seededFortress("crash-before-ready");
     const pair = await socketPair();
+    pair.relay.on("error", () => undefined);
     const shellFd = socketFd(pair.shell);
     let stderrText = "";
-    const parkedStorage = new SlowTrapListStorage(join(fixture.fortressDir, "state"));
+    const parkedStorage = new SlowSignerListStorage(join(fixture.fortressDir, "state"));
     const beforeBarrierSockets = await __testListMasterBarrierReaderSockets(parkedStorage, CUSTODY_WRITE_LOCK_NAMESPACE, MASTER_ROTATION_BARRIER_NAME);
     const exit = hermesBridgeMain({
       argv: ["run", "--relay-fd", String(shellFd)],
@@ -1569,7 +1558,7 @@ describe("Hermes memory process shell", () => {
       uid: process.getuid?.() ?? 0,
     });
     try {
-      await waitUntil(() => parkedStorage.trapListParked);
+      await waitUntil(() => parkedStorage.signerListParked);
       const barrierSocketPath = await fortressCustodySocket(parkedStorage, beforeBarrierSockets);
       await expect(lstat(barrierSocketPath)).resolves.toBeTruthy();
       process.emit("uncaughtException", new Error("startup crash"));
@@ -1995,14 +1984,6 @@ describe("Hermes memory process shell", () => {
   });
 
   it.each([
-    ["persisted trap spec", "state_CONFIG_CHECKED", async (fixture: Awaited<ReturnType<typeof seededFortress>>) => ({
-      env: fixture.env,
-      storageFor: () => new TrapListingStorage(join(fixture.fortressDir, "state"), "present"),
-    })],
-    ["unreadable trap store", "state_CONFIG_CHECKED", async (fixture: Awaited<ReturnType<typeof seededFortress>>) => ({
-      env: fixture.env,
-      storageFor: () => new TrapListingStorage(join(fixture.fortressDir, "state"), "error"),
-    })],
     ["content pin mismatch", "state_FORTRESS_UNLOCKED", async (fixture: Awaited<ReturnType<typeof seededFortress>>) => ({
       env: { ...fixture.env, HERMES_MEMORY_BRIDGE_IDENTITY: "0".repeat(64) },
       storageFor: (fortressDir: string) => new FilesystemStorage(join(fortressDir, "state")),
@@ -2050,6 +2031,7 @@ describe("Hermes memory process shell", () => {
   it("prints the startup state without the raw storage error message", async () => {
     const fixture = await seededFortress("storage-label");
     const pair = await socketPair();
+    pair.relay.on("error", () => undefined);
     const shellFd = socketFd(pair.shell);
     const marker = "storage-marker-should-stay-private";
     let stderrText = "";
@@ -2214,7 +2196,7 @@ describe("Hermes memory process shell", () => {
 
   it("refuses startup when the ready write throws synchronously", async () => {
     const fixture = await seededFortress("ready-write-throw");
-    const parkedStorage = new SlowTrapListStorage(join(fixture.fortressDir, "state"));
+    const parkedStorage = new SlowSignerListStorage(join(fixture.fortressDir, "state"));
     const beforeBarrierSockets = await __testListMasterBarrierReaderSockets(parkedStorage, CUSTODY_WRITE_LOCK_NAMESPACE, MASTER_ROTATION_BARRIER_NAME);
     const startup = runHermesBridgeProcess({
       env: fixture.env,
@@ -2223,7 +2205,7 @@ describe("Hermes memory process shell", () => {
       uid: process.getuid?.() ?? 0,
     });
     try {
-      await waitUntil(() => parkedStorage.trapListParked);
+      await waitUntil(() => parkedStorage.signerListParked);
       const barrierSocketPath = await fortressCustodySocket(parkedStorage, beforeBarrierSockets);
       await expect(lstat(barrierSocketPath)).resolves.toBeTruthy();
       parkedStorage.release();
@@ -3212,21 +3194,6 @@ async function documentCount(storage: StorageBackend, ownerRef: string): Promise
   return (await storage.list(SDW_DOCUMENT_CORPUS_NAMESPACE, `doc.mem.${ownerRef}.`)).length;
 }
 
-function readNodeFrame(socket: Pick<Duplex, "on" | "off">): Promise<Record<string, unknown>> {
-  const decoder = new PrivateFrameDecoder();
-  return new Promise((resolve, reject) => {
-    const onData = (chunk: Buffer) => {
-      decoder.push(chunk);
-      const next = decoder.next();
-      if (next.kind === "need_more") return;
-      socket.off("data", onData);
-      if (next.kind === "fatal") reject(next.error);
-      else resolve(JSON.parse(Buffer.from(next.body).toString("utf8")) as Record<string, unknown>);
-    };
-    socket.on("data", onData);
-  });
-}
-
 async function expectStartupRefusal(
   options: HermesBridgeProcessOptions,
   state: string,
@@ -3234,11 +3201,13 @@ async function expectStartupRefusal(
   await expect(runHermesBridgeProcess(options)).rejects.toMatchObject({ state });
 }
 
-async function expectNoRelayBytes(socket: Pick<Duplex, "readableLength">): Promise<void> {
+async function expectNoRelayBytes(socket: Pick<Duplex, "readableLength" | "listenerCount" | "on">): Promise<void> {
+  if (socket.listenerCount("error") === 0) {
+    socket.on("error", () => undefined);
+  }
   await new Promise((resolve) => setTimeout(resolve, 25));
   expect(socket.readableLength).toBe(0);
 }
-
 async function readPublicResponse(socket: net.Socket, requestId: string): Promise<Record<string, unknown>> {
   for (;;) {
     const frame = await readNodeFrame(socket);

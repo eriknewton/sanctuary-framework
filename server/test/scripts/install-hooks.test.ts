@@ -1,15 +1,19 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import {
-  resolveHooksDir,
-  installHooksInto,
-  backupExistingForeignHook,
-  MARKER_LINE,
-} from "../../scripts/install-hooks.js";
 import { scrubGitRedirectEnv } from "../setup/git-env-scrub.js";
+
+// The standalone JavaScript installer has no declaration file; pin the exports
+// exercised here without suppressing type checking in the test.
+const { resolveHooksDir, installHooksInto, backupExistingForeignHook, MARKER_LINE }: {
+  resolveHooksDir: (root: string) => string;
+  installHooksInto: (root: string, hooksDir: string) => void;
+  backupExistingForeignHook: (destination: string) => string | null;
+  MARKER_LINE: string;
+} = await import(new URL("../../scripts/install-hooks.js", import.meta.url).href);
 
 describe("install-hooks resolveHooksDir", () => {
   let tmpRoot: string;

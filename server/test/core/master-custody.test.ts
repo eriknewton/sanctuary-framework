@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A+1B feature museum excision
 /**
  * Master-custody envelope tests (sovereign-custody build, 2026-06-12).
  *
@@ -373,6 +374,7 @@ describe("establishMaster — legacy migration", () => {
     const second = custodySessions.track(await establishMaster({ storage, passphrase: "legacy-pass" }));
     expect(second.origin).toBe("envelope");
     expect(b64(second.masterKey)).toBe(b64(legacyMaster));
+    if (!second.envelope) throw new Error("Expected custody envelope after migration");
     expect(second.envelope.install_mode).toBe("legacy-migrated");
   });
 
@@ -752,23 +754,6 @@ describe("two-factor custody floor", () => {
       establishMaster({ storage, passphrase: "legacy-pass" })
     ).rejects.toThrow(CustodyEnvelopeIntegrityError);
   });
-
-  it("ReputationStore.importBundle enforces the floor in the core", async () => {
-    const storage = new MemoryStorage();
-    const master = await envelopeWith(storage, "interactive", 1);
-
-    const { ReputationStore } = await import(
-      "../../src/reputation/reputation-store.js"
-    );
-    const store = new ReputationStore(storage, master);
-    await expect(
-      store.importBundle(
-        { version: "1.0", exported_at: "", subject_did: "did:x", attestations: [] } as never,
-        false,
-        new Map()
-      )
-    ).rejects.toThrow(CustodyFloorError);
-  });
 });
 
 describe("recovery wrap lifecycle", () => {
@@ -780,6 +765,7 @@ describe("recovery wrap lifecycle", () => {
       firstRun: { installMode: "interactive", mintRecoveryKey: false },
     }));
 
+    if (!established.envelope) throw new Error("Expected established custody envelope");
     const minted = await mintRecoveryWrap(
       storage,
       established.envelope,

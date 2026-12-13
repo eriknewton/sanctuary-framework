@@ -1298,6 +1298,8 @@ export interface RunAutoProvisionForWrapOptions {
  */
 export interface AutoProvisionSummary {
   ran: boolean;
+  /** Set when provisioning threw after it may have changed the machine; its outcome is unknown. Must match wrap/cli.ts. */
+  provisionThrew?: true;
   outcome?: ProvisionFlowOutcome;
   custodyNormalize?: NormalizeFortressCustodyOutcome;
 }
@@ -1388,6 +1390,7 @@ export async function runAutoProvisionForWrap(
       ran: true,
       outcome: {
         kind: "aborted",
+        // Must match NO_CHANGE_ABORT_STAGES in wrap/cli.ts: this abort returns before any change, so a prior account binding survives it.
         stage: "root-check",
         reason: "auto-provisioning requires root; re-run with sudo.",
         rolledBack: false,
@@ -1418,6 +1421,7 @@ export async function runAutoProvisionForWrap(
       ran: true,
       outcome: {
         kind: "aborted",
+        // Must match NO_CHANGE_ABORT_STAGES in wrap/cli.ts: this abort returns before any change, so a prior account binding survives it.
         stage: "root-check",
         reason: "could not resolve the operator's identity under sudo; refusing to provision.",
         rolledBack: false,

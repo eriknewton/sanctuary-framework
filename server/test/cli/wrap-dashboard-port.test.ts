@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -75,6 +76,11 @@ describe("sanctuary wrap --dashboard-port", () => {
         publish: () => {},
         publishActivity: () => {},
         publishApproval: () => {},
+        publishInbox: () => {},
+        publishAgentStatus: () => {},
+        setV11Bindings: () => {},
+        setV11LoopbackAutoAuth: () => {},
+        updateSources: () => {},
       };
     };
 

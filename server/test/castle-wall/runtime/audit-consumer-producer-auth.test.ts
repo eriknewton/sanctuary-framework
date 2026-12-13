@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * The audit consumer verifies producer evidence before durable admission and inbox projection.
  * S1
@@ -18,7 +19,7 @@ import {
 import {
   buildAuditEvent,
 } from "../../../src/castle-wall/audit/builder.js";
-import { canonicalize } from "../../../src/castle-wall/../mesh/canonical-json.js";
+import { canonicalize } from "../../../src/castle-wall/../core/canonical-json.js";
 import { producerSigningBytes } from "../../../src/castle-wall/runtime/producer-signature.js";
 import {
   CASTLE_WALL_PRODUCER_SIG_KEY_ID_V1,
@@ -1765,7 +1766,6 @@ it("unsupported signed operation and verdict pairs retain primary persistence", 
   expect(f.consumer.getStats()).toMatchObject({ acceptedCriticalEvents: 2, coalescedCriticalEvents: 0 });
   expect(f.coalescer.snapshot().keys).toBe(0);
 });
-
 const signedWindowCases = [
   ["active enforcement", "active"], ["persisted signature", "accepted"],
   ["persisted canonical bytes", "accepted"], ["required signature", "no-signature"],

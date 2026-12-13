@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,7 +62,6 @@ describe("every principal-policy reader uses the no-follow custody read", () => 
     // whose health it reports.
     "server/src/cli/doctor.ts",
     // The federation policy-push hash source.
-    "server/src/cli/federation.ts",
     // `sanctuary agents show` / `agents config`, both the display read and the
     // read-then-rewrite mutation base.
     "server/src/cli/agents/cli.ts",

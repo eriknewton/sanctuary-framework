@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A+1B feature museum excision
 /**
  * Castle Wall macOS flow event consumer tests.
  *
@@ -30,7 +31,7 @@ import type {
   ManifestSubscribeRequest,
   ManifestUpdatedNotification,
 } from "../../../src/castle-wall/ipc/messages.js";
-import { canonicalize } from "../../../src/mesh/canonical-json.js";
+import { canonicalize } from "../../../src/core/canonical-json.js";
 import { buildChainAnchorSourceFromAuditLog } from "../../../src/castle-wall/runtime/audit-consumer.js";
 import {
   MacOSFlowEventConsumer,
@@ -1134,7 +1135,7 @@ describe("MacOSFlowEventConsumer : extension diagnostics", () => {
         };
       },
       async getAuditChainVerdict() {
-        return { status: "verified" as const };
+        return { status: "verified" as const, routine_finding_count: 0, sealed_region: { status: "not_present" as const } };
       },
     })();
     expect(anchor).toBeNull();
@@ -1245,7 +1246,6 @@ describe("MacOSFlowEventConsumer : flow_pending_approval", () => {
     expect(consumer.getStats().pendingApprovalsRejected).toBe(1);
     expect(consumer.getStats().pendingApprovalsEnqueued).toBe(0);
   });
-
   it("validateFlowPendingApproval reports specific shape problems", () => {
     const valid: FlowPendingApprovalNotification = {
       type: "flow_pending_approval",

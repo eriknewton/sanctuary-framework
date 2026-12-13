@@ -1,7 +1,7 @@
 /**
  * Generator for the PR-0 public-surface snapshot fixtures.
  *
- * Writes the four committed goldens under
+ * Writes the three committed goldens under
  * test/structure/__fixtures__/public-surface/ from the CURRENT tree, using the
  * SAME extractors the snapshot test asserts against (public-surface-extract.ts),
  * so the fixtures and the live comparison can never drift.
@@ -21,7 +21,6 @@ import { fileURLToPath } from "node:url";
 
 import {
   extractToolSurface,
-  extractShrShape,
   extractSovereigntyAuditShape,
   extractExportedNames,
 } from "./public-surface-extract.js";
@@ -52,7 +51,6 @@ async function main(): Promise<void> {
   } finally {
     await home.cleanup();
   }
-  writeJson("shr-shape.json", extractShrShape());
   writeJson("sovereignty-audit-shape.json", extractSovereigntyAuditShape());
   writeJson("exported-names.json", extractExportedNames());
 }

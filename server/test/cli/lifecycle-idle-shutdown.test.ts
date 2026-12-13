@@ -1,4 +1,5 @@
-// fail-before-exempt: bounds one lifecycle harness retry to clean or signaled early exits and adds capped diagnostics; assertions and production behavior are unchanged (CAP-READY-01).
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /** Real CLI/dashboard and fault injection into production lifecycle code. */
 import { afterEach, describe, expect, it } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -189,7 +190,7 @@ describe("production idle lifecycle", () => {
     const obs = JSON.parse(await readFile(join(run.root, "observations.json"), "utf8")) as { trace: string[]; same: boolean; rejected: boolean; keyStillHeld: boolean };
     expect(obs.same).toBe(true); expect(obs.rejected).toBe(true); expect(obs.keyStillHeld).toBe(true);
     const trace = obs.trace;
-    const producers = ["inbox-stop", "suggester-stop", "sentinel-dispose", "anomaly-dispose", "actions-dispose", "dashboard-stop"];
+    const producers = ["inbox-stop", "dashboard-stop"];
     for (const label of ["close-start", "close-end", ...producers, "inbox-flush", "baseline-save", "audit-flush"]) expect(trace.filter(item => item === label)).toHaveLength(1);
     expect(trace.indexOf("close-end")).toBeLessThan(trace.indexOf("inbox-stop"));
     for (const label of producers) expect(trace.indexOf(label)).toBeLessThan(trace.indexOf("inbox-flush"));
@@ -277,8 +278,8 @@ function lk1Observe(child: ChildProcess) {
 }
 
 describe.runIf(process.platform === "linux" || process.platform === "darwin")("LK1 real CLI quota ownership", () => {
-  for (const trigger of ["EOF", "SIGTERM", "SIGINT", "ALIVE", "CLAIM", "IDENTITY", "IMPORT"] as const) {
-    it(`${trigger === "CLAIM" ? "T9" : trigger === "IDENTITY" || trigger === "IMPORT" ? "T10" : "T1"} R: completed CLI ${trigger} cleanup preserves its successor`, async () => {
+  for (const trigger of ["EOF", "SIGTERM", "SIGINT", "ALIVE", "CLAIM", "IDENTITY"] as const) {
+    it(`${trigger === "CLAIM" ? "T9" : trigger === "IDENTITY" ? "T10" : "T1"} R: completed CLI ${trigger} cleanup preserves its successor`, async () => {
       const root = await mkdtemp(join(tmpdir(), "l-"));
       const fortress = join(root, "fortress");
       await mkdir(fortress, { mode: 0o700 });
@@ -286,7 +287,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("L
       await writeFile(join(root, "fixture-key"), key, { mode: 0o600 });
       const port = await unusedPort();
       const token = randomBytes(32).toString("hex");
-      const child = spawn(process.execPath, ["--import", "tsx", fixture, trigger === "CLAIM" ? "cli-lk1-claim" : trigger === "IDENTITY" ? "cli-lk1-identity" : trigger === "IMPORT" ? "cli-lk1-import" : "cli-lk1"], {
+      const child = spawn(process.execPath, ["--import", "tsx", fixture, trigger === "CLAIM" ? "cli-lk1-claim" : trigger === "IDENTITY" ? "cli-lk1-identity" : "cli-lk1"], {
         detached: true, stdio: ["pipe", "pipe", "pipe", "ipc"],
         env: { PATH: process.env.PATH, HOME: root, TMPDIR: root, VITEST: "true",
           SANCTUARY_STORAGE_PATH: fortress, SANCTUARY_CUSTODY_LOCK_ROOT: join(root, "k"), SANCTUARY_NO_UPDATE_CHECK: "1",
@@ -305,56 +306,19 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("L
         const identity = JSON.parse(created.content[0].text).identity_id;
         expect(identity).toEqual(expect.any(String));
         run.command("BIND", identity); await run.phase("BOUND");
-        if (trigger !== "CLAIM" && trigger !== "IDENTITY" && trigger !== "IMPORT") {
+        if (trigger !== "CLAIM" && trigger !== "IDENTITY") {
           const warm = await run.rpc(3, "sanctuary_remember", { key: "warm", value: "warm" });
           expect(warm.isError).not.toBe(true);
           expect(JSON.stringify(warm)).not.toContain('"denied":true');
         }
-        const approve = async (pending: Promise<any>, decision: "approve" | "deny") => {
-          const hold = await Promise.race([run.phase("HOLD"), pending.then((): LK1Message => ({ phase: "OP_SETTLED" }))]);
-          expect(hold.phase, "Tier 1 approval precedes import effects").toBe("HOLD");
-          const response = await fetch(`http://127.0.0.1:${port}/api/${decision}/${hold.request_id}`, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
-          expect(response.status).toBe(200);
-          return pending;
-        };
-        let bundle: string | undefined;
-        let approvedImportCount: number | undefined;
-        if (trigger === "IMPORT") {
-          const exported = await approve(run.rpc(8, "reputation_export", { identity_id: identity }), "approve");
-          expect(exported.isError).not.toBe(true);
-          bundle = JSON.parse(exported.content[0].text).bundle;
-          expect(bundle).toEqual(expect.any(String));
-          const healthy = await approve(run.rpc(9, "reputation_import", { bundle }), "approve");
-          expect(healthy.isError).not.toBe(true);
-          expect(JSON.parse(healthy.content[0].text).error).toBeUndefined();
-          expect(JSON.parse(healthy.content[0].text).completeness_verification).not.toBe("failed");
-          approvedImportCount = JSON.parse(healthy.content[0].text).imported_attestations;
-          expect(approvedImportCount).toEqual(expect.any(Number));
-          run.command("COUNTS"); expect(await run.phase("RECOVERY_COUNTS")).toMatchObject({ importCalls: 1, recoveryCalls: 0 });
-        }
         run.command("ARM"); await run.phase("ARMED");
-        if (trigger === "IMPORT") {
-          const denied = run.rpc(10, "reputation_import", { bundle });
-          const hold = await Promise.race([run.phase("HOLD"), denied.then((): LK1Message => ({ phase: "OP_SETTLED" }))]);
-          expect(hold.phase, "unapproved import remains held").toBe("HOLD");
-          run.command("COUNTS"); expect(await run.phase("RECOVERY_COUNTS")).toMatchObject({ importCalls: 1, recoveryCalls: 0 });
-          const response = await fetch(`http://127.0.0.1:${port}/api/deny/${hold.request_id}`, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
-          expect(response.status).toBe(200); expect(JSON.stringify(await denied)).toMatch(/denied|refused/i);
-          run.command("COUNTS"); expect(await run.phase("RECOVERY_COUNTS")).toMatchObject({ importCalls: 1, recoveryCalls: 0 });
-        }
         const saving = trigger === "IDENTITY" ? run.rpc(4, "identity_create", { label: "runtime" })
-          : trigger === "IMPORT" ? run.rpc(4, "reputation_import", { bundle })
           : run.rpc(4, "sanctuary_remember", { key: "refused", value: "refused" });
         void saving.catch(() => {});
-        if (trigger === "IMPORT") {
-          const hold = await run.phase("HOLD");
-          const response = await fetch(`http://127.0.0.1:${port}/api/approve/${hold.request_id}`, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
-          expect(response.status).toBe(200);
-        }
-        const pausePhase = trigger === "CLAIM" ? "CLAIM_PAUSED" : trigger === "IDENTITY" || trigger === "IMPORT" ? "RECOVERY_PAUSED" : "READ_PAUSED";
+        const pausePhase = trigger === "CLAIM" ? "CLAIM_PAUSED" : trigger === "IDENTITY" ? "RECOVERY_PAUSED" : "READ_PAUSED";
         const paused = await Promise.race([run.phase(pausePhase), saving.then((result): LK1Message => ({ phase: "OP_SETTLED", result } as LK1Message))]);
         expect(paused.phase, `real consumer reaches the required lock pause: ${JSON.stringify(paused)}`).toBe(pausePhase);
-        if (trigger === "IDENTITY" || trigger === "IMPORT") expect(paused.floorReached).toBe(true);
+        if (trigger === "IDENTITY") expect(paused.floorReached).toBe(true);
         await unlink(paused.path!);
         await expect(lstat(paused.path!)).rejects.toMatchObject({ code: "ENOENT" });
         async function launchPeer(role: string) {
@@ -363,7 +327,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("L
             detached: true, stdio: ["ignore", "pipe", "pipe", "ipc"],
             env: { PATH: process.env.PATH, HOME: home, TMPDIR: home, VITEST: "true",
               SANCTUARY_STORAGE_PATH: join(home, "fortress"), SANCTUARY_CUSTODY_LOCK_ROOT: join(root, "k"),
-              SANCTUARY_NO_UPDATE_CHECK: "1", LK1_TARGET: paused.directory, LK1_DIRECT_LOCK: trigger === "CLAIM" ? ".memory-handles.lock" : trigger === "IDENTITY" || trigger === "IMPORT" ? "custody-master.lock" : "own-scope-save-quota.lock" },
+              SANCTUARY_NO_UPDATE_CHECK: "1", LK1_TARGET: paused.directory, LK1_DIRECT_LOCK: trigger === "CLAIM" ? ".memory-handles.lock" : trigger === "IDENTITY" ? "custody-master.lock" : "own-scope-save-quota.lock" },
           });
           const observation = lk1Observe(child);
           children.push({ child, done: observation.done });
@@ -375,18 +339,17 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("L
         expect((await peer.phase("HELD")).path).toBe(paused.path);
         const heldIdentity = await lstat(paused.path!, { bigint: true });
         run.command("RESUME");
-        if (trigger === "IMPORT") {
-          // The refused import reaches the agent as the one refusal; why it failed is operator-side.
-          expect(await saving).toEqual(expectedRefusal());
-        } else if (trigger === "CLAIM" || trigger === "IDENTITY") {
+        if (trigger === "CLAIM" || trigger === "IDENTITY") {
           expect((await saving).isError).toBe(true);
         } else {
-        const hold = await run.phase("HOLD");
-        expect(hold.reason).toBe("memory save quota unavailable");
-        expect(["deadline", "lock"]).toContain(hold.context?.cause_class);
-        const denial = await fetch(`http://127.0.0.1:${port}/api/deny/${hold.request_id}`, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
-        expect(denial.status).toBe(200);
-        expect(JSON.stringify(await saving)).toMatch(/denied|refused/i);
+          const hold = await run.phase("HOLD");
+          expect(hold.reason).toBe("memory save quota unavailable");
+          expect(["deadline", "lock"]).toContain(hold.context?.cause_class);
+          const denial = await fetch(`http://127.0.0.1:${port}/api/deny/${hold.request_id}`, {
+            method: "POST", headers: { Authorization: `Bearer ${token}` },
+          });
+          expect(denial.status).toBe(200);
+          expect(JSON.stringify(await saving)).toMatch(/denied|refused/i);
         }
         await run.phase("DISPOSAL_SETTLED");
         expect(await run.rpc(5, "state_read", { namespace: "lifecycle", key: "absent" })).toBeDefined();
@@ -420,25 +383,13 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("L
           expect(JSON.stringify(fresh)).not.toMatch(/"denied":true|"refused":true/);
         }
         run.command("STOPPING"); await run.phase("STOPPING");
-        if (trigger === "EOF" || trigger === "ALIVE" || trigger === "CLAIM" || trigger === "IDENTITY" || trigger === "IMPORT") child.stdin!.end(); else child.kill(trigger);
+        if (trigger === "EOF" || trigger === "ALIVE" || trigger === "CLAIM" || trigger === "IDENTITY") child.stdin!.end(); else child.kill(trigger);
         await run.phase("FLUSH_DONE");
         expect(await run.done).toEqual({ code: 0, signal: null });
         expect(run.stderr()).not.toContain("forcing");
         expect(JSON.parse(await readFile(join(root, "lk1-flush.json"), "utf8")).sort()).toEqual(["audit", "baseline", "inbox"]);
         const { profile, audit } = await persisted(fortress, key);
         expect(profile.tool_call_counts.state_read ?? 0, "shutdown persists the final live read").toBeGreaterThan(0);
-        if (trigger === "IMPORT") {
-          // The refused import committed nothing: its own persisted row records zero
-          // imported attestations and a failed completeness check. The stored
-          // reputation holds no more entries than the approved import reported.
-          const imports = audit.entries.filter((entry) => entry.operation === "reputation_import");
-          expect(imports.filter((entry) => entry.result === "success")).toHaveLength(1);
-          const refused = imports.filter((entry) => entry.result === "failure");
-          expect(refused).toHaveLength(1);
-          expect(refused[0]!.details).toMatchObject({ imported: 0, completeness_verification: "failed" });
-          const stored = await new FilesystemStorage(join(fortress, "state")).list("_reputation");
-          expect(stored).toHaveLength(approvedImportCount!);
-        }
         if (trigger === "ALIVE") return;
         const after = await lstat(paused.path!, { bigint: true }).catch(() => null);
         expect(after?.ino, "quota successor survives actual CLI shutdown").toBe(heldIdentity.ino);

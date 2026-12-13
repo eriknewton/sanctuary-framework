@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * Producer wiring and encrypted persistence preserve accepted blocked-egress evidence.
  * S1
@@ -9,7 +10,6 @@ import { AuditLog } from "../../src/operational/audit-log.js";
 import { MemoryStorage } from "../../src/storage/memory.js";
 import { generateRandomKey } from "../../src/core/random.js";
 import { bytesToString } from "../../src/core/encoding.js";
-import { BudgetTracker } from "../../src/policy-engine/budget-gate.js";
 import { AuditConsumer } from "../../src/castle-wall/runtime/audit-consumer.js";
 import {
   UnifiedInboxBridge,
@@ -249,32 +249,6 @@ describe("Psi-2 - producer wiring", () => {
     expect(critical?.severity).toBe("critical");
   });
 
-  it("BudgetTracker invokes the threshold callback", () => {
-    const seen: unknown[] = [];
-    const tracker = new BudgetTracker({
-      onThresholdCross: (event) => seen.push(event),
-      now: () => new Date(OBSERVED_AT),
-    });
-    tracker.recordSpend("agent_budget", 90, OBSERVED_AT);
-    tracker.checkBudget(
-      "agent_budget",
-      {
-        daily: { amount: 100, unit: "tokens", soft_warn_threshold: 0.75 },
-      },
-      Date.parse(OBSERVED_AT),
-    );
-    expect(seen).toEqual([
-      {
-        agent_id: "agent_budget",
-        threshold_name: "soft_warn",
-        current_value: 90,
-        limit: 100,
-        window: "daily",
-        observed_at: OBSERVED_AT,
-      },
-    ]);
-  });
-
   it("recovery prompts distinguish opt-in, required, and deadline-bound severities", () => {
     const { bridge } = rig();
     const optIn = ingestRecoveryPrompt({
@@ -382,7 +356,7 @@ import { createHubInboxSources, emptyHubInboxSource } from "../../src/hub/inbox-
 
 import { ed25519 } from "@noble/curves/ed25519";
 import { producerSigningBytes } from "../../src/castle-wall/runtime/producer-signature.js";
-import { canonicalize } from "../../src/mesh/canonical-json.js";
+import { canonicalize } from "../../src/core/canonical-json.js";
 import { buildAuditEvent } from "../../src/castle-wall/audit/builder.js";
 import { CASTLE_WALL_PRODUCER_SIG_KEY_ID_V1 } from "../../src/castle-wall/constants.js";
 

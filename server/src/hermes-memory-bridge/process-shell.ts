@@ -1,16 +1,17 @@
+import { canonicalHermesFortressPath, ID_GRAMMAR, StartupRefusal } from "./fortress-path.js";
+export { canonicalHermesFortressPath, ID_GRAMMAR } from "./fortress-path.js";
 import { HermesAuditBackpressureError, HERMES_AUDIT_WAITING_CAP, HERMES_AUDIT_PROCESS_ROWS, HERMES_AUDIT_TERMINAL_RESERVE } from "./constants.js";
 import { Buffer } from "node:buffer";
 import { fstatSync } from "node:fs";
-import { lstat, realpath } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
 import net from "node:net";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { Duplex } from "node:stream";
 
 import { IdentityManager } from "../cognitive/tools.js";
 import { fromBase64url } from "../core/encoding.js";
 import { establishMaster, type EstablishMasterResult } from "../core/master-custody.js";
 import { fortressIdFromStoragePath } from "../dashboard/v1_1/wiring.js";
-import { TRAP_STORE_KEY_PREFIX, TRAP_STORE_NAMESPACE } from "../honeypot/trap-store.js";
 import { AuditLog } from "../operational/audit-log.js";
 import { createSdwMemoryAdapter } from "../index.js";
 import {
@@ -94,9 +95,7 @@ const STATE_GATE_WIRED = "state_GATE_WIRED";
 const STATE_CHILD_READY = "state_CHILD_READY";
 
 const MIN_INHERITED_SOCKET_FD = 3;
-const GROUP_OR_WORLD_WRITE_BITS = 0o022;
-/** Agent and fortress id grammar; the owner verbs import this one source to validate --agent-id. */
-export const ID_GRAMMAR = /^[a-z0-9][a-z0-9-]{0,62}$/u;
+
 const BRIDGE_IDENTITY_GRAMMAR = /^[a-f0-9]{64}$/u;
 
 type FirstCause = "clean" | "fatal" | "startup_refused";
@@ -113,7 +112,6 @@ export interface HermesBridgeCompositionReport {
     readonly badSignerScanner: boolean;
   };
   readonly constructed: readonly string[];
-  readonly persistedTrapSpecCount: number;
   readonly custodyHandlesConstructed: readonly { readonly kind: "master_write_barrier"; readonly socketPath: string | null }[];
   readonly listeningSockets: readonly { readonly kind: "master_write_barrier"; readonly socketPath: string }[];
   readonly fortressDir: string;
@@ -149,13 +147,6 @@ export interface HermesBridgeProcessOptions {
 export interface ResolvedHermesBridgeFortress {
   readonly fortressDir: string;
   readonly storagePath: string;
-}
-
-class StartupRefusal extends Error {
-  constructor(readonly state: string, message: string) {
-    super(message);
-    this.name = "HermesBridgeStartupRefusal";
-  }
 }
 
 class CorpusLockRefusal extends StartupRefusal {
@@ -773,7 +764,6 @@ export async function runHermesBridgeProcess(options: HermesBridgeProcessOptions
     await assertNoInterruptedExitImport(storage, STATE_CUSTODY_PRESENT);
     const establishedCustody = custody;
     enter(STATE_CONFIG_CHECKED);
-    const persistedTrapSpecCount = await assertNoPersistedTraps(storage);
     enter(STATE_GATE_WIRED);
     const composition = await composeHermesBridge({
       env,
@@ -782,7 +772,6 @@ export async function runHermesBridgeProcess(options: HermesBridgeProcessOptions
       fortressDir: resolved.fortressDir,
       masterBarrierSocketPath: barrier?.socketPath ?? null,
       masterKey: custody.masterKey,
-      persistedTrapSpecCount,
       stderr,
     });
     const core = composition.core;
@@ -940,58 +929,6 @@ export async function resolveHermesBridgeFortress(input: {
   return { fortressDir: storagePath, storagePath };
 }
 
-/** Resolve the bridge and recovery command to one storage identity, refusing unsafe paths before any storage opens. */
-export async function canonicalHermesFortressPath(input: {
-  readonly home: string | undefined;
-  readonly fortressDir: string;
-  readonly uid: number;
-}): Promise<string> {
-  const { home, fortressDir } = input;
-  if (home === undefined || !isAbsolute(home)) {
-    throw new StartupRefusal(STATE_FORTRESS_UNLOCKED, "HOME must be absolute");
-  }
-  await assertOwnedNoSymlinkChain(home, fortressDir, input.uid);
-  const defaultFortress = join(home, ".sanctuary");
-  const realFortress = await realpath(fortressDir);
-  const realDefault = await realpath(defaultFortress).catch(() => defaultFortress);
-  if (isInsideOrEqual(realFortress, realDefault) || isInsideOrEqual(realDefault, realFortress)) {
-    throw new StartupRefusal(STATE_FORTRESS_UNLOCKED, "dedicated fortress path must be separate from the default fortress");
-  }
-  return realFortress;
-}
-
-async function assertOwnedNoSymlinkChain(home: string, target: string, uid: number): Promise<void> {
-  const relativePath = relative(home, target);
-  if (relativePath.startsWith("..") || relativePath === "") {
-    throw new StartupRefusal(STATE_FORTRESS_UNLOCKED, "fortress path must be below HOME");
-  }
-  let current = home;
-  const parts = relativePath.split(sep).filter(Boolean);
-  for (const part of ["", ...parts]) {
-    if (part !== "") current = join(current, part);
-    const stats = await lstat(current).catch(() => {
-      throw new StartupRefusal(STATE_FORTRESS_UNLOCKED, `path component is missing: ${current}`);
-    });
-    if (stats.isSymbolicLink()) {
-      throw new StartupRefusal(STATE_FORTRESS_UNLOCKED, `path component is a symlink: ${current}`);
-    }
-    if (stats.uid !== uid) {
-      throw new StartupRefusal(STATE_FORTRESS_UNLOCKED, `path component has the wrong owner: ${current}`);
-    }
-    if ((stats.mode & GROUP_OR_WORLD_WRITE_BITS) !== 0) {
-      throw new StartupRefusal(STATE_FORTRESS_UNLOCKED, `path component is group or world writable: ${current}`);
-    }
-    if (current === target && (stats.mode & 0o777) !== 0o700) {
-      throw new StartupRefusal(STATE_FORTRESS_UNLOCKED, `fortress directory mode must be 0700: ${current}`);
-    }
-  }
-}
-
-function isInsideOrEqual(path: string, parent: string): boolean {
-  const rel = relative(parent, path);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-}
-
 function assertFilesystemBridgeStorage(storage: StorageBackend): asserts storage is FilesystemStorage {
   if (!(storage instanceof FilesystemStorage)) {
     throw new StartupRefusal(STATE_CONFIG_CHECKED, "bridge storage must be filesystem backed");
@@ -1028,19 +965,6 @@ async function assertNoUnfinishedInsert(storage: StorageBackend, state: string =
   }
 }
 
-async function assertNoPersistedTraps(storage: StorageBackend): Promise<number> {
-  let metas;
-  try {
-    metas = await storage.list(TRAP_STORE_NAMESPACE, TRAP_STORE_KEY_PREFIX);
-  } catch {
-    throw new StartupRefusal(STATE_CONFIG_CHECKED, "persisted trap store is unreadable");
-  }
-  if (metas.length > 0) {
-    throw new StartupRefusal(STATE_CONFIG_CHECKED, "persisted trap specs are present");
-  }
-  return metas.length;
-}
-
 async function assertNoInterruptedExitImport(storage: StorageBackend, state: string = STATE_CONFIG_CHECKED): Promise<void> {
   const { hasInterruptedExitImport } = await import("../storage/exit-import-journal.js");
   if (await hasInterruptedExitImport(storage)) {
@@ -1055,7 +979,6 @@ async function composeHermesBridge(input: {
   readonly fortressDir: string;
   readonly masterBarrierSocketPath: string | null;
   readonly masterKey: Uint8Array;
-  readonly persistedTrapSpecCount: number;
   readonly stderr: Pick<NodeJS.WriteStream, "write">;
 }): Promise<{
   readonly core: HermesBridgeCore;
@@ -1160,7 +1083,6 @@ async function composeHermesBridge(input: {
         badSignerScanner: badSignerScanner.bound,
       },
       constructed: constructedComponents.map((component) => component.constructor.name),
-      persistedTrapSpecCount: input.persistedTrapSpecCount,
       custodyHandlesConstructed: [{ kind: "master_write_barrier", socketPath: input.masterBarrierSocketPath }],
       listeningSockets,
       fortressDir: input.fortressDir,

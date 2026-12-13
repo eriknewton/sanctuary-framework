@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 // fail-before-exempt: this change only deletes the pin on the removed Overview metric tile; no assertion is added or changed, so nothing here can fail at the base.
 import { describe, expect, it } from "vitest";
 import { renderPostureHomeHTML } from "../../src/principal-policy/posture-home-html.js";
@@ -105,7 +106,6 @@ describe("S3 evidence spine: the standalone posture home page", () => {
   it("gives the quiet empty states a reason, keeping them distinct from unknown", () => {
     // "Nothing waiting" is a real answer; "we could not check" is not. The
     // quiet treatment states which one it is.
-    expect(html).toContain("The detector answered and reported nothing open.");
     expect(html).toContain("No operation is waiting on your decision.");
   });
 
@@ -142,24 +142,17 @@ describe("S3 evidence spine: the v1.1 dashboard", () => {
 
     expect(serverPills).toContain("deployment: unavailable");
     expect(serverPills).toContain("mode: unavailable");
-    expect(serverPills).toContain("attestation: unavailable");
+    expect(serverPills).not.toContain("attestation:");
     expect(serverPills).not.toContain("deployment: local");
     expect(serverPills).not.toContain("mode: solo");
     expect(serverPills).not.toContain("att-global pending");
     expect(client).toContain(
-      'topbarPills: { deployment: "unavailable", mode: "unavailable", attestation: "unavailable" }',
+      'topbarPills: { deployment: "unavailable", mode: "unavailable" }',
     );
-    expect(client).toContain("attestation: unavailable");
     expect(client).toContain('data-pill="deployment">deployment: ');
     expect(client).toContain('data-pill="mode">mode: ');
     expect(client).not.toContain(
       'topbarPills: { deployment: "local", mode: "solo", attestation: "pending" }',
-    );
-  });
-
-  it("keeps unexpected attestation chip values in the unavailable state", () => {
-    expect(client).toContain(
-      'if (!valid) return renderTopbarAttestationBadge("unavailable");',
     );
   });
 

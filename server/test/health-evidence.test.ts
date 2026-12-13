@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { describe, expect, it } from "vitest";
 import { defaultConfig } from "../src/config.js";
 import {
@@ -207,10 +208,11 @@ describe("health evidence", () => {
     expect(report.layers.l3.proof_emitted_in_window).toBe(false);
     expect(report.layers.l3.evidence).toContain("no proof emitted");
 
-    // Reputation telemetry is unavailable, so L4 is "unknown", never "active".
+    // Retired reputation has neither an active runtime nor an export path.
     expect(report.layers.l4.status).not.toBe("active");
-    expect(report.layers.l4.status).toBe("unknown");
-    expect(report.layers.l4.evidence).toContain("configured, unverified");
+    expect(report.layers.l4.status).toBe("inactive");
+    expect(report.layers.l4.evidence).toBe("Reputation is unavailable");
+    expect(report.layers.l4.reputation_exportable).toBe(false);
   });
 
   // Honesty (audit seam #4): commitment-only disclosure has no ZK proof

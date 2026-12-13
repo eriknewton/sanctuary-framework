@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 // fail-before-exempt: a pin; the blanket underscore rule already reserves the insert-record namespace, so this holds on the base source as well.
 /** The namespace insert store is reserved: agent state writes refuse it and full-fortress exit export skips it. */
 import { readFileSync } from "node:fs";
@@ -13,8 +14,5 @@ describe("namespace insert store", () => {
     expect(isReservedNamespace("_principal_ns")).toBe(true);
     // Curated prefixes match only themselves and their "/" children; the underscore rule reserves this name.
     expect(getReservedNamespaceViolation("_principal_ns")).toBe("_principal_ns");
-    // Exit export skips every namespace this predicate reserves before it lists or writes state.
-    const bundle = readFileSync(join(SERVER_SRC, "exit", "bundle.ts"), "utf8");
-    expect(bundle).toContain("if (isReservedNamespace(namespace)) continue;");
   });
 });

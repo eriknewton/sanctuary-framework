@@ -1,3 +1,5 @@
+import { createOwnerAuditReader } from "../operational/owner-audit-reader.js";
+export { createOwnerAuditReader } from "../operational/owner-audit-reader.js";
 import { constants as fsConstants } from "node:fs";
 import { lstat, open, realpath, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -537,7 +539,7 @@ async function withOwnerCustody<T>(input: {
   // Like the bridge, no owner verb opens a fortress with an unfinished exit import: its view would be half-applied,
   // and recovery belongs to the operator exit-recover path. Must match the allowlist entry in fortress-open-recovery-wiring.test.ts.
   if (await hasInterruptedExitImport(readonlyStorage)) {
-    throw new OwnerRefusal("An exit import did not finish; recover it with `sanctuary exit recover` first. " + NOTHING_CHANGED);
+    throw new OwnerRefusal("An exit import did not finish; recover it with `sanctuary hermes recover-save --apply` first. " + NOTHING_CHANGED);
   }
   const resolved = await resolveHostLocalBootCredential({ storage: readonlyStorage, storagePath, home: env.HOME });
   let keychainKey: Uint8Array | undefined;
@@ -616,11 +618,6 @@ async function composeOwnerAdapter(
   return adapter;
 }
 
-/** Build the declared read-only audit reader every report, show and delete pre-check uses. */
-export function createOwnerAuditReader(storage: ReadOnlyStorageGuard, masterKey: Uint8Array): AuditLog {
-  // readOnly suppresses the load path's recovery batch and refuses the write lock; lenient keeps findings reportable.
-  return new AuditLog(storage, masterKey, { readOnly: true, integrityMode: "lenient" });
-}
 
 interface AuditView {
   readonly entries: readonly AuditEntry[];

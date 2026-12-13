@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * Security Test: SEC-ADD-03 — Prompt Injection Output Tagging
  *
@@ -23,15 +24,9 @@ import {
 } from "../../src/core/encoding.js";
 import { hash } from "../../src/core/hashing.js";
 import { encrypt, decrypt, type EncryptedPayload } from "../../src/core/encryption.js";
-import {
-  createBridgeCommitment,
-  verifyBridgeCommitment,
-} from "../../src/bridge/bridge.js";
-import type { ConcordiaOutcome, BridgeCommitment } from "../../src/bridge/types.js";
 import type { StorageBackend } from "../../src/storage/interface.js";
 import type { AuditLog } from "../../src/operational/audit-log.js";
 import type { ToolDefinition } from "../../src/router.js";
-import { createBridgeTools } from "../../src/bridge/tools.js";
 
 /** Replicating bridge module's stableStringify for test vectors. */
 function stableStringify(value: unknown): string {
@@ -48,22 +43,6 @@ function stableStringify(value: unknown): string {
   return "{" + pairs.join(",") + "}";
 }
 
-function makeOutcome(overrides?: Partial<ConcordiaOutcome>): ConcordiaOutcome {
-  const terms = { price: 100, currency: "USD" };
-  const termsHash = toBase64url(hash(stringToBytes(stableStringify(terms))));
-  return {
-    session_id: "test-session-001",
-    protocol_version: "concordia-v1",
-    proposer_did: "did:sanctuary:proposer",
-    acceptor_did: "did:sanctuary:acceptor",
-    terms,
-    terms_hash: termsHash,
-    rounds: 2,
-    accepted_at: "2026-03-28T12:00:00.000Z",
-    ...overrides,
-  };
-}
-
 describe("SEC-ADD-03: Prompt Injection Output Tagging", () => {
   let masterKey: Uint8Array;
   let identityEncKey: Uint8Array;
@@ -75,38 +54,6 @@ describe("SEC-ADD-03: Prompt Injection Output Tagging", () => {
     identityEncKey = derivePurposeKey(masterKey, "identity-encryption");
     identity = createIdentity("tag-test", identityEncKey, "recovery-key");
     publicKey = fromBase64url(identity.publicIdentity.public_key);
-  });
-
-  it("bridge_verify result includes _content_trust: external when constructed in tool response", () => {
-    // The _content_trust field is added by the tool handler (tools.ts),
-    // not by verifyBridgeCommitment itself. We verify the field is present
-    // by checking the bridge module's verification result structure and
-    // confirming the tool layer adds the tag.
-
-    const outcome = makeOutcome();
-    const commitment = createBridgeCommitment(
-      outcome,
-      identity.storedIdentity,
-      identityEncKey
-    );
-
-    const result = verifyBridgeCommitment(commitment, outcome, publicKey);
-
-    // The raw verification result does NOT have _content_trust
-    // (that's added by the tool handler). Verify the structure is correct.
-    expect(result.valid).toBe(true);
-    expect(result.checks).toBeDefined();
-
-    // Simulate what the tool handler does: spread result + add _content_trust
-    const toolResponse = {
-      ...result,
-      session_id: commitment.session_id,
-      committer_did: commitment.committer_did,
-      _content_trust: "external",
-    };
-
-    expect(toolResponse._content_trust).toBe("external");
-    expect(toolResponse.valid).toBe(true);
   });
 
   it("_content_trust field is string 'external' not boolean", () => {

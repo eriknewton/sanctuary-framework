@@ -1,4 +1,5 @@
-// fail-before-exempt: reconciliation-only for this PR — the full suite exposed that the new runtime-named signer-prune tool file needed an entry in REVIEWED_RUNTIME_NAMED_TOOL_FILES. That allowlist entry correctly still passes against pre-fix source because the new tool file is absent there; the actual signer-prune behavior and authority changes fail before in memory-provenance-signer-prune, Exit journal, CLI, principal-policy, migration-contract, and frozen-surface tests.
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * CAPABILITY: an MCP tool classified `read` runs even when the audit chain
  * reports integrity findings, so an operator can still introspect a fortress in
@@ -406,15 +407,6 @@ const REVIEWED_RUNTIME_NAMED_TOOL_FILES: ReadonlyMap<string, string> = new Map([
       "bypass regardless of what the handler does.",
   ],
   [
-    "src/honeypot/tool-call-trap-runtime.ts",
-    "Decoy tool literals built by `listCatalogTools` from the trap registry. " +
-      "They are appended to the ListTools response only; they never pass through " +
-      "`classifyMcpTools`, are never registered as executable handlers (a trap " +
-      "call is dispatched by `invokeIfTrap`), and the literal's own handler is " +
-      "an inert `async () => ({ content: [] })`. So they cannot be classified " +
-      "read and cannot reach the bypass.",
-  ],
-  [
     "src/sdw/memory-provenance-signer-prune-tools.ts",
     "The tool name is the imported frozen `memory_provenance_prune_signers` " +
       "operation constant. The literal declares `tool_class: write`, the " +
@@ -432,7 +424,6 @@ const REVIEWED_RUNTIME_NAMED_TOOL_FILES: ReadonlyMap<string, string> = new Map([
 const KNOWN_STATE_CREATING_TOOLS = [
   "state_write",
   "identity_create",
-  "reputation_record",
   "memory_ingest",
 ] as const;
 

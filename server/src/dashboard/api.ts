@@ -1,3 +1,8 @@
+import { hermesMemoryReaderFor } from "./hermes-memory-route.js";
+import { isHermesMemoryPostureReadRoute, type HermesMemoryDashboardReader } from "../hermes-memory-bridge/dashboard-activity-contract.js";
+import { OperatorCredential, type OperatorCredentialInput } from "../http/operator-credential.js";
+import type { LiveEventRelay } from "./live-event-relay.js";
+import { extractToken } from "./request-token.js";
 /**
  * Sanctuary Dashboard — HTTP API + SSE
  *
@@ -14,15 +19,15 @@
  * pinned exports + test anchors; do not add NEW routes here.
  */
 
-import { observeInjectedProducerKey } from "../principal-policy/posture-routes.js";
 import type { PosturePanelStore } from "../principal-policy/panel-producer.js";
-import { randomBytes } from "node:crypto";
+import { observeInjectedProducerKey } from "../principal-policy/posture-routes.js";
+
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type {
-  AggregatorSources,
-  ProtectionSnapshot,
-  PendingApproval,
   ActivityEntry,
+  AggregatorSources,
+  PendingApproval,
+  ProtectionSnapshot,
 } from "./aggregator.js";
 import {
   getProtectionSnapshot,
@@ -33,24 +38,16 @@ import {
   isHubApprovalPendingItem,
   pendingApprovalsRedactedMarker,
 } from "./pending-redaction.js";
-import { renderDashboardHTML } from "./html.js";
-import { listTemplates, getTemplateEntry, getTemplate } from "../templates/registry.js";
-import { initTemplate } from "../templates/init.js";
-import type { TemplateName } from "../templates/registry.js";
-import { findTenant } from "../cli/agents/discovery.js";
 import { dispatchV11Request } from "./v1_1/dispatch.js";
+import { renderDashboardV11Html } from "./v1_1/html.js";
 import type { V11Bindings } from "./v1_1/wiring.js";
-import { constantTimeEquals } from "../http/auth.js";
-import { getProcessInstance, getProcessSince } from "./process-identity.js";
+
+import { surfaceSourceFor, type LivenessSurfaceSource } from "../castle-wall/liveness/surface-reader.js";
+import { livenessFortressId, productionHostClock } from "../cli/castle-wall-liveness-status.js";
 import { logCaughtError } from "../http/error-envelope.js";
+import type { FleetRoster } from "../principal-policy/fleet-roster.js";
+import { absentFleetRoster } from "../principal-policy/fleet-roster.js";
 import { renderPostureHomeHTML } from "../principal-policy/posture-home-html.js";
-import {
-  renderMobileCompanionHTML,
-  MOBILE_COMPANION_WEBMANIFEST,
-  MOBILE_COMPANION_SERVICE_WORKER_JS,
-  MOBILE_COMPANION_CSP,
-  MOBILE_COMPANION_ROUTE_PREFIX,
-} from "./mobile.js";
 import {
   handlePostureRoute,
   POSTURE_AGENT_PATH_PREFIX,
@@ -58,15 +55,18 @@ import {
   POSTURE_EVIDENCE_PATH,
   POSTURE_HOME_PATH,
 } from "../principal-policy/posture-routes.js";
-import { absentFleetRoster } from "../principal-policy/fleet-roster.js";
-import type { FleetRoster } from "../principal-policy/fleet-roster.js";
-import { ASCII_LABEL_RE } from "../core/token-grammar.js";
+import {
+  MOBILE_COMPANION_CSP,
+  MOBILE_COMPANION_ROUTE_PREFIX,
+  MOBILE_COMPANION_SERVICE_WORKER_JS,
+  MOBILE_COMPANION_WEBMANIFEST,
+  renderMobileCompanionHTML,
+} from "./mobile.js";
+import { getProcessInstance, getProcessSince } from "./process-identity.js";
 import type { DashboardReadFlightMap } from "./read-response.js";
-import { surfaceSourceFor, type LivenessSurfaceSource } from "../castle-wall/liveness/surface-reader.js";
-import { productionHostClock, livenessFortressId } from "../cli/castle-wall-liveness-status.js";
 
 
-export { constantTimeEquals };
+export { constantTimeEquals } from "../http/auth.js";
 
 export interface ApprovalHandlers {
   allow: (id: string) => Promise<boolean>;
@@ -74,6 +74,9 @@ export interface ApprovalHandlers {
 }
 
 export interface APIDeps {
+  hermesMemoryReader?: HermesMemoryDashboardReader;
+  /** Server-owned relay, subscribed only after stream admission. */
+  liveRelay?: LiveEventRelay;
   fortressPath?: string;
   livenessSource?: Pick<LivenessSurfaceSource, "readProjection">;
   sources: AggregatorSources;
@@ -86,7 +89,7 @@ export interface APIDeps {
    */
   readFlightMap: DashboardReadFlightMap;
   panelStore: PosturePanelStore;
-  authToken?: string;
+  authToken?: OperatorCredentialInput;
   sessions?: DashboardSessionStore;
   approvals?: ApprovalHandlers;
   /** Register a listener; returns an unsubscribe fn. */
@@ -198,22 +201,11 @@ type DashboardReadAdmission =
  * wires every name verbatim through `event: <type>` SSE frames.
  */
 export interface StreamEvent {
-  type: "snapshot" | "activity" | "approval" | "inbox" | "agent_status";
+  type: "snapshot" | "activity" | "approval" | "inbox" | "agent_status" | "live-relay";
   data: unknown;
 }
 
-/**
- * Pull the bearer token from Authorization header only. Long-lived URL
- * query tokens are deliberately ignored; SSE uses short-lived sessions.
- */
-export function extractToken(req: IncomingMessage, url: URL): string | null {
-  const header = req.headers.authorization;
-  if (header && header.startsWith("Bearer ")) {
-    return header.slice(7).trim();
-  }
-  void url;
-  return null;
-}
+export { extractToken } from "./request-token.js";
 
 function parseCookie(req: IncomingMessage, name: string): string | null {
   const cookie = req.headers.cookie;
@@ -238,7 +230,7 @@ function resolveOperatorCredentialAdmission(
 ): DashboardReadAdmission | null {
   if (!deps.authToken) return "auth_disabled";
   const token = extractToken(req, url);
-  if (token && constantTimeEquals(token, deps.authToken)) {
+  if (token && OperatorCredential.from(deps.authToken)!.matches(token)) {
     return "operator_credential";
   }
 
@@ -262,7 +254,7 @@ export function isAuthorized(deps: APIDeps, req: IncomingMessage, url: URL): boo
 function isAuthorizedWithBearerToken(deps: APIDeps, req: IncomingMessage, url: URL): boolean {
   if (!deps.authToken) return false;
   const token = extractToken(req, url);
-  return token !== null && constantTimeEquals(token, deps.authToken);
+  return token !== null && OperatorCredential.from(deps.authToken)!.matches(token);
 }
 
 function isLoopbackRequest(req: IncomingMessage): boolean {
@@ -293,28 +285,6 @@ function writeJSON(res: ServerResponse, status: number, payload: unknown): void 
     "Cache-Control": "no-store",
   });
   res.end(JSON.stringify(payload));
-}
-
-async function readJSONBody(req: IncomingMessage): Promise<Record<string, unknown>> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  const MAX = 256 * 1024;
-  for await (const chunk of req) {
-    size += (chunk as Buffer).length;
-    if (size > MAX) throw new Error("request body too large");
-    chunks.push(chunk as Buffer);
-  }
-  const body = Buffer.concat(chunks).toString("utf-8");
-  if (!body) return {};
-  return JSON.parse(body) as Record<string, unknown>;
-}
-
-/**
- * Generate an ephemeral 32-byte key for dashboard-initiated signing
- * when no persistent node key is configured.
- */
-function generateEphemeralKey(): Uint8Array {
-  return new Uint8Array(randomBytes(32));
 }
 
 function writeText(
@@ -408,8 +378,12 @@ export async function handleRequest(
       writeJSON(res, 401, { error: "unauthorized" });
       return true;
     }
+    if (isHermesMemoryPostureReadRoute(method, path) && (!deps.authToken || resolveOperatorCredentialAdmission(deps, req, url) === null)) {
+      writeJSON(res, 401, { error: "unauthorized" }); return true;
+    }
     const handled = await handlePostureRoute(
       {
+        hermesMemoryReader: deps.hermesMemoryReader ?? hermesMemoryReaderFor(deps.readFlightMap, { operatorStoragePath: deps.fortressPath ?? deps.v11Bindings?.storagePath }),
         readFlightMap: deps.readFlightMap,
         panelStore: deps.panelStore,
         livenessSource: apiLivenessSource(deps),
@@ -428,12 +402,6 @@ export async function handleRequest(
           deps.sources.brokerProducerKeyExpectedButUnavailable === true),
         resolveProtectionClaimSubject:
           deps.sources.resolveProtectionClaimSubject,
-        // Fleet Console: pass the SAME read-only fleet-roster provider the
-        // `/api/fleet/roster` route uses to the posture routes, so the already-
-        // served posture-home fleet panel (`GET /api/posture/fleet`) lights up
-        // on this wrap dashboard instead of 404ing. One provider, one trust
-        // path. Absent -> the posture route 404s and the panel stays hidden
-        // (honest "no fleet"), exactly as on an unfederated fortress.
         ...(deps.fleetRoster ? { fleetRoster: deps.fleetRoster } : {}),
       },
       req,
@@ -453,7 +421,7 @@ export async function handleRequest(
       return true;
     }
     const token = extractToken(req, url);
-    if (!token || !constantTimeEquals(token, deps.authToken)) {
+    if (!token || !OperatorCredential.from(deps.authToken)!.matches(token)) {
       writeJSON(res, 401, { error: "unauthorized" });
       return true;
     }
@@ -519,7 +487,7 @@ export async function handleRequest(
       writeJSON(res, 401, { error: "unauthorized" });
       return true;
     }
-    writeText(res, 200, renderPostureHomeHTML(), "text/html; charset=utf-8");
+    writeText(res, 200, renderDashboardV11Html({}), "text/html; charset=utf-8");
     return true;
   }
 
@@ -596,26 +564,26 @@ export async function handleRequest(
       decision_capable: false,
       policy: deps.sources.policy
         ? {
-            version: deps.sources.policy.version,
-            tier1_always_approve: deps.sources.policy.tier1_always_approve,
-            tier2_anomaly: deps.sources.policy.tier2_anomaly,
-            tier3_always_allow: deps.sources.policy.tier3_always_allow,
-            approval_channel: {
-              type: deps.sources.policy.approval_channel.type,
-              timeout_seconds: deps.sources.policy.approval_channel.timeout_seconds,
-              auto_deny: true,
-            },
-            approval_redirect: {
-              enabled: deps.sources.policy.approval_redirect?.enabled === true,
-              mode:
-                deps.sources.policy.approval_redirect?.mode === "notify"
-                  ? "notify"
-                  : "replace",
-            },
-          }
-        : {
-            approval_redirect: { enabled: false, mode: "replace" },
+          version: deps.sources.policy.version,
+          tier1_always_approve: deps.sources.policy.tier1_always_approve,
+          tier2_anomaly: deps.sources.policy.tier2_anomaly,
+          tier3_always_allow: deps.sources.policy.tier3_always_allow,
+          approval_channel: {
+            type: deps.sources.policy.approval_channel.type,
+            timeout_seconds: deps.sources.policy.approval_channel.timeout_seconds,
+            auto_deny: true,
           },
+          approval_redirect: {
+            enabled: deps.sources.policy.approval_redirect?.enabled === true,
+            mode:
+              deps.sources.policy.approval_redirect?.mode === "notify"
+                ? "notify"
+                : "replace",
+          },
+        }
+        : {
+          approval_redirect: { enabled: false, mode: "replace" },
+        },
     });
     return true;
   }
@@ -653,11 +621,10 @@ export async function handleRequest(
   // alias preserved on the legacy path.
   if (
     method === "GET" &&
-    (path === "/v1.0" || path === "/v1.0/" || path === "/v1.0/index.html")
+    (path === "/classic" || path === "/v1.0" || path === "/v1.0/" || path === "/v1.0/index.html")
   ) {
-    const snapshot = await getProtectionSnapshot(deps.sources);
-    const html = renderDashboardHTML({ snapshot });
-    writeText(res, 200, html, "text/html; charset=utf-8");
+    res.writeHead(302, { Location: "/#posture", "Cache-Control": "no-store" });
+    res.end();
     return true;
   }
 
@@ -704,155 +671,18 @@ export async function handleRequest(
 
   // ── SSE stream ──────────────────────────────────────────────────────
   if (method === "GET" && path === "/api/stream") {
-    await handleStream(deps, res, readAdmission);
+    await handleStream(deps, req, res, readAdmission);
     return true;
   }
 
   // ── Template registry (read-only) ─────────────────────────────────
-  if (method === "GET" && path === "/api/templates") {
-    try {
-      const templates = listTemplates();
-      writeJSON(res, 200, { templates });
-    } catch (err) {
-      logCaughtError(
-        err,
-        { route: "/api/templates", operation: "list_templates" },
-        { status: 500 },
-      );
-      writeJSON(res, 500, { error: "template_load_failed" });
-    }
-    return true;
-  }
-
-  const templateMatch = /^\/api\/templates\/([^/]+)$/.exec(path);
-  if (method === "GET" && templateMatch) {
-    const name = decodeURIComponent(templateMatch[1]!);
-    try {
-      const entry = getTemplateEntry(name);
-      if (!entry) {
-        writeJSON(res, 404, { error: "template_not_found", name });
-        return true;
-      }
-      writeJSON(res, 200, entry);
-    } catch (err) {
-      logCaughtError(
-        err,
-        { route: "/api/templates/:name", operation: "get_template" },
-        { status: 500 },
-      );
-      writeJSON(res, 500, { error: "template_load_failed" });
-    }
-    return true;
-  }
-
-  // ── Template init (POST) ───────────────────────────────────────────
-  // SECURITY (templates-init-operator-bearer): template init AUTHORS and
-  // Ed25519-SIGNS a governance policy event for an agent, a custody-class
-  // mutation, the same trust level as an approval decision. It MUST require
-  // the operator bearer token (fail-closed: no token configured => reject),
-  // matching the `/api/approvals/:id/:action` gate above. The shared
-  // `isAuthorized` gate at the top of this handler fail-OPENS when no token
-  // is configured and honors loopback auto-auth, neither of which is
-  // acceptable for a mutation: a co-resident wrapped agent shares loopback
-  // with the operator, so loopback origin is NOT operator identity.
-  const initMatch = /^\/api\/templates\/([^/]+)\/init$/.exec(path);
-  if (method === "POST" && initMatch) {
-    if (!isAuthorizedWithBearerToken(deps, req, url)) {
-      writeJSON(res, 401, { error: "unauthorized" });
-      return true;
-    }
-    const name = decodeURIComponent(initMatch[1]!);
-    try {
-      // Validate template exists
-      const bundle = getTemplate(name);
-      if (!bundle) {
-        writeJSON(res, 404, { error: "template_not_found", name });
-        return true;
-      }
-
-      // Read request body
-      const body = await readJSONBody(req);
-
-      // Validate required fields
-      if (!body.agent_name || typeof body.agent_name !== "string") {
-        writeJSON(res, 400, {
-          error: "validation_error",
-          message: "agent_name is required and must be a string",
-        });
-        return true;
-      }
-
-      // Validate agent_name format (alphanumeric, hyphens, underscores)
-      if (!ASCII_LABEL_RE.test(body.agent_name)) {
-        writeJSON(res, 400, {
-          error: "validation_error",
-          message: "agent_name must contain only alphanumeric characters, hyphens, and underscores",
-        });
-        return true;
-      }
-
-      // Orphan-reject: a channel-shape template binds to an already-wrapped
-      // harness. A template init against an agent_id with no fortress behind
-      // it would author a policy artifact bound to nothing, which is the
-      // runtime-drift surface the v1.0.0-rc.2 back-out closed. Sanctuary
-      // ships channel-shape governance templates, not named-agent runtimes.
-      const isAgentWrapped =
-        deps.isAgentWrapped ?? (async (agentId: string) => {
-          const tenant = await findTenant(agentId);
-          if (!tenant) return false;
-          return tenant.initialized || tenant.has_profile;
-        });
-      if (!(await isAgentWrapped(body.agent_name))) {
-        writeJSON(res, 400, {
-          error: "orphan_agent_id",
-          message:
-            `No wrapped harness found for agent_id "${body.agent_name}". ` +
-            `Run \`sanctuary wrap\` to wrap the harness first, then retry template init.`,
-        });
-        return true;
-      }
-
-      // Build init params, routing through the same code path as CLI
-      const nodeId = deps.nodeId ?? "dashboard-node";
-      const nodePrivateKey = deps.nodePrivateKey ?? generateEphemeralKey();
-      const principalId = deps.principalId ?? "dashboard-principal";
-      const fortressId = deps.fortressId ?? "default";
-
-      const result = initTemplate({
-        template_name: name as TemplateName,
-        agent_id: body.agent_name,
-        fortress_id: fortressId,
-        counterparty: "*",
-        policy_version: 1,
-        emitter_node: nodeId,
-        emitter_principal: principalId,
-        monotonic_seq: 1,
-        node_private_key: nodePrivateKey,
-      });
-
-      writeJSON(res, 200, {
-        agent_id: body.agent_name,
-        signed_event_id: result.signed_event.event_id,
-        policy_version: result.compiled.policy_version,
-        template_name: name,
-        attestation_panel_url: `/console#agent_roster`,
-      });
-    } catch (err) {
-      logCaughtError(
-        err,
-        { route: "/api/templates/:name/init", operation: "init_template" },
-        { status: 500 },
-      );
-      writeJSON(res, 500, { error: "template_init_failed" });
-    }
-    return true;
-  }
 
   return false;
 }
 
 async function handleStream(
   deps: APIDeps,
+  req: IncomingMessage,
   res: ServerResponse,
   readAdmission: DashboardReadAdmission,
 ): Promise<void> {
@@ -866,6 +696,7 @@ async function handleStream(
 
   // Initial snapshot
   const snapshot = await getProtectionSnapshot(deps.sources);
+  if (res.destroyed) return;
   const visibleSnapshot = redactPendingApprovals
     ? redactPendingApprovalsForPositionOnly(snapshot)
     : snapshot;
@@ -873,17 +704,20 @@ async function handleStream(
 
   const unsubscribe = deps.onEvent
     ? deps.onEvent((event) => {
-        try {
-          const data = redactPendingApprovals
-            ? redactStreamEventForPositionOnly(event, deps)
-            : event.data;
-          res.write(`event: ${event.type}\ndata: ${JSON.stringify(data)}\n\n`);
-        } catch {
-          // socket gone — cleanup happens in 'close'
-        }
-      })
-    : () => {};
+      // Position-only admission cannot reveal raw audit records, including held-operation details.
+      if (redactPendingApprovals && event.type === "live-relay") return;
+      try {
+        const data = redactPendingApprovals
+          ? redactStreamEventForPositionOnly(event, deps)
+          : event.data;
+        res.write(`event: ${event.type}\ndata: ${JSON.stringify(data)}\n\n`);
+      } catch {
+        // socket gone — cleanup happens in 'close'
+      }
+    })
+    : () => { };
 
+  const unsubscribeRelay = deps.liveRelay?.addSubscriber() ?? (() => { });
   const keepAlive = setInterval(() => {
     try {
       res.write(": keepalive\n\n");
@@ -895,8 +729,10 @@ async function handleStream(
   const cleanup = () => {
     clearInterval(keepAlive);
     unsubscribe();
+    unsubscribeRelay();
   };
 
+  req.on("close", cleanup);
   res.on("close", cleanup);
   res.on("error", cleanup);
 }
@@ -922,7 +758,7 @@ function redactStreamEventForPositionOnly(
 }
 
 // Re-export helpers used by tests
-export type { ProtectionSnapshot, PendingApproval, ActivityEntry };
+export type { ActivityEntry, PendingApproval, ProtectionSnapshot };
 
 function apiLivenessSource(deps: APIDeps): Pick<LivenessSurfaceSource, "readProjection"> {
   const path = deps.fortressPath ?? "";

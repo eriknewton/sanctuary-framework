@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 2A replace 3627-LOC lock maze with clean socket+O_EXCL implementation
 import { readFile } from "node:fs/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import * as childProcess from "node:child_process";
@@ -10,7 +11,7 @@ it("resolves every real uid without environment input or fallback", () => {
     expect(resolveAuditGuardRuntimeRoot(0, "linux")).toBe("/run/sanctuary-audit-guard-0");
     expect(resolveAuditGuardRuntimeRoot(1001, "linux")).toBe("/run/user/1001/sanctuary-audit-guard");
     for (const uid of [0, 501, 1001]) expect(resolveAuditGuardRuntimeRoot(uid, "darwin", "/var/folders/u/T/")).toBe("/var/folders/u/T");
-    expect(() => resolveAuditGuardRuntimeRoot(501, "darwin", "/" + "a".repeat(100))).toThrow(/too long/);
+    expect(() => resolveAuditGuardRuntimeRoot(501, "darwin", "/" + "a".repeat(100))).toThrow(/invalid|too long/);
     expect(() => resolveAuditGuardRuntimeRoot(501, "darwin")).toThrow(/unavailable/);
     expect(() => resolveAuditGuardRuntimeRoot(501, "darwin", "relative")).toThrow(/invalid/);
   }

@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * Test: Identity Selection and Primary Identity Persistence
  *
@@ -9,11 +10,10 @@
  * 5. identity_set_primary allows changing the default identity
  */
 
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { MemoryStorage } from "../src/storage/memory.js";
 import { generateRandomKey } from "../src/core/random.js";
 import { IdentityManager } from "../src/cognitive/tools.js";
-import { generateSHR } from "../src/shr/generator.js";
 import { defaultConfig } from "../src/config.js";
 import { createIdentity } from "../src/core/identity.js";
 import { derivePurposeKey } from "../src/core/key-derivation.js";
@@ -28,6 +28,50 @@ describe("Identity Selection and Persistence", () => {
     storage = new MemoryStorage();
     masterKey = generateRandomKey();
     identityEncKey = derivePurposeKey(masterKey, "identity-encryption");
+  });
+
+  it.each([
+    { method: "save", pointerFails: false },
+    { method: "save", pointerFails: true },
+    { method: "saveNew", pointerFails: false },
+    { method: "saveNew", pointerFails: true },
+  ] as const)("$method waits for the first primary pointer write (pointerFails=$pointerFails)", async ({ method, pointerFails }) => {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const write = storage.write.bind(storage);
+    vi.spyOn(storage, "write").mockImplementation(async (namespace, key, data) => {
+      if (namespace === "_meta" && key === "primary_identity_id") {
+        enter();
+        await held;
+        if (pointerFails) throw new Error("fixture pointer write failure");
+      }
+      await write(namespace, key, data);
+    });
+    const manager = new IdentityManager(storage, masterKey);
+    const { storedIdentity } = createIdentity("first-write", identityEncKey, "passphrase");
+    let settled = false;
+    const saving = manager[method](storedIdentity).then(() => { settled = true; });
+    try {
+      await entered;
+      // Drain promise continuations so an unawaited save cannot hide behind the pointer-entry signal.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(settled).toBe(false);
+      expect(await storage.read("_identities", storedIdentity.identity_id)).not.toBeNull();
+      expect(await storage.read("_meta", "primary_identity_id")).toBeNull();
+    } finally {
+      release();
+      await saving;
+    }
+    expect(settled).toBe(true);
+    expect(manager.get(storedIdentity.identity_id)).toEqual(storedIdentity);
+    const restarted = new IdentityManager(storage, masterKey);
+    await restarted.load();
+    expect(restarted.get(storedIdentity.identity_id)).toEqual(storedIdentity);
+    const pointer = await storage.read("_meta", "primary_identity_id");
+    if (pointerFails) expect(pointer).toBeNull();
+    else expect(JSON.parse(new TextDecoder().decode(pointer!))).toBe(storedIdentity.identity_id);
   });
 
   it("persists primary identity ID to _meta storage", async () => {
@@ -138,67 +182,6 @@ describe("Identity Selection and Persistence", () => {
     const defaultId = mgr.getDefault();
     expect(defaultId).not.toBeUndefined();
     expect(defaultId?.identity_id).toBe(id1.identity_id);
-  });
-
-  it("shr_generate uses primary identity when no identity_id provided", async () => {
-    const mgr = new IdentityManager(storage, masterKey);
-    const { publicIdentity: id1, storedIdentity: stored1 } = createIdentity(
-      "newton-sovereign-agent",
-      identityEncKey,
-      "passphrase"
-    );
-    await mgr.save(stored1);
-
-    // Call generateSHR with no identity_id parameter
-    const result = generateSHR(undefined, {
-      config,
-      identityManager: mgr,
-      masterKey,
-    });
-
-    expect(typeof result).not.toBe("string"); // Should not be an error
-    if (typeof result !== "string") {
-      expect(result.body.instance_id).toBe(id1.identity_id);
-    }
-  });
-
-  it("shr_generate uses explicit identity_id when provided", () => {
-    const mgr = new IdentityManager(storage, masterKey);
-
-    const { publicIdentity: id1, storedIdentity: stored1 } = createIdentity(
-      "newton-sovereign-agent",
-      identityEncKey,
-      "passphrase"
-    );
-
-    const { publicIdentity: id2, storedIdentity: stored2 } = createIdentity(
-      "test-agent-verify",
-      identityEncKey,
-      "passphrase"
-    );
-
-    // Mock identityManager
-    const mockMgr = {
-      get: (id: string) => {
-        if (id === id1.identity_id) return stored1;
-        if (id === id2.identity_id) return stored2;
-        return undefined;
-      },
-      getDefault: () => stored1, // Primary is id1
-      list: () => [],
-    } as any;
-
-    // Call generateSHR with explicit identity_id for id2
-    const result = generateSHR(id2.identity_id, {
-      config,
-      identityManager: mockMgr,
-      masterKey,
-    });
-
-    expect(typeof result).not.toBe("string"); // Should not be an error
-    if (typeof result !== "string") {
-      expect(result.body.instance_id).toBe(id2.identity_id);
-    }
   });
 
   it("setPrimary rejects invalid identity IDs", async () => {

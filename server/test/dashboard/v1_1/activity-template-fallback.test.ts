@@ -14,7 +14,7 @@ import {
   renderTemplate,
 } from "../../../src/dashboard/v1_1/templates.js";
 import { aggregateActivity } from "../../../src/hub/activity-feed.js";
-import { HUB_ACTIVITY_TEMPLATE_NAMESPACES } from "../../../src/hub/constants.js";
+import { HUB_ACTIVITY_TEMPLATE_NAMESPACES, HUB_ROSTER_ACTIVITY_OPERATIONS } from "../../../src/hub/constants.js";
 import { AuditLog } from "../../../src/operational/audit-log.js";
 import type { AuditEntry } from "../../../src/operational/audit-log.js";
 import { producerSigningBytes } from "../../../src/castle-wall/runtime/producer-signature.js";
@@ -115,7 +115,10 @@ function toBase64url(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString("base64url");
 }
 
-async function verifiedFeedEntry(operation: string, layer: "l1" | "l2") {
+// By default the feed is the signer's own and the subject resolves to VERIFIED_AGENT; `feed` overrides both, for a
+// verified row read on another operator's feed whose subject resolves to no local agent.
+async function verifiedFeedEntry(operation: string, layer: "l1" | "l2",
+  feed: { identityId: string; localAgents: LocalAgentRecord[] } = { identityId: VERIFIED_SUBJECT, localAgents: [VERIFIED_AGENT] }) {
   const auditLog = new AuditLog(new MemoryStorage(), randomBytes(AUDIT_KEY_BYTES));
   const unsigned: AuditEntry = {
     timestamp: "2026-07-20T10:00:00.000Z",
@@ -153,13 +156,14 @@ async function verifiedFeedEntry(operation: string, layer: "l1" | "l2") {
   await auditLog.flush();
   const entries = await aggregateActivity({
     auditLog,
-    identityId: VERIFIED_SUBJECT,
+    identityId: feed.identityId,
     pinnedProducerKeyB64url: toBase64url(ed25519.getPublicKey(producerPriv)),
     subjectFortressId: FORTRESS_ID,
-    listLocalAgents: () => [VERIFIED_AGENT],
+    listLocalAgents: () => feed.localAgents,
   });
   expect(entries).toHaveLength(1);
-  expect(entries[0]!.agent_id).toBe(VERIFIED_AGENT_ID);
+  // An unresolved verified subject is attributed as the subject itself (agent-attribution.ts).
+  expect(entries[0]!.agent_id).toBe(feed.localAgents.length > 0 ? VERIFIED_AGENT_ID : VERIFIED_SUBJECT);
   return entries[0]!;
 }
 
@@ -227,6 +231,39 @@ describe("activity template namespace fallback", () => {
     const expected = `[unrecognized template: ${entry.display_template_id}]`;
     expect(renderTemplate(entry.display_template_id, entry.display_template_args, { surface: "activity" })).toBe(expected);
     expect(clientRenderer()(entry.display_template_id, entry.display_template_args)).toBe(expected);
+  });
+
+  // Every roster row the hub writes has its own sentence (full set, AGENTS rule 5), and the feed serves that row's agent
+  // id for it as a display arg only: the entry stays unattributed, and the same operation outside the hub's own layer
+  // and identity names no agent.
+  it.each(Object.values(HUB_ROSTER_ACTIVITY_OPERATIONS))("renders the hub's %s roster row with its agent id on server and client", async (operation) => {
+    const entry = await feedEntry(operation, "l2", { agent_id: "roster-agent" });
+    expect(entry.display_template_id).toBe(`${HUB_ACTIVITY_TEMPLATE_NAMESPACES.lifecycle}.${operation}`);
+    expect(listRegisteredTemplateIds()).toContain(entry.display_template_id);
+    expect(entry.agent_id).toBeUndefined();
+    const server = renderTemplate(entry.display_template_id, entry.display_template_args, { surface: "activity" });
+    expect(server).toMatch(/^Agent roster-agent('s)? /);
+    expect(clientRenderer()(entry.display_template_id, entry.display_template_args)).toBe(server);
+  });
+
+  it("names no agent for a roster operation written at another layer", async () => {
+    const entry = await feedEntry(HUB_ROSTER_ACTIVITY_OPERATIONS.ABSENT, "l1", { agent_id: "claimed-agent" });
+    const server = renderTemplate(entry.display_template_id, entry.display_template_args, { surface: "activity" });
+    expect(server).not.toContain("claimed-agent");
+    expect(server).toMatch(/^An agent left the roster file\./);
+  });
+
+  it("never names a roster row's details agent for a verified row written under another identity than this feed's operator", async () => {
+    // The row is on the feed only because its producer signature verifies, and its subject resolves to no local agent.
+    // The sentence names the verified subject; the agent id in its details is not this operator's hub's roster row.
+    const entry = await verifiedFeedEntry(HUB_ROSTER_ACTIVITY_OPERATIONS.ABSENT, "l2", { identityId: IDENTITY_ID, localAgents: [] });
+    expect(entry.identity_id).toBe(VERIFIED_SUBJECT);
+    const server = renderTemplate(entry.display_template_id, entry.display_template_args, { surface: "activity" });
+    expect(server).not.toContain(VERIFIED_AGENT_ID);
+    // The past-tense event (must match templates.ts and client.ts).
+    expect(server).toBe(`Agent ${VERIFIED_SUBJECT} left the roster file. When it left, this dashboard could still reach it with ` +
+      "lockdown and lift.");
+    expect(clientRenderer()(entry.display_template_id, entry.display_template_args)).toBe(server);
   });
 
   it("keeps an operation id with an empty agent arg on the diagnostic fallback", () => {

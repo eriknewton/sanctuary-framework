@@ -1,3 +1,4 @@
+// Must match UNLOAD_BUDGET_MS in cli/castle-wall-full-agent.ts: service unload waits for this close grace plus a teardown margin.
 export const DEFAULT_HTTP_SHUTDOWN_GRACE_MS = 5_000;
 
 const DEFAULT_FORCE_CLOSE_SETTLE_MS = 1_000;

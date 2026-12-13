@@ -1,3 +1,5 @@
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
+import { POSTURE_AUDIT_TIMESTAMP_PARSER_SOURCE } from "../../src/principal-policy/posture-home-types.js";
 /** All posture-home consumers carry panel freshness and unknown detection explicitly. */
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
@@ -6,7 +8,7 @@ import { capStalePanel, POSTURE_PANEL_IDS } from "../../src/principal-policy/pan
 import { getClientScript } from "../../src/dashboard/v1_1/client.js";
 import { renderPostureHomeHTML } from "../../src/principal-policy/posture-home-html.js";
 import { renderPostureAgentHTML } from "../../src/principal-policy/posture-agent-html.js";
-import { REL_TIME_FN_SOURCE } from "../../src/principal-policy/posture-html-shared.js";
+import { AGENT_PILL_FN_SOURCE, REL_TIME_FN_SOURCE } from "../../src/principal-policy/posture-html-shared.js";
 import { OVERVIEW_FRESHNESS_MS, auditConsumerAgreementMatrix, auditOutputClass } from "../dashboard/v1_1/fixtures/overview-scenarios.js";
 const root = resolve("src");
 const expected = ["dashboard/v1_1/client.ts", "principal-policy/posture-agent-html.ts", "principal-policy/posture-home-html.ts"];
@@ -24,9 +26,9 @@ function functionSource(script: string, name: string): string {
 describe("posture-home consumer contract", () => {
   it("pins the full fetching consumer set and every additive status reader", () => {
     const consumers = files(root).filter(file => /(?:api|fetch|credentialedReadUrl|readResponse)\(["'`]\/api\/posture\/home/.test(readFileSync(file, "utf8")));
-    expect(consumers.map(file => relative(root, file)).sort()).toEqual(expected);
+    expect([...new Set(consumers.map(file => relative(root, file).startsWith("dashboard/v1_1/client/") ? "dashboard/v1_1/client.ts" : relative(root, file)))].sort()).toEqual(expected);
     for (const file of consumers) {
-      const source = readFileSync(file, "utf8");
+      const source = relative(root, file).startsWith("dashboard/v1_1/client/") ? getClientScript() : readFileSync(file, "utf8");
       expect(source).toContain("panels"); expect(source).toContain("audit_verification");
       expect(source).toContain("Last checked "); expect(source).toContain("Not available right now");
       expect(source).toContain("more entries are checked in full on every pass");
@@ -62,7 +64,7 @@ function statusHome(id: string, state: string) {
 }
 function documentFixture(ids: string[]) {
   const elements = Object.fromEntries(ids.map(id => [id, { innerHTML: `content:${id}`, querySelectorAll: () => [] }]));
-  return { elements, document: { getElementById: (id: string) => elements[id] } };
+  return { elements, document: { addEventListener() {}, getElementById: (id: string) => elements[id] } };
 }
 it.each(panelIds)("SPA status content handles all states for %s", id => {
   const script = getClientScript();
@@ -167,7 +169,7 @@ it("pins the closed reason set in all consumer copy tables", () => {
 
 it("gates every roster count in the complete home banner", () => {
   const script = renderPostureHomeHTML();
-  const render = new Function("document", "wallPill", "auditChainPill", "esc", "approvalsWaitingValue", "relTime", functionSource(script, "stat") + functionSource(script, "renderBanner") + "; return renderBanner;");
+  const render = new Function("document", "wallPill", "auditChainPill", "esc", "approvalsWaitingValue", "relTime", POSTURE_AUDIT_TIMESTAMP_PARSER_SOURCE + AGENT_PILL_FN_SOURCE + functionSource(script, "stat") + functionSource(script, "renderBanner") + "; return renderBanner;");
   for (const state of ["unavailable", "stale", "fresh"]) {
     const { elements, document } = documentFixture(["banner", "origin"]);
     const run = render(document, () => "Unknown", () => "Unknown", String, () => "Unknown", () => "");

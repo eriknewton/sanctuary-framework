@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 import { createHash } from "node:crypto";
 import { createServer, type AddressInfo } from "node:net";
 import {
@@ -487,19 +488,6 @@ describe("seedDemoFortress", () => {
         DEMO_TIER2_OPERATION,
       ]);
 
-      const findingsPayload = dataRecord(
-        await getJson(
-          seeded.apiBaseUrl,
-          `/api/sentinels/findings?limit=${SENTINEL_FINDINGS_READ_LIMIT}`,
-          seeded.authToken,
-        ),
-      );
-      const findingsData = dataRecord(findingsPayload.data);
-      const findings = findingsData.findings as Array<Record<string, unknown>>;
-      expect(findings).toHaveLength(1);
-      expect(findings[0]?.finding_id).toBe(seeded.findingId);
-      expect(findings[0]?.evidence_audit_ids).toEqual([]);
-
       const auditPayload = dataRecord(
         await getJson(
           seeded.apiBaseUrl,
@@ -509,9 +497,6 @@ describe("seedDemoFortress", () => {
       );
       const entries = auditPayload.entries as Array<Record<string, unknown>>;
       expect(entries.some((entry) => entry.operation === "demo_agent_registered")).toBe(true);
-      expect(
-        entries.some((entry) => entry.operation === "sentinel_finding_emitted"),
-      ).toBe(true);
       expect(
         entries.some((entry) => entry.operation === "demo_audit_chain_verified"),
       ).toBe(false);

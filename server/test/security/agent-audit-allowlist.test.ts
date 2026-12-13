@@ -1,28 +1,5 @@
-// fail-before-exempt: the cooperative factory now requires a namespace insert store, so this file passes a recording no-op; its assertions are unchanged.
-// fail-before-exempt: cognitive tools now take a session binding together with its boot decision, so this file supplies a named boot decision beside its existing binding; it also passes an empty surrogateBoundSecrets set to its Broker constructions. Neither edit asserts new behavior.
-/**
- * Agent-facing audit redaction ALLOWLIST — acceptance + structure tripwire.
- *
- * Covers the CISO 2026-06-15 findings that motivated inverting the agent-facing
- * audit redaction from a DENYLIST to an ALLOWLIST:
- *
- *   HIGH-1 (LIVE leak): the free-text `reason` field carried anomaly THRESHOLDS
- *     ("Signing frequency (7/min) exceeds limit (5/min)", "… threshold: 50", "3×
- *     above average", "not classified in any policy tier"). `reason` was never on
- *     the denylist, so it shipped to agents via monitor_audit_log. The allowlist
- *     view drops `details` entirely → no reason, no threshold.
- *   MED-1: audit_export_siem formatted from raw details (tier, agent DID, session
- *     id) with no redaction. Now routed through the allowlist + own-identity.
- *   MED-2: the router catch-all returned raw err.message (fail-open info
- *     disclosure). Now logs the full error operator-side, returns a generic
- *     payload + audit_ref.
- *   MED-3 / LOW-1: own-identity filter on monitor_audit_log + audit_export_siem;
- *     search needle restricted to the allowlisted fields.
- *
- * STRUCTURE TRIPWIRE: asserts NO agent-facing audit path emits a raw `details`
- * object or any non-allowlisted field — the regression guard that makes the
- * inversion durable (a new operator-attribution detail key cannot leak).
- */
+// fail-before-exempt: Register the new eager operator-only Hermes metadata reader.
+/** Agent audit projections use an explicit field allowlist; operator readers are classified separately. */
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { recordingNamespaceInserts } from "../helpers/cooperative-test-options.js";
@@ -47,7 +24,6 @@ import { fingerprintIdentityId } from "../../src/agent-native/safety-base.js";
 import type { DenialRecordInput } from "../../src/agent-native/denial-ledger.js";
 import type { ToolDefinition } from "../../src/router.js";
 import { Broker } from "../../src/disclosure/broker/broker.js";
-import { createBrokerMcpServer } from "../../src/broker-mcp/broker-server.js";
 import type { Backend } from "../../src/disclosure/broker/backend-interface.js";
 import { SecretNotFoundError } from "../../src/disclosure/broker/backend-interface.js";
 import { expectedRefusal } from "../helpers/expected-refusal.js";
@@ -151,8 +127,8 @@ describe("agent-audit-allowlist: unit (redactAuditEntryForAgent)", () => {
       expect(serialized).not.toContain("exceeds limit");
       expect(serialized).not.toContain("above average");
       expect(serialized).not.toContain("deny-secret-rule");
-      expect((view as Record<string, unknown>).details).toBeUndefined();
-      expect((view as Record<string, unknown>).identity_id).toBeUndefined();
+      expect((view as unknown as Record<string, unknown>).details).toBeUndefined();
+      expect((view as unknown as Record<string, unknown>).identity_id).toBeUndefined();
     }
   });
 
@@ -351,7 +327,7 @@ describe("agent-audit-allowlist: LOW-1 gate-entry identity invariant", () => {
     for (const e of gateDenies) {
       expect(e.identity_id).toBe("system");
       const view = redactAuditEntryForAgent(e);
-      expect((view as Record<string, unknown>).details).toBeUndefined();
+      expect((view as unknown as Record<string, unknown>).details).toBeUndefined();
       // The agent view never carries the policy tier or reason.
       const s = JSON.stringify(view);
       expect(s).not.toContain("tier");
@@ -665,90 +641,6 @@ describe("agent-audit-allowlist: STRUCTURE TRIPWIRE (regression guard)", () => {
     }
     assertNoLeak(JSON.stringify(page.events));
   });
-
-  it("broker/audit_query (the 5th agent-facing audit surface) emits no raw details / secret name / scope / reason", async () => {
-    // The broker MCP surface is agent-facing: a harnessed agent calls
-    // broker/audit_query. Its underlying details carry the credential NAME, the
-    // granted/requested scope, the ttl, the `scope_exceeds_grant` reason, and the
-    // tenant/audience claims — none of which may cross to the agent. Drive the
-    // REAL broker MCP tool against denied+issued activity and assert the
-    // allowlist view, not the raw details.
-    const store = new Map<string, string>([["gmail_oauth", "SECRET-VALUE-XYZ"]]);
-    const backend: Backend = {
-      async ensureInitialized() {},
-      async unlock() {},
-      async isUnlocked() {
-        return true;
-      },
-      async addSecret(n, v) {
-        if (store.has(n)) throw new Error("exists");
-        store.set(n, v);
-      },
-      async readSecret(n) {
-        const v = store.get(n);
-        if (v === undefined) throw new SecretNotFoundError(n);
-        return v;
-      },
-      async rotateSecret(n, v) {
-        if (!store.has(n)) throw new SecretNotFoundError(n);
-        store.set(n, v);
-      },
-      async deleteSecret(n) {
-        if (!store.delete(n)) throw new SecretNotFoundError(n);
-      },
-      async listSecretNames() {
-        return Array.from(store.keys());
-      },
-    };
-    const storage = new MemoryStorage();
-    const auditLog = new AuditLog(storage, generateRandomKey());
-    const broker = new Broker({
-      // Required option (AGENTS.md rule 3); these suites bind no surrogate.
-      surrogateBoundSecrets: new Set<string>(),
-      backend,
-      auditLog,
-      grants: [{ skill: "gmail-triage", secret: "gmail_oauth", scope: "read" }],
-      principalIdentityId: "did:sanctuary:1",
-    });
-    const server = createBrokerMcpServer(broker, {
-      skill: "gmail-triage",
-      agentId: "nsa",
-      identityId: "did:sanctuary:1",
-      tenantId: "tenant-alpha",
-      fortressId: "fortress-alpha",
-      audience: "sanctuary-broker",
-    });
-    const handler = (
-      server as unknown as { _requestHandlers: Map<string, Function> }
-    )._requestHandlers.get("tools/call")!;
-    const call = (name: string, a: Record<string, unknown> = {}) =>
-      handler({ method: "tools/call" as const, params: { name, arguments: a } }, {});
-
-    const issue = parse(await call("broker/request_token", { skill: "gmail-triage", secret: "gmail_oauth" }));
-    await call("broker/read_secret", { token: issue.token });
-    // Over-scope → TOKEN_DENIED with reason "scope_exceeds_grant" + granted_scope.
-    await call("broker/request_token", { skill: "gmail-triage", secret: "gmail_oauth", scope: "rotate" });
-
-    const body = parse(await call("broker/audit_query", {}));
-    // Surfaced ops, but every entry is the fixed allowlist view.
-    expect(body.entries.length).toBeGreaterThan(0);
-    for (const e of body.entries) {
-      expect(Object.keys(e).sort()).toEqual(ALLOWED_VIEW_KEYS);
-      expect(e.details).toBeUndefined();
-    }
-    const serialized = JSON.stringify(body);
-    expect(serialized).not.toContain("SECRET-VALUE-XYZ");
-    expect(serialized).not.toContain("gmail_oauth"); // the credential NAME
-    expect(serialized).not.toContain("granted_scope");
-    expect(serialized).not.toContain("scope_exceeds_grant");
-    expect(serialized).not.toContain("ttl_seconds");
-    expect(serialized).not.toContain("tenant-alpha");
-    expect(serialized).not.toContain("sanctuary-broker"); // audience
-    // The operator path still has the full reason (defence-in-depth: redaction
-    // is at the agent boundary, the persisted entry is unchanged).
-    const opQ = await auditLog.query({ operation_type: BROKER_OPS.TOKEN_DENIED, layer: "l3" });
-    expect(opQ.entries[0]?.details?.reason).toBe("scope_exceeds_grant");
-  });
 });
 
 describe("agent-audit-allowlist: HIGH — decision-granularity search oracle (all 5 values)", () => {
@@ -902,12 +794,8 @@ describe("agent-audit-allowlist: STRUCTURE TRIPWIRE (comprehensive — agent-fac
   // entries from one of them turns RED instead of silently leaking.
   //   audit/tools.ts — `sovereignty_audit` queries with { limit: 0 } and reads
   //     only result.integrity_findings (audit-chain health); no entries.
-  //   shr/tools.ts   — `shr_generate` (gatherReputationEvidence) derives a single
-  //     boolean (verascore_linked) from a reputation_publish probe; no entries
-  //     are returned.
   const AGENT_FACING_NON_ENTRY_AUDIT_READS = [
     "audit/tools.ts",
-    "shr/tools.ts",
   ] as const;
 
   // Operator / internal / principal audit reads that legitimately see FULL
@@ -919,23 +807,10 @@ describe("agent-audit-allowlist: STRUCTURE TRIPWIRE (comprehensive — agent-fac
   // explicitly so that adding a NEW audit reader forces a conscious classification
   // (asserted by the auto-discovery closure test below).
   const OPERATOR_INTERNAL_AUDIT_READS = [
-    // anomaly detection — internal scoring over the audit stream
-    "anomaly-detection/detectors/audit-event-class-distribution-detector.ts",
-    "anomaly-detection/feature-extractors/audit-event-class-distribution.ts",
-    "anomaly-detection/feature-extractors/credential-use-sequence.ts",
-    "anomaly-detection/feature-extractors/cross-agent-timing.ts",
-    "anomaly-detection/feature-extractors/per-agent-activity.ts",
-    "anomaly-detection/feature-extractors/time-of-day-activity.ts",
-    "anomaly-detection/feature-extractors/tool-call-sequence.ts",
-    // sentinels — internal background watchers
-    "sentinel/sentinels/agent-egress-watcher.ts",
-    "sentinel/sentinels/credential-usage-watcher.ts",
-    "sentinel/sentinels/cross-agent-chatter-watcher.ts",
-    "sentinel/sentinels/egress-volume-watcher.ts",
-    "sentinel/sentinels/suspicious-tool-call-detector.ts",
+    "hermes-memory-bridge/dashboard-activity-reader.ts",
     // operator dashboards / hub / activity feed — human-facing HTTP surfaces
     "dashboard/aggregator.ts",
-    "dashboard/v1_1/wiring.ts",
+    "dashboard/audit-tail.ts",
     "hub/activity-feed.ts",
     "principal-policy/dashboard.ts",
     "principal-policy/approval-aggregator.ts",
@@ -951,25 +826,10 @@ describe("agent-audit-allowlist: STRUCTURE TRIPWIRE (comprehensive — agent-fac
     "cli/audit.ts",
     "cli/castle-wall.ts",
     "wrap/cli.ts",
-    // compliance report generation — operator artifact
-    "compliance/eu_ai_act/generator.ts",
-    // law-firm evidence pack — operator artifact. The CLI reads the full audit
-    // history to COUNT quarter activity; only aggregate counts/categories/
-    // timestamps are emitted into the pack, never raw entry `details`.
-    "evidence-pack/cli.ts",
-    // operator chat context / concierge — human operator surface
-    "chat/agent-context-cache.ts",
-    "concierge/sanctuary-context-reader.ts",
-    // cross-agent coordination handoff log — internal
-    "coordination/handoff-log.ts",
-    // query-anonymity routes — operator analytics
-    "query-anonymity/query-anonymity-routes.ts",
     // posture routes — operator/principal Evidence View (Phase 2 section 2.5):
     // the filterable audit-entry table at /api/posture/evidence.  Full-fidelity
     // read behind the SAME checkAuth gate as /api/audit-log; never agent-facing.
     "principal-policy/posture-routes.ts",
-    // principal Exit bundle — full-fidelity receipts, Tier-1 approval-gated
-    "exit/bundle.ts",
   ] as const;
 
   // ── AUTO-DISCOVERY ──────────────────────────────────────────────────────
@@ -1203,13 +1063,6 @@ describe("agent-audit-allowlist: STRUCTURE TRIPWIRE (comprehensive — agent-fac
       reason:
         "feature-health shaper; posture-routes buildFeatureHealth opens the eager scope directly around the call.",
     },
-    {
-      module: "query-anonymity/query-anonymity-routes.ts",
-      fn: "computeQueryAnonymityStats",
-      kind: "caller-wrapped-builder",
-      reason:
-        "query-privacy stats shaper; posture-routes buildQueryPrivacy opens the eager scope directly around the call.",
-    },
     // ── operator-batch: one-shot full reads, never the hot path ─────────────
     {
       module: "cli/audit.ts",
@@ -1237,112 +1090,6 @@ describe("agent-audit-allowlist: STRUCTURE TRIPWIRE (comprehensive — agent-fac
       kind: "operator-batch",
       reason:
         "operator CLI castle-wall audit-verify (Slice M reader leg): one-shot full read per invocation that re-verifies every enforcement entry's producer signature; a single full re-verify across all entries IS the desired tamper-evidence behavior, never a warm/eager hot-path view.",
-    },
-    {
-      module: "exit/bundle.ts",
-      fn: "exportAuditReceipts",
-      kind: "operator-batch",
-      reason:
-        "principal Exit bundle (Tier-1 approval-gated): flush()+full read of up to 100k receipts, once at export; a full re-verify is the integrity contract.",
-    },
-    {
-      module: "compliance/eu_ai_act/generator.ts",
-      fn: "computeAuditPeriodSummary",
-      kind: "operator-batch",
-      reason:
-        "EU AI Act report generator: effectively-unbounded period read, run once when generating the operator compliance artifact; one full re-verify is desired.",
-    },
-    {
-      module: "evidence-pack/cli.ts",
-      fn: "runEvidencePack",
-      kind: "operator-batch",
-      reason:
-        "law-firm evidence pack CLI: one full retained-history read per invocation to aggregate a calendar quarter; one full re-verify is the desired honest behavior, not a warm view, and only aggregate counts leave the generator.",
-    },
-    // ── operator-background: internal analyzers / sentinels on own schedule ──
-    {
-      module: "anomaly-detection/detectors/audit-event-class-distribution-detector.ts",
-      fn: "primeBaselineFromHistory",
-      kind: "operator-background",
-      reason:
-        "anomaly-detection baseline prime: a one-time large history read on detector init; internal scoring, not the board hot path.",
-    },
-    {
-      module: "anomaly-detection/feature-extractors/audit-event-class-distribution.ts",
-      fn: "extractAuditEventClassDistributions",
-      kind: "operator-background",
-      reason:
-        "anomaly feature extractor: windowed read on the anomaly pipeline's own evaluation cadence; internal full-fidelity scoring, not the SSE board.",
-    },
-    {
-      module: "anomaly-detection/feature-extractors/credential-use-sequence.ts",
-      fn: "extractCredentialUseSequence",
-      kind: "operator-background",
-      reason:
-        "anomaly feature extractor: windowed read on the anomaly pipeline cadence; internal scoring, not the SSE board.",
-    },
-    {
-      module: "anomaly-detection/feature-extractors/cross-agent-timing.ts",
-      fn: "extractCrossAgentTiming",
-      kind: "operator-background",
-      reason:
-        "anomaly feature extractor: windowed read on the anomaly pipeline cadence; internal scoring, not the SSE board.",
-    },
-    {
-      module: "anomaly-detection/feature-extractors/per-agent-activity.ts",
-      fn: "extractPerAgentActivity",
-      kind: "operator-background",
-      reason:
-        "anomaly feature extractor: windowed read on the anomaly pipeline cadence; internal scoring, not the SSE board.",
-    },
-    {
-      module: "anomaly-detection/feature-extractors/time-of-day-activity.ts",
-      fn: "extractTimeOfDayActivity",
-      kind: "operator-background",
-      reason:
-        "anomaly feature extractor: windowed read on the anomaly pipeline cadence; internal scoring, not the SSE board.",
-    },
-    {
-      module: "anomaly-detection/feature-extractors/tool-call-sequence.ts",
-      fn: "extractToolCallSequence",
-      kind: "operator-background",
-      reason:
-        "anomaly feature extractor: windowed read on the anomaly pipeline cadence; internal scoring, not the SSE board.",
-    },
-    {
-      module: "sentinel/sentinels/agent-egress-watcher.ts",
-      fn: "evaluate",
-      kind: "operator-background",
-      reason:
-        "sentinel background watcher (confined-agent egress MED-3): windowed l1 read of egress denials + probe failures on its own cadence; internal scoring, not the SSE board.",
-    },
-    {
-      module: "sentinel/sentinels/credential-usage-watcher.ts",
-      fn: "evaluate",
-      kind: "operator-background",
-      reason:
-        "sentinel background watcher: windowed l3 read on its own evaluation cadence; internal full-fidelity scoring, not the SSE board.",
-    },
-    {
-      module: "sentinel/sentinels/cross-agent-chatter-watcher.ts",
-      fn: "evaluate",
-      kind: "operator-background",
-      reason:
-        "sentinel background watcher: windowed read on its own cadence; internal scoring.",
-    },
-    {
-      module: "sentinel/sentinels/egress-volume-watcher.ts",
-      fn: "evaluate",
-      kind: "operator-background",
-      reason:
-        "sentinel background watcher: windowed read on its own cadence; internal scoring.",
-    },
-    {
-      module: "sentinel/sentinels/suspicious-tool-call-detector.ts",
-      fn: "evaluate",
-      kind: "operator-background",
-      reason:
-        "sentinel background watcher: windowed read on its own cadence; internal scoring.",
     },
     // NOTE (F1 anti-rollback §8.6 round 2): dashboard.deriveGuardianFloorFromAudit
     // does NOT use auditLog.query at all. It reads the WHOLE verified chain via
@@ -1384,54 +1131,6 @@ describe("agent-audit-allowlist: STRUCTURE TRIPWIRE (comprehensive — agent-fac
       reason:
         "operator activity-feed: per-message, identity-filtered projection on the hub request path (limit*4 bounded). Bursty but NOT the 5s SSE posture cadence; per-request honest on-disk tamper detection is the safe default.",
     },
-    {
-      module: "concierge/sanctuary-context-reader.ts",
-      fn: "readAuditLog",
-      kind: "operator-per-request",
-      reason:
-        "operator concierge context reader: a bounded since/operation-filtered read on the human-paced concierge request path; not the SSE board.",
-    },
-    {
-      module: "coordination/handoff-log.ts",
-      fn: "query",
-      kind: "operator-per-request",
-      reason:
-        "operator coordination handoff list/snapshot read on the /api/coordination/handoffs request + stream-connect path (SSE deltas push via the event bridge, not this poll); request/connect-paced, honest on-disk re-verify is the default.",
-    },
-    {
-      module: "coordination/handoff-log.ts",
-      fn: "getEntry",
-      kind: "operator-per-request",
-      reason:
-        "operator coordination handoff single-entry detail lookup on the request path; honest on-disk re-verify per request is the default, not the SSE board.",
-    },
-    {
-      module: "dashboard/v1_1/wiring.ts",
-      fn: "buildConciergeContextProviders",
-      kind: "operator-per-request",
-      reason:
-        "operator concierge context provider (recentActivity, limit 30): fires when the human operator sends a concierge chat message; bounded + human-paced, not the SSE board.",
-    },
-    {
-      module: "dashboard/v1_1/wiring.ts",
-      fn: "buildConciergeContextFetchers",
-      kind: "operator-per-request",
-      reason:
-        "operator concierge context fetchers (agent_activity limit 50 / audit_log limit 30 / recent_receipts limit 100): fire on a human operator concierge chat turn; bounded + human-paced, not the SSE board.",
-    },
-    // ── operator-hot-pending-triage: KNOWN WEDGE, flagged HIGH ──────────────
-    // Surfaced by the v2 inversion (v1's narrow posture bucket never scanned it).
-    // This is a RECURRING timer-driven full-chain re-verify — the exact #714
-    // wedge class — that genuinely SHOULD be eager. Making it eager is a PRODUCT
-    // change (out of scope for this test-infra-only build), so it is escaped
-    // HONESTLY here and flagged HIGH for separate triage, NOT blessed as benign.
-    {
-      module: "chat/agent-context-cache.ts",
-      fn: "refresh",
-      kind: "operator-hot-pending-triage",
-      reason:
-        "HIGH/TRIAGE: AgentContextCache.refresh() runs on a 60s setInterval (DEFAULT_REFRESH_CADENCE_MS) and does a full-chain re-verify (query since/limit 500) every cycle — a recurring #714-class wedge on a 10k/40MB chain. Should move to the eager view; deferred as a product change (this build is test-infra only). Tracked by this escape so the inversion does not silently green it.",
-    },
     // ── agent-facing-per-request: the honesty boundary (NEVER eager) ────────
     {
       module: "principal-policy/posture-routes.ts",
@@ -1462,14 +1161,6 @@ describe("agent-audit-allowlist: STRUCTURE TRIPWIRE (comprehensive — agent-fac
     kind: EagerEscapeKind;
     reason: string;
   }> = [
-    {
-      module: "query-anonymity/query-anonymity-routes.ts",
-      fn: "handleQueryAnonymityStatsRequest",
-      builder: "computeQueryAnonymityStats",
-      kind: "operator-per-request",
-      reason:
-        "/api/query-anonymity/stats standalone endpoint: a discrete, human-paced operator dashboard fetch (NO SPA consumer yet; not the 5s SSE posture cadence; the SSE board reads the SAME stats through posture-routes buildQueryPrivacy, which IS eager-wrapped). computeQueryAnonymityStats is dual-nature: eager on the board path, deliberately per-request on this standalone stats route where honest immediate on-disk re-verify is the chosen contract, exactly like dashboard handleAuditLog / approval-aggregator getAuditTrail.",
-    },
   ];
 
   interface OperatorQuerySite {
@@ -1946,7 +1637,7 @@ describe("agent-audit-allowlist: STRUCTURE TRIPWIRE (comprehensive — agent-fac
       const hot = EAGER_QUERY_ESCAPES.filter(
         (e) => e.kind === "operator-hot-pending-triage",
       ).map((e) => `${e.module} (${e.fn})`);
-      expect(hot).toEqual(["chat/agent-context-cache.ts (refresh)"]);
+      expect(hot).toEqual([]);
       // Every HOT escape's reason must carry the HIGH/TRIAGE marker so it reads as
       // a flagged alarm, never as a benign per-request blessing.
       for (const e of EAGER_QUERY_ESCAPES.filter(

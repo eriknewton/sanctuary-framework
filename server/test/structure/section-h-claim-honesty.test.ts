@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,28 +23,5 @@ describe("Section-H enforcement claim hygiene", () => {
     expect(aggregator).toContain(
       'export { APPROVAL_AGGREGATOR_AUDIT_OPS } from "./approval-aggregator-ops.js";'
     );
-  });
-
-  it("does not let the evidence pack privately retype the aggregator resolved op", () => {
-    const aggregate = read("server/src/evidence-pack/aggregate.ts");
-
-    expect(aggregate).toContain(
-      'import { APPROVAL_AGGREGATOR_AUDIT_OPS } from "../principal-policy/approval-aggregator-ops.js";'
-    );
-    expect(aggregate).toContain("APPROVAL_AGGREGATOR_AUDIT_OPS.RESOLVED");
-    expect(aggregate).not.toContain(
-      'const CROSS_HARNESS_APPROVAL_RESOLVED = "cross_harness_approval_resolved";'
-    );
-    expect(aggregate).not.toContain(
-      "Kept in lockstep with `APPROVAL_AGGREGATOR_AUDIT_OPS.RESOLVED`"
-    );
-  });
-
-  it("does not overstate hub or supervisor enforcement coverage", () => {
-    const hubRouter = read("server/src/hub/api-router.ts");
-    const supervisor = read("server/src/supervisor/supervisor.ts");
-
-    expect(hubRouter).not.toContain("auth gate cannot drift");
-    expect(supervisor).not.toContain("concurrent-duplicate-fails");
   });
 });

@@ -9,7 +9,7 @@ export interface SignerClientPathContext {
   getuid?: () => number;
 }
 
-// Resolver precedence must match the runDaemon, runRePin and reportGlobalPinAndVerdict call sites in server/src/cli/castle-wall.ts.
+// Resolver precedence must match runDaemon and runRePin in server/src/cli/castle-wall.ts and observeTrustAnchor in server/src/cli/castle-wall-trust-anchor.ts.
 // Discovery inputs must match the state_PREFLIGHT_SIGNER call site in server/src/cli/castle-wall-full-agent.ts.
 // Resolver precedence must match the runCheckpoint call site in server/src/cli/transparency.ts.
 /** Bundled path of the signer-client shim inside the installed host app. */

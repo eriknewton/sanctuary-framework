@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { describe, expect, it } from "vitest";
 import { ed25519 } from "@noble/curves/ed25519";
 import { sha256 } from "@noble/hashes/sha256";
@@ -10,7 +11,7 @@ import {
   CASTLE_WALL_SCHEMA_VERSION_V1,
   CASTLE_WALL_SIGNATURE_SCHEME_V1,
 } from "../../src/castle-wall/constants.js";
-import { canonicalize } from "../../src/mesh/canonical-json.js";
+import { canonicalize } from "../../src/core/canonical-json.js";
 import { stringToBytes, toBase64url } from "../../src/core/encoding.js";
 import { castleWallSigningKeyId } from "../../src/castle-wall/allowlist/parse.js";
 import type { AllowlistManifest, SignedManifest } from "../../src/castle-wall/allowlist/manifest.js";

@@ -223,6 +223,40 @@ export const HUB_ACTIVITY_TEMPLATE_NAMESPACES = {
 } as const;
 
 /**
+ * The activity rows the hub writes about one agent's roster row, each an event recorded in the past tense when the
+ * projection decided it, appended in order per agent and never cancelled (HubService in hub-service.ts is their only
+ * writer, under the operator identity, with `details.agent_id`). One source for three consumers: the writer; the
+ * activity feed, which serves that row's own agent_id as a display arg for exactly these operations
+ * (hub/activity-feed.ts); and the dashboard, which registers one `activity.lifecycle.<operation>` sentence for each
+ * (must match TEMPLATES in dashboard/v1_1/templates.ts and its mirror in dashboard/v1_1/client.ts). Named:
+ * - ABSENT: an agent this dashboard showed left the roster file; its entry stayed hidden.
+ * - FOREIGN (operation `agent_roster_left_dashboard`): an agent this dashboard showed left this dashboard. Reach is
+ *   bounded (CR-1806A).
+ * - RETURNED_*: a hidden agent returned to the roster file, and the last control applied while it was hidden had left
+ *   the wall in another state than the file showed (LOCKED_DOWN: locked down; ACTIVE: active; OTHER: any other status).
+ */
+export const HUB_ROSTER_ACTIVITY_OPERATIONS = {
+  ABSENT: "agent_roster_absent",
+  FOREIGN: "agent_roster_left_dashboard",
+  RETURNED_LOCKED_DOWN: "agent_roster_returned_locked_down",
+  RETURNED_ACTIVE: "agent_roster_returned_active",
+  RETURNED_OTHER: "agent_roster_returned_other",
+} as const;
+
+export type HubRosterActivityOperation =
+  (typeof HUB_ROSTER_ACTIVITY_OPERATIONS)[keyof typeof HUB_ROSTER_ACTIVITY_OPERATIONS];
+
+/**
+ * The most unwritten roster rows HubService keeps per agent (its ROSTER ROW CHAIN; rule 8 bound). Derivation: 2 x the
+ * number of row kinds (5 today, so 10): room for each kind once as an older event and once as a newer one, so an audit
+ * outage that sees each kind of event at most twice loses nothing, and the memory per agent stays a fixed handful of
+ * small rows. Past the cap only an intermediate event is lost: the newest event replaces the OWED tail and the WRITING
+ * head is never touched. It is at least 2, so the tail at the cap is never the head (only the head is ever WRITING).
+ * The chain bound tests in test/hub/agent-status-persistence.test.ts import it rather than mirror it.
+ */
+export const HUB_ROSTER_ROW_CHAIN_CAP = 2 * Object.keys(HUB_ROSTER_ACTIVITY_OPERATIONS).length;
+
+/**
  * Re-export the canonical local harness enum so hub consumers don't need a
  * second import path.
  */

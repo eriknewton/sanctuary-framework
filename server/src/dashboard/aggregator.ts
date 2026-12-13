@@ -1,3 +1,4 @@
+import type { TrustAnchorResolver } from "./trust-anchor-observer.js";
 import type { ProtectionRuntimeProvider } from "../agent-native/protection-observations.js";
 /**
  * Sanctuary Dashboard — Protection Snapshot Aggregator
@@ -35,10 +36,6 @@ import {
   castleWallLocalPlatformSubject,
   type CastleWallProvisionState,
 } from "../castle-wall/provision-state.js";
-import type { ReputationEvidence } from "../shr/generator.js";
-import { deriveReputationDegradations } from "../shr/generator.js";
-import type { SHRDegradation } from "../shr/types.js";
-import type { SovereigntyTier } from "../reputation/tiers.js";
 import { LEGACY_LAYER_NAMES } from "./legacy-layer-names.js";
 import { pendingApprovalsRedactedMarker } from "./pending-redaction.js";
 
@@ -103,7 +100,7 @@ export interface ReputationStatus {
    */
   evidence?: {
     attestation_count: number;
-    tier_distribution: Record<SovereigntyTier, number>;
+    tier_distribution: Record<string, number>;
     most_recent_attestation_at: string | null;
     dispute_count: number;
     context_breakdown: Record<string, number>;
@@ -241,17 +238,7 @@ export interface AggregatorSources {
   policy?: PrincipalPolicy;
   activity?: ActivityEntry[];
   pendingApprovals?: PendingApproval[];
-  reputation?: ReputationLookup;
   teeAvailable?: boolean;
-  /**
-   * Pre-computed L4 reputation evidence for the primary identity. When
-   * present the dashboard renders the evidence widget under the L4 tile
-   * and computes an SHR-aligned L4 layer score. Providers build this
-   * via `gatherReputationEvidence` from `shr/tools.ts`.
-   */
-  l4Evidence?: ReputationEvidence;
-  /** Clock override for deterministic staleness rendering in tests. */
-  l4Now?: Date;
   /** Node platform for Castle Wall surface shaping; defaults to the host. */
   platform?: NodeJS.Platform;
   /**
@@ -318,6 +305,8 @@ export interface AggregatorSources {
    * fortress that predates the state gets. It is never a claim of protection.
    */
   resolveVaultProvisionClaimed?: () => Promise<boolean>;
+  /** Shared synchronous observation, used only by the vault-wall derivation. */
+  resolveTrustAnchor?: TrustAnchorResolver;
 }
 
 /**
@@ -335,9 +324,7 @@ export interface AggregatorSourcesInput {
   clientManager?: ClientManager | null | undefined;
   baseline?: BaselineTracker | null | undefined;
   policy?: PrincipalPolicy | null | undefined;
-  reputation?: ReputationLookup | null | undefined;
   teeAvailable?: boolean | null | undefined;
-  l4Evidence?: ReputationEvidence | null | undefined;
   platform?: NodeJS.Platform | undefined;
   resolvePinnedProducerKey?: (() => string | null) | undefined;
   producerKeyExpectedButUnavailable?: boolean | undefined;
@@ -356,6 +343,7 @@ export interface AggregatorSourcesInput {
     | undefined;
   /** Mirror of AggregatorSources.resolveVaultProvisionClaimed. */
   resolveVaultProvisionClaimed?: (() => Promise<boolean>) | undefined;
+  resolveTrustAnchor?: TrustAnchorResolver | undefined;
   activity?: ActivityEntry[] | undefined;
   pendingApprovals?: PendingApproval[] | undefined;
 }
@@ -395,9 +383,7 @@ export function composeAggregatorSources(
     ...(input.clientManager ? { clientManager: input.clientManager } : {}),
     ...(input.baseline ? { baseline: input.baseline } : {}),
     ...(input.policy ? { policy: input.policy } : {}),
-    ...(input.reputation ? { reputation: input.reputation } : {}),
     ...(input.teeAvailable != null ? { teeAvailable: input.teeAvailable } : {}),
-    ...(input.l4Evidence ? { l4Evidence: input.l4Evidence } : {}),
     ...(input.platform !== undefined ? { platform: input.platform } : {}),
     ...(input.resolvePinnedProducerKey
       ? { resolvePinnedProducerKey: input.resolvePinnedProducerKey }
@@ -420,6 +406,7 @@ export function composeAggregatorSources(
     ...(input.resolveEnforcementAvailability
       ? { resolveEnforcementAvailability: input.resolveEnforcementAvailability }
       : {}),
+    ...(input.resolveTrustAnchor ? { resolveTrustAnchor: input.resolveTrustAnchor } : {}),
     ...(input.resolveVaultProvisionClaimed
       ? { resolveVaultProvisionClaimed: input.resolveVaultProvisionClaimed }
       : {}),
@@ -428,33 +415,6 @@ export function composeAggregatorSources(
       ? { pendingApprovals: input.pendingApprovals }
       : {}),
   };
-}
-
-/**
- * Severity → point impact for the SHR L4 layer score. Mirrors the
- * gateway-adapter DEGRADATION_IMPACT table so the dashboard and the SHR
- * gateway export agree on the number.
- */
-const REPUTATION_DEGRADATION_IMPACT: Record<"critical" | "warning" | "info", number> = {
-  critical: 40,
-  warning: 25,
-  info: 10,
-};
-
-function computeReputationLayerScore(
-  degradations: SHRDegradation[],
-  status: LayerState
-): number {
-  if (status === "compromised") return 0;
-  let score = 100;
-  for (const deg of degradations) {
-    score -= REPUTATION_DEGRADATION_IMPACT[deg.severity] ?? 10;
-  }
-  score = Math.max(0, score);
-  if (degradations.length === 0 && score > 50) {
-    score = Math.min(100, score + 5);
-  }
-  return Math.round(score);
 }
 
 const MAX_ACTIVITY = 50;
@@ -683,108 +643,16 @@ function buildDisclosure(
     proofs_today: countProofsToday(audit),
   };
 }
-
-function buildReputation(sources: AggregatorSources): ReputationStatus {
-  const rep = sources.reputation;
-  const hasDid = !!sources.identityManager?.getDefault()?.did;
-
-  // Evidence-derived fields — present when the caller wired in a
-  // reputation store. These do not replace the Verascore score; they
-  // complement it so the dashboard can honestly describe the underlying
-  // attestation state even when a Verascore score is attached.
-  const evidenceBlock = buildReputationEvidenceBlock(sources);
-
-  const base: ReputationStatus = rep?.score != null
-    ? {
-        label: LEGACY_LAYER_NAMES.l4,
-        state: "full",
-        headline: "Verascore attached",
-        score: rep.score,
-        profile_url: rep.profile_url,
-        claim_cta: null,
-      }
-    : hasDid
-      ? {
-          label: LEGACY_LAYER_NAMES.l4,
-          state: "degraded",
-          headline: "Claim your profile",
-          score: null,
-          profile_url: null,
-          claim_cta: "Claim your profile at verascore.ai",
-        }
-      : {
-          label: LEGACY_LAYER_NAMES.l4,
-          state: "degraded",
-          headline: "No identity claimed",
-          score: null,
-          profile_url: null,
-          claim_cta: "Claim your profile at verascore.ai",
-        };
-
-  if (!evidenceBlock) return base;
-
-  // Apply the evidence-aware overrides: if any L4 degradations fire and
-  // the tile is otherwise "full" (Verascore attached), downgrade the
-  // state so the widget reflects the full SHR truth.
-  const nextState: LayerState =
-    evidenceBlock.active_degradations.length > 0 && base.state === "full"
-      ? "degraded"
-      : base.state;
-  const nextHeadline =
-    nextState === base.state
-      ? base.headline
-      : "Attached, but evidence is degraded";
-
-  return {
-    ...base,
-    state: nextState,
-    headline: nextHeadline,
-    evidence: evidenceBlock.evidence,
-    layer_score: evidenceBlock.layer_score,
-    active_degradations: evidenceBlock.active_degradations,
-  };
+/** Retained L4 wire slot honestly reports the removed capability. */
+function buildReputation(): ReputationStatus {
+  return { label: LEGACY_LAYER_NAMES.l4, state: "degraded", headline: "Reputation is not configured", score: null, profile_url: null, claim_cta: null };
 }
 
-interface ReputationEvidenceBlock {
-  evidence: NonNullable<ReputationStatus["evidence"]>;
-  layer_score: number;
-  active_degradations: ReputationActiveDegradation[];
-}
-
-function buildReputationEvidenceBlock(
-  sources: AggregatorSources
-): ReputationEvidenceBlock | null {
-  const ev = sources.l4Evidence;
-  if (!ev) return null;
-
-  const degradations = deriveReputationDegradations(ev, sources.l4Now ?? new Date());
-  const status: LayerState = degradations.length > 0 ? "degraded" : "full";
-  const layer_score = computeReputationLayerScore(degradations, status);
-
-  return {
-    evidence: {
-      attestation_count: ev.attestation_count,
-      tier_distribution: ev.tier_distribution,
-      most_recent_attestation_at: ev.most_recent_attestation_at,
-      dispute_count: ev.dispute_count,
-      context_breakdown: ev.context_breakdown ?? {},
-      verascore_linked: ev.verascore_linked,
-    },
-    layer_score,
-    active_degradations: degradations.map((d) => ({
-      code: d.code,
-      severity: d.severity,
-      description: d.description,
-      ...(d.mitigation !== undefined ? { mitigation: d.mitigation } : {}),
-    })),
-  };
-}
 
 function computeOverall(
   l1: CognitiveStatus,
   l2: OperationalStatus,
   l3: DisclosureStatus,
-  l4: ReputationStatus,
   enforcement: {
     wallArmState: CastleWallArmState;
     auditIntegrityOk: boolean;
@@ -806,7 +674,7 @@ function computeOverall(
       headline: "Audit chain integrity check failed",
     };
   }
-  const critical: LayerState[] = [l1.state, l3.state, l4.state];
+  const critical: LayerState[] = [l1.state, l3.state];
   if (
     critical.includes("compromised") ||
     l2.state === "compromised"
@@ -828,7 +696,7 @@ function computeOverall(
     enforcement.wallArmState === "armed" && !enforcement.vaultNotOnThisWall;
 
   // GREEN requires the ENFORCING layer to be proven armed, not just the
-  // config-present layers (identity / DID / Verascore). A wall that is dead,
+  // config-present layers (identity / DID). A wall that is dead,
   // not-enforcing, or never wired keeps the overall light amber even when the
   // configured layers are all present. Never fake green: a green shield asserts
   // the agent is being enforced, which the configured layers alone do not prove.
@@ -844,7 +712,7 @@ function computeOverall(
   }
   if (allCriticalFull && !wallArmed) {
     // The configured layers are present but enforcement is not confirmed. The
-    // honest amber: identity/disclosure/reputation are set up, but the one
+    // honest amber: identity and disclosure are set up, but the one
     // enforcing layer is not proving it is on.
     return {
       status: "degraded",
@@ -1044,7 +912,7 @@ export async function getProtectionSnapshot(
   const l1 = buildCognitive(sources, audit, hasLiveIntegrityEvidence, sealedUnverifiedAtPrivilege);
   const l2 = buildOperational(sources, audit);
   const l3 = buildDisclosure(sources, audit);
-  const l4 = buildReputation(sources);
+  const l4 = buildReputation();
 
   // Castle Wall is the one ENFORCING layer (the thesis-gate). The overall light
   // must never claim a healthy, enforced posture from the config-present layers
@@ -1116,6 +984,7 @@ export async function getProtectionSnapshot(
         buildCastleWallPosture({
           auditLog: sources.auditLog as AuditLog,
           originMachine: agent.primary_identity_id ?? "local",
+          trustAnchor: sources.resolveTrustAnchor?.() ?? "unknown",
           ...(vaultProvisionClaimed ? { vaultProvisionClaimed: true } : {}),
           ...(sources.platform !== undefined ? { platform: sources.platform } : {}),
           pinnedProducerKeyB64url,
@@ -1145,7 +1014,7 @@ export async function getProtectionSnapshot(
   const upstream_servers = buildUpstreamServers(sources);
 
   return {
-    overall: computeOverall(l1, l2, l3, l4, {
+    overall: computeOverall(l1, l2, l3, {
       wallArmState,
       auditIntegrityOk,
       vaultNotOnThisWall: vaultProvision === CASTLE_WALL_NOT_YET_WALLED,

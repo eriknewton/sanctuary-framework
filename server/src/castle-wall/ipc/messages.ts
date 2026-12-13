@@ -21,6 +21,7 @@ import type {BusinessDeliveryAck as DeliveryAck} from "../../signing/business-ap
 
 import type { CastleWallAuditEvent } from "../audit/events.js";
 import type { AllowlistManifest, ManifestSignature } from "../allowlist/manifest.js";
+import type { DecisionValue } from "../decision-types.js";
 import type { AllowlistRule } from "../allowlist/schema.js";
 
 /** JSON-RPC 2.0 request id. The daemon and main both generate these as 16-byte hex. */
@@ -547,12 +548,7 @@ export type LearnedGranularity =
   | "per_instance_domain";
 
 /** The four decision values the operator can pick on a novel-destination prompt, plus the timeout-default. */
-export type DecisionValue =
-  | "allow_once"
-  | "allow_always"
-  | "deny_once"
-  | "deny_always"
-  | "timeout_default_deny";
+export type { DecisionValue } from "../decision-types.js";
 
 /** Response from main to daemon carrying the operator's decision. */
 export interface DecisionResponse {
@@ -825,8 +821,8 @@ export interface ArmLeaseNotification {
  * Extension-originated enforcement-availability assertion.
  *
  * Green surfaces must be derived from this block only after the daemon verifies
- * the attached audit-producer signature. The producer timestamp is diagnostic;
- * freshness is stamped by the receiving consumer as `observed_at`.
+ * the attached audit-producer signature. Freshness uses the signature-covered captured_at_unix_ms;
+ * observed_at remains delivery time for diagnostics only.
  */
 export interface EnforcementAvailabilitySnapshot {
   protocol_version: 1;
@@ -872,7 +868,8 @@ export interface EnforcementAvailabilityRequest {
 /**
  * Daemon response to `enforcement_availability_request`. `availability.status`
  * is the only color authority for macOS Castle Wall green surfaces; `observed_at`
- * is the daemon receive time for the report that determined the verdict.
+ * is the daemon receive time for diagnostics, never signed freshness authority.
+ * signed_captured_at is absent on older daemons, which cannot confirm agents.
  */
 export interface EnforcementAvailabilityResponse {
   type: "enforcement_availability_response";
@@ -881,6 +878,8 @@ export interface EnforcementAvailabilityResponse {
     status: "live" | "non_green" | "undetermined";
     reason: string;
     observed_at: string | null;
+    /** Must match ResolvedEnforcementAvailability in runtime/enforcement-availability.ts. */
+    signed_captured_at?: string | null;
     freshness_window_ms: number;
     active_connection_count: number;
   };

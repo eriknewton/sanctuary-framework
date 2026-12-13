@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /** A signal-time exit fence covers scheduler, daemon, session and final cleanup. */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
@@ -9,7 +10,6 @@ import { MacOSFlowEventConsumer } from "../../src/castle-wall/runtime/macos-flow
 import { CASTLE_WALL_STOP_EXIT_DEADLINE_MS } from "../../src/castle-wall/constants.js";
 import { initializeTestCustody } from "../helpers/custody-fixture.js";
 import * as custody from "../../src/core/master-custody.js";
-import * as scheduler from "../../src/transparency/scheduler.js";
 import { FullAgentStateStore } from "../../src/cli/castle-wall-full-agent-state.js";
 // Must match CASTLE_WALL_STOP_TEST_SLACK_MS in test/castle-wall/runtime/macos-daemon-stop-budget.test.ts: one fake-clock millisecond.
 const CASTLE_WALL_STOP_TEST_SLACK_MS = 1;
@@ -23,7 +23,7 @@ function requireSummary() {
 }
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.useRealTimers(); });
 describe("CLI stop completion fence", () => {
-  it.each(["daemon", "scheduler", "session", "cleanup", "prompt"])("exit fence fires after the stderr line: %s", async held => {
+  it.each(["daemon", "session", "cleanup", "prompt"])("exit fence fires after the stderr line: %s", async held => {
     requireSummary();
     const root = await mkdtemp("/tmp/cw-stop-exit-"); const home = join(root, "home"); await mkdir(home);
     vi.stubEnv("HOME", home); vi.stubEnv("SANCTUARY_CUSTODY_LOCK_ROOT", join(root, "locks"));
@@ -55,14 +55,11 @@ describe("CLI stop completion fence", () => {
         }
         return result;
       });
-      vi.spyOn(scheduler, "startTransparencyScheduler").mockImplementation(() => ({ async stop() {
-        order.push("scheduler"); if (held === "scheduler") { entered.resolve(); await gate.promise; }
-      } }));
       const exit = vi.fn((code: number) => { order.push(`exit:${code}`); });
       const stderr = vi.spyOn(fs, "writeSync").mockImplementation((_fd, buffer) => { order.push(`stderr:${String(buffer).trim()}`); return String(buffer).length; });
       const clean = vi.spyOn(FullAgentStateStore.prototype, "stoppedClean");
       const ctx: CastleWallCommandContext = { platform: "darwin", getuid: () => 501, out: new Capture(), err: new Capture(),
-        env: { HOME: home, SANCTUARY_STORAGE_PATH: root, SANCTUARY_PASSPHRASE: passphrase, SANCTUARY_CASTLE_LOCAL_SIGN: "1", SANCTUARY_TRANSPARENCY_INTERVAL: held === "scheduler" ? "1m" : "off" },
+        env: { HOME: home, SANCTUARY_STORAGE_PATH: root, SANCTUARY_PASSPHRASE: passphrase, SANCTUARY_CASTLE_LOCAL_SIGN: "1" },
         stopExit: exit, fullDaemonStart: async () => ({ socketPath: join(root, "fixture.sock"), async stop() {
           order.push("daemon"); if (held === "daemon") { entered.resolve(); await gate.promise; }
         } }),

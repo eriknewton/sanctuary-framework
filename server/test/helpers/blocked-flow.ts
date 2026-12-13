@@ -2,7 +2,7 @@
 // fail-before-exempt: support fixture; the importing blocked-activity tests assert the new served behavior.
 import { createHash } from "node:crypto";
 import { ed25519 } from "@noble/curves/ed25519";
-import { canonicalize } from "../../src/mesh/canonical-json.js";
+import { canonicalize } from "../../src/core/canonical-json.js";
 import { MacOSFlowEventConsumer } from "../../src/castle-wall/runtime/macos-flow-events.js";
 import { producerSigningBytes } from "../../src/castle-wall/runtime/producer-signature.js";
 import { CASTLE_WALL_PRODUCER_SIG_KEY_ID_V1 } from "../../src/castle-wall/constants.js";

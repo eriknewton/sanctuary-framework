@@ -97,7 +97,6 @@ if (mode.startsWith("cli-lk1")) {
   if (mode === "cli-lk1-identity" || mode === "cli-lk1-import") {
     const { FilesystemStorage } = await import("../../src/storage/filesystem.js");
     const { IdentityManager } = await import("../../src/cognitive/tools.js");
-    const { ReputationStore } = await import("../../src/reputation/reputation-store.js");
     const { CUSTODY_ENVELOPE_COMMIT_JOURNAL_KEY, CUSTODY_WRITE_LOCK_FILE } = await import("../../src/core/master-custody.js");
     const remove = FilesystemStorage.prototype.delete;
     let journal: Uint8Array | undefined;
@@ -137,12 +136,6 @@ if (mode.startsWith("cli-lk1")) {
     IdentityManager.prototype.save = async function (...args: Parameters<typeof save>) {
       try { return await Reflect.apply(save, this, args); }
       finally { if (mode === "cli-lk1-identity" && paused && !dispositionReported) { dispositionReported = true; send("DISPOSAL_SETTLED"); } }
-    };
-    const importBundle = ReputationStore.prototype.importBundle;
-    ReputationStore.prototype.importBundle = async function (...args: Parameters<typeof importBundle>) {
-      importCalls++;
-      try { return await Reflect.apply(importBundle, this, args); }
-      finally { if (mode === "cli-lk1-import" && paused && !dispositionReported) { dispositionReported = true; send("DISPOSAL_SETTLED"); } }
     };
   }
   let durableLoads = 0;
@@ -289,16 +282,8 @@ if (mode.startsWith("helper-")) {
     const { AuditLog } = await import("../../src/operational/audit-log.js");
     const { UnifiedInboxScheduler } = await import("../../src/principal-policy/unified-inbox-scheduler.js");
     const { UnifiedInboxBridge } = await import("../../src/principal-policy/unified-inbox-bridge.js");
-    const { CalibrationSuggester } = await import("../../src/auto-trigger/calibration-suggester.js");
-    const { ActionDispatcher } = await import("../../src/auto-trigger/action-dispatcher.js");
-    const { SentinelDispatcher } = await import("../../src/sentinel/sentinel-dispatcher.js");
-    const { AnomalyPipelineDispatcher } = await import("../../src/anomaly-detection/anomaly-pipeline.js");
     const { DashboardApprovalChannel } = await import("../../src/principal-policy/dashboard.js");
     observe(UnifiedInboxScheduler.prototype, "stop", "inbox-stop");
-    observe(CalibrationSuggester.prototype, "stop", "suggester-stop");
-    observe(SentinelDispatcher.prototype, "dispose", "sentinel-dispose");
-    observe(AnomalyPipelineDispatcher.prototype, "dispose", "anomaly-dispose");
-    observe(ActionDispatcher.prototype, "dispose", "actions-dispose");
     observe(DashboardApprovalChannel.prototype, "stop", "dashboard-stop");
     observe(UnifiedInboxBridge.prototype, "flushPersistence", "inbox-flush");
     observe(BaselineTracker.prototype, "save", "baseline-save");

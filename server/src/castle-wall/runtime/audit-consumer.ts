@@ -42,7 +42,7 @@ import {
   CASTLE_WALL_WAL_PRIOR_SHA256_HEX_DETAIL_KEY,
   CASTLE_WALL_WAL_SEQUENCE_DETAIL_KEY,
 } from "../constants.js";
-import { canonicalize } from "../../mesh/canonical-json.js";
+import { canonicalize } from "../../core/canonical-json.js";
 import {
   auditChainVerdictUntampered,
   type AuditChainVerdict,

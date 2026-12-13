@@ -101,26 +101,6 @@ export const NON_RELAXABLE_CLOUD_TIER1_OPERATIONS = [
 ] as const;
 
 /**
- * Governed File-Grant v1 (2026-07-07, must-fix #1): minting a box-local
- * file-read grant is an exposure of operator data to the agent, the same
- * class of trust-boundary change as the operator-cloud custody operations
- * above. A hand-authored policy must NEVER be able to relax `file_grant`
- * into Tier 3 or auto-approve -- that is the exact `state_export`-class bug
- * the build spec forbids. A sibling set (rather than folding into
- * `NON_RELAXABLE_CLOUD_TIER1_OPERATIONS`) keeps the naming honest: this is
- * not a cloud-custody operation. Spread into the SAME two force-lists as the
- * cloud set (this one, and `gate.ts`'s runtime mirror) so both enforcement
- * points cannot drift apart; a drift guard test pins the relationship
- * (mirrors `test/principal-policy/operator-cloud-tier1.test.ts`).
- *
- * `file_grant_revoke` and `file_grant_list` are deliberately NOT here: they
- * are safe-direction (revoke reduces access; list is read-only) and are
- * wired Tier-3 auto-allow in `DEFAULT_POLICY.tier3_always_allow` below, not
- * force-pinned.
- */
-export const NON_RELAXABLE_FILE_GRANT_TIER1_OPERATIONS = ["file_grant"] as const;
-
-/**
  * Castle Wall Observe / Learn Allow-List v1 (2026-07-07): promoting an
  * observed destination into a live allow rule widens what a wrapped agent
  * may reach off-box -- the same class of trust-boundary change as the
@@ -245,30 +225,6 @@ export const NON_RELAXABLE_STATE_DISCLOSURE_TIER1_OPERATIONS = [
   "state_disclose_unattributed",
 ] as const;
 
-/**
- * Verascore publish (`reputation_publish`) sends a signed sovereignty report off
- * this machine to a third-party service, so it ALWAYS waits for the operator:
- * data leaves the machine only with explicit, confirmed operator intent
- * (AGENTS.md MUST-NEVER #1). Force-pinned from 1.9.0.
- *
- * WHY A `tier3_always_allow` LISTING IS NOT HONORED HERE, unlike an ordinary
- * default. Until 1.9.0 the shipped default listed `reputation_publish` under
- * Tier 3, and the first-boot writer (`writeDefaultPrincipalPolicyFile`) wrote
- * that default into every fortress's `principal-policy.yaml`. So a Tier 3
- * listing on disk is what Sanctuary wrote at setup, not evidence that the
- * operator chose unattended publishing; honoring it would keep auto-publish on
- * every existing install. The policy still LOADS (no boot failure, no rewrite
- * of the operator's file): `enforceForcedTiers` moves the operation to Tier 1
- * and prunes it from Tier 3 at load, and `gate.ts`'s runtime mirror classifies
- * it Tier 1 even for a policy object that never passed through the loader.
- * The tool name and schema are unchanged. Must match the "Tier 1" sentence in
- * the `reputation_publish` description (src/reputation/tools.ts) and
- * test/principal-policy/reputation-publish-approval-tier.test.ts.
- */
-export const NON_RELAXABLE_VERASCORE_PUBLISH_TIER1_OPERATIONS = [
-  "reputation_publish",
-] as const;
-
 const FORCED_TIER1_OPERATIONS = [
   RAW_IDENTITY_SIGN_OPERATION,
   "principal_policy_view",
@@ -280,7 +236,6 @@ const FORCED_TIER1_OPERATIONS = [
   "compliance_generate_eu_ai_act_bundle",
   "memory_delete",
   ...NON_RELAXABLE_CLOUD_TIER1_OPERATIONS,
-  ...NON_RELAXABLE_FILE_GRANT_TIER1_OPERATIONS,
   ...NON_RELAXABLE_CASTLE_WALL_OBSERVE_TIER1_OPERATIONS,
   ...NON_RELAXABLE_ENFORCEMENT_EXPORT_TIER1_OPERATIONS,
   ...NON_RELAXABLE_MEMORY_INTEGRITY_TIER1_OPERATIONS,
@@ -288,7 +243,6 @@ const FORCED_TIER1_OPERATIONS = [
   ...NON_RELAXABLE_MEMORY_PLAINTEXT_TIER1_OPERATIONS,
   ...NON_RELAXABLE_STATE_DISCLOSURE_TIER1_OPERATIONS,
   ...NON_RELAXABLE_SDW_VAULT_TIER1_OPERATIONS,
-  ...NON_RELAXABLE_VERASCORE_PUBLISH_TIER1_OPERATIONS,
 ] as const;
 
 /**
@@ -596,19 +550,11 @@ export const DEFAULT_POLICY: PrincipalPolicy = {
     "state_delete",
     "identity_sign", // Raw arbitrary commitments require explicit operator approval.
     "identity_rotate",
-    "reputation_import",
-    "reputation_export",
-    "bootstrap_provide_guarantee",
     "decommission_certificate",
     "sovereignty_profile_update", // Changes enforcement behavior - always requires approval
     "governor_reset", // Clears all runtime governance state - always requires approval
-    "sanctuary_bootstrap", // Creates new Ed25519 identity + publishes - always requires approval
+    "sanctuary_bootstrap", // Creates a new Ed25519 identity - always requires approval
     "sanctuary_export_identity_bundle", // Exports portable identity - always requires approval
-    // Verascore publish: data leaves the machine only with explicit operator
-    // intent (AGENTS.md MUST-NEVER #1). ALSO force-pinned via
-    // NON_RELAXABLE_VERASCORE_PUBLISH_TIER1_OPERATIONS, which is what makes it
-    // non-relaxable; this entry keeps a generated policy file honest.
-    "reputation_publish",
     "exit_bundle_export", // Complete portability bundle export. Always requires approval.
     "exit_bundle_import", // External durable-record import. Always requires approval.
     "exit_bundle_import_activate", // Activates imported material. Always requires approval.
@@ -704,15 +650,10 @@ export const DEFAULT_POLICY: PrincipalPolicy = {
     "proof_reveal",
     "disclosure_set_policy",
     "disclosure_evaluate",
-    "reputation_record",
-    "reputation_query",
-    "bootstrap_create_escrow",
     "exec_attest",
     "monitor_health",
     "monitor_audit_log",
     "manifest",
-    "shr_generate",
-    "shr_verify",
     "handshake_initiate",
     "handshake_respond",
     "handshake_complete",
@@ -720,7 +661,6 @@ export const DEFAULT_POLICY: PrincipalPolicy = {
     "handshake_exchange",
     "handshake_verify_attestation",
     "handshake_abort",
-    "reputation_query_weighted",
     "federation_peers",
     "federation_trust_evaluate",
     "federation_status",
@@ -735,15 +675,12 @@ export const DEFAULT_POLICY: PrincipalPolicy = {
     "l2_hardening_status",
     "l2_verify_isolation",
     "sovereignty_audit",
-    "shr_gateway_export",
     "bridge_commit",
     "bridge_verify",
     "bridge_attest",
     "sovereignty_profile_get",
     "sovereignty_profile_generate_prompt", // Agent needs its own config to generate system prompt
     "governor_status",
-    // reputation_publish is Tier 1 (see tier1_always_approve above): it sends
-    // data off the machine, so it is never auto-allowed by default.
     "identity_set_primary", // One-time set, persists via _meta storage - safe at Tier 3
     "memory_attest", // Read-only audit attestation - records that a memory op happened
     // Rung 1 hands-free restart read (must match the tier pin on
@@ -788,12 +725,6 @@ export const DEFAULT_POLICY: PrincipalPolicy = {
     // result to the agent; its output goes to the operator surface. Must match LOCAL_TASK_TOOL_NAME in
     // local-recompile/responses.ts. A policy file that does not list it leaves it unclassified (Tier 1).
     "sanctuary_local_task",
-    // Governed File-Grant v1 (2026-07-07): revoke is safe-direction (it only
-    // reduces access) and list is read-only, so both auto-allow+audit at
-    // Tier 3. The mint operation (file_grant) is force-pinned Tier 1 via
-    // NON_RELAXABLE_FILE_GRANT_TIER1_OPERATIONS above, never here.
-    "file_grant_revoke",
-    "file_grant_list",
     // Castle Wall Observe / Learn Allow-List v1 (2026-07-07): starting/
     // stopping observe mode never widens the live ruleset (it only toggles
     // whether denied novel destinations are coalesced into the candidate
@@ -1138,18 +1069,21 @@ approval_redirect:
  * Thrown when a principal-policy.yaml file exists on disk but cannot be
  * parsed or validated. Sanctuary refuses to substitute a default policy
  * when an existing file is present, to avoid silently overriding operator
- * intent.
+ * intent. Underlying read failures carry a cause so supervised callers can
+ * distinguish retryable I/O from malformed contents.
  */
 export class MalformedPrincipalPolicyError extends Error {
   constructor(
     public readonly policyPath: string,
-    public readonly reason: string
+    public readonly reason: string,
+    options?: ErrorOptions
   ) {
     super(
       `Principal policy at ${policyPath} is malformed and cannot be loaded.\n` +
         `Reason: ${reason}\n` +
         `Sanctuary refuses to substitute a default policy when an existing file is present, ` +
-        `to avoid silently overriding operator intent. Fix the file or delete it to regenerate the default.`
+        `to avoid silently overriding operator intent. Fix the file or delete it to regenerate the default.`,
+      options
     );
     this.name = "MalformedPrincipalPolicyError";
   }
@@ -1290,12 +1224,14 @@ export async function writeDefaultPrincipalPolicyFile(
 
 /**
  * Load the Principal Policy from disk.
- * If no policy file exists, generate the default and save it.
+ * If no policy file exists, generate the default and save it unless persistMissingDefault is false.
+ * Managed service boot uses false so a failed installation cannot leave an unrelated policy file.
  * If the file exists but is malformed, throw MalformedPrincipalPolicyError.
  * The returned policy is frozen -- immutable at runtime.
  */
 export async function loadPrincipalPolicy(
-  storagePath: string
+  storagePath: string,
+  options: { persistMissingDefault?: boolean } = {}
 ): Promise<PrincipalPolicy> {
   const policyPath = principalPolicyPath(storagePath);
 
@@ -1308,6 +1244,8 @@ export async function loadPrincipalPolicy(
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === "ENOENT") {
+      // Must match managed loadPrincipalPolicy in dashboard-standalone.ts: startup may not create untracked installation artifacts.
+      if (options.persistMissingDefault === false) return freezePolicy(parsePolicy(generateDefaultPolicyYaml()));
       // Expected on first boot; generate default. `sanctuary init` calls the
       // SAME writer (writeDefaultPrincipalPolicyFile) so a fresh fortress
       // already carries the file `sanctuary doctor` checks for; this branch
@@ -1321,23 +1259,34 @@ export async function loadPrincipalPolicy(
             `${(writeErr as Error).message}. Continuing with in-memory default.`
         );
       }
-      return Object.freeze({ ...DEFAULT_POLICY });
+      return freezePolicy(parsePolicy(generateDefaultPolicyYaml()));
     }
     // I/O error other than missing-file: propagate
     throw new MalformedPrincipalPolicyError(
       policyPath,
-      `read failed: ${(err as Error).message}`
+      `read failed: ${(err as Error).message}`,
+      // Must match startStandaloneDashboard in dashboard-standalone.ts: I/O faults remain restartable rather than malformed policy.
+      { cause: err }
     );
   }
 
   // File read succeeded; parse + validate
   try {
     const policy = parsePolicy(content);
-    return Object.freeze(policy);
+    return freezePolicy(policy);
   } catch (parseErr) {
     throw new MalformedPrincipalPolicyError(
       policyPath,
       (parseErr as Error).message
     );
   }
+}
+
+/** Freeze every policy field so in-memory and persisted defaults have identical custody. */
+function freezePolicy<T>(value: T): T {
+  if (value !== null && typeof value === "object") {
+    for (const child of Object.values(value)) freezePolicy(child);
+    Object.freeze(value);
+  }
+  return value;
 }

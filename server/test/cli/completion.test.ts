@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { describe, expect, it } from "vitest";
 import { Writable } from "node:stream";
 import { runCompletionCommand } from "../../src/cli/completion.js";
@@ -25,16 +26,16 @@ describe("sanctuary completion", () => {
     }
   });
 
-  it("keeps completion entries for dispatched fleet and agent commands", async () => {
+  it("keeps agent completion and omits the retired fleet command", async () => {
     expect(TOP_LEVEL_SUBCOMMANDS).toContain("agent");
-    expect(TOP_LEVEL_SUBCOMMANDS).toContain("fleet");
+    expect(TOP_LEVEL_SUBCOMMANDS).not.toContain("fleet");
 
     for (const shell of ["bash", "zsh", "fish"]) {
       const out = new Capture();
       const code = await runCompletionCommand({ argv: [shell], out });
       expect(code).toBe(0);
       expect(out.text()).toMatch(/\bagent\b/);
-      expect(out.text()).toMatch(/\bfleet\b/);
+      expect(out.text()).not.toMatch(/\bfleet\b/);
     }
   });
 

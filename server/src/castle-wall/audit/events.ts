@@ -14,7 +14,7 @@
  */
 
 import { CASTLE_WALL_AUDIT_LAYER, CASTLE_WALL_SCHEMA_VERSION_V1 } from "../constants.js";
-import type { DecisionValue } from "../ipc/messages.js";
+import type { DecisionValue } from "../decision-types.js";
 
 /**
  * Discriminator for every Castle Wall audit event. Subsequent PRs may add

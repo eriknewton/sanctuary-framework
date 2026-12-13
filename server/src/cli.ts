@@ -21,25 +21,13 @@ import { checkForUpdate, checkForSignedUpdate } from "./update-check.js";
 import { printFirstRunNoticeOnce } from "./first-run-notice.js";
 import { assertSupportedNodeVersion } from "./cli/node-version.js";
 import { extractTopLevelFortressFlag } from "./cli/top-level-fortress.js";
-import { SUPERVISOR_KEY_FD_ENV } from "./supervisor/spawn-launcher.js";
 import { createRequire } from "node:module";
-import { basename } from "node:path";
-import { argvTokenForDisplay } from "./cli/argv.js";
+import { argvTokenForDisplay, consumeFlagValue } from "./cli/argv.js";
 export { TOP_LEVEL_SUBCOMMANDS } from "./cli/subcommands.js";
 
 const require = createRequire(import.meta.url);
 // Must match hermesPackageRootFromEntry in cli/hermes-memory.ts, which locates this same package.json's folder.
 const { version: PKG_VERSION } = require("../package.json");
-
-/**
- * Fallback exit deadline for the broker daemon's clean shutdown. If the
- * stand-down audit flush wedges on a storage backend that never settles, the
- * SIGTERM/SIGINT handler would otherwise hang forever (the signal listener
- * suppresses Node's default termination). The watchdog forces `process.exit(0)`
- * after this window so the daemon dies promptly instead of waiting for an OS
- * SIGKILL. Generous enough that a healthy flush always finishes first.
- */
-const BROKER_SHUTDOWN_WATCHDOG_MS = 5000;
 
 /**
  * Set once dispatch commits to starting a server (the broker server, the MCP
@@ -68,14 +56,7 @@ async function main(): Promise<void> {
   assertSupportedNodeVersion();
 
   // Parse CLI flags
-  const invokedAs = basename(process.argv[1] ?? "");
   let args = process.argv.slice(2);
-  if (
-    invokedAs === "verify-exit-bundle" ||
-    invokedAs === "import-exit-bundle"
-  ) {
-    args = [invokedAs, ...args];
-  }
 
   if (args[0] === "hermes") {
     // The Hermes owner verbs dispatch here, before environment promotion, custody resolution or ordinary boot.
@@ -153,7 +134,7 @@ async function main(): Promise<void> {
   // Check for subcommands first
   if (args[0] === "dashboard") {
     serverBootStarted = true;
-    await runStandaloneDashboard(args.slice(1));
+    await runStandaloneDashboard(args.slice(1), fortressFlag.fortressPath !== undefined);
     return;
   }
 
@@ -164,39 +145,6 @@ async function main(): Promise<void> {
   }
 
   if (args[0] === "protect" || args[0] === "wrap") {
-    // Phase S1 supervisor handoff (codex R3-H1): when launched BY the
-    // split-process supervisor, the transient master key arrives on an
-    // inherited one-shot fd (never env/argv). Consume + close it at the
-    // earliest point so it cannot linger for a same-uid `/proc/<pid>/fd` race,
-    // and FAIL CLOSED in supervisor mode: never silently fall through to the
-    // passphrase/keychain path. Threading the raw master into wrap custody
-    // (`establishWrapCustody`) is the drill-gated last mile (S1 acceptance is
-    // Erik-present on the signing host); until that lands, supervisor mode
-    // refuses rather than running an unintended custody path.
-    if (process.env[SUPERVISOR_KEY_FD_ENV] !== undefined) {
-      const { readSupervisorTransientKey } = await import("./supervisor/spawn-launcher.js");
-      let transientKey: Uint8Array | null = null;
-      try {
-        transientKey = readSupervisorTransientKey();
-      } catch (err) {
-        // SAFETY: stderr is the operator-facing CLI channel for this subcommand.
-        console.error(`\n  Sanctuary wrap: supervisor key handoff failed`);
-        console.error(`  ${(err as Error).message}\n`);
-        process.exit(2);
-      }
-      // Drain succeeded: zero our copy immediately (the master-unlock wiring is
-      // the drill last mile; we do NOT proceed on a half-wired custody path).
-      if (transientKey) transientKey.fill(0);
-      // SAFETY: stderr is the operator-facing CLI channel for this subcommand.
-      console.error(
-        `\n  Sanctuary wrap: supervised launch detected (${SUPERVISOR_KEY_FD_ENV}).` +
-          `\n  Transient-key custody establishment is the Erik-present S1 acceptance` +
-          `\n  drill's last mile and is not yet wired into wrap custody. Refusing to` +
-          `\n  boot on a fallback credential path. (Build: split-process supervisor,` +
-          `\n  socket auth, idempotency, and rotation guards are complete + tested.)\n`,
-      );
-      process.exit(2);
-    }
     const {
       isWrapCliRefusal,
       parseWrapArgs,
@@ -348,37 +296,6 @@ async function main(): Promise<void> {
     return drainAndExit(code);
   }
 
-  if (args[0] === "deploy") {
-    const { runDeployCommand } = await import("./cli/deploy.js");
-    const code = await runDeployCommand({ argv: args.slice(1) });
-    return drainAndExit(code);
-  }
-
-  if (args[0] === "compliance") {
-    const { runCompliance } = await import(
-      "./compliance/eu_ai_act/cli.js"
-    );
-    await runCompliance(args.slice(1));
-    return;
-  }
-
-  if (args[0] === "export-evidence") {
-    const { runSnapshotExportCommand } = await import("./evidence-pack/snapshot-export-cli.js");
-    const argv = fortressFlag.fortressPath === undefined ? args.slice(1) : [...args.slice(1), "--fortress", fortressFlag.fortressPath];
-    return drainAndExit(await runSnapshotExportCommand(argv));
-  }
-
-  if (args[0] === "export-evidence-trust") {
-    const { runSnapshotTrustCommand } = await import("./evidence-pack/snapshot-trust-cli.js");
-    return drainAndExit(await runSnapshotTrustCommand(args.slice(1)));
-  }
-
-  if (args[0] === "evidence-pack") {
-    const { runEvidencePack } = await import("./evidence-pack/cli.js");
-    await runEvidencePack(args.slice(1));
-    return;
-  }
-
   if (args[0] === "castle-wall") {
     const code = await runCastleWallCommand(args.slice(1));
     return drainAndExit(code);
@@ -387,12 +304,6 @@ async function main(): Promise<void> {
   if (args[0] === "secrets") {
     const { runSecretsCommand } = await import("./cli/secrets.js");
     const code = await runSecretsCommand({ argv: args.slice(1) });
-    return drainAndExit(code);
-  }
-
-  if (args[0] === "template") {
-    const { runTemplateCommand } = await import("./templates/cli.js");
-    const code = await runTemplateCommand({ argv: args.slice(1) });
     return drainAndExit(code);
   }
 
@@ -405,42 +316,6 @@ async function main(): Promise<void> {
   if (args[0] === "agents" || args[0] === "agent") {
     const { runAgentsCommand } = await import("./cli/agents/index.js");
     const code = await runAgentsCommand({ argv: args.slice(1) });
-    return drainAndExit(code);
-  }
-
-  if (args[0] === "exit") {
-    const { runExitCommand } = await import("./exit/index.js");
-    const code = await runExitCommand({ argv: args.slice(1) });
-    return drainAndExit(code);
-  }
-
-  if (args[0] === "federation") {
-    const { runFederationCommand } = await import("./cli/federation.js");
-    const code = await runFederationCommand({ argv: args.slice(1) });
-    return drainAndExit(code);
-  }
-
-  if (args[0] === "file-grant") {
-    const { runFileGrantCommand } = await import("./cli/file-grant.js");
-    const code = await runFileGrantCommand({ argv: args.slice(1) });
-    return drainAndExit(code);
-  }
-
-  if (args[0] === "checkpoint") {
-    const { runCheckpointCommand } = await import("./cli/checkpoint.js");
-    const code = await runCheckpointCommand({ argv: args.slice(1) });
-    return drainAndExit(code);
-  }
-
-  if (args[0] === "results") {
-    const { runResultsCommand } = await import("./cli/local-results.js");
-    const code = await runResultsCommand({ argv: args.slice(1) });
-    return drainAndExit(code);
-  }
-
-  if (args[0] === "local") {
-    const { runLocalCommand } = await import("./cli/local-results.js");
-    const code = await runLocalCommand({ argv: args.slice(1) });
     return drainAndExit(code);
   }
 
@@ -468,33 +343,6 @@ async function main(): Promise<void> {
     return drainAndExit(code);
   }
 
-  if (args[0] === "memory_archive_export") {
-    const { runMemoryArchiveExportCommand } = await import("./cli/memory-archive.js");
-    const code = await runMemoryArchiveExportCommand({ argv: args.slice(1) });
-    return drainAndExit(code);
-  }
-
-  if (args[0] === "memory_archive_import") {
-    const { runMemoryArchiveImportCommand } = await import("./cli/memory-archive.js");
-    const code = await runMemoryArchiveImportCommand({ argv: args.slice(1) });
-    return drainAndExit(code);
-  }
-
-  if (args[0] === "memory_provenance_mark_bad_signer") {
-    const { runMemoryProvenanceMarkBadSignerCommand } = await import("./cli/memory-archive.js");
-    return drainAndExit(await runMemoryProvenanceMarkBadSignerCommand({ argv: args.slice(1) }));
-  }
-
-  if (args[0] === "memory_provenance_clear_bad_signer") {
-    const { runMemoryProvenanceClearBadSignerCommand } = await import("./cli/memory-archive.js");
-    return drainAndExit(await runMemoryProvenanceClearBadSignerCommand({ argv: args.slice(1) }));
-  }
-
-  if (args[0] === "memory_provenance_prune_signers") {
-    const { runMemoryProvenancePruneSignersCommand } = await import("./cli/memory-archive.js");
-    return drainAndExit(await runMemoryProvenancePruneSignersCommand({ argv: args.slice(1) }));
-  }
-
   if (args[0] === "state_disclose_unattributed") {
     const { runStateDiscloseUnattributedCommand } = await import(
       "./cli/state-disclose.js"
@@ -503,21 +351,9 @@ async function main(): Promise<void> {
     return drainAndExit(code);
   }
 
-  if (args[0] === "license") {
-    const { runLicenseCommand } = await import("./cli/license.js");
-    const code = await runLicenseCommand({ argv: args.slice(1) });
-    return drainAndExit(code);
-  }
-
   if (args[0] === "liveness-probe") {
     const { runLivenessProbeCommand } = await import("./cli/liveness-probe.js");
     const code = await runLivenessProbeCommand({ argv: args.slice(1) });
-    return drainAndExit(code);
-  }
-
-  if (args[0] === "fleet") {
-    const { runFleetCommand } = await import("./cli/fleet.js");
-    const code = await runFleetCommand({ argv: args.slice(1) });
     return drainAndExit(code);
   }
 
@@ -530,15 +366,6 @@ async function main(): Promise<void> {
   if (args[0] === "nodes") {
     const { runNodesCommand } = await import("./cli/nodes.js");
     const code = await runNodesCommand({ argv: args.slice(1) });
-    return drainAndExit(code);
-  }
-
-  if (
-    args[0] === "verify-exit-bundle" ||
-    args[0] === "import-exit-bundle"
-  ) {
-    const { runExitCommand } = await import("./exit/index.js");
-    const code = await runExitCommand({ argv: args });
     return drainAndExit(code);
   }
 
@@ -572,50 +399,6 @@ async function main(): Promise<void> {
     return drainAndExit(code);
   }
 
-  if (args[0] === "intelligence") {
-    const { runIntelligenceCommand } = await import(
-      "./cli/intelligence.js"
-    );
-    const code = await runIntelligenceCommand({ argv: args.slice(1) });
-    return drainAndExit(code);
-  }
-
-  if (args[0] === "sentinel") {
-    const { runSentinelCommand } = await import("./cli/sentinel.js");
-    const code = await runSentinelCommand({ argv: args.slice(1) });
-    return drainAndExit(code);
-  }
-
-  if (args[0] === "did-web") {
-    const { runDidWebCommand } = await import("./cli/did-web.js");
-    const code = await runDidWebCommand({ argv: args.slice(1) });
-    return drainAndExit(code);
-  }
-
-  if (args[0] === "anomaly") {
-    const { runAnomalyCommand } = await import("./cli/anomaly.js");
-    const code = await runAnomalyCommand({ argv: args.slice(1) });
-    return drainAndExit(code);
-  }
-
-  if (args[0] === "policy") {
-    const { runPolicyCommand } = await import("./cli/policy.js");
-    const code = await runPolicyCommand({ argv: args.slice(1) });
-    return drainAndExit(code);
-  }
-
-  if (args[0] === "auto-trigger") {
-    const { runAutoTriggerCommand } = await import("./cli/auto-trigger.js");
-    const code = await runAutoTriggerCommand({ argv: args.slice(1) });
-    return drainAndExit(code);
-  }
-
-  if (args[0] === "erc8004") {
-    const { runErc8004Command } = await import("./cli/erc8004.js");
-    const code = await runErc8004Command({ argv: args.slice(1) });
-    return drainAndExit(code);
-  }
-
   if (args[0] === "inbox") {
     const { runInboxCommand } = await import("./cli/inbox.js");
     const code = await runInboxCommand({ argv: args.slice(1) });
@@ -628,25 +411,6 @@ async function main(): Promise<void> {
     return drainAndExit(code);
   }
 
-  if (args[0] === "concierge") {
-    const { runConciergeCommand } = await import("./cli/concierge.js");
-    const code = await runConciergeCommand({ argv: args.slice(1) });
-    return drainAndExit(code);
-  }
-
-  if (args[0] === "transparency") {
-    const { runTransparencyCommand } = await import("./cli/transparency.js");
-    const code = await runTransparencyCommand({ argv: args.slice(1) });
-    return drainAndExit(code);
-  }
-
-  if (args[0] === "verify-transparency") {
-    const { runVerifyTransparencyCommand } = await import(
-      "./cli/transparency.js"
-    );
-    const code = await runVerifyTransparencyCommand({ argv: args.slice(1) });
-    return drainAndExit(code);
-  }
 
   if (args[0] === "audit-chain") {
     const verb = args[1];
@@ -776,100 +540,6 @@ Commands:
     }
   }
 
-  if (args[0] === "broker-server") {
-    serverBootStarted = true;
-    const { openBroker } = await import("./disclosure/broker/open.js");
-    const { createBrokerMcpServer } = await import("./broker-mcp/broker-server.js");
-    const { loadConfig } = await import("./config.js");
-    const { fortressIdFromStoragePath } = await import("./dashboard/v1_1/wiring.js");
-    const config = await loadConfig();
-    const agentId = process.env.SANCTUARY_AGENT_ID ?? "mcp-host";
-    const fortressId =
-      process.env.SANCTUARY_FORTRESS_ID ?? fortressIdFromStoragePath(config.storage_path);
-    const { broker, auditLog } = await openBroker();
-    const server = createBrokerMcpServer(broker, {
-      skill: process.env.SANCTUARY_BROKER_SKILL ?? process.env.SANCTUARY_SKILL_NAME ?? agentId,
-      agentId,
-      identityId: process.env.SANCTUARY_IDENTITY_ID ?? "sanctuary-broker",
-      tenantId: process.env.SANCTUARY_TENANT_ID ?? config.storage_path,
-      fortressId,
-      audience: process.env.SANCTUARY_BROKER_AUDIENCE ?? "sanctuary-broker",
-    });
-    const { loadOrCreateBrokerProducerSigner } = await import(
-      "./broker-mcp/producer-signature.js"
-    );
-    const producerSigner = await loadOrCreateBrokerProducerSigner(
-      config.storage_path,
-    );
-    const transport = new StdioServerTransport();
-    await server.connect(transport);
-
-    // Observability (Option C): periodic process-liveness heartbeat for the
-    // long-running broker daemon. A reader (principal-policy/feature-health.ts)
-    // turns a MISSING heartbeat in a quiet window into an honest "broker daemon
-    // silently died" alarm instead of `unknown`. HONEST SCOPE: this proves only
-    // that this daemon PROCESS is alive, NOT that it would correctly mint/deny a
-    // token and NOT that the keychain backend is reachable.
-    const { startBrokerLivenessHeartbeat } = await import("./broker-mcp/liveness-heartbeat.js");
-    const liveness = startBrokerLivenessHeartbeat({
-      auditLog,
-      fortressId,
-      producerSigner,
-    });
-
-    // CRITICAL (the #657 false-RED lesson): a clean broker-server shutdown must
-    // record an INTENTIONAL stand-down. Without it, every deliberate stop reads
-    // as a silent death for the whole digest window. Wire it to SIGTERM / SIGINT
-    // AND the transport/server close hook, then exit. `standDown()` is
-    // idempotent, so overlapping triggers emit at most one stand-down.
-    let shuttingDown = false;
-    const shutdownBroker = (exit: boolean): void => {
-      if (shuttingDown) return;
-      shuttingDown = true;
-      // Fire and forget: standDown() resolves even if the append/flush
-      // *rejects* (fail toward the alarm), and process.exit owns the lifecycle
-      // from here. But standDown() awaits auditLog.flush(), which awaits the
-      // pending storage writes; a wedged backend that never SETTLES (neither
-      // resolves nor rejects) would hang the flush, so the `.finally` never
-      // fires. Installing a SIGTERM/SIGINT listener suppresses Node's default
-      // termination, so without a fallback the daemon would hang on the signal
-      // until the OS SIGKILLs it after its grace period. Arm a watchdog that
-      // forces exit if the stand-down flush does not complete in time. It is
-      // `.unref()`ed so it never keeps the event loop alive: a fast clean
-      // stand-down still exits promptly via the `.finally` below.
-      if (exit) {
-        const watchdog = setTimeout(() => {
-          // SAFETY: stderr is the operator-facing CLI channel; no logger in scope.
-          console.error(
-            "Sanctuary Secret Broker: stand-down flush did not complete in " +
-            `${String(BROKER_SHUTDOWN_WATCHDOG_MS)}ms; forcing exit.`,
-          );
-          // Exit NON-ZERO on the watchdog path: a wedged stand-down flush is a
-          // DEGRADED shutdown (the stand-down marker may not have been durably
-          // written), not a clean one. Reporting it as exit 0 would tell a
-          // process supervisor "clean exit" for what is really a storage wedge -
-          // an overclaim on the very honesty surface this feature serves. The
-          // clean `.finally` path below keeps exit 0.
-          process.exit(1);
-        }, BROKER_SHUTDOWN_WATCHDOG_MS);
-        watchdog.unref();
-        void liveness.standDown().finally(() => {
-          clearTimeout(watchdog);
-          process.exit(0);
-        });
-        return;
-      }
-      void liveness.standDown();
-    };
-    server.onclose = () => shutdownBroker(true);
-    process.on("SIGTERM", () => shutdownBroker(true));
-    process.on("SIGINT", () => shutdownBroker(true));
-
-    // SAFETY: stderr / stdout is the operator-facing CLI channel for this subcommand; no logger module is in scope yet.
-    console.error("Sanctuary Secret Broker MCP server running (stdio)");
-    return;
-  }
-
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--dashboard") {
       process.env.SANCTUARY_DASHBOARD_ENABLED = "true";
@@ -947,7 +617,16 @@ Commands:
  * the dashboard shows historical data from the audit log. Live monitoring
  * requires running the dashboard alongside the MCP server (--dashboard flag).
  */
-async function runStandaloneDashboard(args: string[]): Promise<void> {
+async function runStandaloneDashboard(args: string[], topLevelFortress = false): Promise<void> {
+  const { isDashboardServiceVerb, runDashboardServiceCommand } = await import("./cli/dashboard-service.js");
+  if (isDashboardServiceVerb(args[0])) {
+    // Must match resolveTarget in cli/dashboard-service.ts: promotion preserves the command-line source.
+    process.exitCode = await runDashboardServiceCommand(args[0], args.slice(1), topLevelFortress ? { fortressSource: "--fortress" } : {});
+    return;
+  }
+  const serviceMode = args.includes("--service-managed");
+  let storagePath: string | undefined;
+  let noOpen = false;
   let passphrase = process.env.SANCTUARY_PASSPHRASE;
   let port: number | undefined;
   let host: string | undefined;
@@ -979,6 +658,12 @@ async function runStandaloneDashboard(args: string[]): Promise<void> {
       allowPlaintextRemote = true;
     } else if (args[i] === "--recovery-out" && args[i + 1]) {
       recoveryOut = args[++i];
+    } else if (args[i] === "--service-managed") {
+      // Service mode is a non-secret boot marker, not authentication authority.
+    } else if (args[i] === "--fortress" && args[i + 1] && serviceMode) {
+      storagePath = args[++i];
+    } else if (args[i] === "--no-open") {
+      noOpen = true;
     } else if (args[i] === "--allow-park") {
       // Slice 2 (park-not-exit): opt-in. Set by the supervised LaunchAgent so
       // a locked-no-credential start boots PARKED (listener up, readiness
@@ -992,7 +677,9 @@ async function runStandaloneDashboard(args: string[]): Promise<void> {
     }
   }
 
-  if (multi || process.env.SANCTUARY_MULTI_DASHBOARD === "true") {
+  // The installed argv always names the standalone approval dashboard, regardless of session defaults.
+  if (serviceMode && multi) throw new Error("Dashboard service does not support --multi.");
+  if (!serviceMode && (multi || process.env.SANCTUARY_MULTI_DASHBOARD === "true")) {
     const { startMultiDashboardServer } = await import(
       "./dashboard/multi-server.js"
     );
@@ -1018,18 +705,21 @@ async function runStandaloneDashboard(args: string[]): Promise<void> {
       `Sanctuary multi-agent dashboard running at ${handle.url} (press Ctrl+C to stop).`
     );
     const shutdown = () => {
-      // Fire and forget: the finally callback exits the process whether or
-      // not stop() rejects, so there is nothing left to propagate to.
-      void handle.stop().finally(() => process.exit(0));
+      // Both settled paths exit, and the rejection handler consumes stop failures.
+      void handle.stop().then(() => process.exit(0), () => process.exit(0));
     };
     process.on("SIGINT", shutdown);
     process.on("SIGTERM", shutdown);
     return;
   }
 
+  if (serviceMode) {
+    const { boundDashboardServiceLogs } = await import("./cli/dashboard-service-state.js");
+    boundDashboardServiceLogs();
+  }
   const { startStandaloneDashboard } = await import("./dashboard-standalone.js");
 
-  await startStandaloneDashboard({
+  const started = await startStandaloneDashboard({
     passphrase,
     port,
     host,
@@ -1038,8 +728,19 @@ async function runStandaloneDashboard(args: string[]): Promise<void> {
     ...(allowPlaintextRemote ? { allowPlaintextRemote } : {}),
     noConfirm,
     allowPark,
+    serviceMode,
+    storagePath,
+    noOpen,
   });
 
+  if (serviceMode && started.addrInUse()) {
+    // A lost listener race is a terminal clean exit for the installed SuccessfulExit=false job.
+    const { publishDashboardServiceRefusal } = await import("./cli/dashboard-service-state.js");
+    if (storagePath) publishDashboardServiceRefusal(storagePath, "port-taken");
+    // SAFETY: this fixed operator diagnostic contains no credential material.
+    console.error("Dashboard service stopped because its port is occupied; inspect service-status.");
+    return;
+  }
   // Keep the process alive. The HTTP server is listening.
   // SAFETY: stderr / stdout is the operator-facing CLI channel for this subcommand; no logger module is in scope yet.
   console.error(`\nSanctuary Dashboard running (standalone mode). Press Ctrl+C to stop.\n`);
@@ -1067,31 +768,23 @@ Usage:
   sanctuary [options]                     # MCP server (stdio)
   sanctuary init [opts]                   # Create a fresh fortress
   sanctuary dashboard [opts]              # Standalone dashboard
-  sanctuary status [opts]                 # Daemon status over the /v1 API
+  sanctuary status [opts]                 # Local dashboard status
   sanctuary doctor [opts]                 # Local environment diagnostic
   sanctuary session-binding <cmd>         # Default binding for the next start
   sanctuary check-updates                 # Explicitly check for updates
   sanctuary verify-release [opts]         # Check an install against the signed release
   sanctuary completion <bash|zsh|fish>    # Emit shell completion
   sanctuary audit search [opts]           # Search local audit log
-  sanctuary checkpoint <cmd> [opts]       # Local encrypted memory checkpoints
-  sanctuary results <cmd> [opts]          # Local model task results
-  sanctuary local log <cmd> [opts]        # Local task operator log
   sanctuary memory_ingest [opts]          # Mirror harness memory into SDW
   sanctuary memory_emit [opts]            # Emit harness memory from SDW
-  sanctuary memory_archive_export [opts]  # Export one SDW archive through Exit V2
   sanctuary state_disclose_unattributed [opts]
                                           # Tier-1: disclose one entry whose writer cannot be established
-  sanctuary memory_archive_import [opts]  # Import one SDW archive through Exit V2
   sanctuary memory_transcode [opts]       # Project memory into another harness format
   sanctuary memory_transcode_restore [opts] # Restore an exact transcode source archive
   sanctuary hermes-memory-client
   sanctuary hermes-memory-bridge run --relay-fd <fd>
                                           # Run the Hermes memory relay child
-  sanctuary transparency <cmd> [opts]     # Signed enforcement checkpoints
-  sanctuary verify-transparency [opts]    # Verify a checkpoint chain offline
   sanctuary generate systemd [opts]       # Emit systemd service unit
-  sanctuary deploy operator-cloud plan    # Emit operator-cloud deploy skeleton
   sanctuary install [opts]                # Resumable agent-guided install plan
   sanctuary protect [opts]                 # Protect an agent in one command
   sanctuary wrap [opts]                   # (alias for protect)
@@ -1136,9 +829,7 @@ Subcommands:
                        Use "sanctuary dashboard --help" for options.
                        Pass --multi to render the multi-tenant overview.
 
-  status               Report daemon status (version, listener,
-                       federation, identity, Castle Wall) over the
-                       /v1 API. Use "sanctuary status --help" for options.
+  status               Report local dashboard status and Castle Wall liveness. Use "sanctuary status --help" for options.
 
   doctor               Run read-only local health diagnostics.
                        Use "sanctuary doctor --help" for options.
@@ -1161,23 +852,9 @@ Subcommands:
   audit                Search local audit history.
                        Use "sanctuary audit --help" for options.
 
-  checkpoint           Create, list, show, prune, and restore local encrypted
-                       memory checkpoints. Use "sanctuary checkpoint --help"
-                       for options.
-
   memory_ingest        Manually mirror Claude Code or Codex memory files into the
                        encrypted SDW vault without touching the source dir.
                        Use "sanctuary memory_ingest --help" for options.
-
-  memory_archive_export
-                       Export one completed SDW archive through Exit V2 after
-                       Tier-1 approval; a local OS dialog confirms key custody.
-                       Use "sanctuary memory_archive_export --help" for options.
-
-  memory_archive_import
-                       Import one Exit V2 SDW archive after Tier-1 approval;
-                       a local OS dialog reads hidden recovery material.
-                       Use "sanctuary memory_archive_import --help" for options.
 
   memory_emit          Manually emit Claude Code or Codex memory files from the SDW
                        vault into an output dir. Existing files are refused.
@@ -1213,31 +890,14 @@ Subcommands:
                        default; outbound push is Tier-1 gated + pinned).
                        Use "sanctuary cortex-export --help" for options.
 
-  transparency         Emit and export signed enforcement checkpoints
-                       (verifiable evidence the wall is enforcing).
-                       Use "sanctuary transparency --help" for options.
-
-  verify-transparency  Verify an exported checkpoint chain offline, or
-                       against the live audit log with --against-log.
-                       Use "sanctuary verify-transparency --help" for options.
-
   generate             Emit local deployment templates.
                        Use "sanctuary generate --help" for options.
-
-  deploy               Emit provider-neutral deployment skeletons.
-                       Use "sanctuary deploy --help" for options.
 
   identity             Inspect the active identity (DID, public key).
                        Use "sanctuary identity --help" for options.
 
-  template             Manage policy templates (list, init).
-                       Use "sanctuary template --help" for options.
-
   agents               List / inspect tenants on a multi-agent host.
                        Use "sanctuary agents --help" for options.
-
-  exit                 Export, verify, and import SANCTUARY_EXIT_BUNDLE_V1
-                       bundles. Use "sanctuary exit --help" for options.
 
   export-passphrase    Print the credential this host holds for the fortress
                        to stdout after confirmation: the stored passphrase when
@@ -1310,8 +970,10 @@ failed. The MCP stdio server opens the same fortress the same way.
 
 Usage:
   sanctuary-mcp-server dashboard [options]
+  sanctuary dashboard install-service|service-status|uninstall-service|rotate-token|unlock [--help]
 
 Options:
+  --no-open           Do not open a browser on startup
   --port <port>        Dashboard port (default: from config or 3501; 3500 for --multi)
   --host <host>        Bind address (default: 127.0.0.1)
   --tenant <name>      Boot against a specific wrapped tenant by the name printed
@@ -1373,7 +1035,8 @@ Examples:
   # Start on a custom port
   sanctuary-mcp-server dashboard --port 8080
 
-  # macOS launchd: add to ~/Library/LaunchAgents/ for auto-start
+  # macOS: install the standalone dashboard at a stable address
+  sanctuary dashboard install-service --fortress /absolute/fortress --port 3502
 `);
 }
 
@@ -1389,9 +1052,13 @@ async function handleHelpEarly(args: string[]): Promise<boolean> {
   }
 
   switch (command) {
-    case "dashboard":
+    case "dashboard": {
+      const { isDashboardServiceVerb } = await import("./cli/dashboard-service.js");
+      // Service help follows the verb parser so unsupported hosts and unknown flags remain refusals.
+      if (isDashboardServiceVerb(args[1])) return false;
       printDashboardHelp();
       return true;
+    }
     case "hermes-memory-bridge":
       process.stdout.write("Usage: sanctuary hermes-memory-bridge run --relay-fd <fd>\n");
       return true;
@@ -1419,21 +1086,6 @@ async function handleHelpEarly(args: string[]): Promise<boolean> {
       }
       return true;
     }
-    case "exit": {
-      const { printExitExportHelp, printExitHelp } = await import("./exit/index.js");
-      if (args[1] === "export") {
-        printExitExportHelp();
-      } else {
-        printExitHelp();
-      }
-      return true;
-    }
-    case "verify-exit-bundle":
-    case "import-exit-bundle": {
-      const { printExitHelp } = await import("./exit/index.js");
-      printExitHelp();
-      return true;
-    }
     case "export-passphrase": {
       const { printExportPassphraseHelp } = await import(
         "./cli/export-passphrase.js"
@@ -1449,11 +1101,6 @@ async function handleHelpEarly(args: string[]): Promise<boolean> {
     case "cortex-export": {
       const { runCortexExportCommand } = await import("./cli/cortex-export.js");
       await runCortexExportCommand({ argv: args.slice(1).concat("--help") });
-      return true;
-    }
-    case "deploy": {
-      const { runDeployCommand } = await import("./cli/deploy.js");
-      await runDeployCommand({ argv: args.slice(1).concat("--help") });
       return true;
     }
     case "castle-wall":
@@ -2105,7 +1752,23 @@ async function classifiesAsCommandCleanupFailure(err: unknown): Promise<boolean>
  * wiring) has nothing else to await. Nothing in production reads it.
  */
 export const cliEntryInvocation: Promise<void> = main().catch(async (err) => {
-  if (await classifiesAsCommandCleanupFailure(err)) {
+  if (process.argv.includes("--service-managed")) {
+    const { DashboardServiceRefusal, publishDashboardServiceRefusal } = await import("./cli/dashboard-service-state.js");
+    if (err instanceof DashboardServiceRefusal) {
+      const fortress = consumeFlagValue(process.argv, "--fortress").value;
+      if (fortress) publishDashboardServiceRefusal(fortress, err.reason);
+      // SAFETY: classified service refusals contain only fixed operator guidance.
+      console.error(err.message);
+      // Only named operator-correctable refusals suppress SuccessfulExit=false restarts.
+      await dashboardToStopOnFailure?.stop().catch(() => undefined);
+      process.exit(0);
+    }
+    // Supervised errors must not serialize configuration or credential-bearing exception causes into launchd logs.
+    const message = err instanceof Error && /^Dashboard (?:credential|service)\b/.test(err.message)
+      ? err.message : "Dashboard service failed to start; verify fortress configuration and service-status.";
+    // SAFETY: the supervised diagnostic is restricted to the safe prefixes above.
+    console.error(message);
+  } else if (await classifiesAsCommandCleanupFailure(err)) {
     // Must match CUSTODY_RELEASE_FAILURE_MESSAGE in cli/custody-release-message.ts.
     // SAFETY: this fixed operator line contains no credential, path, or internal identifier.
     console.error(CUSTODY_RELEASE_FAILURE_MESSAGE, err);

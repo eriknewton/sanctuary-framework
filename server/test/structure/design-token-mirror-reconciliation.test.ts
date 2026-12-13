@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
 /**
  * Design-token mirror reconciliation guard.
  *
@@ -18,9 +19,7 @@
  * it is written down here instead of quietly deleted.
  *
  * `PAPER_INK_ROOT_TOKENS_CSS` (server/src/dashboard/design-tokens.ts) is the
- * canonical palette for the paper/ink surfaces. It is not the palette of every
- * page the server serves: the legacy approval board (`generateDashboardHTML`)
- * still runs on its own GitHub-dark `:root`, and this test does not cover it.
+ * canonical palette for the unified console and the surviving paper/ink pages.
  * Two files copy a SUBSET of the canonical values by hand and cannot import the
  * constant:
  *
@@ -94,12 +93,10 @@ const MIRROR_ONLY_ALLOWED: Record<string, Record<string, string>> = {
   "server/docs/design-refs/sprint-piece-2/tokens.css": {
     "--space-7": "the design reference lays out a 48px step the shipped surfaces never use",
   },
-  "menubar/src/styles/popover.css": {},
 };
 
 const MIRRORS = [
   "server/docs/design-refs/sprint-piece-2/tokens.css",
-  "menubar/src/styles/popover.css",
 ] as const;
 
 describe("design-token mirrors reconcile with the canonical paper/ink constant", () => {

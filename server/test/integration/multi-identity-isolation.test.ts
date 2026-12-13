@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * Integration Test: Multi-Identity Isolation
  *
@@ -15,7 +16,6 @@ import { generateRandomKey } from "../../src/core/random.js";
 import { StateStore } from "../../src/cognitive/state-store.js";
 import { AuditLog } from "../../src/operational/audit-log.js";
 import { createL1Tools } from "../../src/cognitive/tools.js";
-import { createL4Tools } from "../../src/reputation/tools.js";
 
 async function callTool(
   tools: Array<{ name: string; handler: (args: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text: string }> }> }>,
@@ -74,60 +74,6 @@ describe("Multi-Identity Isolation", () => {
       signature: aliceSig.signature,
     });
     expect(bobVerify.valid).toBe(false);
-  });
-
-  it("reputation attestations are bound to the signing identity", async () => {
-    const storage = new MemoryStorage();
-    const masterKey = generateRandomKey();
-    const stateStore = new StateStore(storage, masterKey);
-    const auditLog = new AuditLog(storage, masterKey);
-
-    const { tools: l1Tools, identityManager } = createL1Tools(
-      stateStore, storage, masterKey, "recovery-key", auditLog
-    );
-    await identityManager.load();
-    const { tools: l4Tools } = createL4Tools(storage, masterKey, identityManager, auditLog);
-    const allTools = [...l1Tools, ...l4Tools];
-
-    const agent1 = await callTool(allTools, "identity_create", {
-      label: "agent-1",
-    });
-    const agent2 = await callTool(allTools, "identity_create", {
-      label: "agent-2",
-    });
-
-    // Agent 1 records a transaction
-    await callTool(allTools, "reputation_record", {
-      interaction_id: "txn-001",
-      counterparty_did: "did:key:external",
-      outcome: { type: "transaction", result: "completed" },
-      context: "commerce",
-      identity_id: agent1.identity_id,
-    });
-
-    // Agent 2 records a different transaction
-    await callTool(allTools, "reputation_record", {
-      interaction_id: "txn-002",
-      counterparty_did: "did:key:external",
-      outcome: { type: "service", result: "failed" },
-      context: "support",
-      identity_id: agent2.identity_id,
-    });
-
-    // Query all — both present
-    const all = await callTool(allTools, "reputation_query", {});
-    const summary = all.summary as Record<string, unknown>;
-    expect(summary.total_interactions).toBe(2);
-    expect(summary.completed).toBe(1);
-    expect(summary.failed).toBe(1);
-
-    // Export with agent1's identity — all attestations included
-    // (export includes all, signed by the export identity)
-    const exported = await callTool(allTools, "reputation_export", {
-      format: "SANCTUARY_REP_V1",
-      identity_id: agent1.identity_id,
-    });
-    expect(exported.attestation_count).toBe(2);
   });
 
   it("identity list shows all created identities", async () => {

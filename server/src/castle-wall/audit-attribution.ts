@@ -9,7 +9,7 @@
  */
 
 import type { AuditEntry } from "../operational/audit-log.js";
-import { canonicalize } from "../mesh/canonical-json.js";
+import { canonicalize } from "../core/canonical-json.js";
 import {
   CASTLE_WALL_EVIDENCE_BASIS_DETAIL_KEY,
   CASTLE_WALL_EVIDENCE_BASIS_PRODUCER_SIGNED,

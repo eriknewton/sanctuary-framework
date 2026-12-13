@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * Sovereignty Audit Tool — Tests
  *
@@ -75,10 +76,10 @@ describe("Sovereignty Audit", () => {
       // default-off features (context-gating, ZK) are explicitly enabled.
       const result = analyzeSovereignty(env, config, ALL_FEATURES_ON);
 
-      // Sanctuary provides all four layers → score should be 100
-      expect(result.overall_score).toBe(100);
-      expect(result.sovereignty_level).toBe("full");
-      expect(result.gaps).toHaveLength(0);
+      // The retired reputation layer contributes zero of its former 20 points.
+      expect(result.overall_score).toBe(80);
+      expect(result.sovereignty_level).toBe("partial");
+      expect(result.gaps.map(g => g.id)).toEqual(["GAP-L4-001"]);
     });
 
     // Honesty (audit seam #5): a fresh install (context-gating + ZK default OFF)
@@ -109,7 +110,7 @@ describe("Sovereignty Audit", () => {
 
       // The numeric score is high enough to clear the >= 80 numeric cut, but the
       // optional layers are off, so the headline verdict must drop a band.
-      expect(result.overall_score).toBeGreaterThanOrEqual(80);
+      expect(result.overall_score).toBeGreaterThanOrEqual(60);
       expect(result.sovereignty_level).not.toBe("full");
       expect(result.sovereignty_level).toBe("partial");
       // The headline verdict and the gaps are mutually consistent: the very
@@ -120,14 +121,14 @@ describe("Sovereignty Audit", () => {
     // The level gate must NOT make "full" unreachable: a legitimately
     // fully-configured install (optional layers explicitly enabled) still reads
     // "full" at both the numeric and level layers.
-    it("reports sovereignty_level 'full' once the optional layers are enabled", () => {
+    it("keeps sovereignty partial while reputation is absent", () => {
       const env = makeFingerprint();
       const result = analyzeSovereignty(env, config, ALL_FEATURES_ON);
 
-      expect(result.overall_score).toBe(100);
+      expect(result.overall_score).toBe(80);
       expect(result.layers.l2_operational.context_gating).toBe(true);
       expect(result.layers.l3_selective_disclosure.zero_knowledge_proofs).toBe(true);
-      expect(result.sovereignty_level).toBe("full");
+      expect(result.sovereignty_level).toBe("partial");
     });
 
     // Honesty (audit seam #5): enabling only one optional feature scores
@@ -142,7 +143,7 @@ describe("Sovereignty Audit", () => {
 
       expect(ctxOnly).toBeGreaterThan(fresh);
       expect(both).toBeGreaterThan(ctxOnly);
-      expect(both).toBe(100);
+      expect(both).toBe(80);
     });
 
     it("scores near-zero for OpenClaw-only (no Sanctuary layers)", () => {
@@ -196,7 +197,7 @@ describe("Sovereignty Audit", () => {
       expect(l2Gaps.some((g) => g.id === "GAP-L2-001")).toBe(true);
     });
 
-    it("scores near-100 for full Sanctuary + OpenClaw", () => {
+    it("scores the retained layers with Sanctuary and OpenClaw", () => {
       const env = makeFingerprint({
         openclaw_detected: true,
         openclaw_config: makeOpenClawConfig({
@@ -208,8 +209,8 @@ describe("Sovereignty Audit", () => {
 
       const result = analyzeSovereignty(env, config, ALL_FEATURES_ON);
 
-      expect(result.overall_score).toBe(100);
-      expect(result.sovereignty_level).toBe("full");
+      expect(result.overall_score).toBe(80);
+      expect(result.sovereignty_level).toBe("partial");
       // No critical gaps when Sanctuary is fully active
       const criticalGaps = result.gaps.filter((g) => g.severity === "critical");
       expect(criticalGaps).toHaveLength(0);
@@ -233,7 +234,7 @@ describe("Sovereignty Audit", () => {
       });
 
       // ALL_FEATURES_ON isolates the audit-penalty math from the default-off
-      // feature scoring (audit seam #5): base 100, single finding -20 -> 80.
+      // feature scoring (audit seam #5): base 80, single finding -20 -> 80.
       const result = analyzeSovereignty(env, config, ALL_FEATURES_ON);
 
       expect(result.overall_score).toBeLessThanOrEqual(80);
@@ -255,11 +256,11 @@ describe("Sovereignty Audit", () => {
         },
       });
 
-      // ALL_FEATURES_ON: base 100, four findings cap penalty at 70 -> 30.
+      // ALL_FEATURES_ON: base 80, four findings cap penalty at 70 -> 10.
       const result = analyzeSovereignty(env, config, ALL_FEATURES_ON);
 
-      expect(result.overall_score).toBe(30);
-      expect(result.sovereignty_level).toBe("minimal");
+      expect(result.overall_score).toBe(10);
+      expect(result.sovereignty_level).toBe("none");
       expect(result.gaps.map((g) => g.id)).toContain("GAP-AUDIT-001");
     });
 
@@ -274,11 +275,11 @@ describe("Sovereignty Audit", () => {
         },
       });
 
-      // ALL_FEATURES_ON: base 100; 1 finding (-20) + export abort (-25) +
-      // bricked tools (-25) = -70 -> 30.
+      // ALL_FEATURES_ON: base 80; 1 finding (-20) + export abort (-25) +
+      // bricked tools (-25) = -70 -> 10.
       const result = analyzeSovereignty(env, config, ALL_FEATURES_ON);
 
-      expect(result.overall_score).toBe(30);
+      expect(result.overall_score).toBe(10);
       expect(result.overall_score).toBeLessThan(100);
       expect(result.gaps.map((g) => g.id)).toEqual(
         expect.arrayContaining(["GAP-AUDIT-001", "GAP-AUDIT-002", "GAP-AUDIT-003"])
@@ -635,10 +636,10 @@ describe("Sovereignty Audit", () => {
       expect(report).toContain("Meta Sev 1");
     });
 
-    it("does not include incident class for full Sanctuary (no gaps)", () => {
+    it("reports the retired reputation bound even with every retained feature enabled", () => {
       const env = makeFingerprint();
       const result = analyzeSovereignty(env, config, ALL_FEATURES_ON);
-      expect(result.gaps).toHaveLength(0);
+      expect(result.gaps.map(g => g.id)).toEqual(["GAP-L4-001"]);
     });
   });
 
@@ -650,9 +651,8 @@ describe("Sovereignty Audit", () => {
       });
 
       const result = analyzeSovereignty(env, config, ALL_FEATURES_ON);
-
-      expect(result.overall_score).toBe(100);
-      expect(result.sovereignty_level).toBe("full");
+      expect(result.overall_score).toBe(80);
+      expect(result.sovereignty_level).toBe("partial");
       // No OpenClaw-specific gaps
       const openclawGaps = result.gaps.filter((g) => g.openclaw_relevance !== null);
       expect(openclawGaps).toHaveLength(0);

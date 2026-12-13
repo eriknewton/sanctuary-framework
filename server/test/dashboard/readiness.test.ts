@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
 /**
  * /api/readiness contract tests (Dashboard Server Lifecycle Hardening, brief D3).
  *
@@ -77,7 +78,7 @@ describe("/api/readiness (auth-gated, brief D3)", () => {
     handle = await startForTest({ authToken: "secret-xyz" });
     const res = await fetch(`${handle.url}/api/readiness`);
     expect(res.status).toBe(401);
-    const body = await res.json();
+    const body = (await res.json() as Record<string, unknown>);
     expect(body.error).toBe("unauthorized");
     // It must not leak readiness in the unauthorized body.
     expect(body.ready).toBeUndefined();
@@ -104,7 +105,7 @@ describe("/api/readiness (auth-gated, brief D3)", () => {
       headers: { Authorization: "Bearer secret-xyz" },
     });
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = (await res.json() as Record<string, unknown>);
     expect(Object.keys(body).sort()).toEqual(["ready", "supervisor"]);
     expect(["locked", "serving"]).toContain(body.ready);
     expect(["wired", "unwired", "n/a"]).toContain(body.supervisor);
@@ -117,7 +118,7 @@ describe("/api/readiness (auth-gated, brief D3)", () => {
       headers: { Authorization: "Bearer secret-xyz" },
     });
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = (await res.json() as Record<string, unknown>);
     expect(body.ready).toBe("locked");
     // "n/a" is honest in THIS mode: the co-located/unified read-aggregator
     // dashboard has NO Protect launch route at all, so an absent supervisor
@@ -137,7 +138,7 @@ describe("/api/readiness (auth-gated, brief D3)", () => {
       headers: { Authorization: "Bearer secret-xyz" },
     });
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = (await res.json() as Record<string, unknown>);
     expect(body.ready).toBe("serving");
     // Honest "n/a" for the read-aggregator mode (no Protect launch route);
     // see the locked-case comment above.
@@ -150,7 +151,7 @@ describe("/api/readiness (auth-gated, brief D3)", () => {
     handle = await startForTest();
     const res = await fetch(`${handle.url}/api/readiness`);
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = (await res.json() as Record<string, unknown>);
     expect(Object.keys(body).sort()).toEqual(["ready", "supervisor"]);
   });
 
@@ -158,10 +159,10 @@ describe("/api/readiness (auth-gated, brief D3)", () => {
     handle = await startForTest({ authToken: "secret-xyz" });
     const res = await fetch(`${handle.url}/api/health`);
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = (await res.json() as Record<string, unknown>);
     expect(Object.keys(body).sort()).toEqual(["instance", "mode", "ok", "since"]);
     expect(typeof body.instance).toBe("string");
-    expect(body.instance.length).toBeGreaterThan(0);
+    expect((body.instance as string).length).toBeGreaterThan(0);
     expect(typeof body.since).toBe("number");
     // The oracle fields are auth-gated on /api/readiness; never here.
     expect(body.ready).toBeUndefined();
@@ -171,8 +172,8 @@ describe("/api/readiness (auth-gated, brief D3)", () => {
   it("instance is STABLE across polls within one process and matches the shared source", async () => {
     handle = await startForTest();
     const [a, b] = await Promise.all([
-      fetch(`${handle.url}/api/health`).then((r) => r.json()),
-      fetch(`${handle.url}/api/health`).then((r) => r.json()),
+      fetch(`${handle.url}/api/health`).then(async (r) => await r.json() as { instance: string; since: number }),
+      fetch(`${handle.url}/api/health`).then(async (r) => await r.json() as { instance: string; since: number }),
     ]);
     expect(a.instance).toBe(b.instance);
     // The handler reads the single shared module-level source, not a per-call
@@ -212,7 +213,7 @@ describe("/api/readiness (auth-gated, brief D3)", () => {
     // Its own /api/health still carries the per-process restart signal.
     const health = await fetch(`${multi.url}/api/health`);
     expect(health.status).toBe(200);
-    const body = await health.json();
+    const body = (await health.json() as Record<string, unknown>);
     expect(body.ok).toBe(true);
     expect(body.mode).toBe("multi");
     expect(typeof body.instance).toBe("string");

@@ -246,16 +246,12 @@ export function buildHealthEvidenceReport(input: BuildHealthEvidenceInput): Heal
         proof_emitted_in_window: false,
       },
       l4: {
-        // Honesty (audit seam #4 / #11): reputation telemetry is unavailable,
-        // so reserve "active" for an observed reputation operation. Report
-        // "unknown" (configured, unverified) while nothing has exercised the
-        // layer. This is the self-claim ASSURANCE_MATRIX row 16 said was
-        // removed, now actually removed from the evidence report.
-        status: "unknown",
-        evidence: `${input.config.reputation.mode} reputation mode configured; interaction telemetry unavailable (configured, unverified)`,
-        mode: input.config.reputation.mode,
+        // The retired reputation subsystem cannot provide live or portable evidence.
+        status: "inactive",
+        evidence: "Reputation is unavailable",
+        mode: "none",
         interaction_count: "unknown",
-        reputation_exportable: true,
+        reputation_exportable: false,
       },
     },
     degradations,

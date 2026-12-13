@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * Integration Test: Full Sovereignty Flow
  *
@@ -18,7 +19,6 @@ import { StateStore } from "../../src/cognitive/state-store.js";
 import { AuditLog } from "../../src/operational/audit-log.js";
 import { createL1Tools } from "../../src/cognitive/tools.js";
 import { createL3Tools } from "../../src/disclosure/tools.js";
-import { createL4Tools } from "../../src/reputation/tools.js";
 
 /**
  * Helper: invoke an MCP tool handler by name and return parsed JSON result.
@@ -35,7 +35,7 @@ async function callTool(
 }
 
 describe("Full Sovereignty Flow", () => {
-  it("identity → state → attest → commit → reputation → export → import", async () => {
+  it("identity → state → signatures → disclosure", async () => {
     // ── Setup: Instance A (the "source" harness) ───────────────────────
     const storageA = new MemoryStorage();
     const masterKeyA = generateRandomKey();
@@ -48,8 +48,7 @@ describe("Full Sovereignty Flow", () => {
     await idMgrA.load();
 
     const { tools: l3Tools } = createL3Tools(storageA, masterKeyA, auditLogA);
-    const { tools: l4Tools } = createL4Tools(storageA, masterKeyA, idMgrA, auditLogA);
-    const allToolsA = [...l1Tools, ...l3Tools, ...l4Tools];
+    const allToolsA = [...l1Tools, ...l3Tools];
 
     // ── Step 1: L1 — Create Identity ───────────────────────────────────
     const identity = await callTool(allToolsA, "identity_create", {
@@ -154,140 +153,5 @@ describe("Full Sovereignty Flow", () => {
     expect(decisions.find((d) => d.field === "strategy")!.action).toBe("withhold");
     expect(decisions.find((d) => d.field === "unknown_field")!.action).toBe("withhold");
 
-    // ── Step 10: L4 — Record Reputation ────────────────────────────────
-    const rep1 = await callTool(allToolsA, "reputation_record", {
-      interaction_id: "txn-alpha-001",
-      counterparty_did: "did:key:counterparty-beta",
-      outcome: {
-        type: "transaction",
-        result: "completed",
-        metrics: { fulfillment_rate: 1.0, response_time_ms: 450 },
-      },
-      context: "commerce",
-      identity_id: identityId,
-    });
-    expect(rep1.attestation_id).toBeTruthy();
-    expect(rep1.self_attestation).toBeTruthy();
-
-    const rep2 = await callTool(allToolsA, "reputation_record", {
-      interaction_id: "txn-alpha-002",
-      counterparty_did: "did:key:counterparty-gamma",
-      outcome: {
-        type: "negotiation",
-        result: "completed",
-        metrics: { fulfillment_rate: 0.85, response_time_ms: 1200 },
-      },
-      context: "commerce",
-      identity_id: identityId,
-    });
-    expect(rep2.attestation_id).toBeTruthy();
-
-    // ── Step 11: L4 — Query Reputation ─────────────────────────────────
-    const repQuery = await callTool(allToolsA, "reputation_query", {
-      context: "commerce",
-    });
-    const summary = repQuery.summary as Record<string, unknown>;
-    expect(summary.total_interactions).toBe(2);
-    expect(summary.completed).toBe(2);
-    const metrics = summary.aggregate_metrics as Record<string, Record<string, number>>;
-    expect(metrics.fulfillment_rate.mean).toBeCloseTo(0.925);
-    expect(metrics.response_time_ms.mean).toBeCloseTo(825);
-
-    // ── Step 12: L4 — Export Reputation ────────────────────────────────
-    const exportResult = await callTool(allToolsA, "reputation_export", {
-      format: "SANCTUARY_REP_V1",
-      identity_id: identityId,
-    });
-    expect(exportResult.attestation_count).toBe(2);
-    expect(exportResult.bundle).toBeTruthy();
-    expect(exportResult.bundle_hash).toBeTruthy();
-
-    // ── Step 13: Import into Instance B (different harness) ────────────
-    const storageB = new MemoryStorage();
-    const masterKeyB = generateRandomKey();
-    const stateStoreB = new StateStore(storageB, masterKeyB);
-    const auditLogB = new AuditLog(storageB, masterKeyB);
-
-    const { tools: l1ToolsB, identityManager: idMgrB } = createL1Tools(
-      stateStoreB, storageB, masterKeyB, "recovery-key", auditLogB
-    );
-    await idMgrB.load();
-    const { tools: l4ToolsB } = createL4Tools(storageB, masterKeyB, idMgrB, auditLogB);
-    const allToolsB = [...l1ToolsB, ...l4ToolsB];
-
-    // Create an identity in Instance B so we can work with it
-    await callTool(allToolsB, "identity_create", {
-      label: "instance-b-identity",
-    });
-
-    // For cross-instance import with signature verification, Instance B
-    // must know Instance A's public key. In production this happens via
-    // federation or explicit key exchange. Here we simulate it by
-    // registering A's public identity in B's identity manager.
-    for (const aPub of idMgrA.list()) {
-      await idMgrB.save({
-        identity_id: aPub.identity_id,
-        label: aPub.label + "-imported",
-        public_key: aPub.public_key,
-        did: aPub.did,
-        created_at: aPub.created_at,
-        key_type: aPub.key_type,
-        key_protection: "recovery-key",
-        encrypted_private_key: { ct: "", iv: "", tag: "" },
-      } as any);
-    }
-
-    // Import the bundle — signature verification is always enforced.
-    // Instance B can verify because we registered A's public key above.
-    const importResult = await callTool(allToolsB, "reputation_import", {
-      bundle: exportResult.bundle,
-    });
-    expect(importResult.imported_attestations).toBe(2);
-    expect(importResult.invalid_attestations).toBe(0);
-
-    // Verify imported reputation is queryable in Instance B
-    const repQueryB = await callTool(allToolsB, "reputation_query", {});
-    const summaryB = repQueryB.summary as Record<string, unknown>;
-    expect(summaryB.total_interactions).toBe(2);
-    expect(summaryB.completed).toBe(2);
-
-    // ── Step 14: Verify Zero Plaintext Leakage ─────────────────────────
-    const sensitiveStrings = [
-      "moderate",
-      "risk_tolerance",
-      "max_transaction",
-      "preferred_counterparties",
-      "did:key:trusted1",
-      "I authorize transaction XYZ-789",
-      "I am authorized for transactions up to $5,000",
-      "Commerce Negotiation Policy",
-      "spending_limit",
-    ];
-
-    // Scan Instance A storage
-    for (const ns of ["agent-memory", "_identities", "_commitments", "_policies", "_reputation", "_audit"]) {
-      const entries = await storageA.list(ns);
-      for (const entry of entries) {
-        const raw = await storageA.read(ns, entry.key);
-        if (!raw) continue;
-        const rawStr = new TextDecoder().decode(raw);
-        for (const secret of sensitiveStrings) {
-          expect(rawStr).not.toContain(secret);
-        }
-      }
-    }
-
-    // Scan Instance B storage
-    for (const ns of ["_identities", "_reputation", "_audit"]) {
-      const entries = await storageB.list(ns);
-      for (const entry of entries) {
-        const raw = await storageB.read(ns, entry.key);
-        if (!raw) continue;
-        const rawStr = new TextDecoder().decode(raw);
-        for (const secret of sensitiveStrings) {
-          expect(rawStr).not.toContain(secret);
-        }
-      }
-    }
-  }, 30_000);
+  });
 });

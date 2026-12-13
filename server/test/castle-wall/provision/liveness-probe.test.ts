@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -646,7 +647,7 @@ describe("Telegram liveness probe config", () => {
                   await options.onDescriptorVerified?.(info);
                 },
               }),
-          } as unknown as Parameters<typeof readTelegramLivenessProbeConfigFromFortress>[0]["fs"],
+          },
         }),
       ).rejects.toMatchObject({ code: "config_unreadable" });
     } finally {

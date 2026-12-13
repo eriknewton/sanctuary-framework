@@ -1,4 +1,5 @@
-// fail-before-exempt: this PR's only edit here adds "l4-known-signers" to DEFERRED_LAYER_TOKEN_FIXTURES (Exit V2 drill F2, 2026-08-22/23) - a reconciliation-list entry that stays internally consistent (classification + deferred list agree) whether or not reputation/known-signers-store.ts exists, so this file cannot fail-before by construction; the new behavior itself is covered fail-before by test/exit/exit-known-signers.test.ts and test/structure/reserved-namespace-single-source.test.ts
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * Phase-0 at-rest decrypt fixtures — the byte-level rename safety net.
  *
@@ -54,8 +55,6 @@ import type { StorageBackend } from "../../src/storage/interface.js";
 import { ContextGatePolicyStore } from "../../src/operational/context-gate.js";
 import { PolicyStore as DisclosurePolicyStore } from "../../src/disclosure/policies.js";
 import { CommitmentStore } from "../../src/disclosure/commitments.js";
-import { ReputationStore } from "../../src/reputation/reputation-store.js";
-import { TrapStore } from "../../src/honeypot/trap-store.js";
 import {
   FIXTURE_MASTER_KEY,
   FIXTURE_FORTRESS_ID,
@@ -83,8 +82,6 @@ const SELECTED_LAYER_TOKEN_FIXTURES = [
   "l2-context-gate",
   "l3-policies",
   "l3-commitments",
-  "l4-reputation",
-  "l2-honeypot-trap-v1",
 ] as const;
 
 /**
@@ -100,6 +97,8 @@ const SELECTED_LAYER_TOKEN_FIXTURES = [
  * here.
  */
 const DEFERRED_LAYER_TOKEN_FIXTURES = [
+  "l4-reputation", // Legacy rotation label; the owning feature has been removed.
+  "l2-honeypot-trap-v1", // Legacy rotation label; the owning feature has been removed.
   "l2-privacy-policies-v1",
   "l2-privacy-placeholders",
   "l2-sentinel-finding-v1",
@@ -161,40 +160,6 @@ const READERS: Record<
     expect(stored!.value).toBe("fixture-secret-value");
     expect(stored!.committed_at).toBe("2026-01-01T00:00:00.000Z");
   },
-  "l4-reputation": async (storage, masterKey) => {
-    // loadAllForTierScoring returns the FULL decrypted StoredAttestations, so we
-    // can assert the controlled payload survived. (The attestation_id + timestamp
-    // are wall-clock at write time and not asserted; the fixture key, context,
-    // outcome, counterparty + metrics are.) Under a wrong key the paginated
-    // loader swallows the decrypt failure and yields nothing, so length !== 1
-    // and this rejects — the wrong-key signal.
-    const store = new ReputationStore(storage, masterKey);
-    const all = await store.loadAllForTierScoring();
-    expect(all.length).toBe(1);
-    const data = all[0]!.attestation.data;
-    expect(data.context).toBe("fixture-context");
-    expect(data.outcome_type).toBe("transaction");
-    expect(data.outcome_result).toBe("completed");
-    expect(data.counterparty_did).toBe("did:key:fixture-counterparty");
-    expect(data.metrics.score).toBe(42);
-    expect(data.sovereignty_tier).toBe("self-attested");
-  },
-  "l2-honeypot-trap-v1": async (storage, masterKey) => {
-    // TrapStore.loadAll rehydrates every persisted, AAD-bound TrapSpec. Under a
-    // wrong key (or a changed HKDF label) decode() fails AEAD and drops the
-    // record, so loadAll returns [] and length !== 1 rejects — the rename signal.
-    const store = new TrapStore({
-      storage,
-      masterKey,
-      fortressId: FIXTURE_FORTRESS_ID,
-    });
-    const specs = await store.loadAll();
-    expect(specs.length).toBe(1);
-    expect(specs[0]!.trap_id).toBe("fixture-trap");
-    expect(specs[0]!.trap_class).toBe("http_endpoint");
-    expect(specs[0]!.trigger.kind).toBe("http_endpoint");
-    expect(specs[0]!.english_text).toBe("fixture honeypot trap");
-  },
 };
 
 describe("at-rest decrypt fixtures (pre-change ciphertext must still read)", () => {
@@ -246,7 +211,7 @@ describe("at-rest decrypt fixtures (pre-change ciphertext must still read)", () 
       claimsFixture.length,
       "no label in hkdf-label-classification.json is marked fixture:true — " +
         "the rename-trap labels must keep real fixtures",
-    ).toBeGreaterThanOrEqual(5);
+    ).toBeGreaterThanOrEqual(4); // State, context-gate, disclosure policies and commitments remain.
 
     for (const entry of claimsFixture) {
       expect(
@@ -295,7 +260,7 @@ describe("at-rest decrypt fixtures (pre-change ciphertext must still read)", () 
       .map((l) => l.label)
       .sort();
 
-    const declaredDeferred = [...DEFERRED_LAYER_TOKEN_FIXTURES].sort();
+    const declaredDeferred: string[] = [...DEFERRED_LAYER_TOKEN_FIXTURES].sort();
 
     // Equality both ways gives a precise diff message on failure.
     const missingFromList = actualDeferred.filter(

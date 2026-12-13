@@ -89,12 +89,15 @@ fn business_accept_arm_uses_checked_peer_credentials() {
     found.sort();
     // The scanner names a definition's own `fn` header as the empty function.
     let expected: Vec<_> = [
-        "",
-        "business_peer_credentials_refuse_short_and_nonpositive_pid",
-        "run_accept_loop",
+        ("ipc/server.rs", ""),
+        ("ipc/server.rs", "run_accept_loop"),
+        (
+            "ipc/server/tests.rs",
+            "business_peer_credentials_refuse_short_and_nonpositive_pid",
+        ),
     ]
     .into_iter()
-    .map(|f| ("ipc/server.rs".to_string(), f.to_string()))
+    .map(|(file, f)| (file.to_string(), f.to_string()))
     .collect();
     // The definition, its credential test and the accept loop are the whole set; a second
     // production caller or a lost accept-loop call changes this set.

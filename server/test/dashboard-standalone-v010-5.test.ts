@@ -1,3 +1,6 @@
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
+import type { buildSovereigntyView } from "../src/principal-policy/sovereignty-view.js";
+type SovereigntyView = ReturnType<typeof buildSovereigntyView>;
 /**
  * Sanctuary MCP Server — v0.10.5 dashboard route-table regression
  *
@@ -76,43 +79,19 @@ async function seedTenant(storagePath: string, passphrase: string): Promise<void
  * (`API_BASE + '/api/foo'` → `/api/foo`).
  */
 function extractCalledPaths(html: string): { fetches: string[]; eventSources: string[] } {
+  const configMatch = /<script id="dashboard-config" type="application\/json">([^]*?)<\/script>/.exec(html);
+  if (!configMatch) throw new Error("Unified console config missing");
+  const config = JSON.parse(configMatch[1]!) as { hubApiBase: string; streamUrl: string };
   const fetches = new Set<string>();
-  const eventSources = new Set<string>();
-
-  // fetch('<path>'  OR  fetch(API_BASE + '<path>'  OR  fetch("<path>"  ...
-  const fetchRe = /\bfetch\(\s*(?:API_BASE\s*\+\s*)?['"]([^'"]+)['"]/g;
-  let m: RegExpExecArray | null;
-  while ((m = fetchRe.exec(html)) !== null) {
-    fetches.add(m[1]!);
+  // Read the entire startup panel registry, including its shared hub prefix.
+  const startup = html.slice(html.indexOf("const panelJobs = ["), html.indexOf("const policyPanelJob ="));
+  for (const match of startup.matchAll(/paths: \[\s*(?:(HUB|POLICY)\s*\+\s*)?"([^"]+)"\s*\]/g)) {
+    const prefix = match[1] === "HUB" ? config.hubApiBase : match[1] === "POLICY" ? "/api/policy" : "";
+    fetches.add(prefix + match[2]!);
   }
-
-  // fetchAPI('<endpoint>')  → endpoint already starts with /api/...
-  const fetchApiRe = /\bfetchAPI\(\s*['"]([^'"]+)['"]/g;
-  while ((m = fetchApiRe.exec(html)) !== null) {
-    fetches.add(m[1]!);
-  }
-
-  // new EventSource(API_BASE + '<path>'  OR  new EventSource('<path>'
-  const esRe = /\bnew\s+EventSource\(\s*(?:API_BASE\s*\+\s*)?['"]([^'"]+)['"]/g;
-  while ((m = esRe.exec(html)) !== null) {
-    eventSources.add(m[1]!);
-  }
-
-  // Also catch the fortress-view variant where the URL is built up into a
-  // local variable: `const url = API_BASE + '<path>' + ...`. The endpoint
-  // we care about is the literal path between the quotes.
-  const fortressUrlRe = /API_BASE\s*\+\s*['"](\/[^'"+]+)['"][\s\+]/g;
-  while ((m = fortressUrlRe.exec(html)) !== null) {
-    // Heuristic: only treat as an EventSource path if `EventSource` appears
-    // on the next ~5 lines after the URL definition. Otherwise it's a
-    // regular fetch concatenation that the fetchRe already captured.
-    const tail = html.slice(m.index, m.index + 400);
-    if (/EventSource\(/.test(tail)) {
-      eventSources.add(m[1]!);
-    }
-  }
-
-  return { fetches: [...fetches], eventSources: [...eventSources] };
+  expect(html).toContain('credentialedReadUrl(STREAM + sessionQuery, "GET")');
+  expect(html).toContain("new EventSource(url)");
+  return { fetches: [...fetches], eventSources: [config.streamUrl] };
 }
 
 describe("v0.10.5: dashboard panels populate — route table matches HTML calls", () => {
@@ -136,7 +115,7 @@ describe("v0.10.5: dashboard panels populate — route table matches HTML calls"
     delete process.env.SANCTUARY_DASHBOARD_PORT;
   });
 
-  it("REGRESSION: every fetch + EventSource target in the served legacy dashboard HTML maps to a mounted route", async () => {
+  it("REGRESSION: every startup panel and EventSource target in the unified console maps to a mounted route", async () => {
     await seedTenant(root, "v010-5-passphrase");
     process.env.SANCTUARY_STORAGE_PATH = root;
 
@@ -273,7 +252,7 @@ describe("v0.10.5: dashboard panels populate — route table matches HTML calls"
 
     const res = await fetch(`http://127.0.0.1:${port}/api/sovereignty`);
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = (await res.json() as SovereigntyView);
     expect(body).toHaveProperty("score");
     expect(body).toHaveProperty("layers");
     expect(body.layers).toHaveProperty("l1");
@@ -322,7 +301,7 @@ describe("v0.10.5: dashboard panels populate — route table matches HTML calls"
 
     const res = await fetch(`http://127.0.0.1:${port}/api/sovereignty`);
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = (await res.json() as SovereigntyView);
 
     // The live wall is unproven on a fresh tenant — never "armed".
     expect(body.live_enforcement).toBeDefined();

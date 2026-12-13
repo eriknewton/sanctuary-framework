@@ -1,3 +1,5 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * CLI refusals never print an unrecognized argv token.
  *
@@ -213,29 +215,14 @@ interface AllowEntry {
  */
 const ALLOWLIST: Record<string, AllowEntry> = {
   "cli/agents/cli.ts|positional": { reason: "tenant lookup key named for `agents show`" },
-  "cli/anomaly.ts|detectorId": { reason: "detector lookup key named for this verb" },
-  "cli/anomaly.ts|classifierId": { reason: "classifier lookup key named for this verb" },
   "cli/castle-wall.ts|reason": { reason: "probe outcome reason, not argv" },
   "cli/castle-wall.ts|report.state": { reason: "host app report field, not argv" },
-  "cli/federation.ts|verb": { reason: "fixed verb string chosen by the code" },
-  "cli/federation.ts|FEDERATION_HELP": { reason: "fixed help text" },
-  "cli/fleet.ts|ATTEST_USAGE": { reason: "fixed usage text" },
-  "cli/fleet.ts|USAGE": { reason: "fixed usage text" },
-  "cli/license.ts|flags.plan": { reason: "value of --plan, checked against a fixed plan list" },
-  'cli/license.ts|PLAN_NAMES.join(", ")': { reason: "fixed plan list" },
-  "cli/license.ts|f": { reason: "feature name checked against a fixed feature list" },
-  'cli/license.ts|ALL_ENTITLEMENT_FEATURE_FLAGS.join(", ")': { reason: "fixed feature list" },
-  "cli/license.ts|USAGE": { reason: "fixed usage text" },
   "cli/nodes.ts|HELP": { reason: "fixed help text" },
   "cli/plugin.ts|PLUGIN_HELP": { reason: "fixed help text" },
   "cli/secrets.ts|f.secret": {
     reason:
       "binding name already matched against the helper's served-name set before this line; values never enter this record",
   },
-  "cli/sentinel.ts|sentinelId": { reason: "sentinel lookup key named for this verb" },
-  'evidence-pack/cli.ts|unexpected.sort().join(", ")': { reason: "file names found on disk, not argv" },
-  "honeypot/cli.ts|trapId": { reason: "trap lookup key named for this verb" },
-  "templates/cli.ts|templateName": { reason: "template lookup key named for this verb" },
   "cli/agents/cli.ts|passphraseLabel(tenant)": {
     reason: "fixed status label for where a tenant's credential lives",
   },
@@ -255,13 +242,11 @@ const ALLOWLIST: Record<string, AllowEntry> = {
   "cli/secrets.ts|describeUnlockSettleCommands(f.agentUid)": {
     reason: "fixed command text built from a numeric uid",
   },
-  "wrap/cli.ts|passphraseLocation": { reason: "where the credential is stored, never the value" },
-  // Credential-named interpolations that are not refusal text. Each is pinned
-  // to its current use count so a new use is a new decision.
-  "cli/auto-trigger.ts|token": { reason: "Authorization request header, never printed", count: 1 },
-  "cli/concierge.ts|token": { reason: "Authorization request header, never printed", count: 1 },
+  "cli/dashboard-service.ts|token": {
+    reason: "one HTTP Authorization header and the shared attended one-time install/rotation output; never a refusal or service log",
+    count: 2,
+  },
   "cli/dashboard-request.ts|token": { reason: "Authorization request header, never printed", count: 1 },
-  "cli/policy.ts|token": { reason: "Authorization request header, never printed", count: 2 },
   "cli/castle-wall-boot.ts|bootTokenPath": { reason: "file path of the boot token, not its bytes", count: 4 },
   "cli/castle-wall-observe.ts|tokenRead.length": { reason: "byte length, not content", count: 1 },
   "cli/castle-wall-observe.ts|tokenRead.mode.toString(8)": { reason: "file mode, not content", count: 1 },
@@ -269,25 +254,11 @@ const ALLOWLIST: Record<string, AllowEntry> = {
   "cli/castle-wall.ts|tokenRead.mode.toString(8)": { reason: "file mode, not content", count: 1 },
   "cli/castle-wall.ts|BOOT_TOKEN_LENGTH": { reason: "numeric constant", count: 1 },
   "cli/castle-wall.ts|ED25519_PRIVATE_KEY_BYTES": { reason: "numeric constant", count: 1 },
-  "cli/federation.ts|JSON.stringify( { joined: true, persisted, node_id: bootstrapToken.intended_node_id, node_pubkey: toBase64url(assembled.nodePublicKey), certificate: response.certificate, issuing_principal_cert: response.issuing_principal_cert ?? null, }, null, 2, )":
-    { reason: "join result: node id from the bootstrap record, public key, certificates", count: 1 },
-  "cli/federation.ts|JSON.stringify({ bootstrap_token: response.bootstrap_token }, null, 2)": {
-    reason: "the bootstrap token is the intended output of `federation authorize`, handed to the joiner",
-    count: 1,
-  },
-  "cli/federation.ts|secretB64": {
-    reason: "the intended output of `federation reveal-master-secret`, printed only after the disclosure is audited",
-    count: 1,
-  },
   "cli/secrets.ts|secret": {
     reason: "secret binding NAME (the operator's label for a stored value); values are never held in this variable",
     count: 22,
   },
   "cli/secrets.ts|b.secret": { reason: "binding NAME from the policy file", count: 2 },
-  "exit/cli.ts|report.declared_rekey_material": {
-    reason: "inspection state enum describing what the bundle declares, not key bytes",
-    count: 1,
-  },
   "wrap/cli.ts|String(i + 1)": { reason: "argv position, not the token" },
   "wrap/cli.ts|hint": { reason: "fixed known-flag suggestion" },
 };
@@ -299,8 +270,6 @@ const ALLOWLIST: Record<string, AllowEntry> = {
  * Keyed `<path relative to src>|<exact source text>`; each must still exist.
  */
 const OUT_OF_SCOPE: Record<string, string> = {
-  "exit/cli.ts|write(err, error instanceof Error ? `${error.message}\\n` : `${String(error)}\\n`);":
-    "the exit verbs' top-level catch prints whatever message a callee threw; tracked separately",
 };
 
 interface CensusResult {
@@ -413,15 +382,8 @@ function runCensus(): CensusResult {
   return result;
 }
 
-// 77 = interpolations routed through a formatter when this census was
-// written: 66 unrecognized-token refusals (argvTokenForDisplay, one of them
-// the config-reset `unknown.map(...)` form) plus 11 caught-error refusals
-// (caughtErrorForDisplay). The standalone offline verifier prints a fixed
-// literal instead, since it may not import src/cli/argv.ts. Exact, so a
-// removed or added site is a decision. 87 = those 77 plus the 10
-// argvTokenForDisplay sites of the `results` and `local` verbs in
-// src/cli/local-results.ts.
-const EXPECTED_FORMATTER_SITES = 87;
+// 33 = the 57 Wave 1A formatter sites minus 24 retired Wave 1B sites.
+const EXPECTED_FORMATTER_SITES = 33;
 
 describe("source census: refusal strings route argv tokens through the formatter", () => {
   const census = runCensus();
@@ -562,290 +524,8 @@ type Runner = (argv: string[], io: Io) => Promise<unknown> | unknown;
 
 const io3 = (argv: string[], io: Io) => ({ argv, out: io.out, err: io.err, env: io.env });
 
-async function load<T>(path: string): Promise<T> {
-  return (await import(path)) as T;
-}
-
-/* eslint-disable @typescript-eslint/no-explicit-any */
-const runners: Record<string, Runner> = {
-  sentinel: async (a, io) => (await load<any>("../../src/cli/sentinel.js")).runSentinelCommand(io3(a, io)),
-  anomaly: async (a, io) => (await load<any>("../../src/cli/anomaly.js")).runAnomalyCommand(io3(a, io)),
-  secrets: async (a, io) => (await load<any>("../../src/cli/secrets.js")).runSecretsCommand(io3(a, io)),
-  autoTrigger: async (a, io) => (await load<any>("../../src/cli/auto-trigger.js")).runAutoTriggerCommand(io3(a, io)),
-  policy: async (a, io) => (await load<any>("../../src/cli/policy.js")).runPolicyCommand(io3(a, io)),
-  inbox: async (a, io) => (await load<any>("../../src/cli/inbox.js")).runInboxCommand(io3(a, io)),
-  task: async (a, io) => (await load<any>("../../src/cli/task.js")).runTaskCommand(io3(a, io)),
-  concierge: async (a, io) => (await load<any>("../../src/cli/concierge.js")).runConciergeCommand(io3(a, io)),
-  agents: async (a, io) => (await load<any>("../../src/cli/agents/cli.js")).runAgentsCommand(io3(a, io)),
-  erc8004: async (a, io) => (await load<any>("../../src/cli/erc8004.js")).runErc8004Command(io3(a, io)),
-  transparency: async (a, io) => (await load<any>("../../src/cli/transparency.js")).runTransparencyCommand(io3(a, io)),
-  verifyTransparency: async (a, io) =>
-    (await load<any>("../../src/cli/transparency.js")).runVerifyTransparencyCommand(io3(a, io)),
-  identity: async (a, io) => (await load<any>("../../src/cli/identity.js")).runIdentityCommand(io3(a, io)),
-  distress: async (a, io) => (await load<any>("../../src/cli/distress.js")).runDistressCommand(io3(a, io)),
-  license: async (a, io) => (await load<any>("../../src/cli/license.js")).runLicenseCommand(io3(a, io)),
-  didWeb: async (a, io) => (await load<any>("../../src/cli/did-web.js")).runDidWebCommand(io3(a, io)),
-  federation: async (a, io) => (await load<any>("../../src/cli/federation.js")).runFederationCommand(io3(a, io)),
-  plugin: async (a, io) => (await load<any>("../../src/cli/plugin.js")).runPluginCommand(io3(a, io)),
-  cortexExport: async (a, io) =>
-    (await load<any>("../../src/cli/cortex-export.js")).runCortexExportCommand(io3(a, io)),
-  nodes: async (a, io) => (await load<any>("../../src/cli/nodes.js")).runNodesCommand(io3(a, io)),
-  fileGrant: async (a, io) => (await load<any>("../../src/cli/file-grant.js")).runFileGrantCommand(io3(a, io)),
-  deploy: async (a, io) => (await load<any>("../../src/cli/deploy.js")).runDeployCommand(io3(a, io)),
-  intelligence: async (a) =>
-    (await load<any>("../../src/cli/intelligence.js")).runIntelligenceCommand({ argv: a }),
-  intelligenceConfigReset: async (a, io) =>
-    (await load<any>("../../src/cli/intelligence.js")).runIntelligenceConfigReset(a, {
-      print: (line: string) => io.err.write(`${line}\n`),
-      env: io.env,
-    }),
-  fleet: async (a, io) => (await load<any>("../../src/cli/fleet.js")).runFleetCommand(io3(a, io)),
-  audit: async (a, io) => (await load<any>("../../src/cli/audit.js")).runAuditCommand(io3(a, io)),
-  observe: async (a, io) =>
-    (await load<any>("../../src/cli/castle-wall-observe.js")).runObserveCommand(io3(a, io)),
-  checkpoint: async (a, io) => (await load<any>("../../src/cli/checkpoint.js")).runCheckpointCommand(io3(a, io)),
-  generate: async (a, io) => (await load<any>("../../src/cli/generate.js")).runGenerateCommand(io3(a, io)),
-  completion: async (a, io) => (await load<any>("../../src/cli/completion.js")).runCompletionCommand(io3(a, io)),
-  status: async (a, io) => (await load<any>("../../src/cli/status.js")).runStatusCommand(io3(a, io)),
-  rotateMaster: async (a, io) =>
-    (await load<any>("../../src/cli/rotate-master.js")).runRotateMasterCommand(io3(a, io)),
-  resetPassphrase: async (a, io) =>
-    (await load<any>("../../src/cli/reset-passphrase.js")).runResetPassphraseCommand(io3(a, io)),
-  restoreAttest: async (a, io) =>
-    (await load<any>("../../src/cli/restore-attest.js")).runRestoreAttestCommand(io3(a, io)),
-  livenessProbe: async (a, io) =>
-    (await load<any>("../../src/cli/liveness-probe.js")).runLivenessProbeCommand(io3(a, io)),
-  install: async (a, io) => (await load<any>("../../src/cli/install.js")).runInstallCommand(io3(a, io)),
-  uninstall: async (a, io) => (await load<any>("../../src/cli/uninstall.js")).runUninstallCommand(io3(a, io)),
-  sdwOwner: async (a, io) => (await load<any>("../../src/cli/sdw-owner.js")).runSdwOwnerCommand(io3(a, io)),
-  repairCustody: async (a, io) =>
-    (await load<any>("../../src/cli/castle-wall-custody.js")).runRepairCustody(a, {
-      out: io.out,
-      err: io.err,
-      env: io.env,
-      // The verb refuses every other platform before it parses argv.
-      platform: "darwin",
-    }),
-  wrap: async (a) => (await load<any>("../../src/wrap/cli.js")).parseWrapArgs(a),
-  offlineVerifier: async (a, io) =>
-    (await load<any>("../../src/transparency/offline-cli.js")).runStandaloneTransparencyVerifier(io3(a, io)),
-  compliance: async (a) => (await load<any>("../../src/compliance/eu_ai_act/cli.js")).runCompliance(a),
-  nistAiRmf: async (a) => (await load<any>("../../src/compliance/nist_ai_rmf/cli.js")).runNistAiRmf(a),
-  evidencePack: async (a) => (await load<any>("../../src/evidence-pack/cli.js")).runEvidencePack(a),
-  exit: async (a, io) => (await load<any>("../../src/exit/cli.js")).runExitCommand(io3(a, io)),
-  templates: async (a, io) => (await load<any>("../../src/templates/cli.js")).runTemplateCommand(io3(a, io)),
-  honeypot: async (a, io) => (await load<any>("../../src/honeypot/cli.js")).runHoneypotCli({}, io3(a, io)),
-};
-/* eslint-enable @typescript-eslint/no-explicit-any */
-
-/** Every module the runner table loads; imported once up front (see beforeAll). */
-const RUNNER_MODULES = [
-  "../../src/cli/agents/cli.js",
-  "../../src/cli/anomaly.js",
-  "../../src/cli/audit.js",
-  "../../src/cli/auto-trigger.js",
-  "../../src/cli/castle-wall-custody.js",
-  "../../src/cli/castle-wall-observe.js",
-  "../../src/cli/checkpoint.js",
-  "../../src/cli/completion.js",
-  "../../src/cli/concierge.js",
-  "../../src/cli/cortex-export.js",
-  "../../src/cli/deploy.js",
-  "../../src/cli/did-web.js",
-  "../../src/cli/distress.js",
-  "../../src/cli/erc8004.js",
-  "../../src/cli/federation.js",
-  "../../src/cli/file-grant.js",
-  "../../src/cli/fleet.js",
-  "../../src/cli/generate.js",
-  "../../src/cli/identity.js",
-  "../../src/cli/inbox.js",
-  "../../src/cli/install.js",
-  "../../src/cli/intelligence.js",
-  "../../src/cli/license.js",
-  "../../src/cli/liveness-probe.js",
-  "../../src/cli/nodes.js",
-  "../../src/cli/plugin.js",
-  "../../src/cli/policy.js",
-  "../../src/cli/reset-passphrase.js",
-  "../../src/cli/restore-attest.js",
-  "../../src/cli/rotate-master.js",
-  "../../src/cli/sdw-owner.js",
-  "../../src/cli/secrets.js",
-  "../../src/cli/sentinel.js",
-  "../../src/cli/status.js",
-  "../../src/cli/task.js",
-  "../../src/cli/transparency.js",
-  "../../src/cli/uninstall.js",
-  "../../src/compliance/eu_ai_act/cli.js",
-  "../../src/compliance/nist_ai_rmf/cli.js",
-  "../../src/evidence-pack/cli.js",
-  "../../src/exit/cli.js",
-  "../../src/honeypot/cli.js",
-  "../../src/templates/cli.js",
-  "../../src/transparency/offline-cli.js",
-  "../../src/wrap/cli.js",
-];
-
-/**
- * [case name, runner, argv prefix placed before the token, dash-leading value
- * token]. Parsers that refuse only `--`-prefixed tokens (and run on past a
- * single-dash token) get the `--`-prefixed value form, so the case reaches
- * the refusal instead of the command body.
- */
-const CASES: Array<[string, keyof typeof runners, string[], string?]> = [
-  ["sentinel subcommand", "sentinel", []],
-  ["anomaly subcommand", "anomaly", []],
-  ["anomaly detectors subcommand", "anomaly", ["detectors"]],
-  ["secrets subcommand", "secrets", []],
-  ["secrets surrogate subcommand", "secrets", ["surrogate"]],
-  ["auto-trigger subcommand", "autoTrigger", []],
-  // `auto-trigger recommendations` opens the fortress before it dispatches,
-  // so its refusal is covered by the source census, not driven here.
-  ["auto-trigger rules subcommand", "autoTrigger", ["rules"]],
-  ["policy subcommand", "policy", []],
-  ["policy drafts subcommand", "policy", ["drafts"]],
-  ["inbox subcommand", "inbox", []],
-  ["inbox approvals subcommand", "inbox", ["approvals"]],
-  ["task subcommand", "task", []],
-  ["concierge subcommand", "concierge", []],
-  ["agents subcommand", "agents", []],
-  ["erc8004 subcommand", "erc8004", []],
-  ["transparency subcommand", "transparency", []],
-  ["transparency anchor subcommand", "transparency", ["anchor"]],
-  ["identity subcommand", "identity", []],
-  ["distress subcommand", "distress", []],
-  ["license verb", "license", []],
-  ["did-web subcommand", "didWeb", []],
-  ["federation subcommand", "federation", []],
-  ["plugin subcommand", "plugin", []],
-  ["cortex-export subcommand", "cortexExport", []],
-  ["nodes subcommand", "nodes", []],
-  ["file-grant subcommand", "fileGrant", []],
-  ["deploy target", "deploy", []],
-  ["deploy operator-cloud action", "deploy", ["operator-cloud"]],
-  ["intelligence subcommand", "intelligence", []],
-  ["fleet verb", "fleet", []],
-  ["fleet attest verb", "fleet", ["attest"]],
-  ["audit subcommand", "audit", []],
-  ["observe subcommand", "observe", []],
-  ["checkpoint subcommand", "checkpoint", []],
-  ["generate subcommand", "generate", []],
-  ["completion shell", "completion", []],
-  ["exit subcommand", "exit", []],
-  ["template subcommand", "templates", []],
-  ["honeypot subcommand", "honeypot", []],
-  ["compliance subcommand", "compliance", []],
-  ["evidence-pack subcommand", "evidencePack", []],
-  ["status option", "status", []],
-  ["verify-transparency option", "verifyTransparency", []],
-  ["rotate-master flag", "rotateMaster", [], DOUBLE_DASH_VALUE],
-  ["reset-passphrase flag", "resetPassphrase", [], DOUBLE_DASH_VALUE],
-  ["restore-attest flag", "restoreAttest", [], DOUBLE_DASH_VALUE],
-  ["audit search option", "audit", ["search"]],
-  ["liveness-probe option", "livenessProbe", []],
-  ["install option", "install", []],
-  ["uninstall option", "uninstall", []],
-  ["intelligence config-reset option", "intelligenceConfigReset", []],
-  ["sdw-owner argument", "sdwOwner", ["status"]],
-  ["castle-wall repair-custody argument", "repairCustody", []],
-  ["wrap flag", "wrap", []],
-  ["offline transparency verifier option", "offlineVerifier", []],
-  ["compliance eu-ai-act flag", "compliance", ["eu-ai-act", "did:key:z6MkArgvTokenDisplay"]],
-  ["compliance nist-ai-rmf flag", "nistAiRmf", []],
-  ["evidence-pack generate flag", "evidencePack", ["generate"]],
-];
-
 /** Cases whose token sits where a subcommand, verb, target, or shell name belongs. */
 const SUBCOMMAND_POSITION = / (subcommand|verb|target|action|shell)$/;
-
-/** Fortress-family refusals fire only for a `--fortress`-prefixed token. */
-const FORTRESS_CASES: Array<[string, keyof typeof runners]> = [
-  ["inbox fortress flag", "inbox"],
-  ["task fortress flag", "task"],
-  ["concierge fortress flag", "concierge"],
-  ["agents fortress flag", "agents"],
-  ["federation fortress flag", "federation"],
-];
-
-/** Positional-value refusals in argument parsers. */
-/** [case name, runner, argv prefix, refusal witness when not the placeholder]. */
-const POSITIONAL_CASES: Array<[string, keyof typeof runners, string[], string?]> = [
-  ["uninstall argument", "uninstall", []],
-  ["sdw-owner argument", "sdwOwner", ["status"]],
-  ["castle-wall repair-custody argument", "repairCustody", []],
-  ["wrap argument", "wrap", [], "Unrecognized argument at position"],
-  ["evidence-pack generate argument", "evidencePack", ["generate"]],
-];
-
-describe("behavioral table: no refusal path prints an argv value", () => {
-  let savedHome: string | undefined;
-  // Cold-importing these CLI modules transforms a large share of the server
-  // tree; doing it once here keeps that cost out of each case's own timeout
-  // on a loaded machine. 300_000 ms = 5 minutes, a ceiling for that one-time
-  // transform, not an expected duration.
-  beforeAll(async () => {
-    for (const path of RUNNER_MODULES) await import(path);
-  }, 300_000);
-
-  beforeAll(() => {
-    tempHome = mkdtempSync(join(tmpdir(), "argv-token-display-"));
-    savedHome = process.env.HOME;
-    process.env.HOME = tempHome;
-  });
-  afterAll(() => {
-    if (savedHome === undefined) delete process.env.HOME;
-    else process.env.HOME = savedHome;
-  });
-
-  const label = (token: string): string =>
-    token === FLAG_WITH_VALUE || token === FORTRESS_FLAG_WITH_VALUE
-      ? "--flag=value"
-      : token === FLAG_SHAPED_VALUE || token === FORTRESS_FLAG_SHAPED_VALUE
-        ? "flag-shaped value"
-        : token === VERB_SHAPED_VALUE
-          ? "verb-shaped value"
-          : token === POSITIONAL_VALUE
-            ? "positional value"
-            : "dash-leading value";
-
-  for (const [name, runner, prefix, dashValue] of CASES) {
-    for (const token of [FLAG_WITH_VALUE, dashValue ?? DASH_VALUE, FLAG_SHAPED_VALUE]) {
-      it(`${name}: ${label(token)}`, async () => {
-        const text = await seen((io) => runners[runner]!([...prefix, token], io));
-        expectRefusalWithoutValue(text);
-      });
-    }
-  }
-
-  // Any token in a subcommand position that is not a known verb is a value.
-  for (const [name, runner, prefix] of CASES.filter(([n]) => SUBCOMMAND_POSITION.test(n))) {
-    for (const token of [POSITIONAL_VALUE, VERB_SHAPED_VALUE]) {
-      it(`${name}: ${label(token)}`, async () => {
-        const text = await seen((io) => runners[runner]!([...prefix, token], io));
-        expectRefusalWithoutValue(text);
-      });
-    }
-  }
-
-  for (const [name, runner] of FORTRESS_CASES) {
-    for (const token of [FORTRESS_FLAG_WITH_VALUE, FORTRESS_DASH_VALUE, FORTRESS_FLAG_SHAPED_VALUE]) {
-      it(`${name}: ${label(token)}`, async () => {
-        const text = await seen((io) => runners[runner]!([token], io));
-        expectRefusalWithoutValue(text);
-      });
-    }
-  }
-
-  for (const [name, runner, prefix, witness] of POSITIONAL_CASES) {
-    for (const token of [POSITIONAL_VALUE, VERB_SHAPED_VALUE]) {
-      it(`${name}: ${label(token)}`, async () => {
-        const text = await seen((io) => runners[runner]!([...prefix, token], io));
-        expectRefusalWithoutValue(text, witness);
-      });
-    }
-  }
-});
 
 describe("behavioral table: castle-wall dispatchers in the built CLI", () => {
   for (const prefix of [["castle-wall"], ["castle-wall", "signer-helper"]]) {

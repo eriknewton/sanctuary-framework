@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { describe, expect, it } from "vitest";
 import { ed25519 } from "@noble/curves/ed25519";
 import { sha256 } from "@noble/hashes/sha256";
@@ -14,7 +15,7 @@ import {
   HABEAS_LOCAL_RULE_ID,
   HABEAS_WEBHOOK_RULE_ID,
 } from "../../../src/castle-wall/allowlist/habeas-port.js";
-import { canonicalize } from "../../../src/mesh/canonical-json.js";
+import { canonicalize } from "../../../src/core/canonical-json.js";
 import { stringToBytes, toBase64url } from "../../../src/core/encoding.js";
 import { encodeRuleFilename, parseRuleId } from "../../../src/castle-wall/allowlist/rule-identity.js";
 import { CURATED_ALLOWLIST } from "../../../src/castle-wall/runtime/curated-allowlist.js";

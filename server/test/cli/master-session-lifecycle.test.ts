@@ -1,4 +1,5 @@
-// fail-before-exempt: fixture-private custody directories stay short independently of TMPDIR; production behavior and assertions are unchanged.
+// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: simplification: Wave 1A feature museum excision
 import { describe, expect, it, vi } from "vitest";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,36 +16,18 @@ import { unlockLocalFortress } from "../../src/cli/local-fortress-unlock.js";
 import { persistStoredIdentity } from "../util/persist-stored-identity.js";
 import { IdentityManager } from "../../src/cognitive/tools.js";
 import { AuditLog } from "../../src/operational/audit-log.js";
-import { runExitCommand } from "../../src/exit/cli.js";
 import { runAuditCommand } from "../../src/cli/audit.js";
 import { runIdentityCommand } from "../../src/cli/identity.js";
-import { runCheckpointCommand } from "../../src/cli/checkpoint.js";
-import { runFileGrantCommand } from "../../src/cli/file-grant.js";
 import { runObserveCommand } from "../../src/cli/castle-wall-observe.js";
-import { runDidWebCommand } from "../../src/cli/did-web.js";
-import { runErc8004Command } from "../../src/cli/erc8004.js";
-import { runConciergeCommand } from "../../src/cli/concierge.js";
-import { runAutoTriggerCommand } from "../../src/cli/auto-trigger.js";
-import { runAnomalyCommand } from "../../src/cli/anomaly.js";
-import { runSentinelCommand } from "../../src/cli/sentinel.js";
-import { runTemplateCommand } from "../../src/templates/cli.js";
-import { runPolicyCommand } from "../../src/cli/policy.js";
 import { openIssuer, openVerifier } from "../../src/cli/custody-unlock.js";
-import { openOperatorSigner } from "../../src/cli/federation-operator-signing.js";
 import { openBroker, openSurrogateStore } from "../../src/disclosure/broker/open.js";
 import type { Backend } from "../../src/disclosure/broker/backend-interface.js";
-import { SubstrateSelector } from "../../src/intelligence/selector.js";
-import { ConciergeReadError, ConciergeService } from "../../src/concierge/index.js";
 
 import * as custody from "../../src/core/master-custody.js";
 import { runSecretsCommand } from "../../src/cli/secrets.js";
-import { runLicenseCommand } from "../../src/cli/license.js";
-import { runFleetCommand } from "../../src/cli/fleet.js";
-import { runTransparencyCommand } from "../../src/cli/transparency.js";
 import { runDistressCommand } from "../../src/cli/distress.js";
 import { runCortexExportCommand } from "../../src/cli/cortex-export.js";
 import { runSdwOwnerCommand } from "../../src/cli/sdw-owner.js";
-import { runFederationEnableDisable, runFederationProvision } from "../../src/cli/federation.js";
 import { ed25519 } from "@noble/curves/ed25519";
 import { randomBytes } from "../../src/core/random.js";
 import { encrypt } from "../../src/core/encryption.js";
@@ -149,60 +132,13 @@ async function released(f: Fixture) {
   for (const lease of f.leases) expect(lease.signal.aborted).toBe(true);
   await expect(f.exclusive()).resolves.toBe("entered");
 }
-const commands = [
-  { name: "audit search", run: runAuditCommand, argv: ["search"], identity: true, code: 0 },
-  { name: "identity show refusal", run: runIdentityCommand, argv: ["show"], identity: false, code: 1 },
-  { name: "identity show", run: runIdentityCommand, argv: ["show"], identity: true, code: 0 },
-  { name: "checkpoint refusal", run: runCheckpointCommand, argv: ["list"], identity: false, code: 1 },
-  { name: "checkpoint list", run: runCheckpointCommand, argv: ["list"], identity: true, code: 0 },
-  { name: "file grant refusal", run: runFileGrantCommand, argv: ["list"], identity: false, code: 1 },
-  { name: "file grant list", run: runFileGrantCommand, argv: ["list"], identity: true, code: 0 },
-  { name: "observe refusal", run: runObserveCommand, argv: ["status"], identity: false, code: 1 },
-  { name: "observe status", run: runObserveCommand, argv: ["status"], identity: true, code: 0 },
-  { name: "did web refusal", run: runDidWebCommand, argv: ["issue", "--authority-host", "fixture.example"], identity: false, code: 1 },
-  { name: "erc8004 refusal", run: runErc8004Command, argv: ["register", "--registry", "0x0000000000000000000000000000000000000001", "--chain", "1", "--agent-id", "fixture", "--nonce", "0"], identity: false, code: 1 },
-  { name: "concierge refusal", run: runConciergeCommand, argv: ["status"], identity: false, code: 1 },
-  { name: "threshold store", run: runAutoTriggerCommand, argv: ["rules", "list"], identity: true, code: 0 },
-  { name: "calibration context", run: runAutoTriggerCommand, argv: ["recommendations", "list"], identity: true, code: 0 },
-  { name: "anomaly findings", run: runAnomalyCommand, argv: ["findings"], identity: true, code: 0 },
-  { name: "sentinel findings", run: runSentinelCommand, argv: ["findings"], identity: true, code: 0 },
-];
 
 describe.skipIf(!supported)("CLI consuming finalization", () => {
-  it.each(commands)("$name releases its session after final work", async ({ name, run, argv, identity, code }) => {
-    await fixture(identity, async (f) => {
-      expect(await run(f.args(argv)).catch((error: unknown) => {
-        if (name === "concierge refusal" && error instanceof ConciergeReadError) return 1;
-        throw error;
-      })).toBe(code);
-      await released(f);
-    });
-  });
 
   it.each([
-    { name: "license issue", run: (f: Fixture) => runLicenseCommand(f.args(["issue", "--tier", "fleet", "--subject", "fixture", "--nodes", "1", "--expires", "2099-01-01T00:00:00Z"])) },
-    { name: "fleet export", run: (f: Fixture) => runFleetCommand({ ...f.args(["attest", "export"]), fetchPosture: async () => null }) },
-    { name: "transparency checkpoint", run: async (f: Fixture) => {
-      const binary = join(f.root, "binary");
-      await writeFile(binary, "fixture binary");
-      const rules = join(f.root, "policy", "egress", "rules");
-      await mkdir(rules, { recursive: true });
-      await writeFile(join(rules, "fixture.json"), JSON.stringify({ rule_id: "fixture" }));
-      return runTransparencyCommand(f.args(["checkpoint", "--local-sign", "--binary", binary]));
-    } },
-    { name: "policy compile", run: async (f: Fixture) => {
-      await mkdir(join(f.root, "state", "_intelligence"), { recursive: true });
-      return runPolicyCommand(f.args(["compile", "always require approval for state_export"]));
-    } },
     { name: "distress", run: (f: Fixture) => runDistressCommand(f.args(["send", "--reason", "policy_constraint", "--severity", "urgent"])) },
     { name: "cortex export", run: (f: Fixture) => runCortexExportCommand(f.args(["run"])) },
     { name: "sdw owner", run: (f: Fixture) => runSdwOwnerCommand({ ...f.args(["claim", "--agent-id", "codex:fixture", "--fortress", f.root]), stdin: Readable.from("codex:fixture\nCLAIM\n") }) },
-    { name: "exit recover only", run: async (f: Fixture) => {
-      await mkdir(join(f.root, "state", EXIT_IMPORT_JOURNAL_NAMESPACE), { recursive: true });
-      return runExitCommand(f.args(["recover", "--fortress", f.root]));
-    } },
-    { name: "federation admin signer", run: (f: Fixture) => runFederationEnableDisable({ ...f.args(["--fortress", f.root, "--fortress-url", "http://fixture.invalid", "--auth-token", "fixture-token"]), enable: true, request: async () => ({ enabled: true }) }) },
-    { name: "federation operator signer", run: (f: Fixture) => runFederationProvision(f.args(["--fortress", f.root, "--node-id", "fixture-node", "--classical"])) },
   ])("$name success releases custody before returning", async ({ run }) => {
     await fixture(true, async (f) => {
       expect(await run(f), f.err.text).toBe(0);
@@ -230,30 +166,6 @@ describe.skipIf(!supported)("CLI consuming finalization", () => {
       expect(outputAtFlush).toContain(f.out.text);
       await released(f);
     }, releaseError);
-  });
-
-  it("exit export keeps success when the final best-effort flush rejects", async () => {
-    await fixture(true, async (f) => {
-      const flush = AuditLog.prototype.flush;
-      const finalFlush = vi.spyOn(AuditLog.prototype, "flush").mockImplementation(async function (this: AuditLog) {
-        if (f.out.text.includes("exported:")) throw new Error("final export flush rejected");
-        return flush.call(this);
-      });
-      expect(await runExitCommand(f.args(["export", "--out", join(f.root, "bundle"), "--yes"])), f.err.text).toBe(0);
-      expect(f.out.text).toContain("exported:");
-      expect(finalFlush).toHaveBeenCalled();
-      await released(f);
-      const acquire = vi.mocked(locks.acquireMasterWriteBarrier).getMockImplementation()!;
-      vi.spyOn(locks, "acquireMasterWriteBarrier").mockImplementation(async (...args) => {
-        const lease = await acquire(...args);
-        return { ...lease, release: async () => { await lease.release(); throw new Error("export release rejected"); } };
-      });
-      f.out.text = "";
-      expect(await runExitCommand(f.args(["export", "--out", join(f.root, "second-bundle"), "--yes"]))).toBe(1);
-      expect(f.out.text).toContain("exported:");
-      expect(f.err.text).toContain("export release rejected");
-      await released(f);
-    });
   });
 
   const legacyFailures = [
@@ -303,27 +215,6 @@ describe.skipIf(!supported)("CLI consuming finalization", () => {
       })).rejects.toMatchObject({ errors: expect.arrayContaining([releaseError]) });
       await released(f);
     }, releaseError);
-  });
-
-  it("transparency propagates establishment release failure instead of continuing without a key", async () => {
-    await fixture(true, async (f) => {
-      const binary = join(f.root, "binary");
-      const bundle = join(f.root, "checkpoints.json");
-      await writeFile(binary, "fixture binary");
-      const rules = join(f.root, "policy", "egress", "rules");
-      await mkdir(rules, { recursive: true });
-      await writeFile(join(rules, "fixture.json"), JSON.stringify({ rule_id: "fixture" }));
-      expect(await runTransparencyCommand(f.args(["checkpoint", "--local-sign", "--binary", binary]))).toBe(0);
-      expect(await runTransparencyCommand(f.args(["export", "--output", bundle]))).toBe(0);
-      const acquire = vi.mocked(locks.acquireMasterWriteBarrier).getMockImplementation()!;
-      vi.spyOn(locks, "acquireMasterWriteBarrier").mockImplementation(async (...args) => {
-        const lease = await acquire(...args);
-        return { ...lease, release: async () => { await lease.release(); throw new Error("establishment release rejected"); } };
-      });
-      expect(await runTransparencyCommand({ ...f.args(["verify", "--input", bundle, "--against-log", "--public-key-file", join(f.root, "castle-pinned-pubkey.bin"), "--passphrase", "wrong-passphrase"]) })).toBe(1);
-      expect(f.err.text).toContain("master establishment");
-      await released(f);
-    });
   });
 
   const memoryVerbs = [
@@ -443,46 +334,6 @@ describe.skipIf(!supported)("CLI consuming finalization", () => {
     });
   });
 
-  it.each(["flush", "release"])("committed exit import preserves best-effort flush semantics on %s failure", async (failure) => {
-    await fixture(true, async (f) => {
-      const bundle = join(f.root, "bundle");
-      expect(await runExitCommand(f.args(["export", "--out", bundle, "--yes"]))).toBe(0);
-      for (const lease of f.leases.splice(0)) await lease.release();
-      f.out.text = "";
-      if (failure === "release") {
-        const acquire = locks.acquireMasterWriteBarrier;
-        vi.spyOn(locks, "acquireMasterWriteBarrier").mockImplementationOnce(async (...args) => {
-          const lease = await acquire(...args);
-          return { ...lease, release: async () => { await lease.release(); throw new Error("release rejected"); } };
-        });
-      }
-      const flush = AuditLog.prototype.flush;
-      vi.spyOn(AuditLog.prototype, "flush").mockImplementation(async function (this: AuditLog) {
-        if (f.out.text.includes("activated: true")) throw new Error("post-commit flush rejected");
-        return flush.call(this);
-      });
-      expect(await runExitCommand(f.args(["import", bundle, "--activate", "--yes"])), f.err.text).toBe(failure === "release" ? 1 : 0);
-      expect(f.out.text).toContain("activated: true");
-      await released(f);
-    });
-  });
-
-  it.each([
-    { name: "anomaly", run: runAnomalyCommand, argv: ["subscribe", "unknown", "--classifier", "unknown"] },
-    { name: "sentinel", run: runSentinelCommand, argv: ["subscribe", "unknown"] },
-    { name: "template", run: (args: ReturnType<Fixture["args"]>) => runTemplateCommand({ ...args, isAgentWrapped: async () => true }), argv: ["init", "research-assistant", "--agent-id", "fixture"] },
-  ])("$name establishment release failure escapes its audit catch", async ({ name, run, argv }) => {
-    const releaseError = new Error("establishment release rejected");
-    await fixture(true, async (f) => {
-      vi.stubEnv("SANCTUARY_PASSPHRASE", "wrong-passphrase");
-      const operation = run({ ...f.args(argv), passphrase: "wrong-passphrase", env: { ...f.env, SANCTUARY_PASSPHRASE: "wrong-passphrase" } });
-      if (name === "template") await expect(operation).rejects.toMatchObject({ errors: expect.arrayContaining([releaseError]) });
-      else expect(await operation).toBe(1);
-      expect(f.out.text).not.toContain("initialized successfully");
-      await released(f);
-    }, releaseError);
-  });
-
   it("secrets reports refusal cleanup failure through the generic error path", async () => {
     const releaseError = new Error("release rejected");
     await fixture(true, async (f) => {
@@ -559,24 +410,6 @@ describe.skipIf(!supported)("CLI consuming finalization", () => {
     });
   });
 
-  it("exit import releases its context before returning an invalid conflict refusal", async () => {
-    await fixture(true, async (f) => {
-      const bundle = join(f.root, "bundle");
-      expect(await runExitCommand(f.args(["export", "--out", bundle, "--yes"]))).toBe(0);
-      for (const seedLease of f.leases.splice(0)) await seedLease.release();
-      expect(await runExitCommand(f.args(["import", bundle, "--conflict", "invalid"]))).toBe(2);
-      await released(f);
-    });
-  });
-
-  it("exit export releases its context before returning a malformed policy refusal", async () => {
-    await fixture(true, async (f) => {
-      await writeFile(join(f.root, "principal-policy.yaml"), "version: 1\n");
-      expect(await runExitCommand(f.args(["export", "--out", join(f.root, "bundle"), "--yes"]))).toBe(1);
-      await released(f);
-    });
-  });
-
   it("identity creation retains its session until primary metadata finishes", async () => {
     await fixture(false, async (f) => {
       const entered = deferred();
@@ -611,72 +444,8 @@ describe.skipIf(!supported)("CLI consuming finalization", () => {
   });
 
   it.each([
-    { name: "anomaly", run: runAnomalyCommand, argv: ["subscribe", "unknown", "--classifier", "unknown"] },
-    { name: "sentinel", run: runSentinelCommand, argv: ["subscribe", "unknown"] },
-  ])("$name reports release failure outside its best-effort audit catch", async ({ run, argv }) => {
-    const sentinel = new Error("release rejected");
-    await fixture(true, async (f) => {
-      vi.spyOn(AuditLog.prototype, "append").mockRejectedValue(new Error("audit rejected"));
-      expect(await run(f.args(argv))).toBe(1);
-      expect(f.err.text).toContain(sentinel.message);
-      await released(f);
-    }, sentinel);
-  });
-
-  it("policy activation retains its session through the response and failure audit", async () => {
-    await fixture(true, async (f) => {
-      vi.stubEnv("SANCTUARY_POLICY_API_TOKEN", "fixture-token");
-      const entered = deferred();
-      const finish = deferred();
-      vi.stubGlobal("fetch", vi.fn(async () => {
-        entered.resolve();
-        await finish.promise;
-        return new Response(JSON.stringify({ ok: false, error: "refused" }), { status: 400 });
-      }));
-      const operation = runPolicyCommand(f.args(["drafts", "activate", "fixture", "--api-base", "http://127.0.0.1"]));
-      try {
-        await Promise.race([entered.promise, operation.then(() => { throw new Error("operation ended before the deferred boundary"); })]);
-        expect(f.leases[0]!.signal.aborted).toBe(false);
-        await expect(f.exclusive()).rejects.toMatchObject({ kind: "contention" });
-      } finally { finish.resolve(); await operation; }
-      expect(await operation).toBe(1);
-      await released(f);
-    });
-  });
-
-  it("local concierge retains its session through status completion", async () => {
-    await fixture(true, async (f) => {
-      const entered = deferred();
-      const finish = deferred();
-      vi.spyOn(ConciergeService.prototype, "status").mockImplementation(async () => {
-        entered.resolve();
-        await finish.promise;
-        throw new Error("status rejected");
-      });
-      const operation = runConciergeCommand(f.args(["status"]));
-      try {
-        await Promise.race([entered.promise, operation.then(() => { throw new Error("operation ended before the deferred boundary"); })]);
-        expect(f.leases[0]!.signal.aborted).toBe(false);
-        await expect(f.exclusive()).rejects.toMatchObject({ kind: "contention" });
-      } finally { finish.resolve(); await operation.catch(() => undefined); }
-      await expect(operation).rejects.toThrow("status rejected");
-      await released(f);
-    });
-  });
-
-  it.each(commands.filter((command) => ["checkpoint list", "file grant list", "observe status", "identity show"].includes(command.name)))
-    ("$name finalizes a later construction failure", async ({ run, argv }) => {
-      await fixture(true, async (f) => {
-        vi.spyOn(IdentityManager.prototype, "load").mockRejectedValue(new Error("identity load rejected"));
-        await run(f.args(argv)).catch(() => undefined);
-        await released(f);
-      });
-    });
-
-  it.each([
     { name: "verifier", open: openVerifier },
     { name: "issuer", open: openIssuer },
-    { name: "operator signer", open: openOperatorSigner },
   ])("$name transfers its session to the caller", async ({ open }) => {
     await fixture(true, async (f) => {
       const context = await open({ passphrase, fortressPath: f.root });
@@ -694,7 +463,6 @@ describe.skipIf(!supported)("CLI consuming finalization", () => {
   it.each([
     { name: "verifier", open: openVerifier },
     { name: "issuer", open: openIssuer },
-    { name: "operator signer", open: openOperatorSigner },
   ])("$name releases when identity construction refuses", async ({ open }) => {
     await fixture(false, async (f) => {
       await expect(open({ passphrase, fortressPath: f.root })).rejects.toThrow();
@@ -736,40 +504,6 @@ describe.skipIf(!supported)("CLI consuming finalization", () => {
     });
   });
 
-  it.each(commands.filter((command) => ["checkpoint list", "file grant list", "observe status", "did web refusal", "erc8004 refusal", "concierge refusal"].includes(command.name)))
-    ("$name releases when loaded identities have no default", async ({ run, argv }) => {
-      await fixture(true, async (f) => {
-        vi.spyOn(IdentityManager.prototype, "getDefault").mockReturnValue(undefined);
-        expect(await run(f.args(argv)).catch((error: unknown) => {
-          if (error instanceof ConciergeReadError) return 1;
-          throw error;
-        })).toBe(1);
-        await released(f);
-      });
-    });
-
-  it("template initialization reports release failure outside its best-effort audit", async () => {
-    const sentinel = new Error("release rejected");
-    await fixture(true, async (f) => {
-      vi.spyOn(AuditLog.prototype, "append").mockRejectedValue(new Error("audit rejected"));
-      await expect(runTemplateCommand({ ...f.args(["init", "research-assistant", "--agent-id", "fixture"]), isAgentWrapped: async () => true })).rejects.toBe(sentinel);
-      await released(f);
-      expect(f.out.text).toBe("");
-    }, sentinel);
-  });
-
-  it("policy activation reports release failure outside its best-effort audit", async () => {
-    const sentinel = new Error("release rejected");
-    await fixture(true, async (f) => {
-      vi.stubEnv("SANCTUARY_POLICY_API_TOKEN", "fixture-token");
-      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: true }))));
-      vi.spyOn(AuditLog.prototype, "append").mockRejectedValue(new Error("audit rejected"));
-      expect(await runPolicyCommand(f.args(["drafts", "activate", "fixture", "--api-base", "http://127.0.0.1"]))).toBe(1);
-      expect(f.err.text).toContain(sentinel.message);
-      await released(f);
-    }, sentinel);
-  });
-
   it("broker close retains custody until pending audit persistence completes", async () => {
     await fixture(true, async (f) => {
       const context = await openBroker({ passphrase, storagePath: f.root, backend: backend() });
@@ -796,15 +530,6 @@ describe.skipIf(!supported)("CLI consuming finalization", () => {
         .rejects.toMatchObject({ errors: [operationError, releaseError] });
       await released(f);
     }, releaseError);
-  });
-
-  it("policy selector construction refusal releases before continuing without a selector", async () => {
-    await fixture(true, async (f) => {
-      await mkdir(join(f.root, "state", "_intelligence"), { recursive: true });
-      vi.spyOn(SubstrateSelector.prototype, "load").mockRejectedValue(new Error("selector rejected"));
-      await runPolicyCommand(f.args(["compile", "always require approval for state_export"]));
-      await released(f);
-    });
   });
 });
 

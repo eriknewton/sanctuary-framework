@@ -199,17 +199,32 @@ function observerPlistPath(ctx: Resolved): string {
   return join(ctx.home, "Library", "LaunchAgents", `${OBSERVER_LABEL}.plist`);
 }
 
-/** Write through a temp file and rename in the same directory, so a reader never sees a partial file. */
-function writeAtomic(io: WatchVerbFs, path: string, contents: string): void {
+/** Publish through a same-directory rename; onPublished records ownership even if the later directory sync fails. */
+export function writeAtomic(io: WatchVerbFs, path: string, contents: string, mode = PLIST_MODE, onPublished?: () => void): void {
   const temp = `${path}.${randomBytes(TEMP_RANDOM_BYTES).toString("hex")}.tmp`;
-  const fd = io.openSync(temp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, PLIST_MODE);
+  let fd: number | undefined;
+  const errors: unknown[] = []; // At most one operation, close and unlink error, all discarded on return.
   try {
-    io.writeSync(fd, Buffer.from(contents), 0, Buffer.byteLength(contents), null);
-    io.fchmodSync(fd, PLIST_MODE);
+    fd = io.openSync(temp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, mode);
+    const bytes = Buffer.from(contents);
+    let written = 0;
+    while (written < bytes.length) {
+      const n = io.writeSync(fd, bytes, written, bytes.length - written, null);
+      if (n <= 0) throw new Error("Atomic service file write made no progress.");
+      written += n;
+    }
+    io.fchmodSync(fd, mode);
     io.fsyncSync(fd);
-  } finally { io.closeSync(fd); }
-  try { io.renameSync(temp, path); }
-  catch (error) { try { io.unlinkSync(temp); } catch { /* the rename failure is reported */ } throw error; }
+    io.closeSync(fd); fd = undefined;
+    io.renameSync(temp, path);
+    onPublished?.();
+    const parentFd = io.openSync(dirname(path), fs.constants.O_RDONLY);
+    try { io.fsyncSync(parentFd); } finally { io.closeSync(parentFd); }
+  } catch (error) { errors.push(error); }
+  if (fd !== undefined) try { io.closeSync(fd); } catch (error) { errors.push(error); }
+  try { io.unlinkSync(temp); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") errors.push(error); }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) throw new AggregateError(errors, "Atomic service file write or cleanup failed.");
 }
 
 function unlinkIfPresent(io: WatchVerbFs, path: string): void {

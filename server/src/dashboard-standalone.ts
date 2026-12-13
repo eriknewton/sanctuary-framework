@@ -1,3 +1,8 @@
+import { ConfigLoadError } from "./errors/config-error.js";
+import { DashboardCredentialDamage, readDashboardCredential } from "./cli/dashboard-credential.js";
+import { publishDashboardServiceState, markDashboardServiceStopping, dashboardTokenUsable, DashboardServiceRefusal } from "./cli/dashboard-service-state.js";
+import { type OperatorCredentialInput } from "./http/operator-credential.js";
+import { fortressOwnerLabel } from "./paths.js";
 /**
  * Sanctuary MCP Server - Standalone Dashboard
  *
@@ -25,11 +30,10 @@ import { ConstructionWork } from "./dashboard/construction-work.js";
 import { mkdir } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { loadConfig, SANCTUARY_VERSION } from "./config.js";
 import { FilesystemStorage } from "./storage/filesystem.js";
 import { AuditLog } from "./operational/audit-log.js";
-import { recoverInterruptedExitImportsOrThrow } from "./exit/bundle.js";
 import {
   consumeResetHistoryMarker,
   ResetHistoryMalformedError,
@@ -52,7 +56,6 @@ import { IdentityManager } from "./cognitive/tools.js";
 import { StateStore } from "./cognitive/state-store.js";
 import { createIdentity } from "./core/identity.js";
 import { TaskService } from "./operational/task-coordination/index.js";
-import type { HandshakeResult } from "./handshake/types.js";
 import { SovereigntyProfileStore } from "./sovereignty-profile.js";
 import { writeTenantRuntime, clearTenantRuntime } from "./cli/agents/runtime.js";
 import { keychainServiceFor, readStoredPassphrase } from "./wrap/passphrase.js";
@@ -82,29 +85,12 @@ import {
   fortressIdFromStoragePath,
 } from "./dashboard/v1_1/wiring.js";
 import { readPersistedLocalAgents } from "./hub/agent-registry-persistence.js";
-import { SubstrateSelector } from "./intelligence/selector.js";
-// Boot refuses on every local-intelligence wiring failure; this names which
-// condition refused it. MUST MATCH the use in `index.ts`.
-import { describeIntelligenceBootFailure } from "./intelligence/policy-store.js";
-import { installConsentGatedRedactor } from "./intelligence/privacy-tier2-redactor.js";
-import { createCompiledContextRuntime } from "./compiled-context/runtime.js";
 import { DistressInbox } from "./distress/inbox.js";
 import { DistressListener } from "./distress/listener.js";
 import {
   loadOrCreateLocalListenerSecret,
   DistressLocalSecretError,
 } from "./distress/local-secret.js";
-import { provisionOrLoadFederationTrustRoot, zeroRecordSecrets } from "./mesh/federation-trust-root-store.js";
-import { loadFederationJoinerTrustRoot } from "./mesh/federation-joiner-trust-root-store.js";
-import { provisionOrLoadOperatorCloudJoinedNode } from "./mesh/operator-cloud-joined-node-store.js";
-import { federationRotateRootInProgress } from "./mesh/federation-rotate-root.js";
-import { FederationSyncStateStore } from "./v1/federation-sync-state-store.js";
-import { FederationReissueChallengeStore } from "./v1/federation-reissue-challenge-store.js";
-import { OperatorAuthorizationSpentStore } from "./v1/operator-authorization-spent-store.js";
-import {
-  BootstrapNonceStore,
-  createStandaloneJoinApprover,
-} from "./mesh/lifecycle/index.js";
 
 const STANDALONE_CLEANUP_FAILURE = "Sanctuary Dashboard: cleanup failed.";
 
@@ -323,6 +309,10 @@ function assertStandaloneTestHookAllowed(name: string): void {
 }
 
 export interface StandaloneDashboardOptions {
+  /** Installed service: require the saved credential, suppress token output, and pin the listener. */
+  serviceMode?: boolean;
+  /** Disable browser opening for an unattended process. */
+  noOpen?: boolean;
   // This contract must match the protect starter's processLifecycle in cli.ts.
   processLifecycle?: { registerCleanup(cleanup: () => Promise<void>): () => void };
   passphrase?: string;
@@ -409,8 +399,8 @@ export interface StandaloneDashboardOptions {
    * human is never silently dropped into a parked-but-looks-fine state.
    *
    * Also makes EADDRINUSE a benign single-owner stand-down (clean exit 0)
-   * rather than a fatal throw, so KeepAlive does not churn-restart when the
-   * LaunchAgent already owns the port.
+   * rather than a fatal throw. Only KeepAlive SuccessfulExit=false suppresses
+   * restart after exit zero; unconditional KeepAlive=true still restarts.
    */
   allowPark?: boolean;
   /**
@@ -423,6 +413,8 @@ export interface StandaloneDashboardOptions {
    * `locked`, `/api/audit-log` empty, loopback auto-auth off). Production
    * callers never set this; it has no effect when undefined.
    */
+  /** Test seam for the dashboard signed-availability platform gate. */
+  __testEnforcementPlatform?: () => NodeJS.Platform;
   __testFaultAfterLoads?: () => void | Promise<void>;
   /**
    * TEST-ONLY seam: the exact-fortress stored-passphrase read the shared
@@ -534,6 +526,8 @@ export function renderTenantDiscoveryHint(tenants: TenantDescriptor[]): string {
 export async function startStandaloneDashboard(
   options: StandaloneDashboardOptions = {}
 ): Promise<DashboardApprovalChannel> {
+  // Root admission must precede configuration loading, which may quarantine a malformed file.
+  if (options.serviceMode && process.geteuid?.() === 0) throw new Error("Dashboard service refuses root.");
   // A hosted dashboard leaves signals to its host so each exit has one owner.
   if (!options.processLifecycle) installStandaloneProcessListeners();
 
@@ -560,6 +554,11 @@ export async function startStandaloneDashboard(
     process.env.SANCTUARY_STORAGE_PATH = match.storage_path;
   }
 
+  // A managed start can only open existing custody; reject before config quarantine or any storage creation.
+  if (options.serviceMode && options.storagePath && !await readCustodyEnvelope(new FilesystemStorage(join(options.storagePath, "state")))) {
+    throw new DashboardServiceRefusal("fortress-uninitialized");
+  }
+
   // 1. Load configuration
   const config = await loadConfig(
     options.configPath ?? (
@@ -567,12 +566,41 @@ export async function startStandaloneDashboard(
         ? join(options.storagePath, "sanctuary.json")
         : undefined
     ),
-  );
+    // Must match preserveFile in config.ts: supervised retries must keep refusing the same invalid file.
+    { preserveFile: options.serviceMode },
+  ).catch((error: unknown) => {
+    if (options.serviceMode && error instanceof ConfigLoadError && error.classification !== "unreadable") throw new DashboardServiceRefusal("config-invalid");
+    throw error;
+  });
   if (options.storagePath !== undefined) {
     config.storage_path = options.storagePath;
   }
   if (options.authToken !== undefined) {
     config.dashboard.auth_token = options.authToken;
+  }
+
+  // Service admission precedes storage creation, so a missing credential cannot mint new state.
+  let storedCredential: ReturnType<typeof readDashboardCredential>;
+  // Saved service credentials cannot alter hand starts, protect, demo or MCP token behavior.
+  if (options.serviceMode && !config.dashboard.auth_token) {
+    try { storedCredential = readDashboardCredential(config.storage_path); }
+    catch (error) {
+      // Only proven damage is a permanent refusal; a transient read fault must remain restartable.
+      if (error instanceof DashboardCredentialDamage) throw new DashboardServiceRefusal("credential-damaged");
+      throw error;
+    }
+  }
+  if (options.serviceMode) {
+    // The managed listener is plain loopback HTTP; configured TLS belongs to an attended hand start.
+    if (config.dashboard.tls) throw new DashboardServiceRefusal("tls-configured");
+    // Must match argsFor in cli/dashboard-service.ts: managed startup requires the installed unattended loopback arguments.
+    if (process.geteuid?.() === 0 || options.host !== "127.0.0.1" || !options.port || (!options.storagePath || !isAbsolute(options.storagePath)) || !options.allowPark || !options.noOpen) throw new Error("Dashboard service requires a non-root user, pinned fortress and port, loopback, --allow-park and --no-open.");
+    // Missing service credentials are never replaced by a newly minted or disabled credential.
+    if (!storedCredential && !config.dashboard.auth_token) throw new DashboardServiceRefusal("credential-missing");
+    // Auto explicitly requests a fresh token on each boot and cannot supply a persistent service credential.
+    if (config.dashboard.auth_token === "auto") throw new DashboardServiceRefusal("token-auto");
+    // Must match servicePreflight in cli/dashboard-service.ts: the commands refuse the same settings before a restart.
+    if (config.dashboard.auth_token && !dashboardTokenUsable(config.dashboard.auth_token)) throw new DashboardServiceRefusal("token-unusable");
   }
 
   // 2. Ensure storage directory exists
@@ -708,6 +736,8 @@ export async function startStandaloneDashboard(
         // recovery command, tenant discovery), and `allowPark` may turn this
         // into a parked boot instead. Carry the report to that site.
         hostLocalReport = resolved.report;
+        // A wrong-credential refusal needs all available sources read and rejected; any unreadable source may recover while parked.
+        if (options.serviceMode && resolved.report.rejected.length > 0 && resolved.report.indeterminate.length === 0 && !resolved.report.integrityIndeterminate) throw new DashboardServiceRefusal("unlock-credential-wrong");
       }
       // resolved.kind === "virgin": no custody state at all; fall through to the
       // audited first run below.
@@ -726,6 +756,8 @@ export async function startStandaloneDashboard(
       (await readCustodyEnvelope(storage)) === null &&
       (await storage.read("_meta", "key-params")) === null &&
       (await storage.read("_meta", "recovery-key-hash")) === null;
+
+    if (options.serviceMode && isFirstRun) throw new DashboardServiceRefusal("fortress-uninitialized");
 
     if (isFirstRun && !passphrase && !envRecoveryKey) {
       // v0.10.4: refuse to silently fresh-install over a host that already
@@ -800,6 +832,7 @@ export async function startStandaloneDashboard(
         // an operator to supply a key they already hold.
         (passphrase || envRecoveryKey || bootKeychainKey !== undefined)
       ) {
+        if (options.serviceMode) throw new DashboardServiceRefusal("unlock-credential-wrong");
         throw new Error(
           `Sanctuary Dashboard: Encrypted identities found but NONE loaded - the supplied\n` +
           `credential does not unlock the fortress at ${config.storage_path}.\n` +
@@ -912,14 +945,12 @@ export async function startStandaloneDashboard(
   let unregisterHostedCleanup: (() => void) | undefined;
   let stopPromise: Promise<void> | undefined;
   let stopChannel: (() => Promise<void>) | undefined;
-  let sealFederation: (() => void) | undefined;
   const exitBookkeeping = () => {
     if (!session?.preserveRuntime) void session?.clearRuntime?.().catch(() => undefined);
   };
   const stop = (): Promise<void> => {
     stopping = true;
     // Stop seals federation admission before yielding to pending wiring.
-    sealFederation?.();
     cancellation.abort();
     return stopPromise ??= Promise.resolve().then(async () => {
       standaloneExitCleanups.delete(exitBookkeeping);
@@ -928,6 +959,7 @@ export async function startStandaloneDashboard(
       try {
         // A pending bind must settle before closing its eventual listener.
         await binding?.catch(() => undefined);
+        if (options.serviceMode) markDashboardServiceStopping(config.storage_path);
         // Closing admission and joining unlock run together because an HTTP unlock can be in flight.
         const channelClosed = collectCleanup(cleanupErrors, () => stopChannel?.());
         await collectCleanup(errors, () => unlockAttempt);
@@ -956,11 +988,15 @@ export async function startStandaloneDashboard(
   // config (timeouts) is valid and the unlock/login UI can serve (Q1).
   let policy: PrincipalPolicy;
   try {
-    policy = await loadPrincipalPolicy(config.storage_path);
+    // Must match persistMissingDefault in principal-policy/loader.ts: managed boot keeps missing defaults in memory for rollback.
+    policy = await loadPrincipalPolicy(config.storage_path, { persistMissingDefault: !options.serviceMode });
     // Boot must not resume after stop has finalized the session.
     cancellation.signal.throwIfAborted();
   } catch (err) {
     if (err instanceof MalformedPrincipalPolicyError) {
+      // Must match loadPrincipalPolicy in principal-policy/loader.ts: only malformed contents are a permanent refusal.
+      if (options.serviceMode && err.cause === undefined) throw new DashboardServiceRefusal("policy-invalid");
+      if (options.serviceMode) throw err;
       // SAFETY: stderr / stdout is the operator-facing CLI channel for this subcommand; no logger module is in scope yet.
       console.error(`\nSanctuary cannot start.\n${err.message}\n`);
       policyExit = true;
@@ -972,7 +1008,7 @@ export async function startStandaloneDashboard(
   const dashboardPort = options.port ?? config.dashboard.port;
   const dashboardHost = options.host ?? config.dashboard.host;
 
-  let authToken = config.dashboard.auth_token;
+  let authToken: OperatorCredentialInput | undefined = config.dashboard.auth_token || storedCredential;
   let generatedParkAuthToken = false;
   if (
     authToken === "auto" ||
@@ -986,21 +1022,21 @@ export async function startStandaloneDashboard(
     generatedParkAuthToken = true;
   }
 
-  // 8. Create the dashboard channel. Constructed BEFORE the master-key-derived
-  // deps so the SAME instance can be used by both the unlocked boot path and
-  // the parked boot path (which attaches the unlocked deps later, in-process).
   const dashboard = new DashboardApprovalChannel({
+    hermes_memory_options: { home: options.discoveryOptions?.home ?? process.env.HOME, operatorStoragePath: config.storage_path },
+    enforcement_platform: options.__testEnforcementPlatform,
     port: dashboardPort,
     host: dashboardHost,
     timeout_seconds: policy.approval_channel.timeout_seconds,
     auth_token: authToken,
     tls: config.dashboard.tls,
-    auto_open: config.dashboard.auto_open ?? true, // Default to auto-open in standalone mode
+    service_mode: options.serviceMode,
+    auto_open: options.noOpen ? false : config.dashboard.auto_open ?? true, // Default to auto-open in standalone mode
     allow_plaintext_remote:
       options.allowPlaintextRemote ?? config.dashboard.allow_plaintext_remote,
   });
   stopChannel = dashboard.stop.bind(dashboard);
-  sealFederation = () => dashboard.sealFederationWork();
+
   dashboard.stop = stop;
   if (!options.processLifecycle) {
     registerStandaloneProcessCleanup(signalCleanup);
@@ -1066,6 +1102,7 @@ export async function startStandaloneDashboard(
           }
           if (stopping) return false;
           dashboard.setParked(false);
+          if (options.serviceMode) publishDashboardServiceState(config.storage_path, false, config.dashboard.auth_token ? "configured" : "saved", storedCredential?.savedDigestFingerprint());
           return true;
         } catch (error) {
           if (attemptSession.attached || attemptSession.exitCode !== undefined) {
@@ -1097,19 +1134,19 @@ export async function startStandaloneDashboard(
     await binding;
     cancellation.signal.throwIfAborted();
     if (dashboard.addrInUse()) {
-      // Single-owner: another instance already holds the port. Exit 0 so
-      // KeepAlive treats this as a successful run (no churn). The owning
-      // process serves the dashboard.
+      // The installed service uses SuccessfulExit=false; a clean port-race exit stops it.
+      // An unconditional KeepAlive=true job would restart even after exit zero.
       await stop();
       return dashboard;
     }
 
+    if (options.serviceMode) publishDashboardServiceState(config.storage_path, true, config.dashboard.auth_token ? "configured" : "saved", storedCredential?.savedDigestFingerprint());
     // SAFETY: stderr / stdout is the operator-facing CLI channel for this subcommand.
     console.error(`Sanctuary Dashboard v${SANCTUARY_VERSION} (standalone mode, PARKED)`);
     console.error(`Storage: ${config.storage_path}`);
     console.error(`State: LOCKED (awaiting operator unlock; no master key held).`);
     console.error(`Listening: http://${dashboardHost}:${dashboardPort}`);
-    if (generatedParkAuthToken && authToken) {
+    if (!options.serviceMode && generatedParkAuthToken && typeof authToken === "string") {
       // SAFETY: stderr is the operator-facing CLI channel for this generated unlock token.
       console.error(`Operator token: ${authToken}`);
     }
@@ -1163,7 +1200,7 @@ export async function startStandaloneDashboard(
   }
   // Outside the bind-failure catch, so cancellation never clears a runtime record this bind did not fail on.
   cancellation.signal.throwIfAborted();
-  if (generatedParkAuthToken && authToken) {
+  if (!options.serviceMode && generatedParkAuthToken && typeof authToken === "string") {
     // Fix round 1, F1: a minted token must reach the operator on the
     // UNLOCKED boot path too (the park path already prints it). Loopback
     // auto-auth keeps the browser one-click after unlock; this full token is
@@ -1171,6 +1208,7 @@ export async function startStandaloneDashboard(
     // SAFETY: stderr is the operator-facing CLI channel for this generated token.
     console.error(`Operator token: ${authToken}`);
   }
+  if (options.serviceMode) publishDashboardServiceState(config.storage_path, false, config.dashboard.auth_token ? "configured" : "saved", storedCredential?.savedDigestFingerprint());
   return dashboard;
   } catch (error) {
     const errors: unknown[] = [error];
@@ -1250,9 +1288,9 @@ async function wireUnlockedDeps(args: {
     passphraseSource,
   } = args;
   const masterKey = custody.masterKey;
-  session.disposeFederation = () => dashboard.disposeFederation();
+
   // Retry opens federation admission after the prior attempt finishes disposal.
-  await dashboard.beginFederationSession();
+
 
   // Durable off-host escrow for a freshly minted recovery key (the core fix).
   // The recovery key is NEVER written inside the fortress dir and NEVER printed
@@ -1306,12 +1344,6 @@ async function wireUnlockedDeps(args: {
   // 5. Initialize audit log (for reading historical entries)
   const auditLog = new AuditLog(storage, masterKey);
   session.auditLog = auditLog;
-
-  // G-2 (coordinator gate, 2026-08-22): roll back any exit-import left
-  // interrupted by a prior hard kill on THIS fortress before the dashboard
-  // reads or serves anything from storage. See index.ts's matching call
-  // site for the full rationale (createSanctuaryServer, step 5b).
-  await recoverInterruptedExitImportsOrThrow(storage, auditLog);
 
   // Unified Protect Slice 5 S5-6: bind the exclusive-egress posture PRODUCER
   // (the S5-P provider -- previously "no live producer exists"). Reads the
@@ -1431,12 +1463,8 @@ async function wireUnlockedDeps(args: {
   const identityManager = new IdentityManager(storage, masterKey);
   const loadResult = await identityManager.load();
 
-  // 10. Construct SHR generator options (enables /api/sovereignty and /api/shr)
+  // 10. Attach the retained local dashboard dependencies.
   const shrOpts = { config, identityManager, masterKey };
-
-  // 11. Empty handshake results - handshakes are in-memory per MCP session
-  // and cannot be recovered in standalone mode.
-  const handshakeResults = new Map<string, HandshakeResult>();
 
   // 11b. Initialize Sovereignty Profile store
   const profileStore = new SovereigntyProfileStore(storage, masterKey);
@@ -1465,7 +1493,6 @@ async function wireUnlockedDeps(args: {
     baseline,
     auditLog,
     identityManager,
-    handshakeResults,
     shrOpts,
     sanctuaryConfig: config,
     profileStore,
@@ -1483,182 +1510,6 @@ async function wireUnlockedDeps(args: {
   // skip loading ANY federation context so /v1/federation reports unprovisioned
   // until `sanctuary federation rotate-root --resume` completes the rotation.
   // The daemon still boots; the LIVE record (the OLD, valid root) is untouched.
-  const federationRotating = await federationRotateRootInProgress(storage);
-  if (federationRotating) {
-    try {
-      await auditLog.append(
-        "l2",
-        "federation_trust_root_load",
-        "federation",
-        { reason: "rotate_root_journal_present", action: "federation_held_off" },
-        "failure",
-      );
-    } catch {
-      // Fail closed regardless of audit durability.
-    }
-  }
-
-  // Federation Slice 1: production boot is LOAD-ONLY. A persisted trust root
-  // provisions /v1/federation/*; absence leaves federation honestly off.
-  const federationRoot = federationRotating
-    ? null
-    : await provisionOrLoadFederationTrustRoot({
-        storage,
-        masterKey,
-        mint: false,
-        audit: async (event) => {
-          try {
-            await auditLog.append(
-              "l2",
-              event.operation,
-              "federation",
-              event.details,
-              event.result,
-            );
-          } catch {
-            // Federation remains fail-closed; dashboard boot should still report
-            // provisioned:false rather than crash or mint a replacement root.
-          }
-        },
-      });
-  if (federationRoot !== null) {
-    session.scrubFederationRecords.push(() => zeroRecordSecrets(federationRoot.record));
-    if (isStopping()) return;
-    // The real operator-approval gate for a LOCAL / sovereign_tee join. Model:
-    // token-as-approval: the operator's live Tier-1 decision already happened at
-    // the OPERATOR_SIGNED `authorize/init` that minted the bootstrap token, and
-    // by the time this approver runs the ceremony has verified token signature +
-    // fortress binding + expiry + node_mode + revocation + HKDF possession proof.
-    // The approver ADDS the one control the ceremony lacks (single-use nonce
-    // consumption, so a valid local join is NOT replayable for the token TTL),
-    // denies operator_cloud (those route through the operator-cloud approver),
-    // and fails closed on any missing / invalid input. It never auto-approves a
-    // token-less or forged join. The nonce store is DURABLE (encrypted at rest
-    // under the custody master), so a spent nonce survives a daemon restart and
-    // a replay is denied for the whole token TTL even across a restart.
-    // (createAutoApprove / createAutoDeny are tests-only and must never appear
-    // here.)
-    const nonceStore = BootstrapNonceStore.durableFromBoot(storage, masterKey);
-    // Trust-root getters transfer owned copies so renewal may wipe them after signing.
-    await dashboard.setFederationContext({
-      ...federationRoot.context,
-      approver: createStandaloneJoinApprover({
-        pinned_master_pubkey: federationRoot.context.pinnedMasterPubkey,
-        issuing_principal_cert: federationRoot.context.issuingPrincipalCert,
-        getIssuingPrincipalPrivateKey:
-          federationRoot.context.getIssuingPrincipalPrivateKey,
-        getMasterPrivateKey: federationRoot.context.getMasterPrivateKey,
-        nonceStore,
-      }),
-    }, "owned");
-  } else if (!federationRotating) {
-    // Federation Slice 3a: the JOINER half. A second machine that ran a real
-    // join persists a NON-ISSUER joiner trust root; production boot loads it
-    // (never mints; a joiner has no master to mint from) into a non-issuer
-    // context with NO approver. This provisions /v1/federation reads and
-    // /sync/peer (cert-chain verified) but structurally refuses issuance.
-    // Issuer precedence: only attempted when no issuer root exists (Q3). A
-    // malformed/tampered joiner record fails closed (load returns null) and
-    // leaves federation honestly off; boot never crashes, never mints.
-    // (Also skipped while a rotate-root journal exists: fail closed until resume.)
-    const joinerRoot = await loadFederationJoinerTrustRoot({
-      storage,
-      masterKey,
-      audit: async (event) => {
-        try {
-          await auditLog.append(
-            "l2",
-            event.operation,
-            "federation",
-            event.details,
-            event.result,
-          );
-        } catch {
-          // Federation remains fail-closed; dashboard boot reports
-          // provisioned:false rather than crash or mint a replacement root.
-        }
-      },
-    });
-    if (joinerRoot !== null) {
-      session.scrubFederationRecords.push(() => joinerRoot.record.local_node_private_key.fill(0));
-      if (isStopping()) return;
-      // No approver: a joiner is a non-issuer and cannot run the approval gate.
-      await dashboard.setFederationContext(joinerRoot.context);
-    } else {
-      // Operator Cloud (Slice 3 boot-wire): the operator_cloud JOINED-NODE half.
-      // A cloud node that completed a real operator_cloud join persists a
-      // NON-ISSUER scoped-custody joined-node record; production boot loads it
-      // (never mints; a cloud node has no master to mint from) into a non-issuer
-      // operator_cloud context with NO approver. This provisions /v1/federation
-      // reads + /sync/peer (cert-chain verified) but structurally refuses
-      // issuance. Tried only when neither an issuer nor a local joiner root
-      // loaded. A malformed/tampered/cross-operator record fails closed (load
-      // returns null) and leaves federation honestly off; boot never crashes,
-      // never mints. Honest trust boundary (Option A): the provider is in this
-      // node's trust boundary until a TEE exists; the joined-node record carries
-      // that disclosure verbatim. (Also skipped while a rotate-root journal
-      // exists: fail closed until resume.)
-      const operatorCloudNode = await provisionOrLoadOperatorCloudJoinedNode({
-        storage,
-        masterKey,
-        audit: async (event) => {
-          try {
-            await auditLog.append(
-              "l2",
-              event.operation,
-              "federation",
-              event.details,
-              event.result,
-            );
-          } catch {
-            // Federation remains fail-closed; dashboard boot reports
-            // provisioned:false rather than crash or mint a replacement record.
-          }
-        },
-      });
-      if (operatorCloudNode !== null) {
-        if (isStopping()) return;
-        // No approver: operator_cloud is structurally non-issuer and cannot run
-        // the approval gate. The generalized non-issuer guard inside
-        // setFederationContext re-asserts that this context carries no issuer
-        // authority.
-        await dashboard.setFederationContext(operatorCloudNode.context);
-      }
-    }
-  }
-
-  // M-10: wire the DURABLE OPERATOR_SIGNED authorization spent-set for every
-  // unlocked dashboard, including the default non-federated single-node path.
-  // This store is separate from federation sync state so protect/unprotect do
-  // not require federation provisioning, while a durable write failure still
-  // denies before any authorized effect.
-  if (isStopping()) return;
-  await dashboard.setOperatorAuthorizationSpentStore(
-    OperatorAuthorizationSpentStore.durableFromBoot(storage, masterKey),
-  );
-
-  // Federation 3/3b P0: wire the DURABLE peer-sync security-state store and
-  // rehydrate it whenever federation is provisioned (issuer OR joiner). This
-  // makes the per-sender accepted high-water, the outbound high-water, and the
-  // folded revocation projection survive a daemon restart, so a captured
-  // envelope is rejected after restart and a revoked node stays revoked across
-  // reboot (closing the standing forgotten-revocation weakness). A
-  // present-but-corrupt record latches sync unavailable (fail closed) rather
-  // than booting on empty anti-replay memory; an absent record (fresh fortress)
-  // serves normally. Skipped while a rotate-root journal exists (federation is
-  // held off) and when federation never provisioned. The store mirrors the #741
-  // durable replay stores: AES-256-GCM under a custody-master purpose key.
-  if (isStopping()) return;
-  if (!federationRotating && dashboard.isFederationProvisioned()) {
-    await dashboard.setFederationSyncStateStore(
-      new FederationSyncStateStore({ storage, masterKey }),
-    );
-    if (isStopping()) return;
-    await dashboard.setFederationReissueChallengeStore(
-      FederationReissueChallengeStore.durableFromBoot(storage, masterKey),
-    );
-  }
-
   // v1.1.1 hotfix: light up the v1.1 dashboard at /v1.1 plus the operator
   // hub API at /api/hub/*. Legacy routes at / continue to serve. The
   // primary identity (if any) scopes the hub; an empty identity registry
@@ -1666,61 +1517,7 @@ async function wireUnlockedDeps(args: {
   // stays consistent across boots without any identity unlocked.
   const hubIdentityId =
     identityManager.getPrimaryIdentityId() ??
-    `fortress:${config.storage_path}`;
-  const compiledContextRuntime = createCompiledContextRuntime({
-    storage,
-    masterKey,
-    auditLog,
-    fortressId: fortressIdFromStoragePath(config.storage_path),
-    identityId: hubIdentityId,
-  });
-  // WP-V1.2-5: construct + load the Intelligence Substrate Selector against
-  // the unlocked fortress so the v1.1 dashboard's Intelligence panel has
-  // a live config to render. `load()` is also the local-intelligence load-
-  // integrity checkpoint, so this entrypoint classifies the persisted record
-  // exactly as `index.ts` does.
-  //
-  // Neither binding carries a "not configured" initial value any more, and
-  // that is the point rather than a tidy-up: this block now either completes
-  // or throws, so there is no third state in which the dashboard runs with a
-  // selector-less binding. A `= false` seed here would be unreachable and
-  // would read as though a degraded start were still possible.
-  let intelligenceSelector: SubstrateSelector;
-  // Rho-2.5: whether the consent-gated Tier B redactor was installed on
-  // the selector below. Threaded into the v1.1 PII binding so the
-  // /api/query-anonymity/pii route reports the truthful effective state.
-  let tierBPiiRedactorInstalled: boolean;
-  try {
-    intelligenceSelector = new SubstrateSelector({
-      storage,
-      masterKey,
-      auditLog,
-      identityId: hubIdentityId,
-      compiledContextScanner: compiledContextRuntime.scanner,
-    });
-    await intelligenceSelector.load();
-    // Rho-2.5: install the consent-gated Tier B PII redactor via THE
-    // shared chokepoint. fortressId matches the buildV11Bindings call
-    // below so the route + the live scrub read the same encrypted config.
-    tierBPiiRedactorInstalled = installConsentGatedRedactor({
-      selector: intelligenceSelector,
-      storage,
-      masterKey,
-      fortressId: fortressIdFromStoragePath(config.storage_path),
-    });
-  } catch (err) {
-    // ALLOWLIST, not denylist, and the allowlist of degradable conditions is
-    // empty: every failure of this block refuses startup, and the shared
-    // classifier only names which condition refused. Degrading here would let
-    // a dashboard come up with local intelligence quietly switched off. MUST
-    // MATCH the same refusal in `index.ts`; the two entrypoints share one
-    // fortress, so a record either entrypoint refuses must not be startable
-    // through the other, and both read the classifier rather than each
-    // deciding for itself.
-    // SAFETY: stderr / stdout is the operator-facing CLI channel for this subcommand; no logger module is in scope yet.
-    console.error(`\nSanctuary cannot start.\n${describeIntelligenceBootFailure(err)}\n`);
-    throw err;
-  }
+    fortressOwnerLabel(config.storage_path);
   const v11Bindings = buildV11Bindings({
     constructionWork: session.constructionWork,
     streamPublisher: {
@@ -1735,21 +1532,11 @@ async function wireUnlockedDeps(args: {
     // dashboard surfaces wraps performed by prior `sanctuary wrap`
     // invocations against this same fortress.
     storagePath: config.storage_path,
-    ...(intelligenceSelector ? { intelligenceSelector } : {}),
-    // WP-V1.2-4: forward the storage backend + master key so
-    // buildV11Bindings constructs the operator chat service. The
-    // chat surfaces (concierge + direct-agent) depend on these for
-    // encrypted at-rest persistence under the reserved `_chat`
-    // namespace.
     storage,
     masterKey,
     identityManager,
     policy,
     config,
-    sentinelFindingStore: compiledContextRuntime.findingStore,
-    // Rho-2.5: report the truthful `effective_tier_b_enabled` on the
-    // /api/query-anonymity/pii route.
-    tierBPiiRedactorInstalled,
   });
   // NOTE: v11Bindings is attached in the synchronous ATTACH TAIL below, not
   // here; see the ATOMIC WIRING note. setTaskService (next block) mutates the
@@ -1765,7 +1552,7 @@ async function wireUnlockedDeps(args: {
   let signingIdentity = identityManager.getDefault();
   if (!signingIdentity) {
     const { storedIdentity } = createIdentity(
-      `fortress:${config.storage_path}`,
+      fortressOwnerLabel(config.storage_path),
       idEncKey,
       // ONE source of truth for the persisted `key_protection`: the custody
       // result that actually opened this fortress, exactly as the MCP stdio
@@ -1880,6 +1667,7 @@ async function wireUnlockedDeps(args: {
   dashboard.setDependencies({ ...deps, stateStore });
   dashboard.setV11Bindings(v11Bindings);
   dashboard.setDistressInbox(distressInbox);
+  // Loopback reads retain the hand-start contract; approval details, decisions and unlock require the operator credential.
   if (enableLoopbackAutoAuth) {
     dashboard.setAutoAuthLocalhost(true);
   }

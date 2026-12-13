@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4C burn down frozen TypeScript test diagnostics
 /**
  * Wrap-meta write failure paths (fix-round MED-4a/MED-4b for PR #843).
  *
@@ -47,7 +48,7 @@ describe("wrap-meta write failure: rollback + orphan-wrap guard", () => {
   let tmpHome: string;
   let originalHome: string | undefined;
   let originalStoragePath: string | undefined;
-  let errSpy: ReturnType<typeof vi.spyOn>;
+  let errSpy: import("vitest").MockInstance<typeof console.error>;
   let exitSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(async () => {

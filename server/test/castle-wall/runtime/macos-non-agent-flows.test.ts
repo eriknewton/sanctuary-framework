@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /** Informational root accounting preserves agent evidence, availability and bounded teardown. */
 // fail-before-exempt: this change makes the root-flow flood test force a full garbage collection before both heap readings, so the unchanged 64 MiB bound measures retained growth instead of uncollected garbage; it asserts no new product behavior and passes against pre-fix source by construction.
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -17,7 +18,7 @@ import { EmissionLivenessWatchdog, DEFAULT_EMISSION_STALL_GRACE_MS } from "../..
 import type { FlowDecisionRecordedNotification } from "../../../src/castle-wall/ipc/messages.js";
 import { CASTLE_WALL_STOP_DEADLINE_MS, FLOW_STOP_FINAL_RECORD_RESERVE_MS, CASTLE_WALL_AUDIT_PROVENANCE_KEY, CASTLE_WALL_PRODUCER_SIG_KEY_ID_V1 } from "../../../src/castle-wall/constants.js";
 import { producerSigningBytes } from "../../../src/castle-wall/runtime/producer-signature.js";
-import { canonicalize } from "../../../src/mesh/canonical-json.js";
+import { canonicalize } from "../../../src/core/canonical-json.js";
 import { AuditLog } from "../../../src/operational/audit-log.js";
 import { FilesystemStorage } from "../../../src/storage/filesystem.js";
 import { acquireFortressMasterWriteBarrier, establishMaster } from "../../../src/core/master-custody.js";

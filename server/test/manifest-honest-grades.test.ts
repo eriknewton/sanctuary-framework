@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * SIM manifest honesty regression (audit S3, 2026-06-17 second-angle).
  *
@@ -79,11 +80,10 @@ describe("manifest honest grades (audit S3)", () => {
     expect(l4["S4.1_earned_reputation"]).not.toBe("full");
     expect(l4["S4.7_trust_bootstrapping"]).not.toBe("full");
 
-    // They are downgraded to an honest existing level ("partial") that matches
-    // the live delete/reputation surfaces.
+    // Deletion remains partial; retired reputation capabilities are absent.
     expect(l1["S1.6_deletion_rights"]).toBe("partial");
-    expect(l4["S4.1_earned_reputation"]).toBe("partial");
-    expect(l4["S4.7_trust_bootstrapping"]).toBe("partial");
+    expect(l4["S4.1_earned_reputation"]).toBe("not_implemented");
+    expect(l4["S4.7_trust_bootstrapping"]).toBe("not_implemented");
 
     // Encryption is proven; the five 2026-11 walk-backs remain partial.
     expect(l1["S1.2_encryption_at_rest"]).toBe("full");
@@ -91,7 +91,7 @@ describe("manifest honest grades (audit S3)", () => {
     expect(l1["S1.3_integrity_verification"]).toBe("partial");
     expect(l1["S1.4_selective_state_sharing"]).toBe("partial");
     expect(l1["S1.5_state_portability"]).toBe("partial");
-    expect(l4["S4.2_participant_owned"]).toBe("partial");
-    expect(l4["S4.5_sybil_resistance"]).toBe("documented");
+    expect(l4["S4.2_participant_owned"]).toBe("not_implemented");
+    expect(l4["S4.5_sybil_resistance"]).toBe("not_implemented");
   });
 });

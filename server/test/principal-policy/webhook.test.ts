@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4D burn down frozen TypeScript test diagnostics
 /**
  * Sanctuary MCP Server — Webhook Approval Channel Tests
  *
@@ -336,7 +337,7 @@ describe("Webhook Approval Channel", () => {
       // Send with wrong secret
       const res = await sendCallback(requestId, "approve", "wrong-secret");
       expect(res.status).toBe(401);
-      const data = await res.json();
+      const data = await res.json() as { error: string };
       expect(data.error).toContain("Invalid signature");
 
       // Should still be pending (will timeout)
@@ -489,7 +490,7 @@ describe("Webhook Approval Channel", () => {
         `http://127.0.0.1:${callbackPort}/health`
       );
       expect(res.status).toBe(200);
-      const data = await res.json();
+      const data = await res.json() as { status: string; pending_count: number };
       expect(data.status).toBe("ok");
       expect(typeof data.pending_count).toBe("number");
     });

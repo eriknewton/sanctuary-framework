@@ -9,6 +9,7 @@
  * helpers so two instances on the same host can pick distinct locations.
  */
 
+import { realpathSync } from "node:fs";
 import { access, constants, stat } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -270,4 +271,14 @@ export function resolveDashboardPort(
     if (parsed !== undefined) return parsed;
   }
   return DEFAULT_DASHBOARD_PORT;
+}
+
+/** Stable roster owner; must match readPersisted/writePersisted in dashboard/v1_1/wiring.ts. */
+export function fortressOwnerLabel(storagePath: string): string {
+  try { return `fortress:${realpathSync.native(storagePath)}`; }
+  catch (error) {
+    // Only a not-yet-created fortress may use lexical identity; unreadable paths cannot assert equivalence.
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return `fortress:${resolve(storagePath)}`;
+  }
 }

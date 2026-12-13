@@ -71,8 +71,8 @@ public enum SocketPath {
     public static let activeConfigPath =
         "/Library/Application Support/Sanctuary/castle-active.json"
 
-    // Legacy /tmp location, read-fallback only (half-migrated box). Nothing
-    // writes here anymore.
+    // Operator-UID daemons publish and renew here when the protected path is
+    // unavailable. MUST match CASTLE_WALL_ACTIVE_CONFIG_LEGACY_PATH in socket-path.ts.
     public static let legacyActiveConfigPath = "/tmp/sanctuary-castle-active.json"
 
     /// Resolve the UDS socket path the macOS extension or the Linux client

@@ -53,7 +53,7 @@ const SIGNER_PUBKEY_FILENAME = "first-party-signer.json";
 // not the bundle's self-shipped key.
 //
 // To add a bundle: add its {dir, entry, signerId, keyId} here, its dir name to
-// REFERENCE_PLUGIN_BUNDLES in copy-templates.js, and its row to BUNDLED_PLUGINS; then run
+// REFERENCE_PLUGIN_BUNDLES in copy-runtime-assets.mjs, and its row to BUNDLED_PLUGINS; then run
 // `node scripts/sign-reference-plugin.mjs --print-registry` and paste the pinned pubkey
 // into that row's public_key_b64. First-party bundled only.
 const BUNDLES = [

@@ -1,3 +1,5 @@
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
+import type { PostureHome } from "../../src/principal-policy/posture-home-types.js";
 /**
  * Unified Protect Slice 5 S5-P: every surface renders coarse-only NON-GREEN
  * (design rev3 §6 acceptance: "every surface renders coarse-only non-green").
@@ -9,8 +11,7 @@
  * live; (2) the `castle_wall_egress` feature-health row caps `active` to the
  * distinct `coarse_only` status; (3) each renderer maps the new state/status
  * to a NON-GREEN, DISTINCTLY-LABELED presentation (pill mappers, the CLI
- * status table, the posture-home page source, the v1.1 console source, the
- * fortress-view source).
+ * status table, the posture-home page source, and the v1.1 console source).
  */
 // fail-before-exempt: supplies the required fixture liveness source; existing behavior assertions are unchanged.
 import "../helpers/private-tmpdir.js"; // Must stay the first import: scopes TMPDIR to this file and removes it afterwards.
@@ -561,26 +562,6 @@ describe("S5-P: every surface renders coarse-only NON-GREEN and DISTINCT", () =>
     expect(js).toContain("coarse-only (exclusive egress not live)");
   });
 
-  it("the fortress-view (Protect) page maps coarse_only to a distinct amber state, never green, with mode-agnostic copy", async () => {
-    const { generateFortressViewHTML } = await import("../../src/wrap/fortress-view.js");
-    const html = generateFortressViewHTML({
-      serverVersion: "1.6.1",
-      upstreamServerCount: 1,
-    });
-    expect(html).toContain("wallArmState === 'coarse_only'");
-    expect(html).toContain("Fine-grained protection not live");
-    // Copy must NOT assert coarse protection for every agent (the worst mode
-    // may be unprotected): no bare "enforcing the coarse wall" claim.
-    expect(html).not.toContain("Castle Wall is enforcing the coarse wall, but");
-    // The coarse-only branch sets the amber indicator, not the green one.
-    const branch = html.slice(
-      html.indexOf("} else if (wallCoarseOnly) {"),
-      html.indexOf("} else if (hasPending) {"),
-    );
-    expect(branch).toContain("status-indicator amber");
-    expect(branch).not.toContain("status-indicator green");
-  });
-
   it("the posture-home wall copy is mode-precise: unprotected worst-mode never asserts coarse protection", () => {
     const html = renderPostureHomeHTML();
     // The coarse-only meaning branches on the exclusive_egress.mode.
@@ -627,15 +608,15 @@ describe("S5-P: single-resolve BLOCKER fix + fail-closed provider semantics", ()
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const addr = server.address() as { port: number };
     try {
-      const home = await (
+      const home = (await (
         await fetch(`http://127.0.0.1:${addr.port}${POSTURE_API_PREFIX}/home`)
-      ).json();
+      ).json() as PostureHome);
       expect(calls).toBe(1); // resolved exactly once for the whole payload
       expect(home.castle_wall.arm_state).toBe("coarse_only");
       const wallRow = home.feature_health.rows.find(
         (r: { feature_id: string }) => r.feature_id === "castle_wall_egress",
       );
-      expect(wallRow.status).toBe("coarse_only");
+      expect(wallRow?.status).toBe("coarse_only");
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
@@ -668,14 +649,14 @@ describe("S5-P: single-resolve BLOCKER fix + fail-closed provider semantics", ()
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const addr = server.address() as { port: number };
     try {
-      const home = await (
+      const home = (await (
         await fetch(`http://127.0.0.1:${addr.port}${POSTURE_API_PREFIX}/home`)
-      ).json();
+      ).json() as PostureHome);
       expect(home.castle_wall.arm_state).toBe("coarse_only");
       const wallRow = home.feature_health.rows.find(
         (r: { feature_id: string }) => r.feature_id === "castle_wall_egress",
       );
-      expect(wallRow.status).toBe("coarse_only");
+      expect(wallRow?.status).toBe("coarse_only");
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
@@ -728,16 +709,16 @@ describe("S5-P: single-resolve BLOCKER fix + fail-closed provider semantics", ()
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const addr = server.address() as { port: number };
     try {
-      const home = await (
+      const home = (await (
         await fetch(`http://127.0.0.1:${addr.port}${POSTURE_API_PREFIX}/home`)
-      ).json();
+      ).json() as PostureHome);
       expect(home.castle_wall.arm_state).toBe("unknown");
       expect(home.castle_wall.evidence_basis).toBe("subject_unbound_evidence");
       const wallRow = home.feature_health.rows.find(
         (r: { feature_id: string }) => r.feature_id === "castle_wall_egress",
       );
-      expect(wallRow.status).toBe("unknown");
-      expect(wallRow.basis).toBe("subject_unbound_evidence");
+      expect(wallRow?.status).toBe("unknown");
+      expect(wallRow?.basis).toBe("subject_unbound_evidence");
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

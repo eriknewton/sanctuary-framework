@@ -1,11 +1,7 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
- * Federation PR-A1 — `sanctuary status` CLI verb, end-to-end on loopback.
- *
- * The first API-backed Wave 1 MVP command: boots a real dashboard,
- * runs the full RFC v7 ceremony through the #432 dashboard-request seam,
- * and renders GET /v1/status. Asserts the catalog exit-code contract
- * (0 success / 1 user error / 2 daemon unavailable / 3 auth failure) and
- * that no output mode ever contains key material.
+ * Local bearer-authenticated status CLI, exercised against a real dashboard.
+ * Exit codes distinguish invalid arguments, unavailable daemon, and auth failure.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -68,7 +64,7 @@ async function startRig(): Promise<TestRig> {
       },
       approval_channel: { type: "stderr", timeout_seconds: 30 },
     } as never,
-    baseline: { load: async () => {}, save: async () => {} } as never,
+    baseline: { load: async () => {}, save: async () => {}, getProfile: () => ({}) } as never,
     auditLog,
   });
   await dashboard.start();
@@ -87,7 +83,7 @@ async function startRig(): Promise<TestRig> {
 // reachability, loopback ports) and are flaky under full-suite parallel load;
 // retry re-runs the test, so a genuine regression still fails all attempts
 // (distinct from filename-based flake-skipping, which masks regressions).
-describe("sanctuary status (CLI, /v1-backed)", { retry: 2 }, () => {
+describe("sanctuary status (CLI, /api/status-backed)", { retry: 2 }, () => {
   let rig: TestRig;
   let savedToken: string | undefined;
   let savedUrl: string | undefined;
@@ -119,7 +115,7 @@ describe("sanctuary status (CLI, /v1-backed)", { retry: 2 }, () => {
     });
     expect(code).toBe(0);
     expect(out.text).toContain("Sanctuary daemon status");
-    expect(out.text).toContain("federation:   disabled");
+    expect(out.text).toContain("pending:      0");
     expect(err.text).toBe("");
   });
 
@@ -134,13 +130,13 @@ describe("sanctuary status (CLI, /v1-backed)", { retry: 2 }, () => {
     expect(code).toBe(0);
     const parsed = JSON.parse(out.text) as Record<string, unknown>;
     for (const key of [
-      "ok",
-      "version",
-      "daemon",
-      "listener",
-      "federation",
-      "identity",
-      "castle_wall",
+      "castle_wall_liveness",
+      "pending_count",
+      "connected_clients",
+      "standalone_mode",
+      "decision_capable",
+      "baseline",
+      "policy",
     ]) {
       expect(parsed).toHaveProperty(key);
     }
@@ -157,9 +153,9 @@ describe("sanctuary status (CLI, /v1-backed)", { retry: 2 }, () => {
       dashboardUrl: rig.baseUrl,
     });
     expect(code).toBe(0);
-    expect(out.text).toContain("ok: true");
-    expect(out.text).toContain("federation:");
-    expect(out.text).toContain("enabled: false");
+    expect(out.text).toContain("pending_count: 0");
+    expect(out.text).toContain("standalone_mode: false");
+    expect(out.text).toContain("decision_capable: true");
   });
 
   it("exit 1 on invalid arguments", async () => {
@@ -197,11 +193,8 @@ describe("sanctuary status (CLI, /v1-backed)", { retry: 2 }, () => {
     expect(err.text).toContain("daemon unavailable");
   });
 
-  it("exit 3 when the ceremony is denied (operator identity required, no credential presentable)", async () => {
-    // PR-A3: the bearer-token attestation path is gone. A daemon WITH an
-    // operator identity configured (so it is not in auth-disabled dev mode)
-    // and WITHOUT loopback auto-auth requires a durable operator attestation
-    // the bare `sanctuary status` CLI cannot produce → the ceremony is denied.
+  it("exit 3 when the operator token is refused", async () => {
+    // This dashboard has a different bearer token from the environment's token.
     const storage = new MemoryStorage();
     const masterKey = randomBytes(32);
     const auditLog = new AuditLog(storage, masterKey);
@@ -226,7 +219,7 @@ describe("sanctuary status (CLI, /v1-backed)", { retry: 2 }, () => {
         },
         approval_channel: { type: "stderr", timeout_seconds: 30 },
       } as never,
-      baseline: { load: async () => {}, save: async () => {} } as never,
+      baseline: { load: async () => {}, save: async () => {}, getProfile: () => ({}) } as never,
       auditLog,
       identityManager: {
         getDefault: () => ({
@@ -252,7 +245,7 @@ describe("sanctuary status (CLI, /v1-backed)", { retry: 2 }, () => {
         dashboardUrl: `http://127.0.0.1:${port}`,
       });
       expect(code).toBe(3);
-      expect(err.text).toContain("session ceremony denied");
+      expect(err.text).toContain("operator token refused");
       // The denial must stay generic: no hint about WHICH check failed.
       expect(err.text).not.toContain("attestation");
       expect(err.text).not.toContain("challenge");

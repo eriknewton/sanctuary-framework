@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * #1096 rebuild: shared chain basis + one-time LOCAL anchor migration.
  * Three suites:
@@ -63,7 +64,7 @@ import {
   CASTLE_WALL_PRODUCER_SIG_KEY_ID_V1,
   CASTLE_WALL_PRODUCER_SIGNED_CANONICAL_DETAIL_KEY,
 } from "../../../src/castle-wall/constants.js";
-import { canonicalize } from "../../../src/mesh/canonical-json.js";
+import { canonicalize } from "../../../src/core/canonical-json.js";
 import type { AuditChainVerdict } from "../../../src/operational/audit-log.js";
 
 /** Sink that records entries AND the flush count each append happened after. */
@@ -1945,7 +1946,6 @@ it("same-key durable drain events each persist a primary", async () => {
   expect(acks).toEqual([1, 2]);
   expect(consumer.getStats()).toMatchObject({ acceptedCriticalEvents: 2, coalescedCriticalEvents: 0 });
 });
-
 const basisWindowCases = [
   ["durable writer signed basis", "durable"], ["reconstructed prior refusal", "prior"],
   ["Swift signed body continuation", "swift"], ["adjacent macOS decisions", "accepted"],

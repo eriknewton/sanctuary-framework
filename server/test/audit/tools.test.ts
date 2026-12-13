@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4A burn down frozen TypeScript test diagnostics
 /**
  * Sovereignty Audit Tool tests
  *
@@ -7,8 +8,8 @@
 
 import { describe, it, expect, vi } from "vitest";
 import { createAuditTools } from "../../src/audit/tools.js";
-import type { SanctuaryConfig } from "../../src/config.js";
-import { AuditIntegrityError } from "../../src/operational/audit-log.js";
+import { defaultConfig, type SanctuaryConfig } from "../../src/config.js";
+import { AuditIntegrityError, type AuditLog } from "../../src/operational/audit-log.js";
 
 // Mock the detector and analyzer modules
 vi.mock("../../src/audit/detector.js", () => ({
@@ -43,10 +44,10 @@ vi.mock("../../src/audit/analyzer.js", async (importOriginal) => {
 
 function minimalConfig(): SanctuaryConfig {
   return {
+    ...defaultConfig(),
     version: "0.9.0-rc.1",
-    state_dir: "/tmp/.sanctuary",
-    master_key_source: "passphrase",
-  } as SanctuaryConfig;
+    storage_path: "/tmp/.sanctuary",
+  };
 }
 
 describe("Sovereignty Audit Tool", () => {
@@ -94,6 +95,9 @@ describe("Sovereignty Audit Tool", () => {
   it("passes strict-mode audit integrity failures into the sovereignty analysis", async () => {
     const { analyzeSovereignty } = await import("../../src/audit/analyzer.js");
     const auditLog = {
+      getAuditChainVerdict: vi.fn<AuditLog["getAuditChainVerdict"]>(async () => {
+        throw new Error("Verdict must not be read after strict query failure");
+      }),
       query: vi.fn(async () => {
         throw new AuditIntegrityError([
           {

@@ -1,3 +1,4 @@
+// fail-before-exempt: refactor: Wave 4D burn down frozen TypeScript test diagnostics
 /**
  * Sanctuary v1.1 Hub inbox aggregator regression suite.
  *
@@ -61,7 +62,7 @@ function ids(items: HubInboxItem[]): string[] {
   return items.map((item) => item.item_id);
 }
 
-function header(itemId: string, kind: HubInboxItem["kind"]) {
+function header<K extends HubInboxItem["kind"]>(itemId: string, kind: K) {
   return {
     version: "1.1" as const,
     item_id: itemId,

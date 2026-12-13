@@ -8,7 +8,7 @@
  * only, inside the step.
  */
 
-import { createHash } from "node:crypto";
+import { createHash, type Hash } from "node:crypto";
 import { createGunzip } from "node:zlib";
 import {
   ARCHIVE_PREFIX,
@@ -33,12 +33,17 @@ const DIRECTORY_TYPE = "Directory";
  */
 export function archiveKey(rawPath: string, isDirectory: boolean): { ok: true; key: string } | { ok: false; reason: RefusalReason } {
   if (rawPath.length > MAX_ARCHIVE_PATH_LENGTH) return { ok: false, reason: "archive-oversize:path-length" };
+  // Portable names must retain one interpretation on every supported host.
+  if (rawPath.includes("\\") || /(?:^|\/)[a-z]:/i.test(rawPath)) return { ok: false, reason: "archive-invalid:non-portable-path" };
+  // An absolute name cannot identify a file relative to the verified package root.
   if (rawPath.startsWith("/")) return { ok: false, reason: "archive-invalid:absolute-path" };
+  // Every accepted path must belong to the package whose installed files are being compared.
   if (!rawPath.startsWith(ARCHIVE_PREFIX)) return { ok: false, reason: "archive-invalid:outside-package" };
   let rest = rawPath.slice(ARCHIVE_PREFIX.length);
   if (isDirectory && rest.endsWith("/")) rest = rest.slice(0, -1);
   if (isDirectory && rest === "") return { ok: true, key: "" };
   for (const segment of rest.split("/")) {
+    // Parent segments must not redirect a package entry outside its declared location.
     if (segment === "..") return { ok: false, reason: "archive-invalid:dot-dot-segment" };
     if (segment === "" || segment === ".") return { ok: false, reason: "archive-invalid:empty-segment" };
   }
@@ -101,9 +106,6 @@ interface TarEntry {
   type: string;
   path: string;
   size: number;
-  on(event: "data", listener: (chunk: Buffer) => void): unknown;
-  on(event: "end", listener: () => void): unknown;
-  resume(): unknown;
 }
 
 export async function state_ARCHIVE(tarball: Buffer, deadline: Deadline): Promise<StepOutcome<ArchiveEvidence>> {
@@ -119,65 +121,98 @@ export async function state_ARCHIVE(tarball: Buffer, deadline: Deadline): Promis
       settled = true;
       deadline.signal.removeEventListener("abort", onAbort);
       gunzip.destroy();
-      parser.abort(new Error("stopped"));
       resolve(outcome);
     };
     const fail = (reason: RefusalReason): void => finish(refuse(reason));
     const onAbort = (): void => fail("deadline-exceeded");
 
     const parser = new Parser({
-      // Any warning (a checksum failure, an entry the parser would skip, truncation) is a refusal, never a skipped entry.
+      // Raw separators must reach archiveKey unchanged on every host before any path is accepted.
+      platform: "posix",
+      // Any warning must refuse the archive because skipping an entry would change the verified file set.
       onwarn: (code: string) => fail(`archive-invalid:${/^[A-Z_]{1,64}$/.test(code) ? code : "TAR_WARNING"}`),
-      onReadEntry: (raw: unknown) => {
-        const entry = raw as TarEntry;
-        if (settled) return;
-        if (deadline.expired()) return fail("deadline-exceeded");
-        entries += 1;
-        if (entries > MAX_ARCHIVE_ENTRIES) return fail("archive-oversize:entry-count");
-        const isDirectory = entry.type === DIRECTORY_TYPE;
-        if (!isDirectory && !REGULAR_FILE_TYPES.has(entry.type)) return fail(withPath("archive-entry-type", entry.path));
-        const keyed = archiveKey(entry.path, isDirectory);
-        if (!keyed.ok) return fail(keyed.reason);
-        if (isDirectory) {
-          const problem = map.addDirectory(keyed.key, true);
-          if (problem !== null) return fail(problem);
-          entry.resume();
-          return;
-        }
-        if (entry.size > MAX_ARCHIVE_FILE_BYTES) return fail("archive-oversize:file-size");
-        const problem = map.checkFile(keyed.key);
+    });
+    let current: { key: string; hash: Hash; size: number; declaredSize: number; isDirectory: boolean } | undefined;
+    let archiveEnded = false;
+    const readEntry = (entry: TarEntry): void => {
+      // Every new entry must follow completion of the previous entry.
+      if (current || archiveEnded) return fail("archive-invalid:tar");
+      if (deadline.expired()) return fail("deadline-exceeded");
+      entries += 1;
+      // The entry cap bounds bookkeeping for untrusted archive contents.
+      if (entries > MAX_ARCHIVE_ENTRIES) return fail("archive-oversize:entry-count");
+      const isDirectory = entry.type === DIRECTORY_TYPE;
+      // Only directories and regular files can describe the installed package without following links.
+      if (!isDirectory && !REGULAR_FILE_TYPES.has(entry.type)) return fail(withPath("archive-entry-type", entry.path));
+      const keyed = archiveKey(entry.path, isDirectory);
+      if (!keyed.ok) return fail(keyed.reason);
+      if (isDirectory) {
+        const problem = map.addDirectory(keyed.key, true);
         if (problem !== null) return fail(problem);
-        const hash = createHash("sha256");
-        let size = 0;
-        entry.on("data", chunk => {
-          size += chunk.length;
-          hash.update(chunk);
-        });
-        // node-tar warns (a refusal here) before it ends an entry short, so the byte count always equals entry.size.
-        entry.on("end", () => {
-          if (settled) return;
-          map.addFile(keyed.key, { sha256: hash.digest("hex"), size });
-        });
-      },
-    });
-    parser.on("error", () => fail("archive-invalid:tar"));
-    parser.on("end", () => {
-      if (settled) return;
-      if (map.caseFoldCollision()) return fail("archive-invalid:case-fold-collision");
-      finish(passed({ state: "state_ARCHIVE", files: map.files, directories: map.directories }));
-    });
+      }
+      // Refuse an oversized file before reading its body to bound per-file verification work.
+      if (entry.size > MAX_ARCHIVE_FILE_BYTES) return fail("archive-oversize:file-size");
+      const problem = isDirectory ? null : map.checkFile(keyed.key);
+      if (problem !== null) return fail(problem);
+      current = { key: keyed.key, hash: createHash("sha256"), size: 0, declaredSize: entry.size, isDirectory };
+    };
+    const readEvents = (chunk?: Buffer): void => {
+      try {
+        // All parser operations share one refusal boundary, including input and completion.
+        if (chunk) parser.push(chunk);
+        else parser.end();
+        while (!settled) {
+          const event = parser.next();
+          if (settled || event === undefined) return;
+          if (event.type === "entry") {
+            readEntry(event.entry);
+          } else if (event.type === "body") {
+            // Body bytes require an open entry and cannot exceed either size bound.
+            if (!current || archiveEnded) return fail("archive-invalid:tar");
+            current.size += event.data.length;
+            if (current.size > MAX_ARCHIVE_FILE_BYTES) return fail("archive-oversize:file-size");
+            if (current.size > current.declaredSize) return fail("archive-invalid:tar");
+            current.hash.update(event.data);
+          } else if (event.type === "entryEnd") {
+            // A digest is evidence only after exactly the declared body has completed.
+            if (!current || current.size !== current.declaredSize) return fail("archive-invalid:tar");
+            if (!current.isDirectory) map.addFile(current.key, { sha256: current.hash.digest("hex"), size: current.size });
+            current = undefined;
+          } else if (event.type === "end") {
+            // Completion cannot discard an entry whose digest has not been committed.
+            if (current) return fail("archive-invalid:tar");
+            archiveEnded = true;
+          } else {
+            // Unmodelled events cannot certify the complete installed file set.
+            return fail("archive-invalid:tar");
+          }
+        }
+      } catch {
+        fail("archive-invalid:tar");
+      }
+    };
 
     gunzip.on("data", (chunk: Buffer) => {
       if (settled) return;
       expanded += chunk.length;
       // Counted on the gunzipped stream itself, so a small archive that inflates hugely stops at the cap.
       if (expanded > MAX_ARCHIVE_EXPANDED_BYTES) return fail("archive-oversize:expanded-bytes");
-      if (parser.write(chunk) === false) {
-        gunzip.pause();
-        parser.once("drain", () => gunzip.resume());
+      const chunkStart = expanded - chunk.length;
+      if (!archiveEnded) readEvents(chunk);
+      // Only zero padding may follow the parser's end marker, including in later input chunks.
+      if (!settled && archiveEnded && chunk.subarray(Math.max(0, parser.offset - chunkStart)).some(byte => byte !== 0)) {
+        fail("archive-invalid:tar");
       }
     });
-    gunzip.on("end", () => { if (!settled) parser.end(); });
+    gunzip.on("end", () => {
+      if (settled) return;
+      readEvents();
+      if (settled) return;
+      // Tar end markers cannot certify the enclosing gzip stream before its integrity checks finish.
+      if (!archiveEnded) return fail("archive-invalid:tar");
+      if (map.caseFoldCollision()) return fail("archive-invalid:case-fold-collision");
+      finish(passed({ state: "state_ARCHIVE", files: map.files, directories: map.directories }));
+    });
     gunzip.on("error", () => fail("archive-invalid:gzip"));
 
     deadline.signal.addEventListener("abort", onAbort, { once: true });

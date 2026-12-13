@@ -55,20 +55,17 @@ export default defineConfig({
   entry: {
     // Must match the file entries in scripts/sealed-cli-runtime-entries.mjs.
     index: "src/index.ts",
-    "intelligence/index": "src/intelligence/index.ts",
     cli: "src/cli.ts",
     "linux-policy-sign": "src/cli/linux-policy-sign.ts",
-    "verify-transparency": "src/transparency/offline-cli.ts",
     "response-worker": "src/proxy/response-worker.ts",
     "directory-capability-worker": "src/storage/directory-capability-worker.ts",
-    // Must match resolveWorkerModule in src/local-recompile/worker-client.ts (built beside index.js).
-    "local-recompile-worker": "src/local-recompile/worker-entry.ts",
   },
   format: ["esm", "cjs"],
   // `npm run build` runs this config twice, JavaScript first (--no-dts) and then types only
   // (--dts-only --no-clean). In one pass both hold their memory at once and peak near 7 GB, so an
   // 8 GB machine can kill the build; in two passes the measured peak is under 5 GB. The first pass
   // cleans dist/ and runs onSuccess; the second only adds the declaration files.
+  // Must match sourceEntries in test/structure/runtime-dependencies.test.ts: this entry map emits declarations.
   dts: true,
   sourcemap: true,
   clean: true,
@@ -79,7 +76,8 @@ export default defineConfig({
     // Must match the injected global declared in server/src/cli/install.ts.
     __SANCTUARY_SOURCE_SHA__: JSON.stringify(sourceSha),
   },
-  noExternal: ["@noble/curves", "@noble/hashes"],
+  // Must match BUNDLED_PACKAGES in test/structure/runtime-dependencies.test.ts; only these named bundles are exempt there.
+  noExternal: ["@noble/curves", "@noble/hashes", "zod"],
   async onSuccess() {
     // The native worker has its own closed bundle because it is not an entrypoint of the frozen CLI runtime.
     // Must match custody.rs WORKER_BINARY and k1-release-closure.test.ts; the installed basename is signing-worker.cjs.

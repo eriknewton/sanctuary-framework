@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 /**
  * Castle Wall Observe / Learn Allow-List v1 -- FIX 1 on-disk regression.
  *
@@ -38,7 +39,7 @@ import type {
   OperatorBaseline,
   SignedManifest,
 } from "../../../src/castle-wall/allowlist/manifest.js";
-import { canonicalize } from "../../../src/mesh/canonical-json.js";
+import { canonicalize } from "../../../src/core/canonical-json.js";
 import { stringToBytes, toBase64url } from "../../../src/core/encoding.js";
 import { encodeRuleFilename, parseRuleId } from "../../../src/castle-wall/allowlist/rule-identity.js";
 import { castleWallSigningKeyId } from "../../../src/castle-wall/allowlist/parse.js";

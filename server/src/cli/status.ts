@@ -1,16 +1,15 @@
 /**
- * `sanctuary status` — unified daemon status (Federation PR-A1).
+ * `sanctuary status` — local dashboard status.
  *
- * The first locked Wave 1 MVP CLI verb to go API-backed: opens an RFC v7
- * challenge-response session against the local daemon and renders
- * GET /v1/status. Catalog contract (API Parity Catalog §4):
+ * Opens a local
+ * bearer-authenticated request against the local daemon and renders
+ * GET /api/status. Catalog contract (API Parity Catalog §4):
  *
  *   sanctuary status [--output json|yaml|table] [--verbose]
  *
- * Output schema: { ok, version, daemon, listener, federation, identity,
- * castle_wall }. Exit codes: 0 success; 1 user error / invalid args;
- * 2 daemon unavailable / system error; 3 auth failure (failed ceremony /
- * expired session); 4 not authorized / capability denied.
+ * Output includes pending approvals, connected clients, policy, baseline,
+ * and Castle Wall liveness. Exit codes: 0 success; 1 user error / invalid args;
+ * 2 daemon unavailable / system error; 3 auth failure (operator token refused); 4 not authorized / capability denied.
  */
 
 import { Writable } from "node:stream";
@@ -19,7 +18,7 @@ import {
   DashboardRequestError,
   type DashboardRequestContext,
 } from "./dashboard-request.js";
-import { openV1Session } from "./v1-session.js";
+
 import { argvTokenForDisplay } from "./argv.js";
 
 export interface StatusCommandArgs {
@@ -32,7 +31,7 @@ export interface StatusCommandArgs {
 
 type OutputMode = "table" | "json" | "yaml";
 
-const HELP = `sanctuary status. Unified daemon status over the /v1 API.
+const HELP = `sanctuary status. Unified daemon status over the dashboard API.
 
 Usage: sanctuary status [--output json|yaml|table] [--verbose]
 
@@ -41,15 +40,15 @@ Options:
   --verbose         Reserved; accepted for forward compatibility
   --help, -h        Show this help
 
-Opens a challenge-response session with the local Sanctuary daemon
+Opens a bearer-authenticated request with the local Sanctuary daemon
 (SANCTUARY_DASHBOARD_URL, default http://127.0.0.1:3502) and reports
-daemon, listener, federation, identity, and Castle Wall state.
+pending approvals, connected clients, and Castle Wall liveness.
 
 Exit codes:
   0  success
   1  invalid arguments
   2  daemon unavailable or system error
-  3  auth failure (challenge-response ceremony denied / session expired)
+  3  auth failure (operator token refused)
   4  not authorized (capability denied)
 `;
 
@@ -99,11 +98,7 @@ export async function runStatusCommand(args: StatusCommandArgs): Promise<number>
 
   let status: Record<string, unknown>;
   try {
-    const session = await openV1Session(ctx);
-    status = (await dashboardRequest("/v1/status", undefined, {
-      ...ctx,
-      authToken: session.token,
-    })) as Record<string, unknown>;
+    status = (await dashboardRequest("/api/status", undefined, ctx)) as Record<string, unknown>;
   } catch (cause) {
     return renderFailure(cause, err);
   }
@@ -123,15 +118,15 @@ function renderFailure(cause: unknown, err: Writable): number {
     if (cause.kind === "auth") {
       const code = cause.status === 403 ? 4 : 3;
       err.write(
-        `sanctuary status: ${code === 4 ? "capability denied for this client" : "session ceremony denied"}\n` +
+        `sanctuary status: ${code === 4 ? "capability denied for this client" : "operator token refused"}\n` +
           `next: check SANCTUARY_DASHBOARD_AUTH_TOKEN, then re-run \`sanctuary status\`\n`,
       );
       return code;
     }
     if (cause.kind === "not-implemented") {
       err.write(
-        `sanctuary status: this daemon does not serve /v1/status (upgrade or restart the dashboard)\n` +
-          `next: restart the Sanctuary dashboard on a build that includes the /v1 API\n`,
+        `sanctuary status: this daemon does not serve /api/status (upgrade or restart the dashboard)\n` +
+          `next: restart the Sanctuary dashboard on a build that serves the dashboard API\n`,
       );
       return 2;
     }
@@ -150,7 +145,7 @@ function renderFailure(cause: unknown, err: Writable): number {
 
 /**
  * Render the default `sanctuary status` table (the human-readable output when no
- * `--output json|yaml` is given). Reads the `/v1/status` document shape, including
+ * `--output json|yaml` is given). Reads the `/api/status` document shape, including
  * the evidence-gated `castle_wall.arm_state` line. Exported so the status-command
  * tests can assert the rendered table values directly (e.g. the castle-wall line
  * reflects the honest arm-state, not a stale field); not part of the public CLI API.
@@ -158,21 +153,26 @@ function renderFailure(cause: unknown, err: Writable): number {
 export function renderTable(status: Record<string, unknown>): string {
   const daemon = asRecord(status.daemon);
   const listener = asRecord(status.listener);
-  const federation = asRecord(status.federation);
+
   const identity = asRecord(status.identity);
   const castleWall = asRecord(status.castle_wall);
 
-  const lines = [
+  const lines = typeof status.standalone_mode === "boolean" ? [
+    `Sanctuary daemon status`,
+    `  mode:         ${status.standalone_mode ? "standalone" : "connected"}`,
+    `  decisions:    ${status.decision_capable === true ? "available" : "unavailable"}`,
+    `  pending:      ${str(status.pending_count)}`,
+    `  clients:      ${str(status.connected_clients)}`,
+  ] : [
     `Sanctuary daemon status`,
     `  ok:           ${status.ok === true ? "yes" : "no"}`,
     `  version:      ${str(status.version)}`,
     `  daemon:       ${str(daemon?.mode)}${daemon?.pid !== undefined ? ` (pid ${str(daemon.pid)})` : ""}`,
     `  listener:     ${str(listener?.host)}:${str(listener?.port)} (${listener?.tls === true ? "https" : "http"})`,
-    `  federation:   ${federation?.enabled === true ? "enabled" : "disabled"}`,
     `  identity:     ${identity ? `${str(identity.label)} (${str(identity.did)})` : "none"}`,
     `  castle wall:  ${str(castleWall?.arm_state)}`,
   ];
-  // ADDITIVE line: the vault's OWN wall claim, from the same `/v1/status`
+  // ADDITIVE line: the vault's OWN wall claim, from the same `/api/status`
   // document. `arm_state` above is unchanged. The line appears only when the
   // document carries the field (a fortress that predates the state omits it),
   // so this table is byte-identical for every such fortress. Must match the
@@ -220,7 +220,7 @@ function str(value: unknown): string {
 
 /**
  * Minimal YAML rendering for plain JSON data (objects, arrays, scalars).
- * Sufficient for the /v1/status document; no dependency added.
+ * Sufficient for the /api/status document; no dependency added.
  */
 export function toYaml(value: unknown, indent = 0): string {
   const pad = "  ".repeat(indent);

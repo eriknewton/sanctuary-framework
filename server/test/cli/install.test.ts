@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 // fail-before-exempt: this change pins existing planner behavior and changes no server/src file, so the new re-pin precedence enumeration and its source-scan pin pass on pre-change source by construction. Their witness is a mutation run: each recorded reordering of the re-pin arm or of a gate around it fails a named test.
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
@@ -1011,7 +1012,6 @@ describe("sanctuary install agent contract", () => {
         { name: "no dashboard", options: { hermes: true, noOpen: true, noDashboard: true }, os: "darwin" },
         { name: "custom port", options: { hermes: true, noOpen: true, port: 3502 }, os: "darwin" },
         { name: "plaintext remote", options: { hermes: true, noOpen: true, allowPlaintextRemote: true }, os: "darwin" },
-        { name: "transparency", options: { hermes: true, noOpen: true, anchorTransparency: true }, os: "darwin" },
         { name: "exclusive egress", options: { hermes: true, noOpen: true, exclusiveEgress: true }, os: "darwin" },
         { name: "overwrite destination", options: { hermes: true, noOpen: true, overwriteDestination: true }, os: "darwin" },
         { name: "repair", options: { hermes: true, noOpen: true, repairEgressGate: true }, os: "darwin" },

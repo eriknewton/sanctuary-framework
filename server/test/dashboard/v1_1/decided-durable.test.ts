@@ -1,12 +1,13 @@
+// fail-before-exempt: simplification: Wave 1B feature museum excision
 import { AUDIT_CHAIN_VERIFIED_MAX_AGE_MS } from "../../../src/principal-policy/posture-home-types.js";
 // fail-before-exempt: the restart comparison waited too little for the history check on slow runners; the product code is unchanged.
 /** Durable decisions exercised through the MCP factory, standalone boot, HTTP and the served client script. */
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { mkdir, readFile, writeFile, readdir } from "node:fs/promises";
+import { mkdir, readFile, writeFile, readdir, realpath } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createContext, runInContext } from "node:vm";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -40,6 +41,9 @@ let standalone: DashboardApprovalChannel | undefined;
 beforeEach(async () => {
   home = await createTempHome("decided-durable");
   await mkdir(home.defaultFortressPath, { recursive: true });
+  // macOS spells its temp folder two ways; one spelling keeps a record's fortress identity comparable across a restart.
+  home = { ...home, defaultFortressPath: await realpath(home.defaultFortressPath) };
+  vi.stubEnv("HOME", dirname(home.defaultFortressPath));
   vi.stubEnv("SANCTUARY_PASSPHRASE", TEST_PASSPHRASE);
   vi.stubEnv("SANCTUARY_DASHBOARD_ENABLED", "true");
   vi.stubEnv("SANCTUARY_DASHBOARD_PORT", String(await getFreePort()));
@@ -161,30 +165,6 @@ it.each(["approve", "deny", "timeout"] as const)("MCP %s survives standalone res
   expect((await decide(after.items[0]!, "approve", dashboard)).status).toBeGreaterThanOrEqual(400);
 }, BOOT_BUDGET_MS);
 
-it.each(["approve", "deny", "timeout"] as const)("dashboard template %s is durable", async decision => {
-  await bootMcp(decision === "timeout" ? EXPIRING_HOLD_SECONDS : HOLD_SECONDS);
-  // Only the wrapped-agent discovery dependency is a fixture; admission, queue, audit and HTTP are production.
-  (channel! as unknown as { templateInitDeps: { isAgentWrapped: () => Promise<boolean> } }).templateInitDeps.isAgentWrapped = async () => true;
-  const mutation = fetch(base() + "/api/templates/research-assistant/init", { method: "POST", headers,
-    body: JSON.stringify({ agent_name: "fixture-agent" }) });
-  const pending = await hold("template_init");
-  if (decision !== "timeout") {
-    const response = await decide(pending, decision);
-    expect(response.status).toBe(200);
-    const item = (await response.json() as { data: { item: HubApprovalPendingItem } }).data.item;
-    expect(item.decision_recording).toBe("recorded");
-    expect(await render(channel!, { ...(await inbox()), items: [item] }, "", 'decisionRecordLine(data.items[0], given.decision)', { decision })).toBe(" Recorded in your audit log.");
-  }
-  expect((await mutation).status).toBe(decision === "approve" ? 200 : 403);
-  expect((await inbox()).items.filter(i => i.resolved)).toHaveLength(1);
-  const dashboard = await restart();
-  const data = await inbox(dashboard);
-  expect(data.items).toHaveLength(1);
-  expect(data.items[0]).toMatchObject({ resolved: true, decision: decision === "approve" ? "approve" : "deny",
-    decision_history: { source: "verified", decided_by: decision === "timeout" ? "timeout" : "human" } });
-  expect(await render(dashboard, data)).toContain("template_init");
-}, BOOT_BUDGET_MS);
-
 it("retains distinct ids at identical operation/time, legacy sequences, newest cap and exact omitted count", async () => {
   await bootMcp();
   const timestamp = new Date().toISOString();
@@ -264,23 +244,6 @@ it("an unreadable audit log cannot become empty history, and unknown attribution
   expect(await render(channel!, failed)).toContain("history could not be verified");
 }, BOOT_BUDGET_MS);
 
-it("dashboard approval cannot proceed when its critical decision write fails", async () => {
-  await bootMcp();
-  (channel! as unknown as { templateInitDeps: { isAgentWrapped: () => Promise<boolean> } }).templateInitDeps.isAgentWrapped = async () => true;
-  const append = app!.auditLog.appendCritical.bind(app!.auditLog);
-  vi.spyOn(app!.auditLog, "appendCritical").mockImplementation(input => {
-    if (input.operation === "gate_approve:template_init") return Promise.reject(new Error("fixture write failure"));
-    return append(input);
-  });
-  const mutation = fetch(base() + "/api/templates/research-assistant/init", { method: "POST", headers,
-    body: JSON.stringify({ agent_name: "fixture-agent" }) });
-  const card = await hold("template_init");
-  expect((await decide(card, "approve")).status).toBe(409);
-  expect((await inbox()).items.find(item => item.item_id === card.item_id)?.resolved).toBe(false);
-  expect((await decide(card, "deny")).status).toBe(200);
-  expect((await mutation).status).toBe(403);
-}, BOOT_BUDGET_MS);
-
 it("hub-owned holds persist their refusal and merge only once in the deciding server", async () => {
   await bootMcp();
   const enqueued = await fetch(base() + "/api/hub/fortress/lockdown", { method: "POST", headers });
@@ -304,51 +267,7 @@ it("a failed approval channel renders as channel failure rather than human refus
   expect(data.items).toHaveLength(1);
   expect(data.items[0]!.decision_history?.decided_by).toBe("channel_failure");
   expect(await render(dashboard, data)).toContain("CHANNEL FAILED");
-}, BOOT_BUDGET_MS);
-
-it("a dashboard-raised decision is read over HTTP by a fresh OS process", async () => {
-  await bootMcp();
-  (channel! as unknown as { templateInitDeps: { isAgentWrapped: () => Promise<boolean> } }).templateInitDeps.isAgentWrapped = async () => true;
-  const mutation = fetch(base() + "/api/templates/research-assistant/init", { method: "POST", headers,
-    body: JSON.stringify({ agent_name: "fixture-agent" }) });
-  expect((await decide(await hold("template_init"), "deny")).status).toBe(200);
-  expect((await mutation).status).toBe(403);
-  const expected = (await inbox()).items;
-  await client!.close(); client = undefined; await app!.cleanup(); app = undefined;
-  await channel!.stop(); channel = undefined;
-  const port = await getFreePort();
-  const child = spawn(process.execPath, ["--import", "tsx", fileURLToPath(new URL("./decided-durable-child.ts", import.meta.url)),
-    home.defaultFortressPath, String(port), home.home], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env } });
-  const exited = once(child, "exit");
-  let stderr = "";
-  const diagnosticCap = 64 * 1024; // One 64 KiB diagnostic tail, evicting oldest bytes.
-  child.stderr.on("data", bytes => { stderr = (stderr + bytes.toString()).slice(-diagnosticCap); });
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const url = await new Promise<string>((resolve, reject) => {
-      let output = "";
-      timer = setTimeout(() => reject(new Error(`Standalone child readiness timed out: ${stderr}`)), BOOT_BUDGET_MS);
-      child.once("error", reject);
-      child.once("exit", code => reject(new Error(`Standalone child exited ${code}: ${stderr}`)));
-      child.stdout.on("data", bytes => {
-        output = (output + bytes.toString()).slice(-diagnosticCap);
-        const line = output.split("\n").find(value => value.startsWith('{"ready":'));
-        if (line) resolve((JSON.parse(line) as { ready: string }).ready);
-      });
-    });
-    clearTimeout(timer);
-    const endpoint = { getBaseUrl: () => url };
-    const data = await inbox(endpoint);
-    expect(data.items).toEqual(expected);
-    expect(await render(endpoint, data)).toContain("REFUSED BY OPERATOR");
-  } finally {
-    clearTimeout(timer);
-    child.stdin.end();
-    // Even a failed readiness assertion must reap the process; the grace budget is one sixth of the boot budget.
-    const kill = setTimeout(() => child.kill("SIGKILL"), BOOT_BUDGET_MS / 6);
-    try { await exited; } finally { clearTimeout(kill); }
-  }
-}, BOOT_BUDGET_MS * 2); // Both the parent and the child execute production boot.
+}, BOOT_BUDGET_MS); // Both the parent and the child execute production boot.
 
 it("twenty parallel inbox reads share a stuck read and keep live controls within one second", async () => {
   await bootMcp();
@@ -914,46 +833,6 @@ it.each(["another agent", "an agent that was removed and added again"] as const)
   // The card stays open, so the operator can simply approve again.
   expect((await decide(held, "approve")).status).toBe(200);
   expect(fixture.unwrap).toHaveBeenCalledTimes(1);
-}, BOOT_BUDGET_MS);
-
-it("the direct decision route tells a duplicate approver that the first one is still waiting", async () => {
-  await bootMcp();
-  (channel! as unknown as { templateInitDeps: { isAgentWrapped: () => Promise<boolean> } }).templateInitDeps.isAgentWrapped = async () => true;
-  const rows = holdRows("gate_approve:template_init");
-  const mutation = fetch(base() + "/api/templates/research-assistant/init", { method: "POST", headers,
-    body: JSON.stringify({ agent_name: "fixture-agent" }) });
-  await hold("template_init");
-  const id = [...(channel! as unknown as { pending: Map<string, unknown> }).pending.keys()][0]!;
-  const approve = () => fetch(base() + `/api/approve/${id}`, { method: "POST", headers });
-  const first = approve();
-  try {
-    await vi.waitFor(() => expect(rows.waiting).toHaveLength(1));
-    const repeat = await approve();
-    expect(repeat.status).toBe(409);
-    expect(await repeat.text()).toContain("An earlier approval is still waiting for its audit row");
-  } finally { rows.release(); }
-  expect((await first).status).toBe(200);
-  expect((await mutation).status).not.toBe(403);
-}, BOOT_BUDGET_MS);
-
-it("an approval recorded after its hold expired is not applied, even when the expiry timer is late", async () => {
-  await bootMcp();
-  (channel! as unknown as { templateInitDeps: { isAgentWrapped: () => Promise<boolean> } }).templateInitDeps.isAgentWrapped = async () => true;
-  const rows = holdRows("gate_approve:template_init");
-  const mutation = fetch(base() + "/api/templates/research-assistant/init", { method: "POST", headers,
-    body: JSON.stringify({ agent_name: "fixture-agent" }) });
-  const held = await hold("template_init");
-  const approving = decide(held, "approve");
-  try {
-    await vi.waitFor(() => expect(rows.waiting).toHaveLength(1));
-    // The published deadline passes while the row is being written; the sixty-second timer has not fired yet.
-    for (const pending of (channel! as unknown as { pending: Map<string, { expires_at: string }> }).pending.values())
-      pending.expires_at = new Date(Date.now() - 1).toISOString();
-  } finally { rows.release(); }
-  expect((await approving).status).toBe(409);
-  // Nobody decides again and the timer is still far off: the waiting request is refused as timed out, and no template was started.
-  expect((await mutation).status).toBe(403);
-  expect((await inbox()).items.some(card => !card.resolved && card.approval_audit_id === held.approval_audit_id)).toBe(false);
 }, BOOT_BUDGET_MS);
 
 it("the late row of a failed lockdown never marks the refusal that followed it as recorded", async () => {

@@ -410,7 +410,8 @@ export function defaultConfig(): SanctuaryConfig {
  * with its own migration and is deliberately not folded into this change.
  */
 export async function loadConfig(
-  configPath?: string
+  configPath?: string,
+  options: { preserveFile?: boolean } = {},
 ): Promise<SanctuaryConfig> {
   let config = defaultConfig();
 
@@ -429,7 +430,8 @@ export async function loadConfig(
     // branch below and destructively rename a file that is about to be valid
     // again. Treat it like a missing file and fall back to defaults. Non-empty
     // invalid JSON still quarantines as genuine corruption.
-    if (raw.trim() !== "") {
+    // A managed retry must keep refusing even an empty file until its operator repairs it.
+    if (raw.trim() !== "" || options.preserveFile) {
       const fileConfig = JSON.parse(raw);
       config = mergeFileConfig(config, fileConfig);
     }
@@ -437,12 +439,14 @@ export async function loadConfig(
     if (isErrno(err, "ENOENT")) {
       // No config file: first-run defaults are allowed.
     } else if (err instanceof SyntaxError) {
-      const quarantinedPath = await quarantineConfigFile(path);
+      // Managed service starts must preserve the operator file so a retry cannot silently use defaults.
+      // Must match preserveFile in dashboard-standalone.ts.
+      const quarantinedPath = options.preserveFile ? undefined : await quarantineConfigFile(path);
       throw new ConfigLoadError({
         path,
         classification: "corrupted",
         detail: "The config file is not valid JSON. Wrong-key is not applicable to plaintext config.",
-        recovery: "Inspect the quarantined copy, restore a known-good config, or intentionally create a new config before retrying.",
+        recovery: options.preserveFile ? "Correct the config file in place, then retry." : "Inspect the quarantined copy, restore a known-good config, or intentionally create a new config before retrying.",
         quarantinedPath,
         cause: err,
       });
@@ -461,7 +465,9 @@ export async function loadConfig(
         cause: err,
       });
     } else if (isConfigSchemaError(err)) {
-      const quarantinedPath = await quarantineConfigFile(path);
+      // Managed service starts must preserve the operator file so a retry cannot silently use defaults.
+      // Must match preserveFile in dashboard-standalone.ts.
+      const quarantinedPath = options.preserveFile ? undefined : await quarantineConfigFile(path);
       throw new ConfigLoadError({
         path,
         classification: "schema-mismatch",

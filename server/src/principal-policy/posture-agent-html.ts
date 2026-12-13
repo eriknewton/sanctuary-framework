@@ -176,23 +176,16 @@ ${LIVENESS_SCHEDULE_FN_SOURCE}
   // (posture-html-shared.ts), byte-identical to Home's copy and test-pinned (#641).
   ${AGENT_PILL_FN_SOURCE}
 
-  // Plain-English honesty line for the enforcement column. "unknown" is the only
-  // value the read path emits today (no per-agent live enforcement signal
-  // exists), so it is stated plainly rather than dressed up.
+  // A code names the first refusal; evidence time identifies the successful observation.
   function enforcementWhy(row) {
-    if (row.enforcement_active === "active")
-      return "Protection observed live and enforcing for this agent.";
-    if (row.enforcement_active === "inactive")
-      return "Protection observed NOT enforcing for this agent.";
-    return "No per-agent live enforcement signal is available, so this is " +
-      "shown as unknown (amber), never green. Machine-level Castle Wall state " +
-      "is not inherited per agent by design.";
+    if (agentCurrent(row)) return "Protection observed at " + row.last_enforcement_evidence_at + ".";
+    return row.enforcement_active === "active" ? "observation_not_current" : (row.enforcement_reason || "observation_not_current");
   }
 
   // Disposition pill (#641 honesty gate). A green "deny" claims the OS actively
   // STOPS this destination - so it is reserved for CONFIRMED enforcement
-  // (enforcementConfirmed). When enforcement is not confirmed (today: always,
-  // since no per-agent live enforcement signal exists), a configured deny rule
+  // (enforcementConfirmed). A recent account decision does not confirm every
+  // rule, so this route keeps confirmation false and a configured deny rule
   // is shown amber "deny (configured)": the rule is on disk, but the OS is not
   // confirmed to be enforcing it, so it must not read as an in-effect block.
   // allow is neutral; prompt is amber regardless (it is a gate, never a green
@@ -358,10 +351,8 @@ ${LIVENESS_SCHEDULE_FN_SOURCE}
 
   function renderReach(reach) {
     var el = document.getElementById("reach");
-    // #641 honesty gate: enforcement_confirmed is the SAME evidence the Standing
-    // pill keys on (a confirmed-active per-agent enforcement signal). Today it is
-    // always false (no per-agent live signal exists), so the reach table must NOT
-    // claim the OS is enforcing these rules - it shows them as configured.
+    // Must match buildReach in posture-routes.ts: one account decision cannot
+    // prove every rule, so this table keeps the separate configured claim.
     var enforcementConfirmed = reach.enforcement_confirmed === true;
     var head =
       '<div class="meta">Allowed, prompt, and deny destinations for this agent, ' +
@@ -429,6 +420,7 @@ ${LIVENESS_SCHEDULE_FN_SOURCE}
         // Standing comes from the composed home payload (the Slice 1 honest
         // PostureAgentRow). Find this agent's row; if absent (raced unwrap), show
         // a minimal honest row rather than fabricate enforcement.
+        var sent = agentRequestClock();
         return api("/api/posture/home").then(function (home) {
           var row = (home.agents || []).filter(function (a) {
             return a.agent_id === agentId;
@@ -443,6 +435,8 @@ ${LIVENESS_SCHEDULE_FN_SOURCE}
               enforcement_active: "unknown"
             };
           }
+          // Must match acceptAgentClock in posture-html-shared.ts: expiry redraws even without another response.
+          acceptAgentClock(home, function () { renderStanding(row); }, sent);
           renderStanding(row);
           renderPanelStatus(home);
           // Distress channel (Phase 2): best-effort over the already-mounted,

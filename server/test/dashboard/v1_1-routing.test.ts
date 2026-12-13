@@ -1,3 +1,4 @@
+// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
 import { buildV11Bindings } from "./construction-work-fixture.js";
 // fail-before-exempt: storagePath was threaded into existing v1.1 routing harness wiring; stop-button enforcement is covered by agent-stop, egress, and castle-wall-agent-controller tests.
 /**
@@ -368,15 +369,12 @@ describe("DashboardApprovalChannel v1.1 routing (hotfix)", () => {
     expect(shell).toContain('"authToken":""');
   });
 
-  it("GET /v1.0 serves the legacy four-panel dashboard (v1.1.7 preserve)", async () => {
+  it("GET /v1.0 redirects to the unified approvals view", async () => {
     const res = await fetch(`${rig.baseUrl}/v1.0`, {
-      headers: { Authorization: `Bearer ${rig.authToken}` },
+      headers: { Authorization: `Bearer ${rig.authToken}` }, redirect: "manual",
     });
-    expect(res.status).toBe(200);
-    expect(res.headers.get("content-type")).toMatch(/text\/html/);
-    const html = await res.text();
-    // Legacy HTML does NOT contain the v1.1 SPA inline-client mount.
-    expect(html).not.toContain('id="fortress"');
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/#approvals");
   });
 
   it("GET /api/status (legacy) routes to the pre-v1.1 handler (not consumed by v1.1 dispatch)", async () => {

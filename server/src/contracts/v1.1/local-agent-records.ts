@@ -100,8 +100,9 @@ export interface LocalAgentRecord {
   agent_id: string;
   /**
    * Optional OS protection subject for subject-bound Castle Wall evidence
-   * (for example `<fortress>/uid-501` on macOS). This is an alias used only for
-   * audit correlation; `agent_id` remains the stable operator-facing id.
+   * (for example `<fortress>/uid-501` on macOS). The posture join checks this
+   * enrollment against signed account evidence and operator ownership;
+   * `agent_id` remains the stable operator-facing id.
    */
   protection_subject?: string;
   /** Operator identity that owns the agent. */

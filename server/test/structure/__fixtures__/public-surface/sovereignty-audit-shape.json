@@ -20,17 +20,5 @@
     "L2",
     "L3",
     "L4"
-  ],
-  "gateway_layer_score_keys": [
-    "l1_cognitive",
-    "l2_operational",
-    "l3_disclosure",
-    "l4_reputation"
-  ],
-  "gateway_layer_status_keys": [
-    "l1_cognitive",
-    "l2_operational",
-    "l3_disclosure",
-    "l4_reputation"
   ]
 }

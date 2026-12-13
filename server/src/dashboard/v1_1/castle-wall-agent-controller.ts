@@ -16,7 +16,7 @@ import type {
 import { HubCapabilityError, HubNotFoundError } from "../../hub/errors.js";
 import type { HubAgentStatus } from "../../contracts/v1.1/constants.js";
 import type { LocalAgentRecord } from "../../contracts/v1.1/local-agent-records.js";
-import type { ChannelTemplateId } from "../../policy-engine/constants.js";
+import type { ChannelTemplateId } from "../../hub/types.js";
 import {
   AgentEgressStopError,
   stopAgentEgress,
