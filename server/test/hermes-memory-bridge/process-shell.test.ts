@@ -1495,6 +1495,7 @@ describe("Hermes memory process shell", () => {
   it("refuses a signal while the signer list is parked before ready and releases the barrier", async () => {
     const fixture = await seededFortress("signal-before-ready");
     const pair = await socketPair();
+    pair.relay.on("error", () => undefined);
     const shellFd = socketFd(pair.shell);
     let stderrText = "";
     const parkedStorage = new SlowSignerListStorage(join(fixture.fortressDir, "state"));
@@ -1543,6 +1544,7 @@ describe("Hermes memory process shell", () => {
   it("writes one startup line for a crash while the signer list is parked before ready", async () => {
     const fixture = await seededFortress("crash-before-ready");
     const pair = await socketPair();
+    pair.relay.on("error", () => undefined);
     const shellFd = socketFd(pair.shell);
     let stderrText = "";
     const parkedStorage = new SlowSignerListStorage(join(fixture.fortressDir, "state"));
@@ -2029,6 +2031,7 @@ describe("Hermes memory process shell", () => {
   it("prints the startup state without the raw storage error message", async () => {
     const fixture = await seededFortress("storage-label");
     const pair = await socketPair();
+    pair.relay.on("error", () => undefined);
     const shellFd = socketFd(pair.shell);
     const marker = "storage-marker-should-stay-private";
     let stderrText = "";
@@ -3198,7 +3201,10 @@ async function expectStartupRefusal(
   await expect(runHermesBridgeProcess(options)).rejects.toMatchObject({ state });
 }
 
-async function expectNoRelayBytes(socket: Pick<Duplex, "readableLength">): Promise<void> {
+async function expectNoRelayBytes(socket: Pick<Duplex, "readableLength" | "listenerCount" | "on">): Promise<void> {
+  if (socket.listenerCount("error") === 0) {
+    socket.on("error", () => undefined);
+  }
   await new Promise((resolve) => setTimeout(resolve, 25));
   expect(socket.readableLength).toBe(0);
 }
