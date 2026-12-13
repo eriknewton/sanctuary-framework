@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 1A feature museum excision
+// fail-before-exempt: account for fixed /api/posture/hermes-memory read source in sourceReads
 /** Dashboard reads settle independently and missing evidence stays unknown. */
 // fail-before-exempt: adapts three existing refresh and queue-visibility witnesses that drove a decision on a request the loaded queue did not hold; the client now refuses such a decision locally and sends nothing, so the trailing-read witness drives the post-decision refresh directly and the queue-visibility witnesses decide on a request the loaded queue holds; asserts nothing new. Fail-before coverage for admission lives in approval-decision-result.test.ts.
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -180,7 +180,7 @@ describe("dashboard bounded independent hydration", () => {
     expect(h.fortress.innerHTML).not.toContain("Nothing waiting on you");
     // Pins the Approvals waiting tile, not a later queue empty state.
     expect(h.main.innerHTML).toMatch(/Approvals waiting<\/a><span class="ot-value"><span class="state-chip unknown overview-chip"[\s\S]*?Not evaluated/);
-    expect(runInContext("sourceReads.size", h.context)).toBe(12); // Twelve retained fixed read sources; dynamic failures add none.
+    expect(runInContext("sourceReads.size", h.context)).toBe(13); // Thirteen retained fixed read sources; dynamic failures add none.
   });
 
   it("shows unavailable rather than an empty agent list after timeout", async () => {

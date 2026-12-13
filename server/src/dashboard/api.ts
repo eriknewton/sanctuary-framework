@@ -1,3 +1,5 @@
+import { hermesMemoryReaderFor } from "./hermes-memory-route.js";
+import { isHermesMemoryPostureReadRoute, type HermesMemoryDashboardReader } from "../hermes-memory-bridge/dashboard-activity-contract.js";
 import { OperatorCredential, type OperatorCredentialInput } from "../http/operator-credential.js";
 import type { LiveEventRelay } from "./live-event-relay.js";
 import { extractToken } from "./request-token.js";
@@ -72,6 +74,7 @@ export interface ApprovalHandlers {
 }
 
 export interface APIDeps {
+  hermesMemoryReader?: HermesMemoryDashboardReader;
   /** Server-owned relay, subscribed only after stream admission. */
   liveRelay?: LiveEventRelay;
   fortressPath?: string;
@@ -375,8 +378,12 @@ export async function handleRequest(
       writeJSON(res, 401, { error: "unauthorized" });
       return true;
     }
+    if (isHermesMemoryPostureReadRoute(method, path) && (!deps.authToken || resolveOperatorCredentialAdmission(deps, req, url) === null)) {
+      writeJSON(res, 401, { error: "unauthorized" }); return true;
+    }
     const handled = await handlePostureRoute(
       {
+        hermesMemoryReader: deps.hermesMemoryReader ?? hermesMemoryReaderFor(deps.readFlightMap, { operatorStoragePath: deps.fortressPath ?? deps.v11Bindings?.storagePath }),
         readFlightMap: deps.readFlightMap,
         panelStore: deps.panelStore,
         livenessSource: apiLivenessSource(deps),
@@ -395,12 +402,6 @@ export async function handleRequest(
           deps.sources.brokerProducerKeyExpectedButUnavailable === true),
         resolveProtectionClaimSubject:
           deps.sources.resolveProtectionClaimSubject,
-        // Fleet Console: pass the SAME read-only fleet-roster provider the
-        // `/api/fleet/roster` route uses to the posture routes, so the already-
-        // served posture-home fleet panel (`GET /api/posture/fleet`) lights up
-        // on this wrap dashboard instead of 404ing. One provider, one trust
-        // path. Absent -> the posture route 404s and the panel stays hidden
-        // (honest "no fleet"), exactly as on an unfederated fortress.
         ...(deps.fleetRoster ? { fleetRoster: deps.fleetRoster } : {}),
       },
       req,

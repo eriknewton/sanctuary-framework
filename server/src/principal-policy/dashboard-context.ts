@@ -1,3 +1,4 @@
+import type { HermesMemoryDashboardReader } from "../hermes-memory-bridge/dashboard-activity-contract.js";
 import type { PosturePanelStore } from "./panel-producer.js";
 import type { ClosedCharterApproval } from "../hub/charter-approval-bridge.js";
 import type { LiveEventRelay } from "../dashboard/live-event-relay.js";
@@ -60,6 +61,7 @@ import {
 
 /** Internal ports shared by dashboard route helpers; the channel supplies live accessors. */
 export interface DashboardContext {
+  hermesMemoryReader?: HermesMemoryDashboardReader;
   config: Omit<DashboardConfig, "auth_token">;
   /**
    * Shared active-stream registry for the posture SSE live-refresh endpoint

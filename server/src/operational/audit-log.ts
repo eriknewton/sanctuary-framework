@@ -2893,6 +2893,14 @@ export class AuditLog {
     }
   }
 
+  /** Destroy this ephemeral reader's derived keys after its last awaited read. Do not reuse it. */
+  zeroizeKeyMaterial(): void {
+    for (const key of [this.encryptionKey, this.rotationAnchorMacKey, this.headAnchorMacKey,
+      this.signingLatchMacKey, this.signingHeadMacKey, this.epochWrapKey, this.epochMacKey,
+      this.splitBoundaryMacKey, ...(this.epochKeysCache ?? [])]) key.fill(0);
+    this.epochKeysCache = null;
+  }
+
   constructor(storage: StorageBackend, masterKey: Uint8Array, config?: AuditLogConfig) {
     this.processExitFence = config?.processExitFence;
     if (this.processExitFence && (!Number.isFinite(this.processExitFence.firstLoadDeadlineMs) || this.processExitFence.firstLoadDeadlineMs <= 0)) {
@@ -3271,16 +3279,8 @@ export class AuditLog {
     return foldAuditChainVerdict(routine.length, sealed);
   }
 
-  /**
-   * Wait for every in-flight `append()` persist (and its rotation pass) to
-   * settle. Rejects with `AuditLogPersistenceError` if any tracked persist
-   * failed, or if any call's success marker failed since the last drain that
-   * reported one (the request boundary never awaits a marker); the error's
-   * `markerFailureCount` counts those markers. Safe to call
-   * multiple times — newly-appended entries during a flush are also awaited. Re-entrant only at the granularity of "drain
-   * everything queued so far". Short-lived CLIs MUST call this before
-   * `process.exit()` to keep audit writes durable.
-   */
+  /** Drain pending persists and checkpoint the tail. Reject failed writes or success markers;
+   * short-lived callers must await this before exit. Re-entrant calls drain everything queued. */
   async flush(): Promise<void> {
     await this.drainPendingWrites();
     await this.writeCheckpointIfNeeded("graceful-shutdown");

@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: check shared operational/owner-audit-reader.ts alongside cli/hermes-memory.ts AuditLog construction
 // fail-before-exempt: FL-3 scopes report fault fixtures by file identity; production behavior is unchanged.
 /**
  * The Hermes owner verbs (memory-report, memory-show, memory-delete) run
@@ -991,10 +991,14 @@ describe("hermes owner verbs: no writes", () => {
     const reader = createOwnerAuditReader(new ReadOnlyStorageGuard(new FilesystemStorage("/nonexistent-owner-reader")), new Uint8Array(32));
     expect((reader as unknown as { readOnly: boolean }).readOnly).toBe(true);
     const source = await readFile(fileURLToPath(new URL("../../src/cli/hermes-memory.ts", import.meta.url)), "utf8");
+    const helperSource = await readFile(fileURLToPath(new URL("../../src/operational/owner-audit-reader.ts", import.meta.url)), "utf8");
+    const helperConstructions = helperSource.match(/new AuditLog\([^)]*\)/gu) ?? [];
     const constructions = source.match(/new AuditLog\([^)]*\)/gu) ?? [];
-    // Exactly one read-only reader and the delete's own writer; no third construction can bypass readOnly.
-    expect(constructions).toEqual([
+    // Exactly one shared read-only reader helper and the delete's own writer; no third construction can bypass readOnly.
+    expect(helperConstructions).toEqual([
       "new AuditLog(storage, masterKey, { readOnly: true, integrityMode: \"lenient\" })",
+    ]);
+    expect(constructions).toEqual([
       "new AuditLog(context.storage, context.masterKey)",
     ]);
     expect(source.indexOf("new AuditLog(context.storage, context.masterKey)")).toBeGreaterThan(source.indexOf("async function deletePassage("));

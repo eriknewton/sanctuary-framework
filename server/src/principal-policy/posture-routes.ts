@@ -1,3 +1,5 @@
+import { handleHermesMemoryRead } from "../dashboard/hermes-memory-route.js";
+import type { HermesMemoryDashboardReader } from "../hermes-memory-bridge/dashboard-activity-contract.js";
 import type { TrustAnchorResolver } from "../dashboard/trust-anchor-observer.js";
 /**
  * Sovereignty Posture Dashboard - Phase 1 route layer.
@@ -162,6 +164,7 @@ export const POSTURE_EVIDENCE_PATH = "/posture/evidence";
  * mirrors the `buildV1AgentsDeps` pattern.
  */
 export interface PostureRouteDeps {
+  hermesMemoryReader?: HermesMemoryDashboardReader;
   livenessSource: Pick<LivenessSurfaceSource, "readProjection">;
   /** Must match ProtectionRuntimeProvider in protection-observations.ts; reads current session and consumers. */
   protectionRuntime?: ProtectionRuntimeProvider;
@@ -440,17 +443,11 @@ export async function handlePostureRoute(
   url: URL,
   method: string,
 ): Promise<boolean> {
+  if (await handleHermesMemoryRead(deps.hermesMemoryReader, res, url, method)) return true;
   deps = withDerivedKeyRestriction(deps);
   const path = url.pathname;
 
-  // NOTE (Delta Review A3 remediation): the posture-home HTML at `/posture` is
-  // NO LONGER served here. The dashboard now serves the `/posture` shell (and
-  // `/`) BEFORE its auth gate, byte-for-byte the same unauthenticated static
-  // shell, so `/` and `/posture` are genuinely one surface under the same auth
-  // contract (see `DashboardApprovalChannel.dispatchRootPosture`). This branch
-  // would be unreachable for `GET /posture`; the data routes below are
-  // unchanged and still run behind `checkAuth`. `POSTURE_HOME_PATH` is still
-  // exported for the dashboard's routing/view-route classification.
+  // Static shells remain behind their existing admission gates.
 
   // Per-agent drill-down HTML (Slice 4). The page is a static shell; it parses
   // the :id from the path and fetches `/api/posture/reach/:id` + `/api/posture/

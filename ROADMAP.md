@@ -4,7 +4,7 @@ In the physical world, your body provides the perimeter, the custody, the memory
 
 This roadmap covers what Sanctuary ships today and what's coming next, with rationale for why each piece matters. Detailed shipped history lives in [`CHANGELOG.md`](CHANGELOG.md). Trust claims trace to rows in the [Sanctuary Assurance Matrix](ASSURANCE_MATRIX.md), preserving the platform, gap, and next-proof limits named on each row.
 
-Last updated: 2026-12-10. Freshness is enforced: a CI guard requires feature PRs to update this file (or carry an explicit `roadmap-exempt` label), a second guard requires any change to this file to move this date, and a weekly job files a drift issue listing any shipped features not yet reflected here. See `.github/workflows/roadmap-freshness.yml`.
+Last updated: 2026-12-12. Freshness is enforced: a CI guard requires feature PRs to update this file (or carry an explicit `roadmap-exempt` label), a second guard requires any change to this file to move this date, and a weekly job files a drift issue listing any shipped features not yet reflected here. See `.github/workflows/roadmap-freshness.yml`.
 
 ---
 
@@ -155,6 +155,10 @@ Cross-machine federation has hardware drill evidence recorded on the roadmap wit
 
 
 - **Credential surrogacy (slices 1a, 1b-i and 1b-ii).** The agent's environment carries a placeholder for an operator-bound secret, the Secret Broker refuses to issue a read or rotate token for that name, and a root-owned helper per agent releases the value only while explicitly unlocked. Forward-mode HTTP substitutes the value only for its bound destination and header and refuses misroutes. A bounded response guard checks header names and values and identity bodies for credential echoes, aborting on a match; unsupported encodings, reaching the scan ceiling, and scan failures stop further delivery. **Bounds:** CONNECT tunnels do not swap placeholders; transformed values inside identity bodies and values returned in a later response remain outside detection. Misuse through authenticated calls to the bound destination remains possible. The [credential-surrogacy assurance-matrix row](ASSURANCE_MATRIX.md) remains `partial`: tests establish these paths, and the real-secret macOS drill is still owed. **Why it matters:** this limits the agent's exposure to operator-bound credentials.
+
+### Recent additions (December 2026)
+
+- **Hermes memory evidence on the operator dashboard.** The Evidence view (`/posture/evidence` and `/#evidence` on the unified console) includes an operator-authenticated, read-only Hermes memory card showing up to the 50 most recent memory save and recall events across dedicated Hermes memory fortresses, pairing bridge admissions against durable corpus key presence without reading or serving saved passage text.
 
 ### Concordia and Verascore composition (optional, default off)
 

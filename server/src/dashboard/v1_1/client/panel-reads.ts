@@ -50,6 +50,7 @@ async function fetchMfpRead(path, key) {
 
 const panelJobs = [
   { paths: [INBOX_PREFS], load: loadInboxPrefs },
+  { paths: ["/api/posture/hermes-memory"], load: fetchHermesMemoryEvidence },
   { paths: ["/api/fleet/roster"], load: function () { return fetchMfpRead("/api/fleet/roster", "roster"); } },
   { paths: [HUB + "/agents"], load: async function (deadlineAt, refreshing) {
     const ar = await api("/agents", undefined, deadlineAt, refreshing);
@@ -149,6 +150,7 @@ function queueStreamRefresh(paths) {
   return fetchAll(true, jobsForPaths(paths));
 }
 function retryPanel(path) {
+  if (path === "/api/posture/hermes-memory") hermesMemoryManualRetry = true;
   if (liveUpdatesStopped) {
     // A manual restart must reread every source before old snapshots may look current again.
     sourceReads.forEach(function (read) { read.revision++; read.state = "state_UNREAD"; read.error = null; read.failures = 0; read.nextReadAt = 0; });
@@ -166,7 +168,7 @@ function retryPanel(path) {
   });
   if (job) {
     job.paths.forEach(function (prefix) { sourceReads.forEach(function (read, key) { if (key === readKey(prefix) || key.indexOf(readKey(prefix) + "/") === 0) read.nextReadAt = 0; }); });
-    const result = loadPanel(job); rerender(); return result;
+    const result = path === "/api/posture/hermes-memory" ? queuePanel(job) : loadPanel(job); rerender(); return result;
   }
 }
 async function refreshPanel(path) {
