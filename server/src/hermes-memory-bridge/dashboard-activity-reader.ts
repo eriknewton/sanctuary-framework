@@ -71,7 +71,9 @@ export function createHermesMemoryDashboardReader(options: HermesMemoryDashboard
     }
     const seenCanonical = new Set<string>();
     const operatorPath = typeof options.operatorStoragePath === "function" ? options.operatorStoragePath() : options.operatorStoragePath;
-    const result: HermesMemoryActivityResponse = { status: "available", chain_verdict: "verified",
+    const verdictRank = (status: string | null) =>
+      status === "findings" ? 3 : status === "key_unavailable" ? 2 : status === "verified_suffix_only" ? 1 : 0;
+    const result: HermesMemoryActivityResponse = { status: "available", chain_verdict: null,
       integrity_findings_count: 0, truncated: false, total_events: 0, vaults: [], rows: [] };
     for (const candidate of candidates) {
       const fortressId = ID_GRAMMAR.test(basename(candidate)) ? basename(candidate) : "unknown";
@@ -126,8 +128,10 @@ export function createHermesMemoryDashboardReader(options: HermesMemoryDashboard
         vault.status = "available";
         vault.chain_verdict = verdict.status;
         result.integrity_findings_count += vaultFindings;
-        // A later qualified sibling cannot downgrade an earlier finding to a cleaner aggregate badge.
-        if (verdict.status === "findings" || result.chain_verdict === "verified") result.chain_verdict = verdict.status;
+        // Aggregate chain verdict comes strictly from AuditLog.getAuditChainVerdict(), folding to the strictest sibling status.
+        if (result.chain_verdict === null || verdictRank(verdict.status) > verdictRank(result.chain_verdict)) {
+          result.chain_verdict = verdict.status;
+        }
       } catch {
         vault.reason = phase;
         if (phase === "custody_unavailable" && path) negative.set(path, phase);

@@ -1,3 +1,4 @@
+import { parseIsoInstantWithOffset } from "../core/time.js";
 import { MEMORY_PASSAGE_DOCUMENT_PREFIX } from "../sdw/adapters/sdw-memory-backend.js";
 import type { AuditEntry } from "../operational/audit-log.js";
 import { documentKey, isSdwIdentifier } from "../sdw/grammar.js";
@@ -52,7 +53,8 @@ export function settleHermesMemoryActivity(entries: readonly AuditEntry[], fortr
     }
     if (d.kind !== "insert_admitted" && d.kind !== "memory_recall") continue;
     const agent = typeof d.agent_id === "string" && d.agent_id.startsWith("agent:") && ID_GRAMMAR.test(d.agent_id.slice("agent:".length)) ? d.agent_id : "unknown";
-    const base = { timestamp: Number.isFinite(Date.parse(entry.timestamp)) ? new Date(entry.timestamp).toISOString() : "",
+    const parsedTs = parseIsoInstantWithOffset(entry.timestamp);
+    const base = { timestamp: parsedTs !== undefined ? new Date(parsedTs).toISOString() : "",
       agent_id: agent, agent_label: "Hermes" as const, fortress_id: fortressId };
     if (d.kind === "memory_recall") {
       rows.push({ ...base, action: "recalled", settlement: "recorded", entry_id: null,

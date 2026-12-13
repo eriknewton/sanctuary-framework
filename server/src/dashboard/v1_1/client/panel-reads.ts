@@ -49,8 +49,8 @@ async function fetchMfpRead(path, key) {
 }
 
 const panelJobs = [
-  { paths: ["/api/posture/hermes-memory"], load: fetchHermesMemoryEvidence },
   { paths: [INBOX_PREFS], load: loadInboxPrefs },
+  { paths: ["/api/posture/hermes-memory"], load: fetchHermesMemoryEvidence },
   { paths: ["/api/fleet/roster"], load: function () { return fetchMfpRead("/api/fleet/roster", "roster"); } },
   { paths: [HUB + "/agents"], load: async function (deadlineAt, refreshing) {
     const ar = await api("/agents", undefined, deadlineAt, refreshing);

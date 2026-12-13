@@ -393,14 +393,14 @@ export function renderPostureEvidenceHTML(): string {
     if (!el) return;
     var retryBtn = ' <button class="apply" type="button" onclick="window._evLoadHermes(true)">Retry</button>';
     if (!view || view.status !== "available") {
-      var reasons = {
+      var hermesReasons = {
         no_memory_vault: "Hermes memory vault is not configured or not found on this host.",
         custody_unavailable: "Hermes memory vault custody is locked or unavailable.",
         invalid_vault_path: "Hermes memory vault path could not be validated.",
         vault_read_failed: "Hermes memory evidence could not be read."
       };
-      var reasonText = view && typeof view.reason === "string" && Object.prototype.hasOwnProperty.call(reasons, view.reason)
-        ? reasons[view.reason]
+      var reasonText = view && typeof view.reason === "string" && Object.prototype.hasOwnProperty.call(hermesReasons, view.reason)
+        ? hermesReasons[view.reason]
         : "Hermes memory evidence is unavailable.";
       el.innerHTML = '<strong>Not available</strong> <span class="empty">' +
         esc(reasonText) + "</span>" + retryBtn;

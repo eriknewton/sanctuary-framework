@@ -1023,7 +1023,7 @@ export async function startStandaloneDashboard(
   }
 
   const dashboard = new DashboardApprovalChannel({
-    hermes_memory_options: { home: process.env.HOME, operatorStoragePath: config.storage_path },
+    hermes_memory_options: { home: options.discoveryOptions?.home ?? process.env.HOME, operatorStoragePath: config.storage_path },
     enforcement_platform: options.__testEnforcementPlatform,
     port: dashboardPort,
     host: dashboardHost,

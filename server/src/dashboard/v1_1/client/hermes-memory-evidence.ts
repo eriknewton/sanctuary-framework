@@ -20,14 +20,14 @@ function renderHermesMemoryEvidenceSection() {
   const retry = '<button class="btn" data-action="retry-source" data-source="/api/posture/hermes-memory">Retry</button>';
   const title = '<section class="card hermes-memory-evidence"><h2>Hermes memory</h2>';
   if (!sourceLoaded("/api/posture/hermes-memory") || !view || view.status !== "available") {
-    const reasons = {
+    const hermesReasons = {
       no_memory_vault: "Hermes memory vault is not configured or not found on this host.",
       custody_unavailable: "Hermes memory vault custody is locked or unavailable.",
       invalid_vault_path: "Hermes memory vault path could not be validated.",
       vault_read_failed: "Hermes memory evidence could not be read."
     };
-    const reasonText = view && typeof view.reason === "string" && Object.prototype.hasOwnProperty.call(reasons, view.reason)
-      ? reasons[view.reason]
+    const reasonText = view && typeof view.reason === "string" && Object.prototype.hasOwnProperty.call(hermesReasons, view.reason)
+      ? hermesReasons[view.reason]
       : "Hermes memory evidence has not loaded. An operator credential may be required.";
     return title + '<div class="evidence-integrity unknown"><strong>Not available</strong><p>' +
       escHtml(reasonText) + '</p>' + retry + '</div></section>';

@@ -17,7 +17,6 @@ import { FilesystemStorage } from "../../src/storage/filesystem.js";
 import { SDW_DOCUMENT_CORPUS_NAMESPACE } from "../../src/sdw/records.js";
 import { HERMES_INSERT_INTENT_KEY, HERMES_INSERT_INTENT_NAMESPACE } from "../../src/sdw/adapters/sdw-memory-backend.js";
 import { readKeychainCustodyKeyStatus } from "../../src/wrap/keychain-custody.js";
-import { setKeychainExec } from "../../src/wrap/keychain-exec.js";
 import { installInMemoryKeychainStore } from "../setup/keychain-memory-store.js";
 import { AGENT, PASSAGE, PASSAGE_ID, browserFixture, dashboardFixture, memoryFixture, treeHash } from "./hermes-memory-evidence-fixture.js";
 
@@ -138,8 +137,8 @@ describe("Hermes memory Evidence wired consumer", () => {
   it("latches exit-36 custody failures until HTTP retry, coalesces concurrent polls, and zeroizes borrowed custody keys", async () => {
     const memory = await memoryFixture(); cleanups.push(() => memory.close());
     let attempts = 0;
-    setKeychainExec(async () => { attempts++; return { code: 36, stdout: "", stderr: "denied" }; });
-    const options = { ...memory.options, readCustodyKey: (path: string) => readKeychainCustodyKeyStatus(path, { home: memory.home, platformOverride: "darwin" as const }) };
+    const execDenied = async () => { attempts++; return { code: 36, stdout: "", stderr: "denied" }; };
+    const options = { ...memory.options, readCustodyKey: (path: string) => readKeychainCustodyKeyStatus(path, { home: memory.home, platformOverride: "darwin" as const, exec: execDenied }) };
     const dashboard = await dashboardFixture(options); cleanups.push(() => dashboard.close());
     const browser = browserFixture(await (await fetch(dashboard.base + "/")).text());
     const first = await response(dashboard);

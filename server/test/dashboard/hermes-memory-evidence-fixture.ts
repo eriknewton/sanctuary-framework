@@ -118,7 +118,10 @@ export async function dashboardFixture(options: HermesMemoryDashboardOptions) {
 
 /** Execute the actual served inline client and its Evidence renderer with a minimal DOM. */
 export function browserFixture(html: string) {
-  const script = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)].map(m => m[1]!).find(s => s.includes("function renderMain"));
+  // Plain string slicing, not an HTML-tag regexp: extracts the unified console script body to execute it.
+  const script = html.split("<script").slice(1)
+    .map(part => part.slice(part.indexOf(">") + 1, part.indexOf("</script>")))
+    .find(s => s.includes("function renderMain"));
   if (!script) throw new Error("served unified client missing");
   const main = { innerHTML: "", querySelector: () => null, querySelectorAll: () => [] };
   const context = createContext({
