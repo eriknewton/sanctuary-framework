@@ -49,6 +49,10 @@ final class DiagnosticClassTests: XCTestCase {
             ("send() errno=\(planted)", "send-errno/other"),
             ("short write: 10 of 20 bytes", "short-write"),
             ("envelope body is not valid utf-8", "envelope-not-utf8"),
+            ("send queue full: 4096 sends waiting", "send-queue-full"),
+            ("send queue full: 1048576 bytes held", "send-queue-full"),
+            ("send stalled: 512 bytes held", "send-stalled"),
+            ("no transport-closed listener registered", "no-transport-listener"),
             (planted, "other"),
         ]
         for (reason, expected) in cases {
