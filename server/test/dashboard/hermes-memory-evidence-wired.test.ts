@@ -4,8 +4,8 @@ import { handleRequest } from "../../src/dashboard/api.js";
 import { createDashboardReadFlightMap } from "../../src/dashboard/read-response.js";
 import { createPosturePanelStore } from "../../src/principal-policy/panel-producer.js";
 import { hermesMemoryReaderFor } from "../../src/dashboard/hermes-memory-route.js";
-import { chmod, mkdir, symlink, writeFile, unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile, unlink } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { runInContext } from "node:vm";
 import { describe, expect, it, afterEach, vi } from "vitest";
 import { createHermesMemoryDashboardReader, POSTURE_HERMES_MEMORY_PATH as PATH } from "../../src/hermes-memory-bridge/dashboard-activity-reader.js";
@@ -74,7 +74,10 @@ describe("Hermes memory Evidence wired consumer", () => {
     expect(zeroize).toHaveBeenCalledTimes(3);
     expect(read.mock.calls.filter(([namespace]) => namespace === SDW_DOCUMENT_CORPUS_NAMESPACE)).toEqual([]);
     expect(await treeHash(memory.fortress)).toBe(before);
-    const shell = await (await fetch(dashboard.base + "/posture/evidence", { headers: dashboard.headers })).text();
+    const shell = await (await fetch(dashboard.base + "/", { headers: dashboard.headers })).text();
+    const evidencePage = await (await fetch(dashboard.base + "/posture/evidence", { headers: dashboard.headers })).text();
+    expect(evidencePage).toContain("Sanctuary - Audit evidence");
+    expect(evidencePage).toContain("Hermes memory");
     const browser = browserFixture(shell);
     const rendered = browser.render(body);
     for (const label of ["Hermes memory", "Saved by Hermes", "Recalled by Hermes", "Hermes", PASSAGE_ID, "CHAIN VERIFIED"]) expect(rendered).toContain(label);
@@ -120,6 +123,7 @@ describe("Hermes memory Evidence wired consumer", () => {
     for (const invalid of [bad, linked]) {
       const view = await createHermesMemoryDashboardReader({ ...memory.options, hermesFortressDirs: [memory.fortress, invalid] }).read();
       expect(view.status).toBe("unavailable"); expect(view.vaults).toHaveLength(2);
+      expect(view.rows).toEqual([]); expect(view.total_events).toBe(0); expect(view.truncated).toBe(false);
       expect(view.vaults.map(v => v.status)).toEqual(["available", "unavailable"]);
       expect(view.vaults[1]?.reason).toBe("invalid_vault_path");
       expect(browser.render(view)).toContain("Not available");
@@ -158,6 +162,23 @@ describe("Hermes memory Evidence wired consumer", () => {
     await locked.read(); expect(wrong).toHaveBeenCalledTimes(1);
     expect(browser.render(await locked.read())).toContain("Not available");
     await locked.read({ manualRetry: true }); expect(wrong).toHaveBeenCalledTimes(2);
+    const aliasRoot = await mkdtemp("/tmp/r12-alias-");
+    cleanups.push(() => rm(aliasRoot, { recursive: true, force: true }));
+    const linkParent = join(aliasRoot, "homes");
+    await symlink(dirname(memory.home), linkParent);
+    const aliasHome = join(linkParent, basename(memory.home));
+    let symlinkAttempts = 0;
+    const symlinkLatched = createHermesMemoryDashboardReader({
+      home: aliasHome,
+      operatorStoragePath: join(aliasHome, ".sanctuary"),
+      readStored: async () => null,
+      readCustodyKey: async () => { symlinkAttempts++; return { status: "unreachable" as const, service: "test", reason: "exit 36" }; },
+    });
+    expect(await symlinkLatched.read()).toMatchObject({ status: "unavailable", reason: "custody_unavailable" });
+    await symlinkLatched.read();
+    expect(symlinkAttempts).toBe(1);
+    await symlinkLatched.read({ manualRetry: true });
+    expect(symlinkAttempts).toBe(2);
     // The browser's explicit Retry carries retry=1, not every automatic poll.
     const urls: string[] = []; browser.context.readUrls = urls;
     runInContext('pendingPanels.clear(); sourceReads.forEach(function(read) { read.transportDone = Promise.resolve(); }); readResponse = async function(url) { readUrls.push(url); return {ok:true,json:async function(){return view;}}; };', browser.context);
@@ -215,7 +236,7 @@ describe("Hermes memory Evidence wired consumer", () => {
     const entry = (details: Record<string, unknown>, operation = "hermes_memory_bridge"): AuditEntry => ({
       timestamp: new Date().toISOString(), identity_id: "hermes-memory-bridge", layer: "l1", operation, result: "success", details,
     });
-    const corpus = new Set(["doc.mem.hermes.p1.manifest"]);
+    const corpus = new Set(["doc.mem.hermes.p1", "doc.mem.hermes.sibling"]);
     const cases = [
       [entry({ kind: "latch" })],
       [entry({ outcome: "intent", document_id: admission.document_id, passage_id: "p1" }, "hermes_memory_owner_delete")],
@@ -224,5 +245,9 @@ describe("Hermes memory Evidence wired consumer", () => {
     ];
     for (const suffix of cases) expect(settleHermesMemoryActivity([entry(admission), ...suffix], "vault", corpus, false)[0]?.action).toBe("save_unsettled");
     expect(settleHermesMemoryActivity([entry(admission)], "vault", corpus, false)[0]?.action).toBe("saved");
+    const missingCorpus = { ...admission, passage_id: "p2", document_id: "doc.mem.hermes.p2" };
+    expect(settleHermesMemoryActivity([entry(missingCorpus)], "vault", corpus, false)[0]?.action).toBe("save_unsettled");
+    const recallWithWords = entry({ kind: "memory_recall", agent_id: "agent:hermes", passage_ids: ["valid-id", "free text secret words", "also bad!"] });
+    expect(settleHermesMemoryActivity([recallWithWords], "vault", corpus, false)[0]?.passage_ids).toEqual(["valid-id"]);
   }, 45_000);
 });

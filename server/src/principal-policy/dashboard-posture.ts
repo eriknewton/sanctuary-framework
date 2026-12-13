@@ -50,8 +50,13 @@ import type { DashboardContext } from "./dashboard-context.js";
 export async function dispatchPosture(this: DashboardContext, req: IncomingMessage, res: ServerResponse, url: URL, method: string): Promise<boolean> {
   if (isHermesMemoryPostureReadRoute(method, url.pathname)) {
     if (!this.credential) { this.denyAuth(res); return true; }
-    this.hermesMemoryReader ??= createHermesMemoryDashboardReader({ ...this.config.hermes_memory_options,
-      operatorStoragePath: this._sanctuaryConfig?.storage_path ?? this.config.hermes_memory_options?.operatorStoragePath });
+    this.hermesMemoryReader ??= createHermesMemoryDashboardReader({
+      ...this.config.hermes_memory_options,
+      operatorStoragePath: () => {
+        const configured = this.config.hermes_memory_options?.operatorStoragePath;
+        return this._sanctuaryConfig?.storage_path ?? (typeof configured === "function" ? configured() : configured);
+      },
+    });
     return handlePostureRoute({ auditLog: null, originMachine: "local", hermesMemoryReader: this.hermesMemoryReader,
       livenessSource: this.livenessSource(), readFlightMap: this.readFlightMap, panelStore: this.panelStore, listAgents: () => [] }, req, res, url, method);
   }

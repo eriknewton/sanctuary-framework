@@ -20,7 +20,7 @@ export type { HermesMemoryActivityResponse, HermesMemoryDashboardReader } from "
 export interface HermesMemoryDashboardOptions {
   home?: string;
   uid?: number;
-  operatorStoragePath?: string;
+  operatorStoragePath?: string | (() => string | undefined);
   hermesFortressDirs?: readonly string[];
   readStored?: HostLocalBootCredentialOptions["readStored"];
   readCustodyKey?: HostLocalBootCredentialOptions["readCustodyKey"];
@@ -65,9 +65,9 @@ export function createHermesMemoryDashboardReader(options: HermesMemoryDashboard
       }
     } catch { return unavailable("vault_read_failed"); }
     candidates = [...new Set(candidates.map(p => resolve(p)))];
-    // The latch retains at most the currently configured/discovered paths, never historical paths.
-    for (const path of negative.keys()) if (!candidates.includes(path)) negative.delete(path);
     if (!candidates.length) return unavailable("no_memory_vault");
+    const seenCanonical = new Set<string>();
+    const operatorPath = typeof options.operatorStoragePath === "function" ? options.operatorStoragePath() : options.operatorStoragePath;
     const result: HermesMemoryActivityResponse = { status: "available", chain_verdict: "verified",
       integrity_findings_count: 0, truncated: false, total_events: 0, vaults: [], rows: [] };
     for (const candidate of candidates) {
@@ -79,7 +79,8 @@ export function createHermesMemoryDashboardReader(options: HermesMemoryDashboard
       let phase = "invalid_vault_path";
       try {
         path = await canonicalHermesFortressPath({ home, fortressDir: candidate, uid: options.uid ?? process.getuid!() });
-        for (const excluded of [join(home, ".sanctuary"), options.operatorStoragePath]) {
+        seenCanonical.add(path);
+        for (const excluded of [join(home, ".sanctuary"), operatorPath]) {
           if (!excluded) continue;
           const canonical = await canonicalExistingPrefix(resolve(excluded));
           // A linked or overlapping operator fortress cannot become the dashboard's memory source.
@@ -111,15 +112,17 @@ export function createHermesMemoryDashboardReader(options: HermesMemoryDashboard
         })));
         const corpusKeys = new Set((await readonlyStorage.list(SDW_DOCUMENT_CORPUS_NAMESPACE)).map(e => e.key));
         const intentAfter = await readonlyStorage.read(HERMES_INSERT_INTENT_NAMESPACE, HERMES_INSERT_INTENT_KEY) !== null;
-        const rows = settleHermesMemoryActivity(entries, fortressId, corpusKeys, intentBefore || intentAfter);
+        const vaultFindings = verdict.routine_finding_count +
+          (verdict.sealed_region.status === "hash_mismatch" || verdict.sealed_region.status === "incomplete" ? 1 : 0);
+        const chainUnsettled = verdict.status === "findings" || vaultFindings > 0;
+        const rows = settleHermesMemoryActivity(entries, fortressId, corpusKeys, intentBefore || intentAfter || chainUnsettled);
         result.total_events += rows.length;
         result.rows.push(...rows);
         result.rows.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
         result.rows = result.rows.slice(0, HERMES_MEMORY_ROW_LIMIT);
         vault.status = "available";
         vault.chain_verdict = verdict.status;
-        result.integrity_findings_count += verdict.routine_finding_count +
-          (verdict.sealed_region.status === "hash_mismatch" || verdict.sealed_region.status === "incomplete" ? 1 : 0);
+        result.integrity_findings_count += vaultFindings;
         // A later qualified sibling cannot downgrade an earlier finding to a cleaner aggregate badge.
         if (verdict.status === "findings" || result.chain_verdict === "verified") result.chain_verdict = verdict.status;
       } catch {
@@ -133,8 +136,15 @@ export function createHermesMemoryDashboardReader(options: HermesMemoryDashboard
         keychainKey?.fill(0);
       }
     }
+    // Prune latch against canonical vault paths seen on this poll so symlinked HOME ancestors never wipe active latches.
+    for (const latched of negative.keys()) if (!seenCanonical.has(latched)) negative.delete(latched);
     result.truncated = result.total_events > HERMES_MEMORY_ROW_LIMIT;
-    if (result.status === "unavailable") result.chain_verdict = null;
+    if (result.status === "unavailable") {
+      result.chain_verdict = null;
+      result.rows = [];
+      result.total_events = 0;
+      result.truncated = false;
+    }
     return result;
   }
   function start(manualRetry: boolean): Promise<HermesMemoryActivityResponse> {

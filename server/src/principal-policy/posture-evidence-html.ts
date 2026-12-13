@@ -192,6 +192,11 @@ export function renderPostureEvidenceHTML(): string {
   </section>
 
   <section>
+    <h2>Hermes memory</h2>
+    <div class="panel" id="hermes-memory-panel"><span class="empty">Loading...</span></div>
+  </section>
+
+  <section>
     <h2>Entries</h2>
     <div class="panel" id="entries-panel"><span class="empty">Loading...</span></div>
   </section>
@@ -383,11 +388,61 @@ export function renderPostureEvidenceHTML(): string {
     return params.toString();
   }
 
+  function renderHermesMemory(view) {
+    var el = document.getElementById("hermes-memory-panel");
+    if (!el) return;
+    var retryBtn = ' <button class="apply" type="button" onclick="window._evLoadHermes(true)">Retry</button>';
+    if (!view || view.status !== "available") {
+      var reasons = {
+        no_memory_vault: "Hermes memory vault is not configured or not found on this host.",
+        custody_unavailable: "Hermes memory vault custody is locked or unavailable.",
+        invalid_vault_path: "Hermes memory vault path could not be validated.",
+        vault_read_failed: "Hermes memory evidence could not be read."
+      };
+      var reasonText = view && typeof view.reason === "string" && Object.prototype.hasOwnProperty.call(reasons, view.reason)
+        ? reasons[view.reason]
+        : "Hermes memory evidence is unavailable.";
+      el.innerHTML = '<strong>Not available</strong> <span class="empty">' +
+        esc(reasonText) + "</span>" + retryBtn;
+      return;
+    }
+    var clean = view.chain_verdict === "verified" && view.integrity_findings_count === 0;
+    var badge = clean ? '<span class="pill green">CHAIN VERIFIED</span>' : '<span class="pill neutral">' + esc(view.chain_verdict || "UNKNOWN") + "</span>";
+    var rows = Array.isArray(view.rows) ? view.rows.slice(0, 50) : [];
+    if (!rows.length) {
+      el.innerHTML = badge + ' <span class="empty">' + (clean ? "No Hermes memory saves or recalls recorded" : "Verification is incomplete; memory activity is unknown.") + "</span>" + retryBtn;
+      return;
+    }
+    var labels = { saved: "Saved by Hermes", recalled: "Recalled by Hermes", save_refused: "Save refused", save_deleted: "Deleted by owner", save_unsettled: "Save unconfirmed" };
+    var body = rows.map(function (row) {
+      var confirmed = row.action === "saved" && row.settlement === "confirmed";
+      var knownLabel = typeof row.action === "string" && Object.prototype.hasOwnProperty.call(labels, row.action) ? labels[row.action] : "Save unconfirmed";
+      var label = row.action === "saved" && !confirmed ? "Save unconfirmed" : knownLabel;
+      return '<tr><td class="ts">' + esc(row.timestamp) + '</td><td><span class="pill neutral">' + esc(label) +
+        "</span></td><td>Hermes <code>" + esc(row.agent_id) + "</code></td><td><code>" + esc((row.passage_ids || []).join(", ")) + "</code></td></tr>";
+    }).join("");
+    el.innerHTML = '<div class="result-meta">' + badge + (view.truncated ? " (showing newest 50 events)" : "") + retryBtn +
+      '</div><table class="entries"><thead><tr><th>Timestamp</th><th>Event</th><th>Agent</th><th>Passage IDs</th></tr></thead><tbody>' + body + "</tbody></table>";
+  }
+
+  function loadHermesMemory(retry) {
+    var urlParams = new URLSearchParams(location.search);
+    var qs = new URLSearchParams();
+    qs.set("_t", String(Date.now()));
+    if (retry) qs.set("retry", "1");
+    if (urlParams.get("session")) qs.set("session", urlParams.get("session"));
+    api("/api/posture/hermes-memory?" + qs.toString()).then(renderHermesMemory).catch(function () {
+      renderHermesMemory(null);
+    });
+  }
+  window._evLoadHermes = loadHermesMemory;
+
   function load() {
     var qs = buildQueryParams();
     var url = "/api/posture/evidence" + (qs ? "?" + qs : "");
     document.getElementById("entries-panel").innerHTML = '<span class="empty">Loading...</span>';
     document.getElementById("integrity").innerHTML = '<span class="empty">Loading...</span>';
+    loadHermesMemory(false);
     api(url).then(function (data) {
       document.getElementById("origin").textContent =
         "Machine: " + esc(data.origin_machine || "") +

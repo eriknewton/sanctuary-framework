@@ -18,9 +18,6 @@ function identifier(value: unknown): value is string { return typeof value === "
 export function settleHermesMemoryActivity(entries: readonly AuditEntry[], fortressId: string,
   corpusKeys: Set<string>, unfinishedSave: boolean): HermesMemoryActivityRow[] {
   const relevant = entries.filter(e => e.operation === BRIDGE || e.operation === DELETE || e.operation === RECOVER);
-  // Prefix metadata is indexed once, avoiding an events-times-corpus scan under repeated saves.
-  const present = new Set(corpusKeys);
-  for (const key of corpusKeys) for (let dot = key.indexOf("."); dot >= 0; dot = key.indexOf(".", dot + 1)) present.add(key.slice(0, dot));
   const holds = new Set<string>();
   let pending: { id: string; priorHold: boolean } | undefined;
   const identity = (d: Record<string, unknown>) => JSON.stringify([corpusDocumentKey(d.document_id), d.passage_id]);
@@ -59,7 +56,7 @@ export function settleHermesMemoryActivity(entries: readonly AuditEntry[], fortr
       agent_id: agent, agent_label: "Hermes" as const, fortress_id: fortressId };
     if (d.kind === "memory_recall") {
       rows.push({ ...base, action: "recalled", settlement: "recorded", entry_id: null,
-        passage_ids: Array.isArray(d.passage_ids) ? d.passage_ids.filter((id): id is string => typeof id === "string").slice(0, RECALL_IDS_LIMIT) : [] });
+        passage_ids: Array.isArray(d.passage_ids) ? d.passage_ids.filter(identifier).slice(0, RECALL_IDS_LIMIT) : [] });
       continue;
     }
     const pair = JSON.stringify([d.entryId, d.passage_id]);
@@ -68,7 +65,7 @@ export function settleHermesMemoryActivity(entries: readonly AuditEntry[], fortr
       corpusDocumentKey(d.document_id) === documentKey(`${MEMORY_PASSAGE_DOCUMENT_PREFIX}.${agent.slice("agent:".length)}.${d.passage_id}`);
     const failure = failures.get(pair);
     const settlement = failure === "refused" ? "refused" : deleted.has(identity(d)) ? "deleted" :
-      !valid || failure || laterLatch || laterRecovery || malformedTerminal || holds.has(identity(d)) || unfinishedSave || !present.has(corpusDocumentKey(d.document_id) ?? "") ? "unsettled" : "confirmed";
+      !valid || failure || laterLatch || laterRecovery || malformedTerminal || holds.has(identity(d)) || unfinishedSave || !corpusKeys.has(corpusDocumentKey(d.document_id) ?? "") ? "unsettled" : "confirmed";
     rows.push({ ...base, settlement, action: settlement === "confirmed" ? "saved" : `save_${settlement}`,
       passage_ids: identifier(d.passage_id) ? [d.passage_id] : [], entry_id: identifier(d.entryId) ? d.entryId : null });
     // Entry numbers restart with a bridge process; a terminal belongs to the nearest preceding admission.

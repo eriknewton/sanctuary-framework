@@ -37,7 +37,7 @@ export async function canonicalHermesFortressPath(input: {
 
 async function assertOwnedNoSymlinkChain(home: string, target: string, uid: number): Promise<void> {
   const relativePath = relative(home, target);
-  if (relativePath.startsWith("..") || relativePath === "") {
+  if (relativePath === "" || relativePath === ".." || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) {
     throw new StartupRefusal(STATE_FORTRESS_UNLOCKED, "fortress path must be below HOME");
   }
   let current = home;
@@ -65,5 +65,5 @@ async function assertOwnedNoSymlinkChain(home: string, target: string, uid: numb
 
 function isInsideOrEqual(path: string, parent: string): boolean {
   const rel = relative(parent, path);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }

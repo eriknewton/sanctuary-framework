@@ -26,8 +26,11 @@ function renderHermesMemoryEvidenceSection() {
       invalid_vault_path: "Hermes memory vault path could not be validated.",
       vault_read_failed: "Hermes memory evidence could not be read."
     };
+    const reasonText = view && typeof view.reason === "string" && Object.prototype.hasOwnProperty.call(reasons, view.reason)
+      ? reasons[view.reason]
+      : "Hermes memory evidence has not loaded. An operator credential may be required.";
     return title + '<div class="evidence-integrity unknown"><strong>Not available</strong><p>' +
-      escHtml((view && reasons[view.reason]) || "Hermes memory evidence has not loaded. An operator credential may be required.") + '</p>' + retry + '</div></section>';
+      escHtml(reasonText) + '</p>' + retry + '</div></section>';
   }
   const clean = view.chain_verdict === "verified" && view.integrity_findings_count === 0;
   const badge = clean ? "CHAIN VERIFIED" : view.integrity_findings_count > 0 || view.chain_verdict === "findings" ? "FINDINGS" : view.chain_verdict === "verified_suffix_only" ? "QUALIFIED" : "UNKNOWN";
@@ -36,7 +39,8 @@ function renderHermesMemoryEvidenceSection() {
   const body = rows.length ? '<div class="overview-table-scroll"><table class="overview-table"><thead><tr><th>Time</th><th>Event</th><th>Agent</th><th>Passage IDs</th></tr></thead><tbody>' + rows.map(function (row) {
     // Even a malformed response cannot label an unconfirmed settlement as a saved passage.
     const confirmed = row.action === "saved" && row.settlement === "confirmed";
-    const label = row.action === "saved" && !confirmed ? "Save unconfirmed" : labels[row.action] || "Save unconfirmed";
+    const knownLabel = typeof row.action === "string" && Object.prototype.hasOwnProperty.call(labels, row.action) ? labels[row.action] : "Save unconfirmed";
+    const label = row.action === "saved" && !confirmed ? "Save unconfirmed" : knownLabel;
     return '<tr><td>' + escHtml(row.timestamp) + '</td><td>' + renderEvidenceStatusChip(confirmed || row.action === "recalled" ? "neutral" : "unknown", label) +
       '</td><td>Hermes<small>' + escHtml(row.agent_id) + '</small></td><td>' + escHtml((row.passage_ids || []).join(", ")) + '</td></tr>';
   }).join("") + '</tbody></table></div>' : '<p>' + (clean ? "No Hermes memory saves or recalls recorded" : "Verification is incomplete; memory activity is unknown.") + '</p>';

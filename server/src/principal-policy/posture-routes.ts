@@ -99,7 +99,7 @@ import {
   type QueryPrivacySection,
 } from "./posture-query-privacy.js";
 import { renderPostureAgentHTML } from "./posture-agent-html.js";
-import { renderDashboardV11Html } from "../dashboard/v1_1/html.js";
+import { renderPostureEvidenceHTML } from "./posture-evidence-html.js";
 import type { FleetRoster } from "./fleet-roster.js";
 import {
   handlePostureStream,
@@ -472,7 +472,7 @@ export async function handlePostureRoute(
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-cache",
     });
-    res.end(renderDashboardV11Html({}));
+    res.end(renderPostureEvidenceHTML());
     return true;
   }
 

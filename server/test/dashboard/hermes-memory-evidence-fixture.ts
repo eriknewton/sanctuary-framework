@@ -1,5 +1,5 @@
 import { randomBytes, createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createContext, runInContext } from "node:vm";
 import { expect } from "vitest";
@@ -35,7 +35,7 @@ export async function treeHash(root: string): Promise<string> {
 }
 
 export async function memoryFixture(input: { home?: string; fortressId?: string } = {}) {
-  const home = input.home ?? await mkdtemp("/tmp/hermes-evidence-");
+  const home = input.home ?? await realpath(await mkdtemp("/tmp/hermes-evidence-"));
   const fortressId = input.fortressId ?? "hermes-mem-1";
   const fortress = join(home, "Library/Application Support/Sanctuary/Fortresses", fortressId);
   await mkdir(fortress, { recursive: true, mode: 0o700 });
@@ -99,8 +99,9 @@ export async function dashboardFixture(options: HermesMemoryDashboardOptions) {
   const token = randomBytes(32).toString("hex");
   const operatorAudit = new AuditLog(new MemoryStorage(), randomBytes(32));
   const constructionWork = new ConstructionWork();
+  const storagePath = typeof options.operatorStoragePath === "function" ? options.operatorStoragePath()! : options.operatorStoragePath!;
   const bindings = buildV11Bindings({ constructionWork, identityId: "operator", fortressId: "operator",
-    auditLog: operatorAudit, storagePath: options.operatorStoragePath! });
+    auditLog: operatorAudit, storagePath });
   await constructionWork.drain();
   let channel!: DashboardApprovalChannel, port = 0;
   await bindWithRetry(async () => {
