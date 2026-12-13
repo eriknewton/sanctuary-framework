@@ -1,3 +1,4 @@
+import { acquireRosterMutation, withRosterMutation } from "./agent-registry-persistence.js";
 import { parseIsoInstantWithOffset } from "../core/time.js";
 /**
  * Sanctuary v1.1. Operator Hub Service
@@ -65,7 +66,7 @@ import {
   projectCharterApproval,
   type CharterApprovalBridge,
 } from "./charter-approval-bridge.js";
-import { writeLockdownStatus } from "../lockdown/status.js";
+import { writeLockdownStatus } from "../lockdown/status-write.js";
 import { aggregateActivity } from "./activity-feed.js";
 import type {
   HubAgentControlResult,
@@ -744,9 +745,15 @@ export class HubService {
   private async applyAgentStatus(
     agentId: string, ownedIdentityId: string, status: HubAgentStatus, reason?: LocalAgentRecord["status_reason_class"],
   ): Promise<LocalAgentRecord> {
-    // A registry entry that changed identity during the actuator await is never stamped through the arms below that use
-    // this bit, and no await sits between this sample and their stamps. The ABSENT stamp does not use it (see there).
-    const registryOwned = this.deps.agentRegistry.get(agentId)?.identity_id === ownedIdentityId;
+    return withRosterMutation(this.deps.storagePath ?? this.deps.agentRegistry, () =>
+      this.applyAgentStatusLocked(agentId, ownedIdentityId, status, reason));
+  }
+
+  private async applyAgentStatusLocked(
+    agentId: string, ownedIdentityId: string, status: HubAgentStatus, reason?: LocalAgentRecord["status_reason_class"],
+  ): Promise<LocalAgentRecord> {
+    // Ownership is sampled at each publication, including after the durable write await.
+    const registryOwned = (): boolean => this.deps.agentRegistry.get(agentId)?.identity_id === ownedIdentityId;
     const stampRegistry = (): LocalAgentRecord => {
       const stamped = reason === undefined
         ? this.deps.agentRegistry.updateStatus(agentId, status) : this.deps.agentRegistry.updateStatus(agentId, status, reason);
@@ -759,7 +766,7 @@ export class HubService {
     const write = this.deps.writePersistedLocalAgents;
     if (!read) {
       // NO_FILE: the registry is the whole roster, so an entry that is gone or foreign means the agent left it.
-      if (!registryOwned) return this.refuseUnownedStatus(agentId, status, reason, "ABSENT");
+      if (!registryOwned()) return this.refuseUnownedStatus(agentId, status, reason, "ABSENT");
       return stampRegistry();
     }
     let records: LocalAgentRecord[] | null;
@@ -769,7 +776,7 @@ export class HubService {
     if (settled.state === "UNSETTLED") {
       // UNSETTLED is never worded as removed or foreign and never deletes a stored status. A foreign registry entry
       // leaves ownership open, so it cannot count as a save (UNREAD); an owned entry keeps the control visible (FAILED).
-      if (!registryOwned) return this.refuseUnownedStatus(agentId, status, reason, "UNREAD");
+      if (!registryOwned()) return this.refuseUnownedStatus(agentId, status, reason, "UNREAD");
       return this.recordStatusSaveFailure(agentId, status, reason, stampRegistry);
     }
     if (settled.state !== "OWNED") {
@@ -795,13 +802,13 @@ export class HubService {
     // PUBLISH_OWNED: the registry's own stamp (a fresh activity time) rides on the projected row, so one put carries the
     // file row, pins and stored status, and the stream sees one change.
     const publishOwned = (row: LocalAgentRecord): LocalAgentRecord => {
-      const stamped = registryOwned ? stampRegistry() : undefined;
+      const stamped = registryOwned() ? stampRegistry() : undefined;
       return this.projectRosterRead(agentId, { state: "OWNED", row: stamped ? { ...row, last_activity_at: stamped.last_activity_at } : row })!;
     };
     try {
       if (!write) throw new Error("Agent status writer unavailable");
       // The control belongs to the owned agent's single row, never another identity sharing its id.
-      write(records!.map(record => record === ownedRow ? savedRow : record));
+      await write(records!.map(record => record === ownedRow ? savedRow : record));
     } catch {
       // FAILED: the read settled the owned row; the stored status, set first, rides on its projection.
       return this.recordStatusSaveFailure(agentId, status, reason, () => publishOwned(ownedRow));
@@ -1750,6 +1757,7 @@ export class HubService {
   private async applyTemplateApproval(
     record: LocalAgentRecord, templateId: ChannelTemplateId, compiledPolicyId: string,
   ): Promise<{ outcome: "PUBLISHED" } | { outcome: "SUPERSEDED"; row: SupersededRow }> {
+    const releaseRoster = await acquireRosterMutation(this.deps.storagePath ?? this.deps.agentRegistry);
     const agentId = record.agent_id;
     const read = this.deps.readPersistedLocalAgents;
     const write = this.deps.writePersistedLocalAgents;
@@ -1801,10 +1809,11 @@ export class HubService {
         phase = "WRITE";
         if (records && write) {
           // Re-read before changing only this binding so skipped or newly enrolled records survive intact.
-          write(records.map(current => current === previous
+          await write(records.map(current => current === previous
             ? { ...current, channel_template_id: templateId, policy_id: compiledPolicyId } : current));
         }
         // APPLY: live control follows the durable write so a failed save cannot apply a rejected template.
+        releaseRoster();
         phase = "BIND";
         await this.deps.agentController.bindChannelTemplate(agentId, templateId);
         phase = "PUBLISH";
@@ -1825,6 +1834,7 @@ export class HubService {
           if (state !== "HOLDS_PAIR") superseded = SUPERSEDED_ROW[state];
         }
       } catch (error) {
+        releaseRoster();
         let restoreRead: RosterRead | undefined;
         // RESTORE_CONTROLLER: only a bind that returned leaves this approval's template live on the agent.
         if (phase === "PUBLISH") compensation.controller = await this.compensateTemplateController(agentId, pin);
@@ -1847,6 +1857,7 @@ export class HubService {
             }
           }
         } else if (previous && read && write) {
+          const releaseRestore = await acquireRosterMutation(this.deps.storagePath ?? this.deps.agentRegistry);
           try {
             let onDisk: LocalAgentRecord[];
             try { onDisk = read(); } catch (readError) { compensation.unread = true; throw readError; }
@@ -1857,7 +1868,7 @@ export class HubService {
             // Compare the entire approved binding so a later enrollment or protect re-run is never erased.
             if (settled.state === "OWNED" && templateRowState(settled, templateId, compiledPolicyId) === "HOLDS_PAIR") {
               const restored = withTemplateBinding(settled.row, pin);
-              write(onDisk.map(current => current === settled.row ? restored : current));
+              await write(onDisk.map(current => current === settled.row ? restored : current));
               restoreRead = { state: "OWNED", row: restored };
               compensation.roster = "restored";
             } else {
@@ -1866,7 +1877,7 @@ export class HubService {
             }
           } catch {
             compensation.roster = "failed";
-          }
+          } finally { releaseRestore(); }
         }
         // The slot makes this pin the map entry; a stranded pin is kept only when the file may still hold this pair.
         if (this.templateBindingPins.get(agentId) === pin) {
@@ -1892,7 +1903,7 @@ export class HubService {
         { agent_id: agentId, status: this.deps.agentRegistry.get(agentId)?.status, rollback: compensation.roster,
           controller_rollback: compensation.controller, message: templateFailureMessage(compensation) });
       throw error;
-    }
+    } finally { releaseRoster(); }
   }
 
   /**

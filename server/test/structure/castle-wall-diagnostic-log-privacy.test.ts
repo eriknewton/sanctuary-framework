@@ -311,20 +311,35 @@ describe("castle-wall macOS diagnostic log privacy", () => {
   });
 
   it("keeps producer parity for send-failure reasons", () => {
-    // Every producer in IPCClient, in source order: the send() literals, then an
-    // encoder error and a normalized foreign error, which both class as "other".
+    // Every producer in IPCClient, in source order. Each named literal has its
+    // own class in the dispatcher; the encoder error (the bare '"') and the
+    // normalized foreign error both class as "other".
     const producers = [...ipcClient.matchAll(/\.sendFailed\s*\(\s*("[^"\\]*|String\(describing: error\))/g)].map((match) => match[1]);
     expect(producers.length, "unrecognized sendFailed producer form").toBe(
       (ipcClient.match(/\.sendFailed\s*\(/g)?.length ?? 0) - (ipcClient.match(/\.sendFailed\s*\(\s*let /g)?.length ?? 0),
     );
     expect(producers).toEqual([
+      '"no transport-closed listener registered',
       '"envelope body is not valid utf-8',
-      '"send() errno=',
-      '"short write: ',
       '"',
+      '"send queue full: ',
+      '"send queue full: ',
+      '"short write: ',
+      '"send() errno=',
+      '"send queue full: frame of ',
+      '"send stalled: ',
+      '"send() errno=',
+      '"send stalled: ',
       "String(describing: error)",
     ]);
-    for (const prefix of ["send() errno=", "short write:", "envelope body is not valid utf-8"]) {
+    for (const prefix of [
+      "send() errno=",
+      "short write:",
+      "envelope body is not valid utf-8",
+      "send queue full:",
+      "send stalled:",
+      "no transport-closed listener registered",
+    ]) {
       expect(dispatcher, prefix).toContain(`"${prefix}`);
     }
   });

@@ -167,6 +167,8 @@ public final class ExtensionDispatcher {
     private var connectedFortressId: String?
     private var unboundTimer: DispatchSourceTimer?
     private var availabilityReportTimer: DispatchSourceTimer?
+    /// When the last flow-triggered availability report was claimed. Guarded by `stateQueue`.
+    private var lastFlowDecisionAvailabilityReport: DispatchTime?
     /// True once `start()` has been invoked at least once. Gates the
     /// lazy-reconnect path in `notifyVerdict`: a dispatcher that has never
     /// been started (the pristine `.disconnected` state used by unit tests
@@ -200,6 +202,14 @@ public final class ExtensionDispatcher {
     private static let retryJitterPercent: Double = 0.15
     private static let unboundAuditDelaySeconds: TimeInterval = 5.0
     private static let availabilityReportIntervalSeconds: TimeInterval = 5.0
+    /// Minimum spacing of flow-triggered availability reports. Outbound
+    /// availability reports must not scale with flow volume; the timer above
+    /// reports every 5 s and the daemon's freshness window is 30 s (must stay
+    /// above both; see `DEFAULT_ENFORCEMENT_AVAILABILITY_FRESHNESS_MS` in
+    /// `server/src/castle-wall/runtime/enforcement-availability.ts`), so one a
+    /// second loses no freshness. Pinned by
+    /// `server/test/structure/castle-wall-availability-report-cadence.test.ts`.
+    static let flowDecisionAvailabilityReportMinIntervalSeconds: TimeInterval = 1.0
 
     public init(
         engine: FlowEvaluatorEngine,
@@ -387,7 +397,9 @@ public final class ExtensionDispatcher {
                     )
                 }
             }
-            emitAvailabilityReport(trigger: .flowDecision)
+            if claimFlowDecisionAvailabilityReport() {
+                emitAvailabilityReport(trigger: .flowDecision)
+            }
         case .uncertain:
             let message = IPCBridgeNotifications.buildFlowPendingApproval(flow: flow)
             ipcClient.send(message, onError: handleSendError)
@@ -490,6 +502,9 @@ public final class ExtensionDispatcher {
         }
         if reason.hasPrefix("short write:") { return "short-write" }
         if reason.hasPrefix("envelope body is not valid utf-8") { return "envelope-not-utf8" }
+        if reason.hasPrefix("send queue full:") { return "send-queue-full" }
+        if reason.hasPrefix("send stalled:") { return "send-stalled" }
+        if reason.hasPrefix("no transport-closed listener registered") { return "no-transport-listener" }
         return "other"
     }
 
@@ -709,6 +724,7 @@ public final class ExtensionDispatcher {
                 armLeaseReceived = false
                 lastAcceptedLeaseUpdatedAt = nil
                 providerUnboundAuditSent = false
+                lastFlowDecisionAvailabilityReport = nil
                 connectedFortressId = identity.fortressId
             }
             ipcClient.send(
@@ -810,6 +826,19 @@ public final class ExtensionDispatcher {
             )
         }
         return engine.enforcementAvailabilitySnapshot(providerBound: providerBound)
+    }
+
+    /// True at most once per `flowDecisionAvailabilityReportMinIntervalSeconds`.
+    private func claimFlowDecisionAvailabilityReport() -> Bool {
+        return stateQueue.sync {
+            let now = DispatchTime.now()
+            if let last = lastFlowDecisionAvailabilityReport,
+               now < last + Self.flowDecisionAvailabilityReportMinIntervalSeconds {
+                return false
+            }
+            lastFlowDecisionAvailabilityReport = now
+            return true
+        }
     }
 
     private func emitAvailabilityReport(

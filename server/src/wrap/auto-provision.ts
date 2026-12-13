@@ -1,3 +1,8 @@
+import { ensureAccountHomeEntry } from "../storage/operator-fs-home.js";
+import { withAccountFilesystemRuntime } from "../storage/operator-fs-runtime.js";
+import { fingerprintTree, movedTreePath, findMovedTrees } from "../storage/operator-fs-tree.js";
+import { transferTree, transferFingerprint, transferTarPath, openRootBackupParent, ROOT_REHOME_BACKUP_DIRECTORY, type TreeTransferDependencies } from "../storage/operator-fs-transfer.js";
+import { IncompleteBackupError, createTreeBackup, restoreTreeBackup, backupFingerprint, requireBackupPath, prepareBackupDirectory, removeTreeBackup, REHOME_RECORD_SUFFIX, REHOME_ARCHIVE_SUFFIX } from "../storage/operator-fs-backup.js";
 /**
  * Auto-provision Step 2 (Build 1): the `sanctuary protect` CLI-facing
  * wrapper around `castle-wall/provision`'s pure orchestration.
@@ -30,14 +35,12 @@ import { platform as osPlatform } from "node:os";
 import { execFile, spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { promisify } from "node:util";
 import { constants as fsConstants, unlinkSync } from "node:fs";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   mkdir,
   rename,
   copyFile,
   chmod,
-  chown as fsChown,
-  lchown,
   access,
   lstat,
   readFile,
@@ -147,7 +150,7 @@ import {
   type ExclusiveEgressArmOps,
   type EgressGateRepairOutcome,
 } from "../castle-wall/provision/exclusive-arm.js";
-import { runEgressGateUnprotect } from "../castle-wall/provision/exclusive-unprotect.js";
+import { runEgressGateUnprotect, type EgressGateUnprotectOutcome } from "../castle-wall/provision/exclusive-unprotect.js";
 import {
   normalizeFortressCustody,
   resolveSudoIdentityDecision,
@@ -165,6 +168,7 @@ import {
 import { describeUntrusted } from "../errors/index.js";
 import { stripTrailingSlashes } from "../strings.js";
 import { resolveHarnessDaemonLogDir } from "./harness-log-dir.js";
+import { operatorChange, filesystemOperator, isPrivilegedFilesystemParent } from "../storage/operator-fs.js";
 
 export { resolveHarnessDaemonLogDir } from "./harness-log-dir.js";
 
@@ -400,6 +404,7 @@ export async function ensureHarnessDaemonLogDir(
  * `arm --fortress`, and `disarm --fortress`, so all three target one fortress
  * end to end and a non-default fortress is never probed at the default socket.
  *
+ * The default home must match refuseLinkedOperatorProvisionFortress in wrap/auto-provision.ts.
  * Exported (fix chokepoint) so the unit suite can prove the sudo-aware
  * resolution (operator home, never `/var/root`) and the env override directly.
  */
@@ -1347,12 +1352,40 @@ export function resolvePolicyDaemonActionForAutoProvision(
   });
 }
 
-/**
- * Entry point called from `runWrap`. Gated by the caller to Hermes +
- * darwin; this function itself is defensive and no-ops (returns
- * `{ ran: false }`) on any other platform, matching D1's v1 = headless
- * agent runtime only scope.
- */
+/** Refuse a linked fortress at the start of each privileged account entry point. */
+export async function refuseLinkedProvisionFortress(path: string): Promise<void> {
+  const rawAbs = path.startsWith("/") ? path : `${process.cwd()}/${path}`;
+  const parts = rawAbs.split("/");
+  if (parts.includes("..")) throw new Error(`Nothing has changed. Linked fortress refused at ${path}; use its real directory before running under sudo.`);
+  const target = `/${parts.filter(part => part.length > 0 && part !== ".").join("/")}`;
+  for (let current = target;;) {
+    if (current !== target && ["/var", "/tmp", "/etc"].includes(current)) break;
+    let entry;
+    try { entry = await lstat(current); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") entry = undefined;
+      else throw new Error(`Nothing has changed. Fortress check failed at ${target}: ${(error as Error).message}`, { cause: error });
+    }
+    // Privileged provision entry points cannot reach custody locking through a linked fortress or linked parent.
+    if (entry?.isSymbolicLink()) throw new Error(`Nothing has changed. Linked fortress refused at ${target}; use its real directory before running under sudo.`);
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+}
+
+/** Check the default operator fortress before the outer wrap flow can bootstrap config. */
+export async function refuseLinkedOperatorProvisionFortress(resolveIdentity: () => Promise<OperatorIdentity | undefined> = resolveOperatorIdentity): Promise<void> {
+  let operator;
+  try { operator = await resolveIdentity(); }
+  catch (error) { throw new Error(`Nothing has changed. Operator fortress check failed: ${(error as Error).message}`, { cause: error }); }
+  // A privileged default must use the resolved operator home, never root's home as a substitute.
+  if (!operator) throw new Error("Nothing has changed. Could not determine the operator account under sudo. Run from an interactive operator shell, not a raw root shell.");
+  // The default home must match resolveWallFortressPath in wrap/auto-provision.ts.
+  await refuseLinkedProvisionFortress(resolveWallFortressPath(process.env, operator.home));
+}
+
+/** Run the privileged account flow after its read-only fortress check. */
 export async function runAutoProvisionForWrap(
   options: RunAutoProvisionForWrapOptions,
 ): Promise<AutoProvisionSummary> {
@@ -1360,27 +1393,13 @@ export async function runAutoProvisionForWrap(
     return { ran: false };
   }
 
-  // SAFETY: stderr is the operator-facing CLI channel for this subcommand;
-  // this is only the default when no `print` override is supplied (the
-  // production `runWrap` caller always supplies one). Never used to print
-  // secrets or key material.
+  // SAFETY: operator-facing CLI stderr default; never prints secrets or key material.
   const print = options.print ?? ((line: string) => console.error(line));
   const agentId = "hermes";
   const accountName = deriveAgentAccountName(agentId);
   const newAccountHome = `${NEW_ACCOUNT_HOME_BASE}/${accountName}`;
 
-  // Privileged-path root check (matches the established pattern in
-  // cli/castle-wall.ts's `setup-shared-dir` / `install-boot`: privileged
-  // subcommands check `getuid?.() !== 0` up front and instruct the operator
-  // to re-run with sudo, rather than let a root-only fs/exec op fail with a
-  // raw, confusing EACCES deep in the flow). `sanctuary protect` itself runs
-  // fine as the operator; only the PRIVILEGED sub-steps (create account,
-  // re-home, install daemon, arm) need root. Checking here -- before the
-  // plan-and-print / confirm ceremony, and BEFORE the operator-identity
-  // resolution below (which only makes sense once we know we are actually
-  // running as root under sudo) -- gives the operator the correct
-  // instruction immediately instead of a failure after they have already
-  // said yes.
+  // Privileged account/daemon provisioning requires root; verify before prompting or resolving sudo identity.
   const getuid = options.getuid ?? process.getuid?.bind(process);
   if (getuid?.() !== 0) {
     print(
@@ -1437,6 +1456,7 @@ export async function runAutoProvisionForWrap(
   // sudo-aware (operator home, never root's /var/root) and threaded identically
   // into ensurePolicyDaemon, arm --fortress, and disarm --fortress.
   const wallFortressPath = resolveWallFortressPath(process.env, operatorHome);
+  await refuseLinkedProvisionFortress(wallFortressPath);
   const harnessConfiguredUid = await readHarnessConfiguredUid();
   const runningAgentUid = await readRunningHermesGatewayUid();
   // FIX F6 (HIGH, Codex second family, 2026-07-07 fix-round): the resolved
@@ -1566,7 +1586,8 @@ export async function runAutoProvisionForWrap(
         const published = await publishProvisionedEgressRules({
           fortressPath: wallFortressPath,
           endpointSet: HERMES_ENDPOINT_SET,
-          reloadPolicy,
+          // Must match publishManifest in egress-gate/arming-wiring.ts: exclusive reload follows all generation files.
+          reloadPolicy: routing.mode === "exclusive" ? async () => ({ ok: true }) : reloadPolicy,
           routing,
         });
         return published.ok
@@ -1616,15 +1637,27 @@ export async function runAutoProvisionForWrap(
       );
     },
     rehome: async (uid, gid) => {
+      resolvedAgentUidGid = { uid, gid };
       // FIX (round 5, item N1): the shared agent-home BASE
       // (`/var/sanctuary-agents`) must be root-owned and world-TRAVERSABLE
       // (0711) so each dedicated agent can reach its own home, but never
       // listable/writable by non-root. Normalize it BEFORE the moves --
       // `move()`'s recursive mkdir would otherwise create it 0700 root-owned,
       // leaving the agent unable to even traverse into its own home.
+      await transferTarPath();
+      try {
+        await operatorChange({ op: "inspectOwner", path: newAccountHome, base: newAccountHome, uid, excludeDataVault: true }, { uid, gid });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
       await mkdir(NEW_ACCOUNT_HOME_BASE, { recursive: true, mode: 0o711 });
-      await chmod(NEW_ACCOUNT_HOME_BASE, 0o711);
-      const rehomeOps = realRehomeOps();
+      const homeBase = await open(NEW_ACCOUNT_HOME_BASE, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_DIRECTORY);
+      try {
+        const held = await homeBase.stat();
+        if (!held.isDirectory() || held.uid !== 0) throw new Error(`Account base custody refused at ${NEW_ACCOUNT_HOME_BASE}`);
+        await homeBase.chmod(0o711);
+      } finally { await homeBase.close(); }
+      const rehomeOps = realRehomeOps({ home: newAccountHome, uid, gid });
       const staleRuntimeConflictPath = await moveAsideStaleHermesRuntimeDestination(
         operatorHome,
         newAccountHome,
@@ -1644,11 +1677,7 @@ export async function runAutoProvisionForWrap(
       if (perStepExcludedPaths.length > 0) {
         print(`Excluded macOS data-vault path(s) during per-path re-home ownership: ${perStepExcludedPaths.join(", ")}.`);
       }
-      // FIX (round 5, item N1): chown the agent's WHOLE home tree (the home
-      // dir + every intermediate credential dir `move()`'s mkdir created
-      // root-owned + the leaves) to the agent, so it can traverse to and read
-      // its re-homed secrets. Per-leaf chown only covered the leaves, never
-      // the ancestor dirs, so the agent had no traverse bit on `.hermes/` etc.
+      // The account's helper verifies the completed home and reports data-vault exclusions without changing ownership.
       try {
         const chownReport = await rehomeOps.chown(newAccountHome, uid, gid);
         if (chownReport.excludedPaths.length > 0) {
@@ -1680,7 +1709,7 @@ export async function runAutoProvisionForWrap(
       // still passed to spawned helpers as a process credential, but macOS may
       // assign the account a different primary group and new directories can
       // inherit their parent's group, so group is not the acceptance boundary.
-      resolvedAgentUidGid = { uid, gid: uid };
+      resolvedAgentUidGid ??= { uid, gid: uid };
       // FIX F-ALREADYDEDICATED: resolve the credential set the verify will
       // probe on EVERY path. On the fresh path `rehome` already set it (step 5
       // precedes this step 6), including the deliberate EMPTY set the R7-2
@@ -2247,7 +2276,8 @@ export async function runAutoProvisionForWrap(
       // `consoleOwnerGid` (below) are resolved from the SUDO-aware operator
       // identity, not the raw root identity `userInfo()` would otherwise
       // report -- see the `operatorIdentity` resolution above.
-      const restoreResult = await restoreRehomeSteps(results, realRehomeOps(), {
+      if (!resolvedAgentUidGid) throw new Error("Rollback account identity is unresolved");
+      const restoreResult = await restoreRehomeSteps(results, realRehomeOps({ home: newAccountHome, ...resolvedAgentUidGid }), {
         uid: consoleOwnerUid,
         gid: consoleOwnerGid,
       });
@@ -2267,10 +2297,15 @@ export async function runAutoProvisionForWrap(
         // "failed", distinct from a safe "conflict"), so the CLI keeps the
         // loud manual-recovery frame even when conflicts also occur.
         failedPaths: restoreResult.steps.filter((s) => s.status === "failed").map((s) => s.sourcePath),
+        // restoreErrors must match safeRestore in castle-wall/provision/orchestrate.ts.
+        restoreErrors: restoreResult.steps.flatMap(step => step.error ? [`${step.sourcePath}: ${step.error}`] : []),
       };
     },
   };
 
+  return withAccountFilesystemRuntime(operatorIdentity, async () => {
+  // Every source is inspected before the flow may stop an agent or create an account.
+  await verifyRehomeSourceCustody(hermesRehomeAdapter.pathsToRehome(operatorHome).map(entry => entry.sourcePath), operatorChange, hermesRehomeAdapter.pathsToRehome(operatorHome).map(entry => join(newAccountHome, entry.destRelativePath)));
   const outcome = await withProvisionLock(PROVISION_LOCK_PATH, realLockOps(), () =>
     runProvisionFlow(
       {
@@ -2299,6 +2334,7 @@ export async function runAutoProvisionForWrap(
     operator: { uid: operatorIdentity.uid, gid: operatorIdentity.gid },
     print,
     normalize: options.normalizeFortressCustody,
+  });
   });
 }
 
@@ -2427,43 +2463,10 @@ function formatRehomeTimestamp(date = new Date()): string {
 }
 
 async function hashPathNoFollow(path: string): Promise<{ algorithm: "sha256"; value: string }> {
-  const hash = createHash("sha256");
-  await updatePathHash(hash, path, ".");
-  return { algorithm: "sha256", value: hash.digest("hex") };
-}
-
-async function readRegularFileNoFollow(path: string): Promise<Buffer> {
-  const handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
-  try {
-    const st = await handle.stat();
-    if (!st.isFile()) {
-      throw new Error(`expected regular file while hashing re-home path: ${path}`);
-    }
-    return await handle.readFile();
-  } finally {
-    await handle.close();
-  }
-}
-
-async function updatePathHash(hash: ReturnType<typeof createHash>, path: string, relativePath: string): Promise<void> {
-  const st = await lstat(path);
-  if (st.isSymbolicLink()) {
-    hash.update(`symlink\0${relativePath}\0`);
-    hash.update(await readlink(path));
-    hash.update("\0");
-    return;
-  }
-  if (st.isDirectory()) {
-    hash.update(`dir\0${relativePath}\0`);
-    const entries = (await readdir(path)).sort();
-    for (const entry of entries) {
-      await updatePathHash(hash, join(path, entry), `${relativePath}/${entry}`);
-    }
-    return;
-  }
-  hash.update(`file\0${relativePath}\0`);
-  hash.update(await readRegularFileNoFollow(path));
-  hash.update("\0");
+  const fingerprint = isPrivilegedFilesystemParent()
+    ? await transferFingerprint(path, dirname(path), filesystemOperator(path))
+    : await fingerprintTree(path);
+  return { algorithm: "sha256", value: fingerprint.legacy };
 }
 
 interface ParsedVersionedBackup {
@@ -2479,15 +2482,19 @@ async function listVersionedBackupsForSource(backupRoot: string, sourcePath: str
   const prefix = basename(rootedStem);
   let entries: string[];
   try {
-    entries = await readdir(dir);
+    const guards = isPrivilegedFilesystemParent() ? await openRootBackupParent(rootedStem) : [];
+    try { entries = await readdir(dir); }
+    finally { await Promise.all(guards.map(handle => handle.close())); }
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw err;
   }
   const parsed: ParsedVersionedBackup[] = [];
-  for (const name of entries) {
-    if (!name.startsWith(prefix)) continue;
-    const suffix = name.slice(prefix.length);
+  for (const entry of entries) {
+    const name = entry.endsWith(REHOME_RECORD_SUFFIX) ? entry.slice(0, -REHOME_RECORD_SUFFIX.length) + REHOME_ARCHIVE_SUFFIX : entry;
+    if (!name.startsWith(prefix) || parsed.some(item => item.name === name)) continue;
+    const storedName = name.endsWith(REHOME_ARCHIVE_SUFFIX) ? name.slice(0, -REHOME_ARCHIVE_SUFFIX.length) : name;
+    const suffix = storedName.slice(prefix.length);
     const match = /^(\d{8}T\d{9}Z)-([a-f0-9]{16})$/.exec(suffix);
     if (match === null) continue;
     parsed.push({ path: join(dir, name), name, timestamp: match[1]!, hashPrefix: match[2]! });
@@ -2501,13 +2508,15 @@ async function findContentAddressedBackup(
   backupRoot: string,
   sourcePath: string,
   sourceHash: string,
+  comparison?: string,
 ): Promise<string | undefined> {
   const hashPrefix = sourceHash.slice(0, 16);
   const candidates = await listVersionedBackupsForSource(backupRoot, sourcePath);
   for (const candidate of candidates.filter((entry) => entry.hashPrefix === hashPrefix)) {
     try {
-      const candidateHash = await hashPathNoFollow(candidate.path);
-      if (candidateHash.value === sourceHash) {
+      const stored = isPrivilegedFilesystemParent() ? await backupFingerprint(candidate.path, backupRoot) : undefined;
+      const candidateHash = stored ? { value: stored.legacy } : await hashPathNoFollow(candidate.path);
+      if (candidateHash.value === sourceHash && (comparison === undefined || stored?.comparison === comparison)) {
         return candidate.path;
       }
     } catch {
@@ -2517,16 +2526,38 @@ async function findContentAddressedBackup(
   return undefined;
 }
 
-async function enforceVersionedBackupRetention(backupRoot: string, sourcePath: string): Promise<void> {
-  const entries = await listVersionedBackupsForSource(backupRoot, sourcePath);
+async function enforceVersionedBackupRetention(backupRoot: string, sourcePath: string, currentPath?: string): Promise<void> {
+  let entries: ParsedVersionedBackup[];
+  try { entries = await listVersionedBackupsForSource(backupRoot, sourcePath); }
+  catch (error) { process.stderr.write(`Kept backups for ${sourcePath}; retention listing failed: ${(error as Error).message}\n`); return; }
+  const retentionKeys = new Map<string, string>();
+  if (isPrivilegedFilesystemParent()) {
+    const valid: ParsedVersionedBackup[] = [];
+    for (const entry of entries) {
+      if (!entry.path.endsWith(REHOME_ARCHIVE_SUFFIX)) {
+        process.stderr.write(`Kept released-layout backup at ${entry.path}\n`);
+        continue;
+      }
+      try { retentionKeys.set(entry.path, (await backupFingerprint(entry.path, backupRoot)).comparison); valid.push(entry); }
+      catch (error) {
+        // Only observed missing records or mismatched bytes authorize incomplete-pair removal.
+        if (error instanceof IncompleteBackupError && currentPath && entry.name < basename(currentPath)) {
+          try { await removeTreeBackup(entry.path); process.stderr.write(`Removed incomplete older backup pair at ${entry.path}\n`); }
+          catch { process.stderr.write(`Could not remove incomplete older backup pair at ${entry.path}\n`); }
+        } else process.stderr.write(`Kept backup at ${entry.path}: ${(error as Error).message}\n`);
+      }
+    }
+    entries = valid;
+  }
   const oldestFirst = [...entries].sort((a, b) => a.name.localeCompare(b.name));
   const newestFirst = [...entries].sort((a, b) => b.name.localeCompare(a.name));
   const keep = new Set<string>();
   const seenHashes = new Set<string>();
   const keepDistinctHash = (entry: { path: string; hashPrefix: string }): boolean => {
-    if (seenHashes.has(entry.hashPrefix) || seenHashes.size >= REHOME_BACKUP_MAX_PER_SOURCE) return false;
+    const key = retentionKeys.get(entry.path) ?? entry.hashPrefix;
+    if (seenHashes.has(key) || seenHashes.size >= REHOME_BACKUP_MAX_PER_SOURCE) return false;
     keep.add(entry.path);
-    seenHashes.add(entry.hashPrefix);
+    seenHashes.add(key);
     return true;
   };
   for (const entry of oldestFirst) {
@@ -2538,13 +2569,9 @@ async function enforceVersionedBackupRetention(backupRoot: string, sourcePath: s
   const toRemove = entries.filter((entry) => !keep.has(entry.path));
   for (const entry of toRemove) {
     try {
-      await rm(entry.path, { recursive: true, force: false });
+      await removeTreeBackup(entry.path);
     } catch (err) {
-      throw new Error(
-        `could not enforce re-home backup retention cap (${REHOME_BACKUP_MAX_PER_SOURCE}) for ${sourcePath}: ` +
-          `${(err as Error).message}`,
-        { cause: err },
-      );
+      process.stderr.write(`Kept backup at ${entry.path}; retention removal failed: ${(err as Error).message}\n`);
     }
   }
 }
@@ -2561,12 +2588,12 @@ async function writeJsonRootOnly(path: string, value: unknown): Promise<void> {
   await chmod(path, 0o600);
 }
 
-async function findUniqueDatedBackupRootPath(backupRoot: string, originalPath: string, label: string): Promise<string> {
+async function findUniqueDatedBackupRootPath(backupRoot: string, originalPath: string, label: string, suffix = ""): Promise<string> {
   const base = `${backupRoot}/.${label}${originalPath}.${label}-${formatRehomeTimestamp()}`;
-  if (!(await pathExistsNoFollow(base))) return base;
+  if (!(await pathExistsNoFollow(`${base}${suffix}`))) return `${base}${suffix}`;
   const MAX_SUFFIX = 1000;
   for (let i = 1; i <= MAX_SUFFIX; i++) {
-    const candidate = `${base}.${i}`;
+    const candidate = `${base}.${i}${suffix}`;
     if (!(await pathExistsNoFollow(candidate))) return candidate;
   }
   throw new Error(
@@ -2574,21 +2601,31 @@ async function findUniqueDatedBackupRootPath(backupRoot: string, originalPath: s
   );
 }
 
+async function openTransferParent(path: string, rejectWritableParent = false) {
+  let parent = dirname(pathResolve(path));
+  // Only fixed macOS system aliases may be resolved before checking every operator path component.
+  if (process.platform === "darwin") {
+    for (const alias of ["/var", "/tmp", "/etc"]) {
+      if (parent === alias || parent.startsWith(`${alias}/`)) {
+        parent = join(await realpath(alias), relative(alias, parent));
+        break;
+      }
+    }
+  }
+  return openDirectoryCustodyWithinBase(parent, "/", {
+    ...(rejectWritableParent ? { mode: { rejectGroupOrOtherWrite: true } } : {}),
+  });
+}
+
 async function restoreBackupCopyNoFollow(backupPath: string, targetPath: string): Promise<boolean> {
-  let backupStat;
-  try {
-    backupStat = await lstat(backupPath);
-  } catch {
-    return false;
-  }
+  // This compatibility implementation is exclusively for ordinary non-root callers.
+  if (isPrivilegedFilesystemParent()) throw new Error(`Non-root restore required at ${targetPath}`);
+  let metadata;
+  try { metadata = await lstat(backupPath); } catch { return false; }
   await mkdir(dirname(targetPath), { recursive: true, mode: 0o700 });
-  if (backupStat.isSymbolicLink()) {
-    await symlink(await readlink(backupPath), targetPath);
-  } else if (backupStat.isDirectory()) {
-    await cp(backupPath, targetPath, { recursive: true });
-  } else {
-    await copyFile(backupPath, targetPath);
-  }
+  if (metadata.isSymbolicLink()) await symlink(await readlink(backupPath), targetPath);
+  else if (metadata.isDirectory()) await cp(backupPath, targetPath, { recursive: true });
+  else await copyFile(backupPath, targetPath);
   return pathExistsNoFollow(targetPath);
 }
 
@@ -2621,6 +2658,12 @@ export async function moveAsideStaleHermesRuntimeDestination(
     return undefined;
   }
   await verifyRehomeDestinationHomeCustody(newAccountHome, expectedUidGid);
+  if (isPrivilegedFilesystemParent()) {
+    if (!(await pathExistsNoFollow(destPath))) return undefined;
+    const ops = realRehomeOps({ home: newAccountHome, ...expectedUidGid });
+    await ops.verifyDestinationHomeCustody(newAccountHome, expectedUidGid);
+    return (await ops.displaceDestination(destPath)).displacedPath;
+  }
   const destParent = dirname(destPath);
   if (!(await pathExistsNoFollow(destParent))) {
     return undefined;
@@ -2645,6 +2688,10 @@ export async function moveAsideStaleHermesRuntimeDestination(
   }
 }
 
+async function ensureDedicatedHome(home: string, owner: { uid: number; gid: number }): Promise<void> {
+  await ensureAccountHomeEntry(home, owner, NEW_ACCOUNT_HOME_BASE);
+}
+
 export async function verifyRehomeDestinationHomeCustody(
   newAccountHome: string,
   expectedUidGid: { uid: number; gid: number },
@@ -2655,6 +2702,13 @@ export async function verifyRehomeDestinationHomeCustody(
       mode: { rejectGroupOrOtherWrite: true },
       allowMissingLeaf: true,
     });
+    if (isPrivilegedFilesystemParent()) {
+      try {
+        await operatorChange({ op: "inspectOwner", path: newAccountHome, base: newAccountHome, uid: expectedUidGid.uid, excludeDataVault: true }, expectedUidGid);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     throw new Error(
@@ -2687,13 +2741,7 @@ async function pathExistsNoFollow(path: string): Promise<boolean> {
 }
 
 async function readHarnessConfiguredUid(): Promise<number | undefined> {
-  // v1: the Hermes gateway plist (a per-user LaunchAgent today) declares no
-  // UserName/uid pin, so there is no config-declared identity to read yet.
-  // This returns undefined until re-homing installs the root LaunchDaemon,
-  // at which point a FUTURE run's harness-config probe (reading the
-  // installed daemon's plist) would resolve it -- left as a documented
-  // follow-up rather than guessed at here (fail-closed: absence, not a
-  // fabricated value).
+  // No configured uid is fabricated; a stopped existing account still goes through account lookup and home custody.
   return undefined;
 }
 
@@ -3164,16 +3212,7 @@ async function chmodRecursive(path: string): Promise<void> {
   }
 }
 
-/**
- * Recursively chown a file or directory tree to uid/gid.
- *
- * FIX (round 5, item N2): symlink-safe. `fs.chown`/`fs.stat` FOLLOW symlinks,
- * so the pre-fix helper let a ROOT chown of a moved/restored tree dereference
- * a symlink and re-own an arbitrary operator file OUTSIDE the tree, or recurse
- * through a symlink-to-directory. Now every entry is `lstat`'d: a symlink is
- * chowned via `lchown` (the LINK itself, never its target) and never recursed
- * into; recursion only descends into a REAL directory.
- */
+/** Data-vault exclusions must match excludedDataVault in storage/operator-fs-tree.ts. */
 function isMacosTccDataVaultPath(path: string): boolean {
   const normalized = path.replace(/\\/g, "/");
   return (
@@ -3190,94 +3229,115 @@ function shouldExcludeChownPath(path: string, err?: unknown): boolean {
 }
 
 async function chownRecursive(path: string, uid: number, gid: number): Promise<{ excludedPaths: string[] }> {
+  if (isPrivilegedFilesystemParent()) throw new Error(`Non-root ownership operation required at ${path}`);
   const excludedPaths: string[] = [];
   await chownRecursiveInner(path, uid, gid, excludedPaths);
   return { excludedPaths };
 }
 
 async function chownRecursiveInner(path: string, uid: number, gid: number, excludedPaths: string[]): Promise<void> {
-  if (shouldExcludeChownPath(path)) {
-    excludedPaths.push(path);
-    return;
-  }
-  let st;
+  if (shouldExcludeChownPath(path)) { excludedPaths.push(path); return; }
+  const operator = filesystemOperator(path);
+  const parent = await openTransferParent(path);
   try {
-    st = await lstat(path);
-  } catch (err) {
-    if (shouldExcludeChownPath(path, err)) {
-      excludedPaths.push(path);
-      return;
+    let handle;
+    try { handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ELOOP" || shouldExcludeChownPath(path, error)) { excludedPaths.push(path); return; }
+      throw error;
     }
-    throw err;
-  }
-  if (st.isSymbolicLink()) {
-    // Chown the link itself (never its target); do not recurse through it.
     try {
-      await lchown(path, uid, gid);
-    } catch (err) {
-      if (shouldExcludeChownPath(path, err)) {
-        excludedPaths.push(path);
-        return;
+      const metadata = await handle.stat();
+      // Ownership transfer acts only on the opened expected-owner inode; regular files must have one name.
+      if (![0, operator.uid, uid].includes(metadata.uid) || (!metadata.isDirectory() && !(metadata.isFile() && metadata.nlink === 1))) throw new Error(`Custody transfer refused at ${path}: unexpected owner, file type or link count (uid ${metadata.uid}, links ${metadata.nlink}, mode ${(metadata.mode & 0o7777).toString(8)}); inspect custody and restore the expected owner and a single-name regular file or directory before retrying`);
+      await parent.revalidate();
+      await handle.chown(uid, gid);
+      if (metadata.isDirectory()) {
+        for (const entry of await readdir(path)) await chownRecursiveInner(join(path, entry), uid, gid, excludedPaths);
       }
-      throw err;
-    }
-    return;
-  }
+    } finally { await handle.close(); }
+  } finally { await parent.close(); }
+}
+
+/** Inspect prospective sources using their owner before any provisioning change. */
+async function verifyRehomeSourceCustody(paths: string[], change = operatorChange, destinations: string[] = []): Promise<void> {
   try {
-    await fsChown(path, uid, gid);
-  } catch (err) {
-    if (shouldExcludeChownPath(path, err)) {
-      excludedPaths.push(path);
-      return;
+  for (const [index, path] of paths.entries()) {
+    const destination = destinations[index];
+    if (!destination) continue;
+    const destinationPresent = await pathExistsNoFollow(destination);
+    for (const original of [path, destination]) {
+      const leftovers = await findMovedTrees(original);
+      if (!leftovers.length) continue;
+      // An empty destination cannot choose between earlier contents and a new run.
+      if (!destinationPresent) throw new Error(`Nothing has changed. Leftover at ${leftovers.join(", ")} beside ${original}; destination ${destination} is empty. Rename it back to ${original} or remove it, then run again.`);
+      process.stderr.write(`Leftover at ${leftovers.join(", ")} beside ${original}; destination ${destination} exists. Continuing without changing the leftover.\n`);
     }
-    throw err;
   }
-  if (st.isDirectory()) {
-    let entries: string[];
-    try {
-      entries = await readdir(path);
-    } catch (err) {
-      if (shouldExcludeChownPath(path, err)) {
-        excludedPaths.push(path);
-        return;
-      }
-      throw err;
-    }
-    for (const entry of entries) {
-      await chownRecursiveInner(join(path, entry), uid, gid, excludedPaths);
-    }
+  for (const path of paths) {
+    const owner = filesystemOperator(path);
+    try { await change({ op: "inspectOwner", path, base: dirname(path), uid: owner.uid }, owner); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  }
+  } catch (error) {
+    const message = (error as Error).message.replace(/^Nothing has changed\.\s*/, "");
+    throw new Error(`Nothing has changed. Pre-change home check refused: ${message}`, { cause: error });
   }
 }
 
-/**
- * Exported (fix chokepoint, 2026-07-07 fix-round 2) so the real-ops unit
- * suite can exercise the ACTUAL restore-conflict decision logic (R6) against
- * a real, disposable tmpdir -- not a mock standing in for it.
- *
- * FIX (round 5, item d): the backup root is injectable via `opts.backupRoot`,
- * defaulting to the production `/var/root/...` location. This is a test-only
- * seam: the real-ops unit suite points it at a disposable tmpdir so the
- * backup-copy FALLBACK conflict branch (destPath gone, backup present, source
- * recreated) can be exercised end-to-end WITHOUT root, which the previous seam
- * could only document as a non-root-testable boundary. Production callers pass
- * no argument and get the root-only backup root unchanged.
- */
-export function realRehomeOps(opts?: { backupRoot?: string }) {
-  const backupRoot = opts?.backupRoot ?? "/var/root/.sanctuary-rehome-backups";
+/** Rehome and restore operations with a temporary backup override for non-root tests. */
+export function realRehomeOps(declaredAccount: { home: string; uid: number; gid: number }, opts?: { backupRoot?: string; transferDependencies?: TreeTransferDependencies }) {
+  const backupRoot = opts?.backupRoot ?? ROOT_REHOME_BACKUP_DIRECTORY;
+  const requireRootBackup = (path = backupRoot): void => {
+    if (isPrivilegedFilesystemParent()) requireBackupPath(backupRoot, path);
+  };
+  const requireDedicatedPath = (path: string): void => {
+    if (!isPrivilegedFilesystemParent()) return;
+    if (!declaredAccount || !pathResolve(declaredAccount.home).startsWith(`${NEW_ACCOUNT_HOME_BASE}/`) || (pathResolve(path) !== pathResolve(declaredAccount.home) && !pathResolve(path).startsWith(`${pathResolve(declaredAccount.home)}/`))) throw new Error(`Dedicated account custody is unresolved at ${path}`);
+  };
+  const accountFor = (path: string) => {
+    requireDedicatedPath(path);
+    if (!declaredAccount) throw new Error(`Rehome account identity is unresolved at ${path}`);
+    return declaredAccount;
+  };
+  const hashPath = async (path: string): Promise<{ algorithm: "sha256"; value: string }> => {
+    if (!isPrivilegedFilesystemParent()) return hashPathNoFollow(path);
+    if (pathResolve(path).startsWith(`${pathResolve(backupRoot)}/`)) return { algorithm: "sha256", value: (await backupFingerprint(path, backupRoot)).legacy };
+    const accountPath = declaredAccount && (pathResolve(path) === pathResolve(declaredAccount.home) || pathResolve(path).startsWith(`${pathResolve(declaredAccount.home)}/`));
+    const owner = accountPath ? declaredAccount! : filesystemOperator(path);
+    const base = accountPath ? declaredAccount!.home : dirname(path);
+    return { algorithm: "sha256", value: (await transferFingerprint(path, base, owner, opts?.transferDependencies)).legacy };
+  };
+  const restoreBackup = async (backupPath: string, target: string): Promise<boolean> => {
+    if (!isPrivilegedFilesystemParent()) return restoreBackupCopyNoFollow(backupPath, target);
+    requireRootBackup(backupPath);
+    return restoreTreeBackup(backupPath, target, backupRoot, filesystemOperator(target), dirname(target), opts?.transferDependencies);
+  };
+  const change = opts?.transferDependencies?.change ?? operatorChange;
   return {
+    verifySourceCustody: (paths: string[], destinations?: string[]) => verifyRehomeSourceCustody(paths, change, destinations),
     verifyDestinationHomeCustody: async (
       newAccountHome: string,
       expectedUidGid: { uid: number; gid: number },
     ): Promise<void> => {
       await verifyRehomeDestinationHomeCustody(newAccountHome, expectedUidGid);
+
     },
     prepareDestinationParentCustody: async (
       destPath: string,
       newAccountHome: string,
       expectedUidGid: { uid: number; gid: number },
     ) => {
+
+      requireDedicatedPath(destPath);
       const parent = dirname(destPath);
       try {
+        if (isPrivilegedFilesystemParent()) {
+          await transferTarPath();
+          await ensureDedicatedHome(newAccountHome, expectedUidGid);
+          await operatorChange({ op: "mkdir", path: parent, base: newAccountHome, mode: 0o700 }, expectedUidGid);
+          return await openDirectoryCustodyWithinBase(parent, newAccountHome, { uid: expectedUidGid.uid, mode: { rejectGroupOrOtherWrite: true }, verifyEveryComponent: true });
+        }
         const firstCreated = await mkdir(parent, { recursive: true, mode: 0o700 });
         if (firstCreated !== undefined) {
           await chownCreatedDirChain(firstCreated, parent, expectedUidGid);
@@ -3299,12 +3359,22 @@ export function realRehomeOps(opts?: { backupRoot?: string }) {
     },
     pathExists,
     pathExistsNoFollow,
-    hashPath: hashPathNoFollow,
+    hashPath,
     readDestinationProvenance: async (sourcePath: string, destPath: string) => {
       const provenancePath = rehomeProvenancePath(backupRoot, destPath);
       let parsed: unknown;
       try {
-        parsed = JSON.parse(await readFile(provenancePath, "utf8"));
+        if (isPrivilegedFilesystemParent()) {
+          const guards = await openRootBackupParent(provenancePath);
+          try {
+            const record = await open(provenancePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+            try {
+              const held = await record.stat();
+              if (!held.isFile() || held.uid !== 0 || held.nlink !== 1 || (held.mode & 0o7777) !== 0o600) throw new Error(`Provenance custody refused at ${provenancePath}`);
+              parsed = JSON.parse(await record.readFile("utf8"));
+            } finally { await record.close(); }
+          } finally { await Promise.all(guards.map(handle => handle.close())); }
+        } else parsed = JSON.parse(await readFile(provenancePath, "utf8"));
       } catch {
         return undefined;
       }
@@ -3332,7 +3402,9 @@ export function realRehomeOps(opts?: { backupRoot?: string }) {
       };
     },
     recordDestinationProvenance: async (sourcePath: string, destPath: string): Promise<void> => {
-      const destHash = await hashPathNoFollow(destPath);
+      requireRootBackup();
+      if (isPrivilegedFilesystemParent()) await prepareBackupDirectory(backupRoot);
+      const destHash = await hashPath(destPath);
       await writeJsonRootOnly(rehomeProvenancePath(backupRoot, destPath), {
         schema_version: 1,
         source_path: sourcePath,
@@ -3342,18 +3414,49 @@ export function realRehomeOps(opts?: { backupRoot?: string }) {
       });
     },
     clearDestinationProvenance: async (_sourcePath: string, destPath: string): Promise<void> => {
+      requireRootBackup();
+      if (isPrivilegedFilesystemParent()) await prepareBackupDirectory(backupRoot);
       await rm(rehomeProvenancePath(backupRoot, destPath), { force: true });
     },
-    displaceDestination: async (destPath: string): Promise<{ displacedPath: string }> => {
-      const displacedPath = await findUniqueDatedBackupRootPath(backupRoot, destPath, "displaced");
-      await mkdir(dirname(displacedPath), { recursive: true, mode: 0o700 });
-      await rename(destPath, displacedPath);
+    displaceDestination: async (destPath: string, recorded?: (path: string) => void): Promise<{ displacedPath: string }> => {
+      requireRootBackup();
+      requireDedicatedPath(destPath);
+      if (isPrivilegedFilesystemParent()) await transferTarPath();
+      if (isPrivilegedFilesystemParent()) await prepareBackupDirectory(backupRoot);
+      const displacedPath = await findUniqueDatedBackupRootPath(backupRoot, destPath, "displaced", isPrivilegedFilesystemParent() ? REHOME_ARCHIVE_SUFFIX : "");
+      if (isPrivilegedFilesystemParent()) {
+        const account = accountFor(destPath);
+        const leftover = movedTreePath(destPath);
+        await change({ op: "rename", path: destPath, base: account.home, destination: leftover, destinationBase: account.home }, account);
+        try { await createTreeBackup(leftover, displacedPath, backupRoot, account, account.home, opts?.transferDependencies); }
+        catch (error) {
+          try { await change({ op: "rename", path: leftover, base: account.home, destination: destPath, destinationBase: account.home }, account); }
+          catch (restoreError) { throw new Error(`Archive did not complete; destination remains at ${leftover}; restoring its name failed: ${(restoreError as Error).message}; archive failure: ${(error as Error).message}`, { cause: restoreError }); }
+          throw error;
+        }
+        // A completed archive is recorded before removing its renamed account tree.
+        recorded?.(displacedPath);
+        try { await change({ op: "remove", path: leftover, base: account.home, recursive: true, force: false }, account); }
+        catch (error) { throw new Error(`Destination archived at ${displacedPath}; list with sudo /usr/bin/tar -tf '${displacedPath.replace(/'/g, "'\\''")}'; cleanup failed; leftover at ${leftover}: ${(error as Error).message}`, { cause: error }); }
+      } else {
+        await mkdir(dirname(displacedPath), { recursive: true, mode: 0o700 });
+        await rename(destPath, displacedPath);
+      }
       return { displacedPath };
     },
     restoreDisplacedDestination: async (
       displacedPath: string,
       destPath: string,
     ): Promise<{ restored: boolean; conflictPath?: string }> => {
+      requireRootBackup(displacedPath);
+      requireDedicatedPath(destPath);
+      if (isPrivilegedFilesystemParent()) {
+        const account = accountFor(destPath);
+        if (await pathExistsNoFollow(destPath)) return { restored: false, conflictPath: displacedPath };
+        const restored = await restoreTreeBackup(displacedPath, destPath, backupRoot, account, account.home, opts?.transferDependencies);
+        if (restored) await removeTreeBackup(displacedPath);
+        return { restored };
+      }
       if (!(await pathExistsNoFollow(displacedPath))) return { restored: false };
       await mkdir(dirname(destPath), { recursive: true, mode: 0o700 });
       if (await pathExistsNoFollow(destPath)) {
@@ -3363,19 +3466,28 @@ export function realRehomeOps(opts?: { backupRoot?: string }) {
       return { restored: await pathExistsNoFollow(destPath) };
     },
     backup: async (path: string): Promise<{ backupPath: string }> => {
+      requireRootBackup();
+      if (isPrivilegedFilesystemParent()) await transferTarPath();
       // Fix M4: the pre-re-home secrets backup MUST be root-only (0600 for
       // files, 0700 for directories) -- NEVER an operator-readable plaintext
       // copy whose mode is left to whatever the process umask happens to
       // produce (AGENTS.md invariant #6). `copyFile` does not accept a mode
       // argument, so the mode is set explicitly with `chmod` immediately
       // after the copy, closing the umask-dependent window.
-      const sourceHash = await hashPathNoFollow(path);
-      const existing = await findContentAddressedBackup(backupRoot, path, sourceHash.value);
+      const sourceHash = await hashPath(path);
+      const comparison = isPrivilegedFilesystemParent() ? (await transferFingerprint(path, dirname(path), filesystemOperator(path), opts?.transferDependencies)).comparison : undefined;
+      if (isPrivilegedFilesystemParent()) await prepareBackupDirectory(backupRoot);
+      const existing = await findContentAddressedBackup(backupRoot, path, sourceHash.value, comparison);
       if (existing !== undefined) {
         await enforceVersionedBackupRetention(backupRoot, path);
         return { backupPath: existing };
       }
-      const backupPath = `${backupRoot}${path}.bak-${formatRehomeTimestamp()}-${sourceHash.value.slice(0, 16)}`;
+      const backupPath = `${backupRoot}${path}.bak-${formatRehomeTimestamp()}-${sourceHash.value.slice(0, 16)}${isPrivilegedFilesystemParent() ? REHOME_ARCHIVE_SUFFIX : ""}`;
+      if (isPrivilegedFilesystemParent()) {
+        await createTreeBackup(path, backupPath, backupRoot, filesystemOperator(path), dirname(path), opts?.transferDependencies);
+        await enforceVersionedBackupRetention(backupRoot, path, backupPath);
+        return { backupPath };
+      }
       await mkdir(dirname(backupPath), { recursive: true, mode: 0o700 });
       if (await pathExistsNoFollow(backupPath)) {
         throw new Error(`versioned re-home backup path already exists, refusing to overwrite: ${backupPath}`);
@@ -3418,8 +3530,13 @@ export function realRehomeOps(opts?: { backupRoot?: string }) {
       await enforceVersionedBackupRetention(backupRoot, path);
       return { backupPath };
     },
-    removeSourceDuplicate: async (path: string): Promise<void> => {
-      await rm(path, { recursive: true, force: false });
+    removeSourceDuplicate: async (path: string, recorded?: () => void): Promise<void> => {
+      const owner = filesystemOperator(path);
+      const leftover = movedTreePath(path);
+      await change({ op: "rename", path, base: dirname(path), destination: leftover, destinationBase: dirname(path) }, owner);
+      recorded?.();
+      try { await change({ op: "remove", path: leftover, base: dirname(path), recursive: true, force: false }, owner); }
+      catch (error) { throw new Error(`Duplicate moved aside; cleanup failed; leftover at ${leftover}: ${(error as Error).message}`, { cause: error }); }
     },
     restoreSourceDuplicate: async (
       backupPath: string,
@@ -3427,24 +3544,33 @@ export function realRehomeOps(opts?: { backupRoot?: string }) {
     ): Promise<{ restored: boolean; conflictPath?: string }> => {
       if (await pathExistsNoFollow(sourcePath)) {
         const conflictPath = await findUniqueConflictPath(sourcePath);
-        const restoredToConflict = await restoreBackupCopyNoFollow(backupPath, conflictPath);
+        const restoredToConflict = await restoreBackup(backupPath, conflictPath);
         return restoredToConflict ? { restored: false, conflictPath } : { restored: false };
       }
-      const restored = await restoreBackupCopyNoFollow(backupPath, sourcePath);
+      const restored = await restoreBackup(backupPath, sourcePath);
       return { restored };
     },
     move: async (
       sourcePath: string,
       destPath: string,
       destinationParentGuard?: { revalidate(): Promise<void> },
+      recorded?: (leftover: string) => void,
     ): Promise<void> => {
-      if (destinationParentGuard === undefined) {
-        await mkdir(dirname(destPath), { recursive: true, mode: 0o700 });
-      }
+      requireDedicatedPath(destPath);
       await destinationParentGuard?.revalidate();
-      await rename(sourcePath, destPath);
+      if (isPrivilegedFilesystemParent()) {
+        const account = accountFor(destPath);
+        await transferTree(sourcePath, destPath, filesystemOperator(sourcePath), account, dirname(sourcePath), account.home, true, opts?.transferDependencies, recorded);
+      } else {
+        if (destinationParentGuard === undefined) await mkdir(dirname(destPath), { recursive: true, mode: 0o700 });
+        await rename(sourcePath, destPath);
+      }
     },
     chown: async (path: string, uid: number, gid: number): Promise<{ excludedPaths: string[] }> => {
+      if (isPrivilegedFilesystemParent()) {
+        // Account-created contents need only a read-only ownership check, never a root ownership walk.
+        return await operatorChange({ op: "inspectOwner", path, base: declaredAccount && (pathResolve(path) === pathResolve(declaredAccount.home) || pathResolve(path).startsWith(`${pathResolve(declaredAccount.home)}/`)) ? declaredAccount.home : dirname(path), uid, excludeDataVault: true }, { uid, gid }) as { excludedPaths: string[] };
+      }
       return chownRecursive(path, uid, gid);
     },
     /**
@@ -3501,8 +3627,10 @@ export function realRehomeOps(opts?: { backupRoot?: string }) {
       // (no-follow) sees the moved name so the reverse-move faithfully
       // restores the original link. round-5(b) converted the sibling/conflict
       // checks; this destExists check was the one it missed.
+      requireDedicatedPath(destPath);
       const destExists = await pathExistsNoFollow(destPath);
-      await mkdir(dirname(sourcePath), { recursive: true, mode: 0o700 });
+      if (isPrivilegedFilesystemParent()) await transferTarPath();
+      await operatorChange({ op: "mkdir", path: dirname(sourcePath), base: dirname(sourcePath), mode: 0o700 }, filesystemOperator(sourcePath));
       if (destExists) {
         // FIX (round 5, item b): no-follow check -- a symlink recreated at
         // sourcePath (dangling or live) is a conflict, never a "free" path we
@@ -3516,10 +3644,16 @@ export function realRehomeOps(opts?: { backupRoot?: string }) {
           // manual-recovery guidance.
           // FIX G2: the conflict path itself must not already be occupied.
           const conflictPath = await findUniqueConflictPath(sourcePath);
-          await rename(destPath, conflictPath);
+          if (isPrivilegedFilesystemParent()) {
+            if (!declaredAccount) throw new Error(`Restore source owner is unresolved at ${destPath}`);
+            await transferTree(destPath, conflictPath, declaredAccount, filesystemOperator(conflictPath), declaredAccount.home, dirname(conflictPath), true, opts?.transferDependencies);
+          } else await rename(destPath, conflictPath);
           return { restored: false, conflictPath };
         }
-        await rename(destPath, sourcePath);
+        if (isPrivilegedFilesystemParent()) {
+          if (!declaredAccount) throw new Error(`Restore source owner is unresolved at ${destPath}`);
+          await transferTree(destPath, sourcePath, declaredAccount, filesystemOperator(sourcePath), declaredAccount.home, dirname(sourcePath), true, opts?.transferDependencies);
+        } else await rename(destPath, sourcePath);
         // FIX (round 5 / R2-1): no-follow. The restore succeeds when a NAME
         // lands at sourcePath (the reverse-move/copy completed); whether a
         // restored symlink's target resolves is the operator's home's concern,
@@ -3533,32 +3667,8 @@ export function realRehomeOps(opts?: { backupRoot?: string }) {
       // versioned backup correctness depends on the writer's returned
       // `backupPath` being threaded through this real restore path.
       if (backupPath === undefined) return { restored: false };
-      // FIX (round 5 / R9-1): resolve the backup's shape with a SINGLE no-follow
-      // `lstat`. If it cannot be lstat'd (absent, or unreadable -- e.g. the
-      // production `/var/root/...` root-only backup root read as a non-root
-      // test/process), there is no usable backup: return `{restored:false}`
-      // cleanly (matching the pre-fix access()-fails-closed behavior) rather
-      // than throwing. A symlink backup (which backup() deliberately stores for
-      // a symlinked secret) is round-tripped faithfully via readlink/symlink --
-      // the pre-fix `stat`/`copyFile` FOLLOWED the link and materialized the
-      // target's contents as a PLAIN FILE at the restore target, silently
-      // losing the link (contradicting backup()'s no-dereference contract and
-      // the R2-1 faithful-link guarantee) while still reporting restored:true.
-      // This was the last follow-semantics branch left after round-5(b)/R2-1.
-      let backupStat;
-      try {
-        backupStat = await lstat(backupPath);
-      } catch {
-        return { restored: false };
-      }
       const restoreBackupTo = async (target: string): Promise<void> => {
-        if (backupStat.isSymbolicLink()) {
-          await symlink(await readlink(backupPath), target);
-        } else if (backupStat.isDirectory()) {
-          await cp(backupPath, target, { recursive: true });
-        } else {
-          await copyFile(backupPath, target);
-        }
+        if (!(await restoreBackup(backupPath, target))) throw new Error(`Restore source is unavailable at ${backupPath}`);
       };
       const sourceConflict = await pathExistsNoFollow(sourcePath);
       if (sourceConflict) {
@@ -3577,8 +3687,12 @@ export function realRehomeOps(opts?: { backupRoot?: string }) {
     },
     /** Fix F3: hand custody of a restored secret back to the operator. */
     restoreCustody: async (path: string, operatorUid: number, operatorGid: number): Promise<void> => {
-      await chmodRecursive(path);
+      if (isPrivilegedFilesystemParent()) {
+        await operatorChange({ op: "inspectOwner", path, base: dirname(path), uid: operatorUid }, { uid: operatorUid, gid: operatorGid });
+        return;
+      }
       await chownRecursive(path, operatorUid, operatorGid);
+      await operatorChange({ op: "tighten", path, base: dirname(path) }, { uid: operatorUid, gid: operatorGid });
     },
   };
 }
@@ -3808,7 +3922,8 @@ export function buildHermesExclusiveCliWiring(input: {
       const published = await publishProvisionedEgressRules({
         fortressPath: input.wallFortressPath,
         endpointSet: HERMES_ENDPOINT_SET,
-        reloadPolicy,
+        // Must match publishManifest in egress-gate/arming-wiring.ts: exclusive reload follows all generation files.
+        reloadPolicy: routing.mode === "exclusive" ? async () => ({ ok: true }) : reloadPolicy,
         routing,
       });
       return published.ok
@@ -4000,6 +4115,7 @@ export async function runEgressGateRepairForCli(options: {
     return 2;
   }
   const wallFortressPath = resolveWallFortressPath(process.env, operatorIdentity.home);
+  await refuseLinkedProvisionFortress(wallFortressPath);
   const agentId = "hermes";
   const accountName = deriveAgentAccountName(agentId);
   const newAccountHome = `${NEW_ACCOUNT_HOME_BASE}/${accountName}`;
@@ -4053,14 +4169,14 @@ export async function runEgressGateRepairForCli(options: {
     print("Repair did not start because shutdown is already in flight; no exclusive-egress changes were made.");
     return 2;
   }
-  const locked = await runEgressGateRepairUnderProvisionLock(
+  const locked = await withAccountFilesystemRuntime(operatorIdentity, () => runEgressGateRepairUnderProvisionLock(
     () =>
       runEgressGateRepair(
         { agentUid, isTty: options.isTty, overrideTransientPfRules: options.overrideTransientPfRules },
         withExplicitStandDownAgent(createRepairExclusiveEgressOps(wiring), print, "--repair-egress-gate"),
       ),
     print,
-  );
+  ));
   if (!locked.locked) {
     // Fail-closed: another arm/repair/unprotect run holds the provision lock, so
     // the repair sequence NEVER ran and this run mutated NOTHING (the helper
@@ -4224,6 +4340,7 @@ export async function runEgressGateUnprotectForCli(options: {
     return 2;
   }
   const wallFortressPath = resolveWallFortressPath(process.env, operatorIdentity.home);
+  await refuseLinkedProvisionFortress(wallFortressPath);
   const accountName = deriveAgentAccountName("hermes");
   const newAccountHome = `${NEW_ACCOUNT_HOME_BASE}/${accountName}`;
   const accountOps = realAccountProvisionOps();
@@ -4310,10 +4427,15 @@ export async function runEgressGateUnprotectForCli(options: {
     print("Unprotect did not start because shutdown is already in flight; no exclusive-egress changes were made.");
     return 2;
   }
-  const outcome = await runEgressGateUnprotect(
+  const outcome = await withAccountFilesystemRuntime(operatorIdentity, () => runEgressGateUnprotect(
     { agentUid },
     withExplicitStandDownAgent(createUnprotectExclusiveEgressOps(wiring), print, "--unprotect-egress-gate"),
-  );
+  ));
+  return renderEgressGateUnprotectOutcome(outcome, agentUid, print);
+}
+
+/** Report completed teardown separately from any account-owned folder it could not empty. */
+export function renderEgressGateUnprotectOutcome(outcome: EgressGateUnprotectOutcome, agentUid: number, print: (line: string) => void): number {
   switch (outcome.kind) {
     case "unprotected":
       print(
@@ -4331,6 +4453,8 @@ export async function runEgressGateUnprotectForCli(options: {
         "The agent harness is left PARKED (down / unbootable), not running coarse -- re-provision or " +
           "release it explicitly to bring it back up.",
       );
+      // runtimeLeftoverPath must match runUnprotectSequenceLocked in castle-wall/provision/exclusive-unprotect.ts.
+      if (outcome.runtimeLeftoverPath) print(`Teardown completed; the missing gate account left a folder at ${outcome.runtimeLeftoverPath}.`);
       if (outcome.registryDirty) {
         print(
           "NOTE: the registry still carries a repair-owed marker (posture stays non-green). " +
@@ -4338,7 +4462,7 @@ export async function runEgressGateUnprotectForCli(options: {
         );
         return 2;
       }
-      return 0;
+      return outcome.runtimeLeftoverPath ? 2 : 0;
     case "unprotect-failed":
       print(
         `Exclusive-egress unprotect FAILED at ${outcome.stage}: ${outcome.reason}. ` +

@@ -175,7 +175,7 @@ describe("CastleWallAgentController", () => {
         identity_id: identityId,
         protection_subject: subjectForUid(fortressId, 503),
       });
-      writePersistedLocalAgents(storagePath, [record]);
+      await writePersistedLocalAgents(storagePath, [record]); // Fixture observations follow completed custody writes.
 
       let captured: StopAgentEgressInput | null = null;
       const { hubService } = await buildV11Bindings({
@@ -280,7 +280,7 @@ describe("per-agent lockdown lift controller IC-11", () => {
     await withTmpFortress(async storagePath => {
       const fortressId = fortressIdFromStoragePath(storagePath);
       const record = makeRecord({ status: "locked_down", status_reason_class: "operator_lockdown" });
-      writePersistedLocalAgents(storagePath, [record]);
+      await writePersistedLocalAgents(storagePath, [record]); // Fixture observations follow completed custody writes.
       const lift = vi.fn(async (_input: LiftAgentEgressStopInput) => ({
         restored_rule_ids: ["allow-inference"], removed_rule_ids: ["temporary-rule"],
         reload_confirmed: reloadConfirmed, snapshot_path: join(storagePath, "private-snapshot.json"),
@@ -391,7 +391,7 @@ describe("wired lift refusal feedback", () => {
     const f = await liftFixture(lift);
     try {
       const id = await f.enqueue();
-      f.setStatus("active");
+      await f.setStatus("active"); // Fixture observations follow completed custody writes.
       const reply = await f.call(`/api/hub/inbox/${id}/approve`);
       expect(reply.statusCode).toBe(REFUSAL_STATUS);
       expect(reply.json()).toEqual({ ok: false, error: "HubCapabilityError", detail: refusalDetail(LIFT_REASONS[0]) });

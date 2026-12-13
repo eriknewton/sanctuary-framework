@@ -44,14 +44,12 @@
 
 import { constants as fsConstants, type Stats } from "node:fs";
 import {
-  chmod as fsChmod,
-  lchown as fsLchown,
   lstat as fsLstat,
   mkdir as fsMkdir,
   open as fsOpen,
   readdir as fsReaddir,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 /** Basename of the Castle Wall IPC socket inside the fortress. */
 const CASTLE_SOCKET_BASENAME = "castle.sock";
@@ -189,8 +187,8 @@ export function realFortressCustodyFsOps(): FortressCustodyFsOps {
   return {
     lstat: (path) => fsLstat(path),
     readdir: (path) => fsReaddir(path),
-    lchown: (path, uid, gid) => fsLchown(path, uid, gid),
-    chmod: (path, mode) => fsChmod(path, mode),
+    lchown: async () => { throw new Error("Custody changes require an open descriptor"); },
+    chmod: async () => { throw new Error("Custody changes require an open descriptor"); },
     open: async (path, flags) => {
       const handle = await fsOpen(path, flags);
       return {
@@ -463,7 +461,7 @@ export function planFortressCustodyRepairs(
     if (entry.uid === 0) {
       action.chownTo = { uid: operator.uid, gid: operator.gid };
     }
-    if (entry.path === "." && entry.type === "dir" && entry.mode !== 0o700) {
+    if (entry.type === "dir" && entry.mode !== 0o700) {
       action.chmodTo = 0o700;
     }
     // A deviant castle.sock mode is REPORTED, never chmod'd by pathname (a
@@ -494,14 +492,6 @@ function sameIdentity(entry: FortressCustodyEntry, stats: Stats): boolean {
     stats.ino === entry.ino &&
     entryType(stats) === entry.type
   );
-}
-
-function sameIdentityAndLinkCount(
-  entry: FortressCustodyEntry,
-  before: Stats,
-  after: Stats,
-): boolean {
-  return sameIdentity(entry, after) && after.nlink === before.nlink;
 }
 
 const SINGLE_NAME_LINK_COUNT = 1;
@@ -721,10 +711,11 @@ async function applyOneAction(
         if (!sameIdentity(action.entry, viaPath)) return { kind: "identity_changed" };
         if (!(await revalidateHeldAncestors(ancestors, ops))) return { kind: "ancestor_changed" };
         const operationFresh = await handle.stat();
-        if (!sameIdentity(action.entry, operationFresh)) return { kind: "identity_changed" };
+        if (!sameIdentity(action.entry, operationFresh) || (operationFresh.uid !== action.entry.uid && operationFresh.uid !== action.chownTo?.uid)) return { kind: "identity_changed" };
         // Custody repair changes ownership only of a regular file with exactly one name; directories use their normal nlink shape.
         const skip = multiplyNamedRegularFileSkip(action.entry, operationFresh);
         if (skip !== null) return { kind: "skipped", skip };
+        // Custody repair is the recorded root exception: checked descriptors return an otherwise unchangeable entry to the operator.
         if (action.chownTo !== undefined) {
           await handle.chown(action.chownTo.uid, action.chownTo.gid);
         }
@@ -736,45 +727,9 @@ async function applyOneAction(
       }
       return { kind: "repaired" };
     }
-    // Socket / symlink / other: not openable, so the ancestor verification
-    // above is the containment guarantee; re-verify the entry's own identity
-    // by a fresh no-follow lstat before considering the no-follow chown.
-    let fresh: Stats;
-    try {
-      fresh = await ops.lstat(join(fortressPath, relPath));
-    } catch (err) {
-      if (isEnoent(err)) return { kind: "vanished" };
-      throw err;
-    }
-    if (!sameIdentity(action.entry, fresh)) return { kind: "identity_changed" };
-    if (!(await revalidateHeldAncestors(ancestors, ops))) return { kind: "ancestor_changed" };
-    if (action.chownTo !== undefined) {
-      const operationFresh = await ops.lstat(join(fortressPath, relPath));
-      if (!sameIdentity(action.entry, operationFresh)) return { kind: "identity_changed" };
-      const unsupported = unsupportedTypeSkip(action.entry, operationFresh);
-      if (unsupported !== null) return { kind: "skipped", skip: unsupported };
-      // DEBT(CUSTODY-SOCKET-LCHOWN-WINDOW): sockets and symlinks have no descriptor form, so this post-change check is best-effort detection rather than prevention; the ownership call is never reverted, and a transient second name gone before the post-check is not seen.
-      const skip = multiplyNamedNonDirectorySkip(action.entry, operationFresh);
-      if (skip !== null) return { kind: "skipped", skip };
-      await ops.lchown(join(fortressPath, relPath), action.chownTo.uid, action.chownTo.gid);
-      let after: Stats;
-      try {
-        after = await ops.lstat(join(fortressPath, relPath));
-      } catch {
-        return { kind: "changed_after_operation" };
-      }
-      if (!sameIdentityAndLinkCount(action.entry, operationFresh, after)) {
-        return { kind: "changed_after_operation" };
-      }
-    }
-    // NOTE (2026-07-31 gate round 3): sockets and symlinks cannot be opened,
-    // so a mode restore here could only be a PATHNAME chmod -- and a pathname
-    // chmod after an lstat is a root chmod primitive (swap the final
-    // component for a symlink in the window). We therefore chown these types
-    // (lchown never follows) but never chmod them. `castle.sock`'s 0600 is
-    // re-established by the daemon that binds it; a deviant socket mode is
-    // REPORTED by the plan instead of silently left, see `socketModeDeviations`.
-    return { kind: "repaired" };
+    // Entries without an openable descriptor require replacement by their owning service.
+    return { kind: "skipped", skip: { path: action.entry.path, uid: action.entry.uid, gid: action.entry.gid, reason: "unsupported_type" } };
+
   } finally {
     for (const { handle } of ancestors.handles.reverse()) {
       await handle.close().catch(() => undefined);
@@ -881,6 +836,8 @@ export async function writeCustodyRepairManifest(
   manifest: CustodyRepairManifest,
   dir: string = CUSTODY_REPAIR_MANIFEST_DIR,
 ): Promise<string> {
+  // Root manifest publication is confined to the declared system directory outside the fortress.
+  if ((process.getuid?.() === 0 || process.geteuid?.() === 0) && resolve(dir) !== CUSTODY_REPAIR_MANIFEST_DIR) throw new Error(`Root custody manifests require system directory ${CUSTODY_REPAIR_MANIFEST_DIR}; refused ${dir}`);
   await fsMkdir(dir, { recursive: true, mode: 0o755 });
   const stamp = manifest.generated_at.replace(/[:.]/g, "-");
   const serialized = `${JSON.stringify(manifest, null, 2)}\n`;
@@ -997,27 +954,10 @@ export function manifestCarriesPrivilegeBits(
 }
 
 /**
- * Replay the recorded ownership (and modes) of a manifest exactly. Entries
- * already matching are untouched; vanished entries are noted; type changes
- * are reported as identityChanged. Regular files and directories may be
- * restored onto a same-type rewritten occupant; socket and symlink ownership
- * rollback requires the manifest identity to still match immediately before
- * lchown because those entries cannot be opened by descriptor. Symlinks are
- * never chmod'd.
- *
- * SECURITY (2026-07-31 gate BLOCKER-2): rollback is a root chown/chmod
- * primitive driven by file contents, so it carries the SAME containment as
- * the repair walk and then some:
- *   - the fortress root must be a plain directory (never a symlink);
- *   - every entry is ancestor-verified against the MANIFEST's own recorded
- *     directory identities, opened `O_NOFOLLOW | O_DIRECTORY`, so a
- *     symlinked parent (`escape -> /Users/operator`) cannot redirect the
- *     chown/chmod outside the fortress;
- *   - privilege bits are refused by the caller before we get here
- *     ({@link manifestCarriesPrivilegeBits}), and the applied mode is masked
- *     to 0o777 so no path can create a setuid root binary;
- *   - the CLI additionally accepts only root-owned manifests from the
- *     root-owned manifest directory.
+ * Replay recorded metadata through checked regular-file and directory descriptors.
+ * Recorded ancestor identities constrain each operation; unsupported entry types
+ * are reported without pathname mutation. Matching entries remain unchanged, and
+ * vanished entries or changed identities are reported to the caller.
  */
 export async function applyCustodyRollback(
   fortressPath: string,
@@ -1107,7 +1047,7 @@ export async function applyCustodyRollback(
           }
           try {
             const pinned = await handle.stat();
-            if (entryType(pinned) !== entry.type || entryType(current) !== entry.type) {
+            if (entryType(pinned) !== entry.type || entryType(current) !== entry.type || ![entry.uid, manifest.operator.uid].includes(pinned.uid)) {
               result.identityChanged.push(entry.path);
               continue;
             }
@@ -1121,54 +1061,18 @@ export async function applyCustodyRollback(
               result.skipped.push(skip);
               continue;
             }
+            // Second half of the recorded root exception: undoing a repair puts back the owner and mode the repair recorded, which can be
+            // another account. Only metadata changes, on the checked descriptor, and only while the entry still has the recorded or operator owner.
             if (needsChown) await handle.chown(entry.uid, entry.gid);
             if (needsChmod) await handle.chmod(targetMode);
           } finally {
             await handle.close().catch(() => undefined);
           }
         } else {
-          // Sockets/symlinks cannot be opened. Rollback re-checks the manifest
-          // identity and link count immediately before lchown, then reports a
-          // post-change mismatch as root-inspection work; pathname chmod remains
-          // disallowed for these types.
-          if (needsChown) {
-            if (!(await revalidateHeldAncestors(ancestors, ops))) {
-              result.identityChanged.push(`${entry.path} (ancestor changed)`);
-              continue;
-            }
-            const operationFresh = await ops.lstat(
-              entry.path === "." ? fortressPath : join(fortressPath, entry.path),
-            );
-            if (!sameIdentity(entry, operationFresh)) {
-              result.identityChanged.push(entry.path);
-              continue;
-            }
-            // Rollback shares the forward socket/symlink pathname window tracked by the CUSTODY-SOCKET-LCHOWN-WINDOW debt handle at the forward check; detection is best-effort, the ownership call is never reverted, and a transient second name gone before the post-check is not seen.
-            const skip = multiplyNamedNonDirectorySkip(entry, operationFresh);
-            if (skip !== null) {
-              result.skipped.push(skip);
-              continue;
-            }
-            await ops.lchown(
-              entry.path === "." ? fortressPath : join(fortressPath, entry.path),
-              entry.uid,
-              entry.gid,
-            );
-            let after: Stats;
-            try {
-              after = await ops.lstat(
-                entry.path === "." ? fortressPath : join(fortressPath, entry.path),
-              );
-            } catch {
-              result.changedAfterOperation.push(entry.path);
-              continue;
-            }
-            if (!sameIdentityAndLinkCount(entry, operationFresh, after)) {
-              result.changedAfterOperation.push(entry.path);
-              continue;
-            }
-          }
+          result.skipped.push({ path: entry.path, uid: current.uid, gid: current.gid, reason: "unsupported_type" });
+          continue;
         }
+
         result.repaired.push(entry.path);
       } finally {
         for (const { handle } of ancestors.handles.reverse()) {

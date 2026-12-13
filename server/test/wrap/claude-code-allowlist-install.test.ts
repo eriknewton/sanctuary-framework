@@ -193,33 +193,21 @@ describe("installClaudeCodeAllowlist (WP-V1.2 reshape)", () => {
     ).rejects.toThrow(/contains a non-string entry/);
   });
 
-  // ── Symlink-redirection hardening (follow-up to #492) ──────────────
-  //
-  // Threat model: an attacker who can plant a symlink in (or as) the
-  // ~/.claude settings path redirects the wrap-time allowlist write to a
-  // file the operator never intended. The install sink must fail closed,
-  // never follow the redirect, and leave the victim untouched.
-
-  it("symlinked parent directory: refused; victim untouched (fail-closed)", async () => {
-    // Victim directory the attacker's symlink points at, seeded with a file
-    // we assert is never written through.
+  it("refuses a linked settings directory and preserves existing bytes", async () => {
     const victimDir = join(tmpDir, "victim");
     await mkdir(victimDir, { recursive: true });
     const victimFile = join(victimDir, "settings.json");
     const victimContent = JSON.stringify({ victim: "do-not-touch" }, null, 2);
     await writeFile(victimFile, victimContent, "utf8");
 
-    // Attacker redirects the would-be `~/.claude` parent at the victim dir.
     const linkDir = join(tmpDir, "link");
     await symlink(victimDir, linkDir);
     const redirectedSettings = join(linkDir, "settings.json");
 
     await expect(
       installClaudeCodeAllowlist({ settingsJsonPath: redirectedSettings }),
-    ).rejects.toThrow(/is a symlink/i);
+    ).rejects.toThrow(`${linkDir} is a symbolic link; replace it with a real directory before retrying`);
 
-    // The victim file (same inode the symlinked parent resolves to) is
-    // byte-for-byte unchanged: the install never wrote through the link.
     expect(await readFile(victimFile, "utf8")).toBe(victimContent);
   });
 

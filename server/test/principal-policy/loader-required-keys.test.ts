@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: include sanctuary_bootstrap in forced Tier 1 list expectations
 // fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * Regression test for full-sweep #68: required-key enforcement in policy loader.
@@ -139,6 +139,7 @@ approval_channel:
       "state_disclose_unattributed",
       "sdw_export",
       "sdw_import",
+      "sanctuary_bootstrap",
     ]);
     expect(policy.approval_channel.type).toBe("stderr");
   });
@@ -179,6 +180,7 @@ approval_channel:
       "state_disclose_unattributed",
       "sdw_export",
       "sdw_import",
+      "sanctuary_bootstrap",
     ]);
   });
 

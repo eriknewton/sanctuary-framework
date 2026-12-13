@@ -100,6 +100,8 @@ export class KeychainBackend implements Backend {
   private unlocked = false;
 
   constructor(opts?: KeychainBackendOptions) {
+    // The broker keychain is managed only by its owning login account.
+    if (process.getuid?.() === 0 || process.geteuid?.() === 0) throw new BackendUnavailableError("Run the broker keychain as its non-root owner");
     const identity =
       opts?.storagePath !== undefined
         ? brokerKeychainIdentityFor(opts.storagePath, opts.home)

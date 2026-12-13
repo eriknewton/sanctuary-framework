@@ -288,6 +288,8 @@ export class ReadOnlyStorageGuard
    * which is why the no-mutation tests hash the fortress DIRECTORY TREE, not
    * only file contents.
    */
+  get filesystemOwner(): { uid: number; gid: number } | undefined { return this.innerCapabilities.filesystemOwner; }
+
   namespacePath(namespace: string): string {
     // Refused here as well as by the wrapped backend, not instead of it. A
     // decorator that only forwarded would inherit whatever it happens to wrap,

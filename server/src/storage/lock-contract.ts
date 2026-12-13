@@ -1,26 +1,6 @@
 /** Shared lock contracts; no storage imports, so interface.ts has no reverse edge. */
-export type CrossProcessLockErrorKind =
-  | "capability"
-  | "scaffold-integrity"
-  | "contention"
-  | "holder-lost"
-  | "operation_aborted"
-  | "poisoned"
-  | "io";
-export class CrossProcessLockError extends Error {
-  readonly kind: CrossProcessLockErrorKind;
-  declare readonly diagnosticReason?: "probe-unknown" | "reaper-deadline";
-  constructor(message: string, kind: CrossProcessLockErrorKind = "io", options?: ErrorOptions & {
-    diagnosticReason?: CrossProcessLockError["diagnosticReason"];
-  }) {
-    super(message, options);
-    this.name = "CrossProcessLockError";
-    this.kind = kind;
-    if (options?.diagnosticReason !== undefined) {
-      Object.defineProperty(this, "diagnosticReason", { value: options.diagnosticReason });
-    }
-  }
-}
+export { CrossProcessLockError, type CrossProcessLockErrorKind } from "./cross-process-lock-error.js";
+import type { CrossProcessLockError } from "./cross-process-lock-error.js";
 export type KernelLockCapability =
   | { readonly available: true; readonly command: string }
   | { readonly available: false; readonly reason: string };
@@ -31,6 +11,7 @@ export interface BaseCrossProcessLockOptions {
   runtimeRoot?: string;
   /** Custody principal; must match expectedDirOwnerUid in operational/audit-log.ts. */
   expectedDirOwnerUid?: number;
+  operator?: { uid: number; gid: number };
   scaffold?: boolean;
   /** Caller deadline in performance.now units; must match monotonicDeadlineMs in operational/audit-log.ts. */
   monotonicDeadlineMs?: number;

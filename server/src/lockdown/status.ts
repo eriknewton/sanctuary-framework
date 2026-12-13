@@ -1,5 +1,5 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 
 export interface LockdownStatus {
   active: boolean;
@@ -36,17 +36,6 @@ export async function readLockdownStatus(
   } catch {
     return inactiveLockdownStatus();
   }
-}
-
-export async function writeLockdownStatus(
-  storagePath: string,
-  status: LockdownStatus,
-): Promise<void> {
-  const path = lockdownStatusPath(storagePath);
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  await writeFile(path, JSON.stringify(status, null, 2) + "\n", {
-    mode: 0o600,
-  });
 }
 
 export function lockdownBanner(status: LockdownStatus): string {

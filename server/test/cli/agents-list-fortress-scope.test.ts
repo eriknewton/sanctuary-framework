@@ -14,7 +14,7 @@ import { Writable } from "node:stream";
 import { runAgentsCommand } from "../../src/cli/agents/cli.js";
 import type { HealthProbeResult } from "../../src/cli/agents/health.js";
 import type { TenantDescriptor } from "../../src/cli/agents/discovery.js";
-import { writeLockdownStatus } from "../../src/lockdown/status.js";
+import { writeLockdownStatus } from "../../src/lockdown/status-write.js";
 
 class StringWritable extends Writable {
   chunks: string[] = [];

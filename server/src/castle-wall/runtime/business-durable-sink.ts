@@ -35,6 +35,8 @@ const decode = (bytes: Uint8Array): DurableBusinessAcceptance => {
  * Consumers must validate load() using createBusinessRecordConsumer before ACK.
  * close() releases ownership only after the current operation completes. */
 export async function createBusinessDurableSink(directory: string): Promise<BusinessDurableSink & {close(): Promise<void>}> {
+  // Snapshot custody belongs to the non-root consumer account.
+  if (process.getuid?.() === 0 || process.geteuid?.() === 0) throw Error("BUSINESS_NON_ROOT_REQUIRED");
   if (process.platform !== "linux" || !isAbsolute(directory)) throw Error("BUSINESS_DIRECTORY");
   const parent = await open(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   let lock: FileHandle | undefined;

@@ -1,3 +1,6 @@
+import { readFileCustody } from "../storage/custody-fs.js";
+import { readOperatorFile } from "../storage/operator-read.js";
+import { isPrivilegedFilesystemParent } from "../storage/operator-fs-parent.js";
 /**
  * Per-uid pf loopback anchor: generation, arm/disarm, and the MANDATORY
  * fail-closed runtime liveness check (Unified Protect Slice 3).
@@ -93,6 +96,18 @@ export const PF_ANCHOR_NAME = "sanctuary.egress-gate";
  * operator customizations persisted here) are preserved, never clobbered.
  */
 export const PF_BASE_CONF_PATH = "/etc/pf.conf";
+/** Four MiB bounds the system PF base configuration. */
+export const PF_BASE_MAX_BYTES = 4 * 1024 * 1024;
+
+/** Read the declared system or operator base configuration before composing PF rules. */
+export async function readPfBaseConfig(path: string): Promise<string> {
+  if (!isPrivilegedFilesystemParent()) return readFile(path, "utf8");
+  // Root reads require the declared system owner or resolved operator before bounded bytes are consumed.
+  return path === PF_BASE_CONF_PATH
+    ? readFileCustody(path, { encoding: "utf8", uid: 0, maxBytes: PF_BASE_MAX_BYTES })
+    : readOperatorFile(path, "utf8");
+}
+
 
 /**
  * Anchor names we render into pf config text must stay in a conservative
@@ -793,7 +808,7 @@ async function installAnchorHookIfAbsent(
   }
   let baseConf: string;
   try {
-    baseConf = await readFile(mainConfPath, "utf8");
+    baseConf = await readPfBaseConfig(mainConfPath);
   } catch (err) {
     throw new Error(
       `armPfAnchor: cannot read base pf config ${mainConfPath} ` +
@@ -882,7 +897,7 @@ export async function armPfAnchorUnion(
   const settleDelayMs = options.settleDelayMs ?? 200;
   const settleTimeoutMs = options.settleTimeoutMs ?? 5_000;
 
-  const dir = await mkdtemp(join(tmpdir(), "sanctuary-pf-"));
+  const dir = await mkdtemp(join(process.geteuid?.() === 0 ? "/var/run" : tmpdir(), "sanctuary-pf-"));
   const rulesFile = join(dir, "egress-gate.rules");
   let ensured: PfEnableReferenceEnsured | undefined;
   // The `pfctl -E` reference THIS call acquired. Tracked so a post-enable
@@ -1037,7 +1052,7 @@ export async function armPfAnchor(
   const settleTimeoutMs = options.settleTimeoutMs ?? 5_000;
 
   // CodeQL-clean temp handling: a fresh mkdtemp dir, file removed after load.
-  const dir = await mkdtemp(join(tmpdir(), "sanctuary-pf-"));
+  const dir = await mkdtemp(join(process.geteuid?.() === 0 ? "/var/run" : tmpdir(), "sanctuary-pf-"));
   const rulesFile = join(dir, "egress-gate.rules");
   let ensured: PfEnableReferenceEnsured | undefined;
   try {

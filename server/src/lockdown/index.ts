@@ -12,3 +12,4 @@
  */
 
 export * from "./status.js";
+export { writeLockdownStatus } from "./status-write.js";

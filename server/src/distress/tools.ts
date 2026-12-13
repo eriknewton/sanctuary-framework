@@ -1,3 +1,5 @@
+import { readOperatorFile as readFile } from "../storage/operator-read.js";
+import { writeFileCustody } from "../storage/custody-fs.js";
 /**
  * HABEAS PORT — distress emission surface (`sanctuary_distress` MCP tool).
  *
@@ -30,8 +32,7 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { toolResult, type ToolDefinition } from "../router.js";
 import type { AuditLog } from "../operational/audit-log.js";
@@ -181,8 +182,8 @@ export function createDistressTools(options: CreateDistressToolsOptions): {
 
   async function persistWindow(state: WindowState): Promise<void> {
     try {
-      await writeFile(windowPath, JSON.stringify({ timestamps: state.timestamps }), {
-        mode: 0o600,
+      await writeFileCustody(windowPath, JSON.stringify({ timestamps: state.timestamps }), {
+        mode: 0o600, fortressBase: dirname(windowPath),
       });
     } catch {
       // Persistence is best-effort: a write failure must never block a

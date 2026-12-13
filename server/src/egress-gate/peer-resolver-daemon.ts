@@ -1,3 +1,4 @@
+import { requireSystemDirectory } from "../storage/system-directory.js";
 /**
  * The privileged peer-uid resolver DAEMON (Unified Protect Slice 5 S5-3 fix,
  * Option 1 -- `Gate_Peer_Resolution_Fix_Build_Spec_2026-07-24.md`).
@@ -431,6 +432,7 @@ export async function runPeerResolverDaemon(deps: PeerResolverDaemonDeps): Promi
     throw new Error(`peer-resolver daemon: gate port must be a valid TCP port (got ${String(deps.gatePort)})`);
   }
   const dir = deps.socketDir ?? PEER_RESOLVER_DIR;
+  requireSystemDirectory(dir, PEER_RESOLVER_DIR);
   const socketPath = peerResolverSocketPath(deps.agentUid, dir);
   const runner = deps.runner ?? createExecFilePeerRunner(deps.lookupTimeoutMs);
   const maxConcurrent = deps.maxConcurrentLookups ?? PEER_RESOLVER_MAX_CONCURRENT_LOOKUPS;

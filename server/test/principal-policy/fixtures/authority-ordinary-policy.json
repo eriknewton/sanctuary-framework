@@ -167,7 +167,8 @@
       "memory_transcode_restore",
       "state_disclose_unattributed",
       "sdw_export",
-      "sdw_import"
+      "sdw_import",
+      "sanctuary_bootstrap"
     ],
     "tier2_anomaly": {
       "new_namespace_access": "approve",

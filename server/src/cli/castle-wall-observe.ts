@@ -1,3 +1,6 @@
+import { readOperatorFile as readFile } from "../storage/operator-read.js";
+import { operatorChange, filesystemOperator } from "../storage/operator-fs.js";
+import { writeFileCustody } from "../storage/custody-fs.js";
 /**
  * Sanctuary MCP Server -- `sanctuary castle-wall observe` CLI subcommand.
  *
@@ -34,11 +37,11 @@
  * PR description).
  */
 
-import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { createInterface } from "node:readline/promises";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { Writable } from "node:stream";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 
 import { resolveStoragePath } from "../paths.js";
 import { FilesystemStorage } from "../storage/filesystem.js";
@@ -341,7 +344,7 @@ async function bootstrap(
     return 1;
   }
 
-  await mkdir(fortressPath, { recursive: true, mode: 0o700 });
+  await operatorChange({ op: "mkdir", path: fortressPath, base: fortressPath, mode: 0o700 }, filesystemOperator(fortressPath));
   const stateStoragePath = join(fortressPath, "state");
   const storage = new FilesystemStorage(stateStoragePath);
 
@@ -1287,18 +1290,11 @@ function fortressExclusiveFileLock(
   return {
     async acquire() {
       try {
-        const handle = await open(lockPath, "wx", 0o600);
-        try {
-          await handle.writeFile(
-            JSON.stringify({ pid: process.pid, acquired_at: new Date().toISOString() }),
-          );
-          await handle.sync();
-        } finally {
-          await handle.close();
-        }
+        await operatorChange({ op: "exclusive", path: lockPath, base: dirname(lockPath),
+          data: JSON.stringify({ pid: process.pid, acquired_at: new Date().toISOString() }), mode: 0o600 }, filesystemOperator(lockPath));
         return async () => {
           try {
-            await rm(lockPath, { force: true });
+            await operatorChange({ op: "unlink", path: lockPath, base: dirname(lockPath), missingOk: true }, filesystemOperator(lockPath));
           } catch (releaseError) {
             // Round-3 L1: never let a failed unlink throw over the caller's
             // real outcome (a completed promote/refresh must not report as
@@ -1468,8 +1464,7 @@ export class FilesystemManifestStorage implements ManifestStorage {
     // the CLI reported success. `readVerifiedManifest` reads the same
     // `rules/` location, so the published tree stays self-consistent.
     await this.captureOwnedOnce();
-    await mkdir(this.rulesDir, { recursive: true, mode: 0o700 });
-    await writeFile(join(this.rulesDir, filename), bytes, { mode: 0o600 });
+    await writeFileCustody(join(this.rulesDir, filename), bytes, { mode: 0o600, fortressBase: dirname(dirname(this.egressDir)) });
   }
 
   async atomicRenameManifest(bytes: Uint8Array): Promise<void> {
@@ -1478,13 +1473,7 @@ export class FilesystemManifestStorage implements ManifestStorage {
     // Capture the previous manifest's membership BEFORE overwriting it (the
     // zero-rule publish path reaches here without any writeRule call).
     await this.captureOwnedOnce();
-    await mkdir(this.egressDir, { recursive: true, mode: 0o700 });
-    const tmpPath = join(
-      this.egressDir,
-      `.manifest.json.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
-    );
-    await writeFile(tmpPath, bytes, { mode: 0o600 });
-    await rename(tmpPath, join(this.egressDir, "manifest.json"));
+    await writeFileCustody(join(this.egressDir, "manifest.json"), bytes, { mode: 0o600, fortressBase: dirname(dirname(this.egressDir)) });
   }
 
   async listRules(): Promise<string[]> {
@@ -1504,7 +1493,7 @@ export class FilesystemManifestStorage implements ManifestStorage {
   }
 
   async removeRule(filename: string): Promise<void> {
-    await rm(join(this.rulesDir, filename), { force: true });
+    await operatorChange({ op: "unlink", path: join(this.rulesDir, filename), base: dirname(dirname(this.egressDir)), missingOk: true }, filesystemOperator(this.egressDir));
   }
 }
 

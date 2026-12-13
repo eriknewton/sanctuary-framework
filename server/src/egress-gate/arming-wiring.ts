@@ -1,3 +1,7 @@
+import { ensureAccountHomeEntry } from "../storage/operator-fs-home.js";
+// A diagnostic record has at most sixteen short fields; sixteen KiB leaves encoding headroom.
+export const HARNESS_REFUSAL_MAX_BYTES = 16 * 1024;
+import { operatorChange, filesystemOperator } from "../storage/operator-fs.js";
 /**
  * Root-supervisor PRODUCTION WIRING for the exclusive-egress stack (Unified
  * Protect Slice 5 S5-6). This module maps the pure S5-1..S5-5 libraries onto
@@ -36,6 +40,7 @@
  */
 
 import { execFile } from "node:child_process";
+import { constants as fsConstants } from "node:fs";
 import { promisify } from "node:util";
 import {
   generateKeyPairSync,
@@ -43,6 +48,7 @@ import {
   createPublicKey,
   type KeyObject,
 } from "node:crypto";
+import { readFileCustody, writeFileCustody } from "../storage/custody-fs.js";
 import { chmod, chown, lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, normalize as normalizePath } from "node:path";
 
@@ -121,6 +127,7 @@ import {
   egressGateRuntimeUidDirPath,
   gateDaemonLogDirForHome,
   parseEgressGateRuntimeState,
+  readEgressGateRuntimeStateText,
   resolveGateDaemonArgvPrefix,
   type EgressGateRuntimeState,
 } from "./gate-daemon.js";
@@ -181,7 +188,7 @@ import {
   EXCLUSIVE_ROUTING_STALE_MARKER_RECONCILED_AUDIT_OP,
   type BootReleaseResult,
 } from "../castle-wall/provision/exclusive-arm.js";
-import type { EgressGateUnprotectOps } from "../castle-wall/provision/exclusive-unprotect.js";
+import { GateRuntimeLeftoverError, type EgressGateUnprotectOps } from "../castle-wall/provision/exclusive-unprotect.js";
 import {
   PROVISION_LOCK_PATH,
   withProvisionLock,
@@ -544,15 +551,11 @@ export function realHoldDirWriteOps(): HoldDirWriteOps {
   };
 }
 
-async function atomicRootWrite(path: string, content: string, mode: number): Promise<void> {
-  const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
-  await writeFile(tmp, content, { mode });
-  try {
-    await rename(tmp, path);
-  } catch (err) {
-    await rm(tmp, { force: true }).catch(() => undefined);
-    throw err;
-  }
+/** Install and repair publish complete files through descriptor custody. */
+export async function atomicRootWrite(path: string, content: string, mode: number, fortressBase?: string): Promise<void> {
+  if (fortressBase !== undefined) {
+    await operatorChange({ op: "write", path, data: content, options: { mode, fortressBase } }, filesystemOperator(path));
+  } else await writeFileCustody(path, content, { mode, createParent: false, systemOwned: true });
 }
 
 /** Everything the install/repair wiring needs to know about one agent. */
@@ -596,7 +599,7 @@ export interface ExclusiveEgressWiringInput {
   gateHomeDirectory: string;
   /** Trigger the policy daemon's manifest reload (the shipped pinned-signer path). */
   reloadPolicy(): Promise<{ ok: boolean; error?: string }>;
-  /** Republish the provisioned endpoint rules with the given routing scope. */
+  /** Republish rules; exclusive publication defers reload until the generation files are complete. */
   publishProvisionedRules(routing: { mode: "coarse" } | { mode: "exclusive"; gate_uid: number }): Promise<
     { ok: true; ruleIds: string[] } | { ok: false; error: string }
   >;
@@ -618,40 +621,29 @@ export interface ExclusiveEgressWiringInput {
 interface BringUpState {
   gateUid: number;
   gateAccountName: string;
+  publicationRefused?: boolean;
 }
 
 /** Injected filesystem surface for the gate account home/log layout. */
 export interface GateAccountHomeLayoutOps {
-  mkdir(path: string): Promise<void>;
-  ensureFile(path: string, mode: number): Promise<void>;
-  chown(path: string, uid: number, gid: number): Promise<void>;
-  chmod(path: string, mode: number): Promise<void>;
-  lstat(path: string): Promise<{
-    isDirectory(): boolean;
-    isFile(): boolean;
-    isSymbolicLink(): boolean;
-    uid: number;
-    gid: number;
-    mode: number;
-  }>;
+  ensureHome(path: string, owner: { uid: number; gid: number }): Promise<void>;
+  change: typeof operatorChange;
 }
 
 function realGateAccountHomeLayoutOps(): GateAccountHomeLayoutOps {
   return {
-    async mkdir(path: string): Promise<void> {
+    async ensureHome(path, owner) {
+      const parent = dirname(path);
+      await mkdir(parent, { recursive: true, mode: 0o711 });
+      const handle = await open(parent, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_DIRECTORY);
       try {
-        await mkdir(path, { recursive: true });
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      }
+        // Root may prepare only the root-owned parent and the home entry it contains.
+        if ((await handle.stat()).uid !== 0) throw new Error(`Gate account base custody refused at ${parent}`);
+        await handle.chmod(0o711);
+      } finally { await handle.close(); }
+      await ensureAccountHomeEntry(path, owner, parent);
     },
-    async ensureFile(path: string, mode: number): Promise<void> {
-      const handle = await open(path, "wx", mode);
-      await handle.close();
-    },
-    chown,
-    chmod,
-    lstat,
+    change: operatorChange,
   };
 }
 
@@ -671,95 +663,36 @@ function assertGateHomeUnderFixedBase(gateHomeDirectory: string): void {
   }
 }
 
-async function lstatIfExists(
-  ops: GateAccountHomeLayoutOps,
-  path: string,
-): Promise<Awaited<ReturnType<GateAccountHomeLayoutOps["lstat"]>> | undefined> {
-  try {
-    return await ops.lstat(path);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw err;
-  }
-}
-
-/**
- * Ensure the gate account's own home, log directory, and launchd stdout/stderr
- * log files exist and are writable by the gate uid before the LaunchDaemon
- * plist is rendered.
- *
- * The parent base is fixed and root-owned/traversable; the home and `logs`
- * child are gate-owned 0700, and the log files are gate-owned 0600. Each step
- * is lstat'd after chown/chmod so success is an observation of the final
- * state, not a claim from calls returning.
- */
+/** Prepare the gate's log entries through the gate account, after root creates only its home entry. */
 export async function ensureGateAccountHomeLayout(
   input: { agentUid: number; gateAccount: string; gateUid: number; gateHomeDirectory: string },
   ops: GateAccountHomeLayoutOps = realGateAccountHomeLayoutOps(),
 ): Promise<{ logDir: string }> {
   assertGateHomeUnderFixedBase(input.gateHomeDirectory);
-  const logDir = gateDaemonLogDirForHome({
-    gateAccount: input.gateAccount,
-    gateHomeDirectory: input.gateHomeDirectory,
-  });
-  const dirTargets = [
-    { path: dirname(input.gateHomeDirectory), uid: 0, gid: 0, mode: 0o711, label: "gate home parent" },
-    { path: input.gateHomeDirectory, uid: input.gateUid, gid: input.gateUid, mode: 0o700, label: "gate home" },
-    { path: logDir, uid: input.gateUid, gid: input.gateUid, mode: 0o700, label: "gate log dir" },
-  ];
-  for (const target of dirTargets) {
-    await ops.mkdir(target.path);
-    const before = await ops.lstat(target.path);
-    if (!before.isDirectory()) {
-      throw new Error(
-        `refusing to use ${target.path} as ${target.label}: it is a ` +
-          `${before.isSymbolicLink() ? "symlink" : "non-directory"}, not a real directory`,
-      );
-    }
-    await ops.chown(target.path, target.uid, target.gid);
-    await ops.chmod(target.path, target.mode);
-    const after = await ops.lstat(target.path);
-    const mode = after.mode & 0o777;
-    if (!after.isDirectory() || after.uid !== target.uid || mode !== target.mode) {
-      throw new Error(
-        `gate account home layout did not verify for ${target.path}: observed ` +
-          `${after.isDirectory() ? "directory" : after.isSymbolicLink() ? "symlink" : "non-directory"} ` +
-          `uid=${after.uid} mode=${mode.toString(8)}, expected uid=${target.uid} mode=${target.mode.toString(8)}`,
-      );
-    }
-  }
-  const logPaths = egressGateDaemonLogPaths({
-    agentUid: input.agentUid,
-    gateAccount: input.gateAccount,
-    gateHomeDirectory: input.gateHomeDirectory,
-  });
-  const fileTargets = [
-    { path: logPaths.stdoutPath, uid: input.gateUid, gid: input.gateUid, mode: 0o600, label: "gate stdout log file" },
-    { path: logPaths.stderrPath, uid: input.gateUid, gid: input.gateUid, mode: 0o600, label: "gate stderr log file" },
-  ];
-  for (const target of fileTargets) {
-    const before = await lstatIfExists(ops, target.path);
-    if (before === undefined) {
-      await ops.ensureFile(target.path, target.mode);
-    } else if (!before.isFile()) {
-      throw new Error(
-        `refusing to use ${target.path} as ${target.label}: it is a ` +
-          `${before.isSymbolicLink() ? "symlink" : "non-file"}, not a real file`,
-      );
-    }
-    await ops.chown(target.path, target.uid, target.gid);
-    await ops.chmod(target.path, target.mode);
-    const after = await ops.lstat(target.path);
-    const mode = after.mode & 0o777;
-    if (!after.isFile() || after.uid !== target.uid || mode !== target.mode) {
-      throw new Error(
-        `gate account home layout did not verify for ${target.path}: observed ` +
-          `${after.isFile() ? "file" : after.isSymbolicLink() ? "symlink" : "non-file"} ` +
-          `uid=${after.uid} mode=${mode.toString(8)}, expected uid=${target.uid} mode=${target.mode.toString(8)}`,
-      );
-    }
+  const logDir = gateDaemonLogDirForHome({ gateAccount: input.gateAccount, gateHomeDirectory: input.gateHomeDirectory });
+  const owner = { uid: input.gateUid, gid: input.gateUid };
+  await ops.ensureHome(input.gateHomeDirectory, owner);
+  await ops.change({ op: "mode", path: input.gateHomeDirectory, base: input.gateHomeDirectory, mode: 0o700 }, owner);
+  await ops.change({ op: "mkdir", path: logDir, base: input.gateHomeDirectory, mode: 0o700 }, owner);
+  await ops.change({ op: "mode", path: logDir, base: input.gateHomeDirectory, mode: 0o700 }, owner);
+  const logs = egressGateDaemonLogPaths(input);
+  for (const path of [logs.stdoutPath, logs.stderrPath]) {
+    await ops.change({ op: "ensureFile", path, base: input.gateHomeDirectory, mode: 0o600 }, owner);
   }
   return { logDir };
+}
+
+/** Empty gate-owned state as the declared gate account; retain its root-parent directory entry. */
+export async function emptyGateRuntimeDirectory(agentUid: number, gateUid: number | undefined, change = operatorChange): Promise<void> {
+  const path = egressGateRuntimeUidDirPath(agentUid);
+  if (gateUid === undefined) {
+    let directory;
+    try { directory = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_DIRECTORY); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
+    await directory.close();
+    throw new GateRuntimeLeftoverError(path);
+  }
+  await change({ op: "empty", path, base: path, missingOk: true }, { uid: gateUid, gid: gateUid });
 }
 
 /**
@@ -817,7 +750,10 @@ async function productionBringUp(
       // generations; bring-up must allocate strictly above it.
       readGenerationFloor: async () => (await registry.list()).generationFloor,
     },
+    // Must match publishProvisionedRules in wrap/auto-provision.ts: its exclusive callback writes without reloading.
     publishManifest: async (gen) => {
+      // A publication refusal remains latched through arm and repair recovery until a new invocation.
+      state.publicationRefused = true;
       // (a) Re-scope the provisioned endpoint rules to the GATE principal
       // (the S5-4 routing model; scope moves off the agent).
       const published = await input.publishProvisionedRules({
@@ -840,10 +776,7 @@ async function productionBringUp(
         "egress",
         EXCLUSIVE_EGRESS_GATE_FILENAME,
       );
-      await mkdir(join(input.fortressPath, "policy", "egress"), { recursive: true }).catch(
-        () => undefined,
-      );
-      await atomicRootWrite(fortressPolicyPath, policyDoc, 0o600);
+      await atomicRootWrite(fortressPolicyPath, policyDoc, 0o600, input.fortressPath);
       // (c) ...and the gate-readable runtime copies (policy + rules) for the
       // non-root gate daemon, which cannot read the operator fortress. The
       // runtime dir layout (modes + per-uid gate-owned subdir) was asserted
@@ -864,7 +797,9 @@ async function productionBringUp(
           agent_template: input.agentTemplate,
         }),
         0o600,
+        input.fortressPath,
       );
+      state.publicationRefused = false;
       // (e) Reload: the daemon re-composes (exclusive assertion runs), re-signs,
       // broadcasts. A reload failure fails the G4 transition (recovery
       // tombstones the staged pass; never a half-published generation).
@@ -1218,7 +1153,7 @@ export async function waitForGateRuntime(
   const budgetMs = deps?.budgetMs ?? GATE_RUNTIME_WAIT_BUDGET_MS;
   const intervalMs = deps?.intervalMs ?? GATE_RUNTIME_WAIT_INTERVAL_MS;
   const path = egressGateRuntimeStatePath(agentUid);
-  const readState = deps?.readState ?? (async (uid: number): Promise<string> => readFile(egressGateRuntimeStatePath(uid), "utf8"));
+  const readState = deps?.readState ?? (async (uid: number): Promise<string> => readEgressGateRuntimeStateText(uid));
   const deadline = Date.now() + budgetMs;
   let lastError: string | undefined;
   for (;;) {
@@ -2239,7 +2174,7 @@ export function createProductionReleaseBarrierOps(input: {
       let runtime: EgressGateRuntimeState;
       try {
         const path = egressGateRuntimeStatePath(input.agentUid);
-        runtime = parseEgressGateRuntimeState(await readFile(path, "utf8"), path);
+        runtime = parseEgressGateRuntimeState(await readEgressGateRuntimeStateText(input.agentUid, input.gateUid), path);
       } catch (err) {
         return { ok: false, reasons: [`gate runtime state unreadable: ${(err as Error).message}`] };
       }
@@ -2308,7 +2243,7 @@ export function createProductionReleaseBarrierOps(input: {
       try {
         return {
           status: "present" as const,
-          record: parseReleaseWrapperRefusalRecord(await readFile(recordPath, "utf8")),
+          record: parseReleaseWrapperRefusalRecord(await readFileCustody(recordPath, { encoding: "utf8", uid: input.agentUid, maxBytes: HARNESS_REFUSAL_MAX_BYTES })),
         };
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === "ENOENT") return { status: "absent" as const };
@@ -2385,6 +2320,7 @@ export function createInstallExclusiveEgressOps(input: ExclusiveEgressWiringInpu
 
   return {
     async bringUpGeneration(): Promise<ExclusiveGenerationIdentity> {
+      if (state?.publicationRefused) throw new Error(`Publication was refused at ${input.fortressPath}; resolve the reported write refusal and retry in a new invocation`);
       const { state: s, oracle: o } = await ensureState();
       return productionBringUp(input, s, o);
     },
@@ -2441,6 +2377,7 @@ export function createInstallExclusiveEgressOps(input: ExclusiveEgressWiringInpu
       );
     },
     async restoreCoarseComposition(reason): Promise<void> {
+      if (state?.publicationRefused) throw new Error(`Publication was refused at ${input.fortressPath}; no policy reload is permitted in this invocation`);
       await restoreCoarseCompositionProduction(input, reason);
     },
     async startHarnessCoarse(): Promise<void> {
@@ -2520,10 +2457,11 @@ export async function restoreCoarseCompositionProduction(
   deps?: {
     runLaunchctl?: (args: readonly string[]) => Promise<{ code: number; stdout: string; stderr: string }>;
     removeFile?: (path: string) => Promise<void>;
+    registry?: Pick<PfAnchorRegistry, "list" | "remove">;
   },
 ): Promise<void> {
   const launchctl = deps?.runLaunchctl ?? runLaunchctl;
-  const removeFile = deps?.removeFile ?? (async (path: string): Promise<void> => rm(path, { force: true, recursive: true }));
+  const removeFile = deps?.removeFile ?? (async (path: string): Promise<void> => removeWallPath(path, input.fortressPath, true));
   // 0. GATE DAEMON DOWN FIRST (fix-round M5). A "no such process"/not-found
   // bootout is success (nothing was running); any OTHER failure throws --
   // tearing down the credential/registry/config under a still-serving gate
@@ -2567,12 +2505,11 @@ export async function restoreCoarseCompositionProduction(
   await removeFile(join(input.fortressPath, "policy", "egress", EXCLUSIVE_EGRESS_GATE_FILENAME));
   // 2. Registry entry off (un-confine the agent's loopback from the dead gate
   // port; flush only fires when the last uid leaves) + token/credential off.
-  const registry = createProductionAnchorRegistry();
+  const registry = deps?.registry ?? createProductionAnchorRegistry();
   const { entries } = await registry.list();
   if (entries.some((e) => e.agent_uid === input.agentUid)) {
     await registry.remove(input.agentUid);
   }
-  const keys = await ensureSupervisorOracleKeys();
   const gateAccountName = deriveGateAccountName(input.agentId);
   // Best-effort uid resolution for teardown surfaces that need the gate uid;
   // a missing account means nothing to tear down on those surfaces.
@@ -2584,6 +2521,7 @@ export async function restoreCoarseCompositionProduction(
     gateUid = undefined;
   }
   if (gateUid !== undefined) {
+    const keys = await ensureSupervisorOracleKeys();
     const oracle = createProductionOracle(keys.privateKey, gateUid);
     await oracle.invalidate(input.agentUid);
     await createFsGateCredentialAuthority({ gateUid }).revoke(input.agentUid);
@@ -2595,7 +2533,14 @@ export async function restoreCoarseCompositionProduction(
   await removeFile(peerResolverDaemonPlistPath(input.agentUid));
   await removeFile(egressGatePolicyConfigPath(input.agentUid));
   await removeFile(egressGateRulesConfigPath(input.agentUid));
-  await removeFile(egressGateRuntimeUidDirPath(input.agentUid));
+  let runtimeLeftover: GateRuntimeLeftoverError | undefined;
+  try { await emptyGateRuntimeDirectory(input.agentUid, gateUid); }
+  catch (error) {
+    // Retain account-owned state while the remaining control surfaces finish teardown.
+    if (!(error instanceof GateRuntimeLeftoverError)) throw error;
+    runtimeLeftover = error;
+    input.print(error.message);
+  }
   // The surrogate helper plist and all three artifacts (helper already stopped
   // in step 0c). Leaving the agent-readable placeholder file behind would let
   // a degraded agent start with env names pointing at placeholders no helper
@@ -2640,6 +2585,7 @@ export async function restoreCoarseCompositionProduction(
       },
     },
   });
+  if (runtimeLeftover) throw runtimeLeftover;
 }
 
 /**
@@ -2791,10 +2737,10 @@ export async function reconcileStaleExclusiveRoutingProduction(
     }> => createProductionAnchorRegistry().listQuarantined());
   const readRuntimeState =
     deps?.readRuntimeState ??
-    (async (uid: number): Promise<string> => readFile(egressGateRuntimeStatePath(uid), "utf8"));
+    (async (uid: number): Promise<string> => readEgressGateRuntimeStateText(uid));
   const verifyPortOwner = deps?.verifyPortOwner ?? verifyLoopbackTcpPortOwner;
   const plistExists = deps?.plistExists ?? defaultGateDaemonPlistExists;
-  const removeFile = deps?.removeFile ?? (async (path: string): Promise<void> => rm(path, { force: true }));
+  const removeFile = deps?.removeFile ?? (async (path: string): Promise<void> => removeWallPath(path, input.fortressPath));
 
   // A malformed marker THROWS here (loadExclusiveRoutingMarker's fail-closed
   // contract); we deliberately do NOT catch it -- arming over an unreadable
@@ -3023,7 +2969,7 @@ export async function clearExclusiveRoutingResidueWithoutAccount(
   },
 ): Promise<ExclusiveRoutingResidueTeardown> {
   const loadMarker = deps?.loadMarker ?? loadExclusiveRoutingMarker;
-  const removeFile = deps?.removeFile ?? (async (path: string): Promise<void> => rm(path, { force: true }));
+  const removeFile = deps?.removeFile ?? (async (path: string): Promise<void> => removeWallPath(path, input.fortressPath));
   const listRegistry =
     deps?.listRegistry ??
     (async (): Promise<{
@@ -3637,6 +3583,7 @@ async function parkHarnessForUnprotect(
 export interface UnprotectWiringDeps {
   runLaunchctl?: (args: readonly string[]) => Promise<{ code: number; stdout: string; stderr: string }>;
   removeFile?: (path: string) => Promise<void>;
+  accountChange?: typeof operatorChange;
   registry?: PfAnchorRegistry;
   recoverGeneration?: (agentUid: number) => Promise<void>;
   parkDeps?: PersistentParkDeps;
@@ -3694,7 +3641,7 @@ export function createUnprotectExclusiveEgressOps(
 ): EgressGateUnprotectOps {
   const launchctl = deps.runLaunchctl ?? runLaunchctl;
   const removeFile =
-    deps.removeFile ?? (async (path: string): Promise<void> => rm(path, { force: true, recursive: true }));
+    deps.removeFile ?? (async (path: string): Promise<void> => removeWallPath(path, input.fortressPath, true));
   const registry = deps.registry ?? createProductionAnchorRegistry();
   const lockOps = deps.lockOps ?? fsLockOps();
   const parkDeps = deps.parkDeps ?? {};
@@ -3783,7 +3730,14 @@ export function createUnprotectExclusiveEgressOps(
       await removeFile(peerResolverDaemonPlistPath(input.agentUid));
       await removeFile(egressGatePolicyConfigPath(input.agentUid));
       await removeFile(egressGateRulesConfigPath(input.agentUid));
-      await removeFile(egressGateRuntimeUidDirPath(input.agentUid));
+      const gateUid = await input.accountOps.lookupAccountUid(deriveGateAccountName(input.agentId));
+      let runtimeLeftover: GateRuntimeLeftoverError | undefined;
+      try { await emptyGateRuntimeDirectory(input.agentUid, gateUid ?? undefined, deps.accountChange); }
+      catch (error) {
+        // Retain account-owned state while routing and registry teardown finish.
+        if (!(error instanceof GateRuntimeLeftoverError)) throw error;
+        runtimeLeftover = error;
+      }
       // The surrogate helper plist and its two root/gate-owned artifacts (the
       // agent-readable placeholder file went with the credential above).
       await removeFile(surrogateHelperDaemonPlistPath(input.agentUid));
@@ -3793,6 +3747,7 @@ export function createUnprotectExclusiveEgressOps(
       // fortress-keyed; safe to remove because no sibling shares them).
       await removeFile(exclusiveRoutingMarkerPath(input.fortressPath));
       await removeFile(join(input.fortressPath, "policy", "egress", EXCLUSIVE_EGRESS_GATE_FILENAME));
+      if (runtimeLeftover) throw runtimeLeftover;
     },
     async scrubProvisionedRules(): Promise<{ removedRuleIds: string[]; reloadOk: boolean }> {
       if (deps.scrubRules !== undefined) return deps.scrubRules();
@@ -4896,7 +4851,7 @@ export function createExclusiveEgressPostureProducer(input: {
       const entry = entries.find((e) => e.agent_uid === uid) ?? null;
       const stagingRecord = await staging.load(uid).catch(() => null);
       const runtimeStatePath = egressGateRuntimeStatePath(uid);
-      const runtime: EgressGateRuntimeState | null = await readFile(runtimeStatePath, "utf8")
+      const runtime: EgressGateRuntimeState | null = await readEgressGateRuntimeStateText(uid)
         .then((text) => parseEgressGateRuntimeState(text, runtimeStatePath))
         .catch(() => null);
       // The oracle token IS the pf-liveness verdict (the gate's own check).
@@ -4968,3 +4923,15 @@ export function createExclusiveEgressPostureProducer(input: {
 
 // Re-exported so wiring callers do not need a second import site.
 export { failedExclusiveEgressStatus };
+
+
+async function removeWallPath(path: string, fortressPath: string, recursive = false): Promise<void> {
+  const boundary = normalizePath(fortressPath);
+  if (normalizePath(path).startsWith(`${boundary}/`)) {
+    await operatorChange({ op: "remove", path, base: boundary, recursive, force: true }, filesystemOperator(path));
+    return;
+  }
+  // System teardown is confined to launchd definitions and Sanctuary's system runtime.
+  if (!normalizePath(path).startsWith("/Library/LaunchDaemons/") && !normalizePath(path).startsWith("/var/db/sanctuary/")) throw new Error(`System wall removal refused at ${path}: no declared system destination`);
+  await rm(path, { force: true, recursive });
+}

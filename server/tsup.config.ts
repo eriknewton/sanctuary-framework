@@ -58,6 +58,8 @@ export default defineConfig({
     cli: "src/cli.ts",
     "linux-policy-sign": "src/cli/linux-policy-sign.ts",
     "response-worker": "src/proxy/response-worker.ts",
+    // Must match start in src/storage/operator-fs-parent.ts and SEALED_CLI_RUNTIME_DIST_ENTRIES in scripts/sealed-cli-runtime-entries.mjs.
+    "operator-fs-worker": "src/storage/operator-fs-worker.ts",
     "directory-capability-worker": "src/storage/directory-capability-worker.ts",
   },
   format: ["esm", "cjs"],
@@ -79,6 +81,18 @@ export default defineConfig({
   // Must match BUNDLED_PACKAGES in test/structure/runtime-dependencies.test.ts; only these named bundles are exempt there.
   noExternal: ["@noble/curves", "@noble/hashes", "zod"],
   async onSuccess() {
+    // must match operatorFilesystemRuntimeSource in src/storage/operator-fs-parent.ts.
+    for (const format of ["esm", "cjs"] as const) {
+      // Both shipped worker formats close their dependencies and use statically named Node builtins.
+      await buildNativeWorker({
+        entryPoints: ["src/storage/operator-fs-worker.ts"], outfile: `dist/operator-fs-worker.${format === "esm" ? "js" : "cjs"}`,
+        bundle: true, platform: "node", format, target: "node22", packages: "bundle",
+        ...(format === "cjs" ? { define: { "import.meta.url": "workerModuleUrl" } } : {}),
+        banner: { js: format === "esm"
+          ? "import { createRequire as runtimeRequire } from 'node:module'; const require = runtimeRequire(import.meta.url);"
+          : "const workerModuleUrl = require('node:url').pathToFileURL(__filename).href;" },
+      });
+    }
     // The native worker has its own closed bundle because it is not an entrypoint of the frozen CLI runtime.
     // Must match custody.rs WORKER_BINARY and k1-release-closure.test.ts; the installed basename is signing-worker.cjs.
     await buildNativeWorker({

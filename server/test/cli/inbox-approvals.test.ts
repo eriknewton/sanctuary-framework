@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { runInboxCommand } from "../../src/cli/inbox.js";
-import { writeLockdownStatus } from "../../src/lockdown/status.js";
+import { writeLockdownStatus } from "../../src/lockdown/status-write.js";
 import { writeTenantRuntime } from "../../src/cli/agents/runtime.js";
 
 class StringWritable extends Writable {

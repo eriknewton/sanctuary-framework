@@ -156,7 +156,7 @@ describe("agent-registry-persistence module", () => {
 
   it("writePersistedLocalAgents creates the file with mode 0600", async () => {
     const record = makeRecord();
-    writePersistedLocalAgents(tmpFortress, [record]);
+    await writePersistedLocalAgents(tmpFortress, [record]); // Fixture observations follow completed custody writes.
     const path = localAgentsFilePath(tmpFortress);
     const s = await stat(path);
     // Mask off the file-type bits; only the permission bits should be 0o600.
@@ -165,37 +165,37 @@ describe("agent-registry-persistence module", () => {
 
   it("writePersistedLocalAgents creates the parent directory chain with mode 0700", async () => {
     const record = makeRecord();
-    writePersistedLocalAgents(tmpFortress, [record]);
+    await writePersistedLocalAgents(tmpFortress, [record]); // Fixture observations follow completed custody writes.
     const hubDir = join(tmpFortress, "state", "_hub");
     const s = await stat(hubDir);
     expect((s.mode & 0o777).toString(8)).toBe("700");
   });
 
-  it("write + read round-trip preserves all fields (single record)", () => {
+  it("write + read round-trip preserves all fields (single record)", async () => { // Fixture observations follow completed custody writes.
     const record = makeRecord({
       agent_id: "agent:claude_code:abc123",
       harness_version: "1.0.40",
     });
-    writePersistedLocalAgents(tmpFortress, [record]);
+    await writePersistedLocalAgents(tmpFortress, [record]); // Fixture observations follow completed custody writes.
     const read = readPersistedLocalAgents(tmpFortress);
     expect(read).toHaveLength(1);
     expect(read[0]).toEqual(record);
   });
 
-  it("write + read round-trip preserves multiple records in order", () => {
+  it("write + read round-trip preserves multiple records in order", async () => { // Fixture observations follow completed custody writes.
     const a = makeRecord({ agent_id: "a", harness: "claude_code" });
     const b = makeRecord({ agent_id: "b", harness: "openclaw" });
     const c = makeRecord({ agent_id: "c", harness: "cursor" });
-    writePersistedLocalAgents(tmpFortress, [a, b, c]);
+    await writePersistedLocalAgents(tmpFortress, [a, b, c]); // Fixture observations follow completed custody writes.
     const read = readPersistedLocalAgents(tmpFortress);
     expect(read.map((r) => r.agent_id)).toEqual(["a", "b", "c"]);
   });
 
-  it("upsertPersistedLocalAgent appends a new record when agent_id is novel", () => {
+  it("upsertPersistedLocalAgent appends a new record when agent_id is novel", async () => { // Fixture observations follow completed custody writes.
     const a = makeRecord({ agent_id: "a" });
     const b = makeRecord({ agent_id: "b", harness: "openclaw" });
-    upsertPersistedLocalAgent(tmpFortress, a);
-    upsertPersistedLocalAgent(tmpFortress, b);
+    await upsertPersistedLocalAgent(tmpFortress, a); // Fixture observations follow completed custody writes.
+    await upsertPersistedLocalAgent(tmpFortress, b); // Fixture observations follow completed custody writes.
     const read = readPersistedLocalAgents(tmpFortress);
     expect(read).toHaveLength(2);
     expect(read.map((r) => r.agent_id).sort()).toEqual(["a", "b"]);
@@ -207,7 +207,7 @@ describe("agent-registry-persistence module", () => {
       wrapped_at: "2026-01-01T00:00:00.000Z",
       last_activity_at: "2026-01-01T00:00:00.000Z",
     });
-    upsertPersistedLocalAgent(tmpFortress, original);
+    await upsertPersistedLocalAgent(tmpFortress, original); // Fixture observations follow completed custody writes.
     // Wait a tick so the new last_activity_at is observably later.
     await new Promise((r) => setTimeout(r, 5));
     const updated = makeRecord({
@@ -216,7 +216,7 @@ describe("agent-registry-persistence module", () => {
       last_activity_at: "2099-12-31T23:59:59.999Z",
       harness_version: "1.1.0",
     });
-    upsertPersistedLocalAgent(tmpFortress, updated);
+    await upsertPersistedLocalAgent(tmpFortress, updated); // Fixture observations follow completed custody writes.
     const read = readPersistedLocalAgents(tmpFortress);
     expect(read).toHaveLength(1);
     expect(read[0]!.wrapped_at).toBe("2026-01-01T00:00:00.000Z");
@@ -224,9 +224,9 @@ describe("agent-registry-persistence module", () => {
     expect(read[0]!.harness_version).toBe("1.1.0");
   });
 
-  it("upsertPersistedLocalAgent returns the next list (avoids re-read race)", () => {
+  it("upsertPersistedLocalAgent returns the next list (avoids re-read race)", async () => { // Fixture observations follow completed custody writes.
     const a = makeRecord({ agent_id: "a" });
-    const result = upsertPersistedLocalAgent(tmpFortress, a);
+    const result = await upsertPersistedLocalAgent(tmpFortress, a); // Fixture observations follow completed custody writes.
     expect(result).toHaveLength(1);
     expect(result[0]!.agent_id).toBe("a");
   });
@@ -275,7 +275,7 @@ describe("buildV11Bindings rehydrates from local-agents.json", () => {
       harness: "openclaw",
       identity_id: operatorIdentity,
     });
-    writePersistedLocalAgents(tmpFortress, [a, b]);
+    await writePersistedLocalAgents(tmpFortress, [a, b]); // Fixture observations follow completed custody writes.
     const auditLog = new AuditLog(new MemoryStorage(), randomBytes(32));
     const { hubService } = await buildV11Bindings({
       identityId: operatorIdentity,
@@ -512,7 +512,7 @@ describe("runWrap persists a LocalAgentRecord (Finding Z)", () => {
   it.each([true, false])("second protect keeps the account from its first write (noDashboard=%s)", async (noDashboard) => {
     await firstProtect();
     const prior = expectBound();
-    writePersistedLocalAgents(storagePath(), [{ ...prior, status: "paused", policy_id: "old-policy" }]);
+    await writePersistedLocalAgents(storagePath(), [{ ...prior, status: "paused", policy_id: "old-policy" }]); // Fixture observations follow completed custody writes.
     let readDuringProvision = false;
     await protect({ ran: false }, noDashboard, () => {
       expectBound();

@@ -683,7 +683,7 @@ describe("verifyHarnessJobDisabled (persistent override-db read-back)", () => {
 describe("createProductionReleaseBarrierOps wrapper-refusal reader", () => {
   function mkReaderOps(harnessLogDir: string) {
     return createProductionReleaseBarrierOps({
-      agentUid: 502,
+      agentUid: process.getuid!(),
       agentAccount: "sanctuary-hermes",
       harnessLaunch: TEST_LAUNCH,
       fortressPath: "/fortress/a",
@@ -993,6 +993,7 @@ describe("createUnprotectExclusiveEgressOps (S5-7 production wiring)", () => {
     agentUid: 601,
     agentId: "hermes",
     agentAccount: "sanctuary-hermes",
+    accountOps: { lookupAccountUid: async () => 605 },
     fortressPath: "/fortress/a",
     harnessLaunch: TEST_LAUNCH,
     harnessLogDir: "/var/sanctuary-agents/sanctuary-hermes/logs",
@@ -1196,7 +1197,9 @@ describe("createUnprotectExclusiveEgressOps (S5-7 production wiring)", () => {
 
   it("removeGateSurfaces (sole user, asserted): per-uid surfaces first, then the fortress marker + policy file -- every surface goes", async () => {
     const removed: string[] = [];
+    const changes: unknown[] = [];
     const ops = createUnprotectExclusiveEgressOps(UNPROTECT_INPUT, {
+      accountChange: async (change, owner) => { changes.push({ change, owner }); },
       removeFile: async (path) => {
         removed.push(path);
       },
@@ -1207,7 +1210,6 @@ describe("createUnprotectExclusiveEgressOps (S5-7 production wiring)", () => {
       peerResolverDaemonPlistPath(601),
       egressGatePolicyConfigPath(601),
       egressGateRulesConfigPath(601),
-      egressGateRuntimeUidDirPath(601),
       // The helper plist and its two root/gate-owned artifacts. The
       // agent-readable placeholder file is NOT here; it went with the
       // credential in `revokeCredential` above.
@@ -1217,6 +1219,7 @@ describe("createUnprotectExclusiveEgressOps (S5-7 production wiring)", () => {
       exclusiveRoutingMarkerPath("/fortress/a"),
       `/fortress/a/policy/egress/${EXCLUSIVE_EGRESS_GATE_FILENAME}`,
     ]);
+    expect(changes).toEqual([{ change: { op: "empty", path: egressGateRuntimeUidDirPath(601), base: egressGateRuntimeUidDirPath(601), missingOk: true }, owner: { uid: 605, gid: 605 } }]);
   });
 
   it("removeRegistryEntry routes through the locked registry remove and maps remaining/flushed/dirty", async () => {
@@ -1412,63 +1415,27 @@ describe("applyRootOwnedDirEnsure (root-owned runtime directory policy)", () => 
 });
 
 describe("ensureGateAccountHomeLayout (D6 gate-owned log directory invariant)", () => {
-  interface FakeStat {
-    kind: "dir" | "file" | "symlink" | "other";
-    uid: number;
-    gid: number;
-    mode: number;
-  }
-
+  interface FakeStat { kind: "dir" | "file" | "symlink" | "other"; uid: number; gid: number; mode: number }
   function makeGateHomeOps(initial: Record<string, FakeStat> = {}): {
-    ops: GateAccountHomeLayoutOps;
-    stats: Map<string, FakeStat>;
-    sequence: string[];
+    ops: GateAccountHomeLayoutOps; stats: Map<string, FakeStat>; sequence: string[];
   } {
     const stats = new Map<string, FakeStat>(Object.entries(initial));
     const sequence: string[] = [];
-    const dirStat = (uid = 0, gid = 0, mode = 0o755): FakeStat => ({ kind: "dir", uid, gid, mode });
-    const fileStat = (uid = 0, gid = 0, mode = 0o600): FakeStat => ({ kind: "file", uid, gid, mode });
-    return {
-      stats,
-      sequence,
-      ops: {
-        async mkdir(path) {
-          sequence.push(`mkdir:${path}`);
-          if (!stats.has(path)) stats.set(path, dirStat());
-        },
-        async ensureFile(path, mode) {
-          sequence.push(`ensureFile:${path}:${mode.toString(8)}`);
-          if (!stats.has(path)) stats.set(path, fileStat(0, 0, mode));
-        },
-        async chown(path, uid, gid) {
-          sequence.push(`chown:${path}:${uid}:${gid}`);
-          const st = stats.get(path);
-          if (st !== undefined) stats.set(path, { ...st, uid, gid });
-        },
-        async chmod(path, mode) {
-          sequence.push(`chmod:${path}:${mode.toString(8)}`);
-          const st = stats.get(path);
-          if (st !== undefined) stats.set(path, { ...st, mode });
-        },
-        async lstat(path) {
-          sequence.push(`lstat:${path}`);
-          const st = stats.get(path);
-          if (st === undefined) {
-            const err = new Error(`ENOENT: ${path}`) as NodeJS.ErrnoException;
-            err.code = "ENOENT";
-            throw err;
-          }
-          return {
-            uid: st.uid,
-            gid: st.gid,
-            mode: st.mode,
-            isDirectory: () => st.kind === "dir",
-            isFile: () => st.kind === "file",
-            isSymbolicLink: () => st.kind === "symlink",
-          };
-        },
+    return { stats, sequence, ops: {
+      async ensureHome(path, owner) {
+        sequence.push(`home:${path}`);
+        stats.set("/var/sanctuary-agents", { kind: "dir", uid: 0, gid: 0, mode: 0o711 });
+        stats.set(path, { kind: "dir", ...owner, mode: 0o700 });
       },
-    };
+      async change(change, owner) {
+        const current = stats.get(change.path);
+        if (current?.kind === "symlink") throw new Error("symlink refused");
+        if (current && current.uid !== owner.uid) throw new Error("account owner refused");
+        sequence.push(`${change.op}:${change.path}:${owner.uid}:${owner.gid}`);
+        if (change.op === "mkdir" || change.op === "ensureFile") stats.set(change.path, { kind: change.op === "mkdir" ? "dir" : "file", ...owner, mode: change.mode });
+        if (change.op === "mode" && current) stats.set(change.path, { ...current, mode: change.mode });
+      },
+    } };
   }
 
   it("prepares the gate home and logs under the gate uid, not under the agent harness log dir", async () => {
@@ -1492,9 +1459,9 @@ describe("ensureGateAccountHomeLayout (D6 gate-owned log directory invariant)", 
     expect(stats.get(logDir)).toMatchObject({ uid: 505, gid: 505, mode: 0o700 });
     expect(stats.get(stdoutPath)).toMatchObject({ kind: "file", uid: 505, gid: 505, mode: 0o600 });
     expect(stats.get(stderrPath)).toMatchObject({ kind: "file", uid: 505, gid: 505, mode: 0o600 });
-    expect(sequence).toContain(`chown:${logDir}:505:505`);
-    expect(sequence).toContain(`chown:${stdoutPath}:505:505`);
-    expect(sequence).toContain(`chown:${stderrPath}:505:505`);
+    expect(sequence).toContain(`mkdir:${logDir}:505:505`);
+    expect(sequence).toContain(`ensureFile:${stdoutPath}:505:505`);
+    expect(sequence).toContain(`ensureFile:${stderrPath}:505:505`);
     expect(logDir).not.toBe("/var/sanctuary-agents/sanctuary-hermes/logs");
   });
 
@@ -1514,7 +1481,7 @@ describe("ensureGateAccountHomeLayout (D6 gate-owned log directory invariant)", 
     expect(sequence).toEqual([]);
   });
 
-  it("refuses a symlink-shaped gate log dir before chown/chmod can apply through it", async () => {
+  it("a linked gate log directory refuses before log preparation", async () => {
     const home = "/var/sanctuary-agents/sanctuary-gate-hermes";
     const logDir = `${home}/logs`;
     const { ops, sequence } = makeGateHomeOps({ [logDir]: { kind: "symlink", uid: 0, gid: 0, mode: 0o777 } });
@@ -1524,8 +1491,8 @@ describe("ensureGateAccountHomeLayout (D6 gate-owned log directory invariant)", 
         ops,
       ),
     ).rejects.toThrow(/symlink/);
-    expect(sequence).not.toContain(`chown:${logDir}:505:505`);
-    expect(sequence).not.toContain(`chmod:${logDir}:700`);
+    expect(sequence).not.toContain(`mkdir:${logDir}:505:505`);
+    expect(sequence.some(entry => entry.startsWith("ensureFile:"))).toBe(false);
   });
 
   it("H2: refuses a caller-supplied home outside the Sanctuary account base before any mutation", async () => {
@@ -1544,7 +1511,7 @@ describe("ensureGateAccountHomeLayout (D6 gate-owned log directory invariant)", 
     expect(sequence).toEqual([]);
   });
 
-  it("H3: re-owns stale launchd log files from a prior gate uid before reporting the layout verified", async () => {
+  it("log files belonging to a previous account remain unchanged and require repair", async () => {
     const home = "/var/sanctuary-agents/sanctuary-gate-hermes";
     const { stdoutPath, stderrPath } = egressGateDaemonLogPaths({
       agentUid: 502,
@@ -1555,15 +1522,12 @@ describe("ensureGateAccountHomeLayout (D6 gate-owned log directory invariant)", 
       [stdoutPath]: { kind: "file", uid: 505, gid: 505, mode: 0o600 },
       [stderrPath]: { kind: "file", uid: 505, gid: 505, mode: 0o600 },
     });
-    await ensureGateAccountHomeLayout(
-      { agentUid: 502, gateAccount: "sanctuary-gate-hermes", gateUid: 506, gateHomeDirectory: home },
-      ops,
-    );
-    expect(sequence).toContain(`lstat:${stdoutPath}`);
-    expect(sequence).toContain(`chown:${stdoutPath}:506:506`);
-    expect(sequence).toContain(`chmod:${stdoutPath}:600`);
-    expect(stats.get(stdoutPath)).toMatchObject({ kind: "file", uid: 506, gid: 506, mode: 0o600 });
-    expect(stats.get(stderrPath)).toMatchObject({ kind: "file", uid: 506, gid: 506, mode: 0o600 });
+    await expect(ensureGateAccountHomeLayout(
+      { agentUid: 502, gateAccount: "sanctuary-gate-hermes", gateUid: 506, gateHomeDirectory: home }, ops,
+    )).rejects.toThrow("account owner refused");
+    expect(sequence).not.toContain(`ensureFile:${stdoutPath}:506:506`);
+    expect(stats.get(stdoutPath)).toMatchObject({ kind: "file", uid: 505, gid: 505, mode: 0o600 });
+    expect(stats.get(stderrPath)).toMatchObject({ kind: "file", uid: 505, gid: 505, mode: 0o600 });
   });
 });
 

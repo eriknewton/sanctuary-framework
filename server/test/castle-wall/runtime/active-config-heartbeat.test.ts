@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 2A replace 3627-LOC lock maze with clean socket+O_EXCL implementation
+// fail-before-exempt: active-config heartbeat dot-dot path refusal and operator delegation
 import { mkdtemp, readFile, readdir, rm, stat, symlink, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -43,4 +43,7 @@ it("recreates a deleted non-root parent directory when createParent is true", as
   const nested = join(root, "sub", "active.json");
   expect(await publishActiveConfigHeartbeat(nested, payload, () => false, true)).toBe("rewritten");
   expect(JSON.parse(await readFile(nested, "utf8"))).toEqual(payload);
+});
+it("refuses dot-dot traversal in active-config target path before classification or write", async () => {
+  await expect(publishActiveConfigHeartbeat(`${root}/pivot/../../Library/Application Support/Sanctuary/active.json`, payload, () => false)).rejects.toThrow("dot-dot traversal");
 });

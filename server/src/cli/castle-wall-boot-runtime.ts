@@ -147,6 +147,7 @@ async function writeAndVerifySnapshot(options: {
   runtimeDir: string;
 }): Promise<void> {
   await writeFileCustody(options.path, options.data, {
+    systemOwned: true, // The runtime snapshot is held in the verified system directory.
     mode: options.mode,
     createParent: false,
     parent: {

@@ -461,7 +461,7 @@ describe("wrap/cli renderAutoProvisionOutcomeLines", () => {
     expect(out).toHaveLength(1);
     expect(out[0]).toMatch(/^ {2}Note:/);
     expect(out[0]).not.toMatch(/No dedicated account was created/);
-    expect(out[0]).toMatch(/The dedicated account was created but no files were moved/);
+    expect(out[0]).toContain("No completed move was recorded; inspect the paths reported above before retrying. The dedicated account was created and will be reused on the next run.");
   });
 
   it("B1 round 2: a neutral abort with no observed account status does NOT claim no account was created", () => {

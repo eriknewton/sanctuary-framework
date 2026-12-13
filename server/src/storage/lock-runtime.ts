@@ -5,6 +5,8 @@ import { lstat, mkdir, open, realpath, stat, statfs } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { platform } from "node:os";
 import { CrossProcessLockError } from "./lock-contract.js";
+import { filesystemOperator, operatorChange, type OperatorIdentity } from "./operator-fs.js";
+export { ensureInertLockScaffold } from "./custody-lock-scaffold.js";
 
 export const KERNEL_SOCKET_PATH_MAX_BYTES = 100; // Portable sun_path budget, including Darwin's shorter sockaddr_un.
 export const AUDIT_GUARD_GETCONF_TIMEOUT_MS = 1000; // One second for the OS directory query.
@@ -85,11 +87,24 @@ export function assertPrivateDirectory(value: Stats, uid: number | undefined): v
   }
 }
 /** Snapshot the entire canonical ancestry so a later rename cannot silently change the lock domain. */
-export async function directoryWitness(path: string, uid = process.getuid?.(), host = platform()): Promise<{ identity: string; assertHeld(): void }> {
+export async function directoryWitness(
+  path: string,
+  uid?: number,
+  host = platform(),
+  operator?: OperatorIdentity,
+  runtimeOwnedByProcess = false,
+): Promise<{ identity: string; assertHeld(): void }> {
   if (!kernelBackedCrossProcessLockPlatformSupported(host)) throw new CrossProcessLockError(`unsupported host platform ${host}`, "capability");
-  await mkdir(path, { recursive: true, mode: 0o700 });
-  const initial = await stat(path); // FilesystemStorage supplies descriptor-bound /proc paths on Linux.
-  assertPrivateDirectory(initial, uid);
+  let expectedUid: number | undefined;
+  if (runtimeOwnedByProcess) {
+    expectedUid = uid ?? process.getuid?.();
+  } else {
+    const resolvedOperator = operator ?? filesystemOperator(path);
+    expectedUid = uid ?? resolvedOperator.uid;
+    await operatorChange({ op: "mkdir", path, base: path, mode: 0o700 }, resolvedOperator);
+  }
+  const initial = runtimeOwnedByProcess ? await lstat(path) : await stat(path); // FilesystemStorage supplies descriptor-bound /proc paths on Linux.
+  assertPrivateDirectory(initial, expectedUid);
   await assertLocalFilesystem(path, host);
   const canonical = await realpath(path);
   const chain: Array<[string, Stats]> = [];
@@ -98,10 +113,12 @@ export async function directoryWitness(path: string, uid = process.getuid?.(), h
     chain.push([current, await lstat(current)]);
     if (current === dirname(current)) break;
   }
+  const readHeld = () => (runtimeOwnedByProcess ? lstatSync(path) : statSync(path));
   return { identity: `${initial.dev}:${initial.ino}`, assertHeld() {
     try {
-      assertPrivateDirectory(statSync(path), uid);
-      if (!same(initial, statSync(path))) throw new Error("changed target");
+      const currentStats = readHeld();
+      assertPrivateDirectory(currentStats, expectedUid);
+      if (!same(initial, currentStats)) throw new Error("changed target");
       for (const [name, prior] of chain) if (!same(prior, lstatSync(name))) throw new Error("changed ancestry");
     } catch (cause) { throw new CrossProcessLockError("custody directory identity changed or was lost", "holder-lost", { cause }); }
   } };

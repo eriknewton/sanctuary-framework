@@ -55,7 +55,7 @@ export interface RehomeDestinationProvenance {
   recordedAt: string;
 }
 
-/** Result of a recursive ownership change; excluded paths are reported, never silent. */
+/** Result of custody verification or non-root normalization; excluded paths are always reported. */
 export interface RehomeChownReport {
   excludedPaths: string[];
 }
@@ -86,6 +86,8 @@ export interface AgentRehomeAdapter {
 
 /** Operations injected so re-home planning/execution is unit-testable without touching the host. */
 export interface RehomeOps {
+  /** Inspect all prospective sources before any plan changes. */
+  verifySourceCustody(paths: string[], destinations?: string[]): Promise<void>;
   /**
    * Verify the prospective account home before any secret backup/move.
    * The real implementation must fail closed on symlinks or foreign custody;
@@ -118,7 +120,7 @@ export interface RehomeOps {
   /** Clear provenance when rollback removes the moved destination. */
   clearDestinationProvenance(sourcePath: string, destPath: string): Promise<void>;
   /** Preserve an occupied destination as a dated sibling before an explicit overwrite. */
-  displaceDestination(destPath: string): Promise<{ displacedPath: string }>;
+  displaceDestination(destPath: string, recorded?: (path: string) => void): Promise<{ displacedPath: string }>;
   /** Restore a previously displaced destination, without overwriting a new occupant. */
   restoreDisplacedDestination(
     displacedPath: string,
@@ -137,7 +139,7 @@ export interface RehomeOps {
    */
   backup(path: string): Promise<{ backupPath: string }>;
   /** Remove an already-backed-up duplicate source after a provenance-backed destination is authoritative. */
-  removeSourceDuplicate(path: string): Promise<void>;
+  removeSourceDuplicate(path: string, recorded?: () => void): Promise<void>;
   /**
    * Restore a removed source duplicate from its recorded backup without
    * touching the authoritative destination. If the source path has been
@@ -148,7 +150,7 @@ export interface RehomeOps {
     sourcePath: string,
   ): Promise<{ restored: boolean; conflictPath?: string }>;
   /** Move (not copy) the file tree from `sourcePath` to `destPath`, creating parent dirs as needed. */
-  move(sourcePath: string, destPath: string, destinationParentGuard?: RehomeDirectoryGuard): Promise<void>;
+  move(sourcePath: string, destPath: string, destinationParentGuard?: RehomeDirectoryGuard, recorded?: (leftover: string) => void): Promise<void>;
   /** chown the path (recursively, if a directory) to the given uid/gid. */
   chown(path: string, uid: number, gid: number): Promise<RehomeChownReport>;
   /**
@@ -176,15 +178,7 @@ export interface RehomeOps {
     sourcePath: string,
     backupPath?: string,
   ): Promise<{ restored: boolean; conflictPath?: string }>;
-  /**
-   * Restore custody of a recovered secret path to the operator (fix F3):
-   * chmod 0600 (file) / 0700 (dir) and chown back to the operator's uid/gid.
-   * Called for `isSecret` entries after a successful restore (on the restored
-   * `sourcePath`) AND, per fix (round 5, item N6), on the CONFLICT branch (on
-   * the `conflictPath`, since the recovered data was reverse-moved from the
-   * agent-owned re-home destination and would otherwise be left unreadable by
-   * the operator it is being handed back to).
-   */
+  /** Root restores already belong to the operator and are verified read-only; ordinary non-root callers retain mode normalization. */
   restoreCustody(path: string, operatorUid: number, operatorGid: number): Promise<void>;
 }
 
@@ -243,6 +237,8 @@ export interface RehomeStepResult {
   sourceHash?: RehomePathHash;
   destinationHash?: RehomePathHash;
   chownExcludedPaths?: string[];
+  /** Original-name sibling retained for rollback reporting. */
+  leftoverPath?: string;
 }
 
 /**
@@ -349,6 +345,7 @@ export async function executeRehomePlan(
   newAccountUidGid: { uid: number; gid: number },
   options: ExecuteRehomePlanOptions = {},
 ): Promise<RehomeStepResult[]> {
+  await ops.verifySourceCustody(plan.steps.map(step => step.entry.sourcePath), plan.steps.map(step => step.destPath));
   await ops.verifyDestinationHomeCustody(plan.newAccountHome, newAccountUidGid);
   const results: RehomeStepResult[] = [];
   for (const step of plan.steps) {
@@ -392,10 +389,13 @@ export async function executeRehomePlan(
           if (step.entry.isSecret) {
             const backup = await ops.backup(step.entry.sourcePath);
             backupPath = backup.backupPath;
-            await ops.removeSourceDuplicate(step.entry.sourcePath);
+            await ops.removeSourceDuplicate(step.entry.sourcePath, () => {
+              results.push({ entry: step.entry, destPath: step.destPath, status: "destination-authoritative", backupPath, sourceDuplicateRemoved: true, sourceHash, destinationHash });
+              sourceDuplicateRemoved = true;
+            });
             sourceDuplicateRemoved = true;
           }
-          results.push({
+          if (!results.some(result => result.entry === step.entry)) results.push({
             entry: step.entry,
             destPath: step.destPath,
             status: "destination-authoritative",
@@ -410,37 +410,34 @@ export async function executeRehomePlan(
           throw new Error(destinationConflictMessage(step.entry.sourcePath, step.destPath, sourceHash, destinationHash));
         }
         await destinationParentGuard.revalidate();
-        const { displacedPath } = await ops.displaceDestination(step.destPath);
-        stepResult = {
-          entry: step.entry,
-          destPath: step.destPath,
-          status: "destination-displaced",
-          displacedDestinationPath: displacedPath,
-          sourceHash,
-          destinationHash,
+        const recordDisplacement = (displacedPath: string): void => {
+          if (stepResult) return;
+          stepResult = { entry: step.entry, destPath: step.destPath, status: "destination-displaced", displacedDestinationPath: displacedPath, sourceHash, destinationHash };
+          results.push(stepResult);
         };
-        // Record immediately: if backup or move fails, rollback must still
-        // know where the displaced destination is.
-        results.push(stepResult);
+        const { displacedPath } = await ops.displaceDestination(step.destPath, recordDisplacement);
+        recordDisplacement(displacedPath);
       }
       let backupPath: string | undefined;
       if (step.entry.isSecret) {
         const backup = await ops.backup(step.entry.sourcePath);
         backupPath = backup.backupPath;
       }
-      await ops.move(step.entry.sourcePath, step.destPath, destinationParentGuard);
-      // FIX G3: record the moved result NOW, before chown -- a chown failure
-      // below must not strand this entry outside `results`/`partialResults`.
-      if (stepResult === undefined) {
-        stepResult = { entry: step.entry, destPath: step.destPath, status: "moved", backupPath };
-        results.push(stepResult);
-      } else {
-        stepResult.status = "moved";
-        stepResult.backupPath = backupPath;
-      }
+      const recordMove = (leftover?: string): void => {
+        if (stepResult === undefined) {
+          stepResult = { entry: step.entry, destPath: step.destPath, status: "moved", backupPath };
+          results.push(stepResult);
+        } else {
+          stepResult.status = "moved";
+          stepResult.backupPath = backupPath;
+        }
+        if (leftover) stepResult.leftoverPath = leftover;
+      };
+      await ops.move(step.entry.sourcePath, step.destPath, destinationParentGuard, recordMove);
+      recordMove();
       const chownReport = await ops.chown(step.destPath, newAccountUidGid.uid, newAccountUidGid.gid);
       if (chownReport.excludedPaths.length > 0) {
-        stepResult.chownExcludedPaths = chownReport.excludedPaths;
+        stepResult!.chownExcludedPaths = chownReport.excludedPaths;
       }
       await ops.recordDestinationProvenance(step.entry.sourcePath, step.destPath);
     } catch (err) {

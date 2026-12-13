@@ -75,7 +75,7 @@ jobs:
           npm run build
           test -s dist/boot-runtime/castle-wall-boot-daemon.js
           test -s dist/cli.js
-          test -d dist/templates
+          node scripts/sealed-cli-runtime-assert.mjs dist
           test -d dist/reference-plugin
           # npm currently retains viem's optional TypeScript peer even with
           # --omit=peer; keep the exact production closure and prove its size

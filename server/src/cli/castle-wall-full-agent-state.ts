@@ -99,6 +99,7 @@ export class FullAgentStateStore {
   }
 
   private directoryIdentity(create: boolean): fs.Stats {
+    if (create && (process.getuid?.() === 0 || process.geteuid?.() === 0)) throw new StateError("state_unsafe");
     if (create) {
       try { this.io.mkdirSync(this.directory, { mode: 0o700 }); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }

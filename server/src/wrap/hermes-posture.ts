@@ -268,7 +268,7 @@ export async function runHermesPosture(
   parity?: ParseParityOptions,
 ): Promise<void> {
   // Root would place this configuration in a different account from the running Hermes process.
-  if (process.geteuid?.() === 0) throw new Error("run this as the account that runs Hermes");
+  if (process.getuid?.() === 0 || process.geteuid?.() === 0) throw new Error("run this as the account that runs Hermes");
   const root = await hermesPostureHome();
   if (options.dryRun) return planAndApplyHermesPosture(root, options, hooks, parity);
   const { lockDir, lockFileName } = hermesPostureLockPaths(root);

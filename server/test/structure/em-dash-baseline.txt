@@ -63,7 +63,6 @@
 2	server/examples/dashboard-example.mjs
 1	server/src/castle-wall/runtime/lifecycle.ts
 1	server/src/castle-wall/runtime/macos-daemon.ts
-2	server/src/castle-wall/runtime/macos-ipc-listener.ts
 1	server/src/cli/agents/cli.ts
 1	server/src/cli/nodes.ts
 2	server/src/cli/restore-attest.ts

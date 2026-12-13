@@ -9,6 +9,7 @@ import { classifyCustodyLockScaffold } from "./lock-contract.js";
 // interrupted init uncleanable. recovery-key-disclosure.ts imports nothing but
 // node builtins, so this direction adds no cycle.
 import { RECOVERY_KEY_FILE_BODY_LINES } from "../wrap/recovery-key-disclosure.js";
+import { isPrivilegedFilesystemParent } from "./operator-fs.js";
 
 /**
  * The single filesystem definition of a fresh fortress after a kernel custody
@@ -179,6 +180,7 @@ export async function cleanupFreshInitRecoveryResidue(
   custodyLockFileName: string,
   ownerUid: number,
 ): Promise<boolean> {
+  if (isPrivilegedFilesystemParent()) throw new Error(`Fresh-init cleanup at ${root} requires the operator directory worker`);
   const rootEntries = await readdir(root);
   const stageNames = rootEntries.filter((name) =>
     isRecoveryKeyStageFileName(name),
@@ -279,6 +281,7 @@ export async function restoreFreshFortressLockScaffold(
   root: string,
   custodyLockFileName: string,
 ): Promise<void> {
+  if (isPrivilegedFilesystemParent()) throw new Error(`Fresh-init rollback at ${root} requires the operator directory worker`);
   const statePath = join(root, "state");
   const metaPath = join(statePath, "_meta");
   for (const [path, label] of [

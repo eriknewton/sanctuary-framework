@@ -4,6 +4,7 @@
  * `castle-wall status` and `castle-wall full-status` use for their wall-only
  * exits. It reads records only; it never probes, repairs, renews or writes.
  */
+import { resolveSudoIdentityDecision } from "../castle-wall/provision/fortress-custody.js";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
@@ -78,6 +79,7 @@ export const productionDaemonLivenessClock = {
 export interface LivenessReaderContext {
   /** INTERNAL/TEST: the full daemon's boot and uptime source for its recorder. */
   daemonHostClock?: { bootId(): Promise<string | null>; uptimeMs(): number };
+  env?: NodeJS.ProcessEnv;
   platform?: string;
   getuid?: () => number;
   now?: () => number;
@@ -94,6 +96,8 @@ export interface LivenessStatusContext extends LivenessReaderContext {
 
 function operatorUid(ctx: LivenessReaderContext): number {
   const uid = ctx.getuid?.() ?? process.getuid?.();
+  // A root reader needs the operator behind sudo to evaluate operator-owned evidence.
+  if (uid === 0) return resolveSudoIdentityDecision(ctx.env ?? process.env)?.uid ?? -1;
   return typeof uid === "number" ? uid : -1;
 }
 

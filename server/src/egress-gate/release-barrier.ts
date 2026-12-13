@@ -1,3 +1,4 @@
+import { requireSystemDirectory } from "../storage/system-directory.js";
 /**
  * Release barrier: durable launchd-disabled park + root-owned hold file +
  * exec-wrapper verification + the root-supervisor release sequence
@@ -260,6 +261,8 @@ export async function writeIntoHoldDir(
       `hold-dir file name must be a plain file name inside the hold directory (got ${JSON.stringify(fileName)})`,
     );
   }
+  // Continuing: the named system directory and completed writes permit later release verification; a custody or write refusal throws before release.
+  requireSystemDirectory(holdDir, AGENT_HARNESS_HOLD_DIR);
   await ops.ensureHoldDir(holdDir, AGENT_HARNESS_HOLD_DIR_MODE);
   await ops.writeFile(`${holdDir}/${fileName}`, content, mode);
 }

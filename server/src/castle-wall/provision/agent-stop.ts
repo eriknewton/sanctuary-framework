@@ -1,3 +1,5 @@
+import { writeFileCustody } from "../../storage/custody-fs.js";
+import { operatorChange, filesystemOperator } from "../../storage/operator-fs.js";
 /**
  * Per-agent network stop for Castle Wall confined agents.
  *
@@ -8,13 +10,9 @@
 
 import { createHash } from "node:crypto";
 import {
-  mkdir,
   readFile,
-  rename,
-  rm,
-  writeFile,
 } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
 import {
   egressRulesDir,
@@ -163,6 +161,7 @@ async function resolveConfinedUid(input: StopAgentEgressInput): Promise<number> 
 
 async function writeStopSnapshot(
   path: string,
+  base: string,
   input: {
     agentId: string;
     agentUid: number;
@@ -170,10 +169,8 @@ async function writeStopSnapshot(
     files: readonly ProvisionedEgressRuleFile[];
   },
 ): Promise<void> {
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.tmp-${process.pid}`;
-  await writeFile(
-    tmp,
+  await writeFileCustody(
+    path,
     JSON.stringify(
       {
         version: 1,
@@ -185,9 +182,8 @@ async function writeStopSnapshot(
       null,
       2,
     ),
-    { mode: 0o600 },
+    { mode: 0o600, fortressBase: base },
   );
-  await rename(tmp, path);
 }
 
 async function readStopSnapshot(
@@ -264,7 +260,7 @@ export async function stopAgentEgress(
       input.agentId,
       select,
     );
-    await writeStopSnapshot(snapshotPath, {
+    await writeStopSnapshot(snapshotPath, input.storagePath, {
       agentId: input.agentId,
       agentUid,
       capturedAt: (input.now ?? (() => new Date()))().toISOString(),
@@ -356,7 +352,7 @@ export async function liftAgentEgressStop(
     );
   }
   if (result.reloadOk) {
-    await rm(snapshotPath, { force: true });
+    await operatorChange({ op: "unlink", path: snapshotPath, base: input.storagePath, missingOk: true }, filesystemOperator(snapshotPath));
   }
   return {
     restored_rule_ids: result.restoredRuleIds,

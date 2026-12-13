@@ -1,3 +1,6 @@
+import { readOperatorFile as readFile } from "../../storage/operator-read.js";
+import { operatorChange, filesystemOperator } from "../../storage/operator-fs.js";
+import { writeFileCustody } from "../../storage/custody-fs.js";
 /**
  * Sanctuary MCP Server — per-tenant runtime state
  *
@@ -12,7 +15,6 @@
  * tenant as running.
  */
 
-import { readFile, writeFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
 export const RUNTIME_FILE_NAME = "runtime.json";
@@ -64,10 +66,10 @@ export async function writeTenantRuntime(
   state: TenantRuntimeState
 ): Promise<void> {
   try {
-    await writeFile(
+    await writeFileCustody(
       runtimePath(storagePath),
       JSON.stringify(state, null, 2),
-      { mode: 0o600 }
+      { mode: 0o600, fortressBase: storagePath }
     );
   } catch {
     // Best-effort — never break dashboard startup on runtime-hint write failure.
@@ -80,7 +82,7 @@ export async function writeTenantRuntime(
  */
 export async function clearTenantRuntime(storagePath: string): Promise<void> {
   try {
-    await unlink(runtimePath(storagePath));
+    await operatorChange({ op: "unlink", path: runtimePath(storagePath), base: storagePath, missingOk: true }, filesystemOperator(storagePath));
   } catch {
     // Missing / permission → caller does not care.
   }

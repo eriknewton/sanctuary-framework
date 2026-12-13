@@ -1,12 +1,12 @@
 /** Bounded plain O_EXCL locks and process-owned Unix socket custody locks. */
-import { constants } from "node:fs";
 import { lstat, mkdir, open, rm } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { StorageBackend, NamespaceLockStorageCapabilities } from "./interface.js";
-import { CrossProcessLockError, classifyCustodyLockScaffold, type BaseCrossProcessLockOptions, type CrossProcessLockLease, type MasterWriteBarrierOptions, type MasterWriteBarrierLease, type KernelLockCapability } from "./lock-contract.js";
+import { CrossProcessLockError, type BaseCrossProcessLockOptions, type CrossProcessLockLease, type MasterWriteBarrierOptions, type MasterWriteBarrierLease, type KernelLockCapability } from "./lock-contract.js";
 import { acquireSharedBarrier, acquireSocket, filesystem, finishWithRelease, registerReleaseKernelLock, retainListener, socketCoordinates, waitBudget, type KernelReleaseFn } from "./master-write-barrier.js";
-import { code, same, assertLocalFilesystem, assertPrivateDirectory, ensureKernelSocketRuntimeDirectory, kernelBackedCrossProcessLockPlatformSupported } from "./lock-runtime.js";
+import { code, assertLocalFilesystem, assertPrivateDirectory, ensureInertLockScaffold, ensureKernelSocketRuntimeDirectory, kernelBackedCrossProcessLockPlatformSupported } from "./lock-runtime.js";
+import { filesystemOperator, isPrivilegedFilesystemParent, operatorChange } from "./operator-fs.js";
 
 export { CrossProcessLockError } from "./lock-contract.js";
 export type { CrossProcessLockErrorKind, KernelLockCapability, CrossProcessLockLease, MasterWriteBarrierLease, MasterWriteBarrierOptions } from "./lock-contract.js";
@@ -72,7 +72,7 @@ export async function probeKernelBackedCrossProcessLockCapability(host: NodeJS.P
       for (;;) {
         try {
           const value = await lstat(ancestor);
-          if (ancestor === targetLockDirectory) assertPrivateDirectory(value, process.getuid?.());
+          if (ancestor === targetLockDirectory) assertPrivateDirectory(value, filesystemOperator(targetLockDirectory).uid);
           await assertLocalFilesystem(ancestor, host); break;
         } catch (error) {
           if (code(error) !== "ENOENT" || dirname(ancestor) === ancestor) throw error;
@@ -100,7 +100,7 @@ export async function withCrossProcessLock<T>(storage: StorageBackend, namespace
   const capability = namespaceCapability(storage);
   if (capability) return capability.withNamespaceLock(namespace, name, operation, options);
   const backend = filesystem(storage);
-  return backend ? withPathLock(backend.namespacePath(namespace), name, operation, options) : operation(inertLease());
+  return backend ? withPathLock(backend.namespacePath(namespace), name, operation, { ...options, operator: backend.filesystemOwner ?? options.operator }) : operation(inertLease());
 }
 /** Custody callers require explicit backend participation; absence always refuses before mutation. */
 export async function withRequiredCrossProcessLock<T>(storage: StorageBackend, namespace: string, name: string, operation: (lease: CrossProcessLockLease) => Promise<T>, options: CrossProcessLockOptions = {}): Promise<T> {
@@ -108,26 +108,19 @@ export async function withRequiredCrossProcessLock<T>(storage: StorageBackend, n
   if (!capability) throw new CrossProcessLockError("storage backend does not expose the required namespace-lock capability", "capability");
   return capability.withNamespaceLock(namespace, name, operation, options);
 }
-async function custodyMarker(directory: string, name: string, ownerUid: number): Promise<void> {
-  const path = join(directory, name);
-  const handle = await open(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0), 0o600);
-  try {
-    const value = await handle.stat();
-    const shape = classifyCustodyLockScaffold(value, ownerUid);
-    if (shape === "unsafe") throw new CrossProcessLockError("unexpected custody marker shape: expected single-link empty owner-only file", "scaffold-integrity");
-    if (shape === "legacy-0644") await handle.chmod(0o600);
-    if (!same(value, await lstat(path))) throw new CrossProcessLockError("custody marker changed", "scaffold-integrity");
-  } finally { await handle.close(); }
-}
 /** Plain locks never stale-break; kernel locks recover only after serialized ECONNREFUSED proof. */
 export async function withPathLock<T>(directory: string, name: string, operation: (lease: CrossProcessLockLease) => Promise<T>, rawOptions: CrossProcessLockOptions = {}): Promise<T> {
   const options: CrossProcessLockOptions = rawOptions.__testMonotonicNow ? { ...rawOptions, monotonicNow: rawOptions.__testMonotonicNow } : rawOptions;
   const budget = waitBudget(options);
   budget.check();
+  const operator = options.operator ?? filesystemOperator(directory);
   if (options.kernelBacked) {
-    const coords = await socketCoordinates(directory, name, options);
+    const coords = await socketCoordinates(directory, name, { ...options, operator });
     // The zero-byte target marker remains a freshness contract, never a lock or reaper scaffold.
-    if (options.scaffold !== false) await custodyMarker(directory, name, process.getuid!());
+    if (options.scaffold !== false) {
+      if (isPrivilegedFilesystemParent()) await operatorChange({ op: "scaffold", path: join(directory, name), base: directory, name }, operator);
+      else await ensureInertLockScaffold(directory, name, false, options.expectedDirOwnerUid ?? operator.uid);
+    }
     budget.check();
     const socket = await acquireSocket(coords.socketPath, options);
     return finishWithRelease(async () => {
@@ -136,6 +129,23 @@ export async function withPathLock<T>(directory: string, name: string, operation
       const result = await operation(lease);
       lease.assertHeld(); return result;
     }, socket.release);
+  }
+  if (isPrivilegedFilesystemParent()) {
+    await operatorChange({ op: "mkdir", path: directory, base: directory, mode: 0o700 }, operator);
+    const path = join(directory, name);
+    let attempt = 0;
+    for (;;) {
+      budget.check();
+      const acquired = await operatorChange({
+        op: "exclusive", path, base: directory, mode: 0o600,
+        data: JSON.stringify({ pid: process.pid, acquired_at: new Date().toISOString(), ...options.metadata }),
+      }, operator).then(() => true, error => { if (code(error) === "EEXIST") return false; throw error; });
+      if (acquired) break;
+      options.onContended?.(++attempt);
+      await budget.retry();
+    }
+    return finishWithRelease(() => { budget.check(); return operation(inertLease()); },
+      async () => { await operatorChange({ op: "unlink", path, base: directory, missingOk: true }, operator); });
   }
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const path = join(directory, name);

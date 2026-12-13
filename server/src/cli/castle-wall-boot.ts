@@ -1,3 +1,5 @@
+import { dirname } from "node:path";
+import { operatorChange, filesystemOperator } from "../storage/operator-fs.js";
 /**
  * sanctuary castle-wall install-boot | uninstall-boot | provision-boot-token
  *
@@ -581,7 +583,7 @@ async function removeStaleCastleSocket(
       );
       return { ok: true, removed: false };
     }
-    await rm(socketPath);
+    await operatorChange({ op: "unlink", path: socketPath, base: dirname(socketPath), listenerProbeConfirmedStale: true }, filesystemOperator(socketPath));
     return { ok: true, removed: true };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
@@ -1161,6 +1163,7 @@ async function runInstallBootInner(
     }
     try {
       await writeFileCustody(plistPath, existing, {
+        systemOwned: true, // LaunchDaemon plists retain system custody.
         mode: 0o644,
         createParent: false,
       });
@@ -1186,6 +1189,7 @@ async function runInstallBootInner(
 
   try {
     await writeFileCustody(plistPath, plist, {
+      systemOwned: true, // LaunchDaemon plists retain system custody.
       mode: 0o644,
       createParent: false,
     });

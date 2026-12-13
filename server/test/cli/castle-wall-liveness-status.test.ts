@@ -191,3 +191,18 @@ describe("compiled dispatch", () => {
     expect(readdirSync(root).includes("liveness")).toBe(false);
   }, CLI_SUBPROCESS_TEST_TIMEOUT_MS);
 });
+
+it("a sudo reader evaluates evidence for the operator behind sudo", async () => {
+  const f = fortressFrom([]);
+  const out = new Capture();
+  const env = { SUDO_UID: String(UID), SUDO_GID: String(process.getgid!()) };
+  expect(await runLivenessStatus(["--json", "--fortress", f.root], { ...f.ctx, getuid: () => 0, env, out })).toBe(0);
+  expect(JSON.parse(out.text).wall.state).toBe(f.expected.wall.state);
+});
+
+it("a root reader without an operator keeps refusing operator-owned evidence", async () => {
+  const f = fortressFrom([]);
+  const out = new Capture();
+  expect(await runLivenessStatus(["--json", "--fortress", f.root], { ...f.ctx, getuid: () => 0, env: {}, out })).not.toBe(0);
+  expect(JSON.parse(out.text).wall.state).not.toMatch(/^wall_OK_/);
+});

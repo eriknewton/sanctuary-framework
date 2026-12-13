@@ -20,7 +20,7 @@
  *   - `RehomeExecutionError`/`executeRehomePlan` (R3, extended G3): a
  *     mid-loop throw carries the already-completed results, INCLUDING a
  *     moved-but-not-yet-chowned straddling entry, never an empty array.
- *   - `realRehomeOps().restore` (R6, extended G2): a recreated source file
+ *   - `realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }).restore` (R6, extended G2): a recreated source file
  *     is never overwritten, AND the conflict-sibling target itself is never
  *     overwritten either -- restore always resolves a fresh, unoccupied
  *     conflict path.
@@ -460,7 +460,8 @@ describe("castle-wall/provision/rehome real-ops chokepoint: RehomeExecutionError
   function mockOpsThatFailsOnThirdMove(): RehomeOps {
     let moveCount = 0;
     return {
-      verifyDestinationHomeCustody: async () => {},
+      verifySourceCustody: async () => {},
+    verifyDestinationHomeCustody: async () => {},
       prepareDestinationParentCustody: async () => ({ revalidate: async () => {}, close: async () => {} }),
       pathExists: async () => true,
       pathExistsNoFollow: async () => false,
@@ -515,7 +516,8 @@ describe("castle-wall/provision/rehome real-ops chokepoint: RehomeExecutionError
   it("a throw on the FIRST step reports an empty partialResults (nothing completed yet, honestly)", async () => {
     const plan = planRehome(testAdapter, { operatorHome: "/Users/operator", newAccountHome: "/var/sanctuary-agents/x" });
     const ops: RehomeOps = {
-      verifyDestinationHomeCustody: async () => {},
+      verifySourceCustody: async () => {},
+    verifyDestinationHomeCustody: async () => {},
       prepareDestinationParentCustody: async () => ({ revalidate: async () => {}, close: async () => {} }),
       pathExists: async () => true,
       pathExistsNoFollow: async () => false,
@@ -551,7 +553,8 @@ describe("castle-wall/provision/rehome real-ops chokepoint: RehomeExecutionError
     const plan = planRehome(testAdapter, { operatorHome: "/Users/operator", newAccountHome: "/var/sanctuary-agents/x" });
     let chownCount = 0;
     const ops: RehomeOps = {
-      verifyDestinationHomeCustody: async () => {},
+      verifySourceCustody: async () => {},
+    verifyDestinationHomeCustody: async () => {},
       prepareDestinationParentCustody: async () => ({ revalidate: async () => {}, close: async () => {} }),
       pathExists: async () => true,
       pathExistsNoFollow: async () => false,
@@ -638,7 +641,7 @@ describe("install-preflight Build 2 re-home custody real-ops fixtures", () => {
 
         const staleUidEqualsGidAssumption = { uid: observed.uid, gid: observed.uid };
         await expect(
-          realRehomeOps({ backupRoot: join(tmpRoot, "backups") }).verifyDestinationHomeCustody(
+          realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }, { backupRoot: join(tmpRoot, "backups") }).verifyDestinationHomeCustody(
             accountHome,
             staleUidEqualsGidAssumption,
           ),
@@ -665,7 +668,7 @@ describe("install-preflight Build 2 re-home custody real-ops fixtures", () => {
       await writeFile(sourcePath, "REAL_CONFIG_WITH_SECRET=symlink\n");
       await symlink(outsideHome, accountHome);
 
-      const ops = realRehomeOps({ backupRoot });
+      const ops = realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }, { backupRoot });
       const plan = planRehome(singleConfigAdapter(), { operatorHome, newAccountHome: accountHome });
 
       await expect(executeRehomePlan(plan, ops, uidGid)).rejects.toThrow(/account home custody/i);
@@ -692,7 +695,7 @@ describe("install-preflight Build 2 re-home custody real-ops fixtures", () => {
       await writeFile(sourcePath, "REAL_CONFIG_WITH_SECRET=child-parent\n");
       await symlink(outsideHermes, join(accountHome, ".hermes"));
 
-      const ops = realRehomeOps({ backupRoot });
+      const ops = realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }, { backupRoot });
       const plan = planRehome(singleConfigAdapter(), { operatorHome, newAccountHome: accountHome });
 
       await expect(executeRehomePlan(plan, ops, uidGid)).rejects.toThrow(/destination parent custody|symlink/i);
@@ -716,7 +719,7 @@ describe("install-preflight Build 2 re-home custody real-ops fixtures", () => {
       await mkdir(agentsRoot, { recursive: true });
       await writeFile(sourcePath, "REAL_CONFIG_WITH_SECRET=fresh\n");
 
-      const ops = realRehomeOps({ backupRoot });
+      const ops = realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }, { backupRoot });
       const plan = planRehome(singleConfigAdapter(), { operatorHome, newAccountHome: accountHome });
       const result = await executeRehomePlan(plan, ops, uidGid);
 
@@ -740,7 +743,7 @@ describe("install-preflight Build 2 re-home custody real-ops fixtures", () => {
       await mkdir(accountHome, { recursive: true });
       await writeFile(sourcePath, "REAL_CONFIG_WITH_SECRET=foreign\n");
 
-      const ops = realRehomeOps({ backupRoot });
+      const ops = realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }, { backupRoot });
       const plan = planRehome(singleConfigAdapter(), { operatorHome, newAccountHome: accountHome });
       await expect(
         executeRehomePlan(plan, ops, { uid: uidGid.uid + 1, gid: uidGid.gid }),
@@ -764,7 +767,7 @@ describe("install-preflight Build 2 re-home custody real-ops fixtures", () => {
       await mkdir(dirname(sourcePath), { recursive: true });
       await writeFile(sourcePath, "REAL_CONFIG_WITH_SECRET=one");
 
-      const ops = realRehomeOps({ backupRoot });
+      const ops = realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }, { backupRoot });
       const plan = planRehome(singleConfigAdapter(), { operatorHome, newAccountHome: accountHome });
       const first = await executeRehomePlan(plan, ops, uidGid);
       const realBackupPath = first[0]!.backupPath!;
@@ -801,7 +804,7 @@ describe("install-preflight Build 2 re-home custody real-ops fixtures", () => {
       await writeFile(sourcePath, "stub: true\n");
       await writeFile(destPath, "REAL_CONFIG_WITH_SECRET=two");
 
-      const ops = realRehomeOps({ backupRoot });
+      const ops = realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }, { backupRoot });
       const plan = planRehome(singleConfigAdapter(), { operatorHome, newAccountHome: accountHome });
       const results = await executeRehomePlan(plan, ops, uidGid, { overwriteDestination: true });
 
@@ -834,7 +837,7 @@ describe("install-preflight Build 2 re-home custody real-ops fixtures", () => {
       await mkdir(dirname(sourcePath), { recursive: true });
       await writeFile(sourcePath, "REAL_CONFIG_WITH_SECRET=authoritative");
 
-      const ops = realRehomeOps({ backupRoot });
+      const ops = realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }, { backupRoot });
       const plan = planRehome(singleConfigAdapter(), { operatorHome, newAccountHome: accountHome });
       const first = await executeRehomePlan(plan, ops, uidGid);
       expect(first[0]?.status).toBe("moved");
@@ -864,7 +867,7 @@ describe("install-preflight Build 2 re-home custody real-ops fixtures", () => {
       await mkdir(dirname(sourcePath), { recursive: true });
       await writeFile(sourcePath, "VERSIONED_BACKUP_CONTENT");
 
-      const ops = realRehomeOps({ backupRoot });
+      const ops = realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }, { backupRoot });
       const { backupPath } = await ops.backup(sourcePath);
       const legacyBak = `${backupRoot}${sourcePath}.bak`;
       await mkdir(dirname(legacyBak), { recursive: true });
@@ -897,7 +900,7 @@ describe("install-preflight Build 2 re-home custody real-ops fixtures", () => {
       const backupRoot = join(tmpRoot, "backups");
       const sourcePath = join(tmpRoot, "operator", ".hermes", "config.yaml");
       await mkdir(dirname(sourcePath), { recursive: true });
-      const ops = realRehomeOps({ backupRoot });
+      const ops = realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }, { backupRoot });
       let firstBackupName: string | undefined;
 
       for (let i = 0; i < 12; i++) {
@@ -932,7 +935,7 @@ describe("install-preflight Build 2 re-home custody real-ops fixtures", () => {
       await writeFile(sourcePath, "REAL_CONFIG_WITH_SECRET=three");
       await writeFile(join(dataVaultPath, "blocked.db"), "tcc-vault");
 
-      const ops = realRehomeOps({ backupRoot });
+      const ops = realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }, { backupRoot });
       const plan = planRehome(singleConfigAdapter(), { operatorHome, newAccountHome: accountHome });
       await executeRehomePlan(plan, ops, uidGid);
       const chownReport = await ops.chown(accountHome, uidGid.uid, uidGid.gid);
@@ -946,7 +949,7 @@ describe("install-preflight Build 2 re-home custody real-ops fixtures", () => {
   });
 });
 
-describe("wrap/auto-provision real-ops chokepoint: realRehomeOps().restore conflict handling (fix R6)", () => {
+describe("wrap/auto-provision real-ops chokepoint: realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }).restore conflict handling (fix R6)", () => {
   let tmpRoot: string;
 
   async function makeTmp(): Promise<string> {
@@ -961,7 +964,7 @@ describe("wrap/auto-provision real-ops chokepoint: realRehomeOps().restore confl
       await mkdir(join(tmpRoot, "dest"), { recursive: true });
       await writeFile(destPath, "moved-content");
 
-      const ops = realRehomeOps();
+      const ops = realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() });
       const result = await ops.restore(destPath, sourcePath);
 
       expect(result.restored).toBe(true);
@@ -987,7 +990,7 @@ describe("wrap/auto-provision real-ops chokepoint: realRehomeOps().restore confl
       // the original source path WHILE the secret was re-homed.
       await writeFile(sourcePath, "operators-recreated-data-must-survive");
 
-      const ops = realRehomeOps();
+      const ops = realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() });
       const result = await ops.restore(destPath, sourcePath);
 
       // The restore must report a conflict, not a clean "restored: true".
@@ -1015,7 +1018,7 @@ describe("wrap/auto-provision real-ops chokepoint: realRehomeOps().restore confl
       await writeFile(sourcePath, "operators-recreated-data-v2");
 
       // destPath does not exist at all (simulates a prior partial rollback
-      // already having moved it away) -- realRehomeOps().restore falls back
+      // already having moved it away) -- realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }).restore falls back
       // to the hardcoded backup root, which will also not exist here, so
       // this specific scenario (destPath gone AND no backup) exercises the
       // "no conflict, but restored: false" honest-failure branch instead;
@@ -1024,7 +1027,7 @@ describe("wrap/auto-provision real-ops chokepoint: realRehomeOps().restore confl
       // plus code-level symmetry (this test documents the non-root-testable
       // boundary rather than skip coverage silently).
       const destPath = join(tmpRoot, "dest-that-does-not-exist", "secret.env");
-      const ops = realRehomeOps();
+      const ops = realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() });
       const result = await ops.restore(destPath, sourcePath);
 
       // destPath is gone and there is no real /var/root backup reachable in
@@ -1053,7 +1056,7 @@ describe("wrap/auto-provision real-ops chokepoint: realRehomeOps().restore confl
       await mkdir(sourcePath, { recursive: true });
       await writeFile(join(sourcePath, "recreated.json"), "operator-recreated");
 
-      const ops = realRehomeOps();
+      const ops = realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() });
       const result = await ops.restore(destPath, sourcePath);
 
       expect(result.restored).toBe(false);
@@ -1087,7 +1090,7 @@ describe("wrap/auto-provision real-ops chokepoint: realRehomeOps().restore confl
       // left THIS path unguarded.
       await writeFile(preexistingConflictPath, "PRIOR-CONFLICT-DATA-MUST-SURVIVE");
 
-      const ops = realRehomeOps();
+      const ops = realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() });
       const result = await ops.restore(destPath, sourcePath);
 
       expect(result.restored).toBe(false);
@@ -1122,7 +1125,7 @@ describe("wrap/auto-provision real-ops chokepoint: realRehomeOps().restore confl
       await writeFile(`${sourcePath}.restored-conflict`, "prior-conflict-0");
       await writeFile(`${sourcePath}.restored-conflict.1`, "prior-conflict-1");
 
-      const ops = realRehomeOps();
+      const ops = realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() });
       const result = await ops.restore(destPath, sourcePath);
 
       expect(result.restored).toBe(false);
@@ -1159,7 +1162,7 @@ describe("wrap/auto-provision real-ops chokepoint: realRehomeOps().restore confl
       // way, so this test documents the boundary rather than skip coverage
       // silently, matching the existing R6 backup-fallback test's own note.
       const destPath = join(tmpRoot, "dest-that-does-not-exist", "secret.env");
-      const ops = realRehomeOps();
+      const ops = realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() });
       const result = await ops.restore(destPath, sourcePath);
 
       expect(result.restored).toBe(false);
@@ -1188,7 +1191,7 @@ describe("wrap/auto-provision real-ops chokepoint: realRehomeOps().restore confl
       // lstat (round-5 fix) sees the symlink itself and treats it as occupied.
       await symlink(join(tmpRoot, "nonexistent-target"), conflictBase);
 
-      const ops = realRehomeOps();
+      const ops = realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() });
       const result = await ops.restore(destPath, sourcePath);
 
       expect(result.restored).toBe(false);
@@ -1217,7 +1220,7 @@ describe("wrap/auto-provision real-ops chokepoint: realRehomeOps().restore confl
       await writeFile(backupPath, "backup-copy-content");
 
       const destPath = join(tmpRoot, "dest-that-does-not-exist", "secret.env");
-      const ops = realRehomeOps({ backupRoot });
+      const ops = realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }, { backupRoot });
       const result = await ops.restore(destPath, sourcePath, backupPath);
 
       expect(result.restored).toBe(true);
@@ -1240,7 +1243,7 @@ describe("wrap/auto-provision real-ops chokepoint: realRehomeOps().restore confl
       await writeFile(sourcePath, "operators-recreated-data-fallback-conflict");
 
       const destPath = join(tmpRoot, "dest-that-does-not-exist", "secret.env");
-      const ops = realRehomeOps({ backupRoot });
+      const ops = realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }, { backupRoot });
       const result = await ops.restore(destPath, sourcePath, backupPath);
 
       expect(result.restored).toBe(false);
@@ -1266,7 +1269,7 @@ describe("wrap/auto-provision real-ops chokepoint: realRehomeOps().restore confl
       await writeFile(preexistingConflictPath, "PRIOR-FALLBACK-CONFLICT-DATA");
 
       const destPath = join(tmpRoot, "dest-that-does-not-exist", "secret.env");
-      const ops = realRehomeOps({ backupRoot });
+      const ops = realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }, { backupRoot });
       const result = await ops.restore(destPath, sourcePath, backupPath);
 
       expect(result.restored).toBe(false);
@@ -1295,7 +1298,7 @@ describe("wrap/auto-provision real-ops chokepoint: realRehomeOps().restore confl
       await symlink(realTarget, backupPath);
       const destPath = join(tmpRoot, "dest-that-does-not-exist", "secret.env");
 
-      const result = await realRehomeOps({ backupRoot }).restore(destPath, sourcePath, backupPath);
+      const result = await realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }, { backupRoot }).restore(destPath, sourcePath, backupPath);
 
       expect(result.restored).toBe(true);
       // The credential must round-trip as a SYMLINK, NOT a dereferenced plain
@@ -2501,7 +2504,7 @@ describe("wrap/auto-provision real-ops chokepoint: symlink-safe recursive chmod/
       const uid = process.getuid?.() ?? 0;
       const gid = process.getgid?.() ?? 0;
       // restoreCustody runs chmodRecursive + chownRecursive on the tree.
-      await realRehomeOps().restoreCustody(tree, uid, gid);
+      await realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }).restoreCustody(tree, uid, gid);
 
       // The outside file's mode MUST be unchanged (0644): the pre-fix
       // stat-follows-symlink code would have chmod'd it to 0600 through the
@@ -2529,7 +2532,7 @@ describe("wrap/auto-provision real-ops chokepoint: symlink-safe recursive chmod/
 
       const uid = process.getuid?.() ?? 0;
       const gid = process.getgid?.() ?? 0;
-      await realRehomeOps().restoreCustody(tree, uid, gid);
+      await realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }).restoreCustody(tree, uid, gid);
 
       // The file under the outside dir must be untouched (0644): the pre-fix
       // code would have readdir'd through the symlink-to-dir and chmod'd it.
@@ -2866,7 +2869,7 @@ describe("wrap/auto-provision real-ops chokepoint: round-2 symlink residuals (R2
       // ENOENT and skips the reverse-move; lstat (R2-1 fix) sees the link.
       await symlink("./real.txt", destPath);
 
-      const result = await realRehomeOps().restore(destPath, sourcePath);
+      const result = await realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }).restore(destPath, sourcePath);
 
       // The link is faithfully restored to sourcePath as a SYMLINK (not a
       // plain file from the backup), reported restored:true, and the moved
@@ -2920,7 +2923,7 @@ describe("wrap/auto-provision real-ops chokepoint: backup() shape handling (fix 
 
       // Pre-fix this threw `ERR_OUT_OF_RANGE` (fs.cp mode:0o700 is an invalid
       // copy-flag), so the directory-backup branch was dead on arrival.
-      const { backupPath } = await realRehomeOps({ backupRoot }).backup(srcDir);
+      const { backupPath } = await realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }, { backupRoot }).backup(srcDir);
 
       expect(await readFile(join(backupPath, "token.json"), "utf8")).toBe("oauth-token");
       // M4 custody modes: dir 0700, file inside 0600.
@@ -2937,7 +2940,7 @@ describe("wrap/auto-provision real-ops chokepoint: backup() shape handling (fix 
       const backupRoot = join(tmpRoot, "backups");
       const srcFile = join(tmpRoot, "secret.env");
       await writeFile(srcFile, "LLM_KEY=abc");
-      const { backupPath } = await realRehomeOps({ backupRoot }).backup(srcFile);
+      const { backupPath } = await realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }, { backupRoot }).backup(srcFile);
       expect(await readFile(backupPath, "utf8")).toBe("LLM_KEY=abc");
       expect((await stat(backupPath)).mode & 0o777).toBe(0o600);
     } finally {
@@ -2958,7 +2961,7 @@ describe("wrap/auto-provision real-ops chokepoint: backup() shape handling (fix 
       const linkSrc = join(tmpRoot, "link-creds");
       await symlink(realDir, linkSrc);
 
-      const { backupPath } = await realRehomeOps({ backupRoot }).backup(linkSrc);
+      const { backupPath } = await realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }, { backupRoot }).backup(linkSrc);
 
       const st = await lstat(backupPath);
       expect(st.isSymbolicLink()).toBe(true);
@@ -2979,7 +2982,7 @@ describe("wrap/auto-provision real-ops chokepoint: backup() shape handling (fix 
       const linkSrc = join(tmpRoot, "link-creds");
       await symlink(realDir, linkSrc);
 
-      const ops = realRehomeOps({ backupRoot });
+      const ops = realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }, { backupRoot });
       const first = await ops.backup(linkSrc);
       // Second backup (the "re-run to retry" path) must NOT reject with EEXIST
       // -- the rm-first (R5-1) makes every branch idempotent.
@@ -3006,7 +3009,7 @@ describe("wrap/auto-provision real-ops chokepoint: backup() shape handling (fix 
       await mkdir(dirname(backupPath), { recursive: true });
       await symlink(victim, backupPath);
 
-      const { backupPath: returned } = await realRehomeOps({ backupRoot }).backup(srcFile);
+      const { backupPath: returned } = await realRehomeOps({ home: tmpRoot, uid: process.getuid!(), gid: process.getgid!() }, { backupRoot }).backup(srcFile);
 
       // The backup is now a REAL file holding the secret (not a symlink); the
       // secret was NOT written through the link, and the victim is untouched.

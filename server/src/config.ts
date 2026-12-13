@@ -1,13 +1,16 @@
+import { readOperatorFile } from "./storage/operator-read.js";
+import { resolveFortressCreateOwner } from "./castle-wall/runtime/fortress-create-owner.js";
+import { operatorChange, filesystemOperator, isPrivilegedFilesystemParent } from "./storage/operator-fs.js";
+import { writeFileCustody } from "./storage/custody-fs.js";
 /**
  * Sanctuary MCP Server — Configuration
  *
  * Loads and validates server configuration from file or environment variables.
  */
 
-import { mkdir, stat, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { randomBytes } from "node:crypto";
 import { ConfigLoadError } from "./errors/config-error.js";
 import { assertHermeticStoragePath } from "./paths.js";
 import { withPathLock, CROSS_PROCESS_LOCK_TIMEOUT_MS } from "./storage/cross-process-lock.js";
@@ -420,7 +423,7 @@ export async function loadConfig(
   const path = configPath ?? join(storagePath, "sanctuary.json");
 
   try {
-    const raw = await readFile(path, "utf-8");
+    const raw = await readOperatorFile(path, "utf-8", resolveFortressCreateOwner({ fortressPath: dirname(path) }));
     // An empty or whitespace-only file is not corruption: it is almost always
     // the truncate-before-write window of a concurrent writer (saveConfig from
     // another process, or a parallel test that shares a config path). The
@@ -538,7 +541,7 @@ function isConfigValueError(err: unknown): boolean {
 async function quarantineConfigFile(path: string): Promise<string | undefined> {
   const quarantinedPath = `${path}.corrupted.${new Date().toISOString()}`;
   try {
-    await rename(path, quarantinedPath);
+    await operatorChange({ op: "rename", path, base: dirname(path), destination: quarantinedPath, destinationBase: dirname(path) }, filesystemOperator(path));
     return quarantinedPath;
   } catch {
     // Best-effort. A concurrent reader may have already quarantined or removed
@@ -584,18 +587,8 @@ export async function saveConfig(
 
 async function writeConfigAtomically(path: string, config: object): Promise<void> {
   assertHermeticStoragePath(dirname(path));
-  const tmpPath = `${path}.tmp.${process.pid}.${randomBytes(6).toString("hex")}`;
-  try {
-    // Create the temp file 0o600 from the start so the secret-bearing config
-    // is never briefly world-readable.
-    await writeFile(tmpPath, JSON.stringify(config, null, 2), { mode: 0o600 });
-    await rename(tmpPath, path);
-  } catch (err) {
-    // Never leave a partial temp file behind, on a write OR a rename failure
-    // (e.g. ENOSPC mid-write). Cleanup is itself best-effort.
-    await rm(tmpPath, { force: true }).catch(() => {});
-    throw err;
-  }
+  // Root publication declares its operator boundary; non-root servers retain their existing storage aliases.
+  await writeFileCustody(path, JSON.stringify(config, null, 2), { mode: 0o600, fortressBase: isPrivilegedFilesystemParent() ? dirname(path) : undefined, createParent: false });
 }
 
 /** The config lock name must match checkSessionBinding in cli/doctor.ts and predictNextStartBinding in agent-native/session-binding.ts. */
@@ -617,7 +610,7 @@ function validSessionBinding(value: unknown): boolean {
 export async function readFortressConfig(configFilePath: string): Promise<ConfigObject> {
   let raw: string;
   try {
-    raw = await readFile(configFilePath, "utf-8");
+    raw = await readOperatorFile(configFilePath, "utf-8", resolveFortressCreateOwner({ fortressPath: dirname(configFilePath) }));
   } catch (error) {
     if (isErrno(error, "ENOENT")) return {};
     throw error;
@@ -1478,11 +1471,9 @@ export type FreshFortress = Readonly<{ [FRESH_FORTRESS]: Readonly<{ dev: number;
 /** Create the directory and return evidence only when this call created it. */
 export async function createFreshFortress(path: string): Promise<FreshFortress | undefined> {
   assertHermeticStoragePath(path);
-  // Only mkdir's own result proves this invocation created the fortress; owner-only mode grants its owner all directory permissions.
-  const created = await mkdir(path, { recursive: true, mode: 0o700 });
-  if (created === undefined) return undefined;
-  const { dev, ino } = await stat(path);
-  return Object.freeze({ [FRESH_FORTRESS]: Object.freeze({ dev, ino }) });
+  // Only the operator's directory creation result can establish fresh-fortress evidence.
+  const created = await operatorChange({ op: "fresh", path, base: path, mode: 0o700 }, filesystemOperator(path)) as { dev: number; ino: number } | undefined;
+  return created === undefined ? undefined : Object.freeze({ [FRESH_FORTRESS]: Object.freeze(created) });
 }
 
 /** Creation evidence must match the seed-success callers in wrap/init.ts and wrap/cli.ts. */

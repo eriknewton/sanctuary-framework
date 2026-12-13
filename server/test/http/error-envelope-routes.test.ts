@@ -320,13 +320,13 @@ describe("exact stored lift-refusal tuples", () => {
   it("the local allowed-refusal writer aborts or scrubs transport faults", async () => {
     const f = await liftFixture();
     try {
-      const probe = await f.enqueue(); f.setStatus("active");
+      const probe = await f.enqueue(); await f.setStatus("active"); // Fixture observations follow completed custody writes.
       expect((await f.call(`/api/hub/inbox/${probe}/approve`)).json()).toEqual({
         ok: false, error: "HubCapabilityError", detail: refusalDetail(LIFT_REASONS[0]),
       });
-      f.setStatus("locked_down");
+      await f.setStatus("locked_down"); // Fixture observations follow completed custody writes.
       for (const started of [false, true]) {
-        const id = await f.enqueue(); f.setStatus("active");
+        const id = await f.enqueue(); await f.setStatus("active"); // Fixture observations follow completed custody writes.
         const reply = new ApprovalReply();
         if (started) vi.spyOn(reply, "end").mockImplementationOnce(() => { throw new Error(LEAKY_MESSAGE); });
         else vi.spyOn(reply, "writeHead").mockImplementationOnce(() => { throw new Error(LEAKY_MESSAGE); });
@@ -335,7 +335,7 @@ describe("exact stored lift-refusal tuples", () => {
         if (started) { expect(reply.destroyed).toBe(true); expect(reply.chunks).toEqual([]); }
         else expect(reply.json()).toEqual({ error: "internal_error" });
         expect(JSON.stringify(log.mock.calls)).not.toContain(LEAKY_MESSAGE);
-        vi.restoreAllMocks(); f.setStatus("locked_down");
+        vi.restoreAllMocks(); await f.setStatus("locked_down"); // Fixture observations follow completed custody writes.
       }
     } finally { await f.close(); }
   });

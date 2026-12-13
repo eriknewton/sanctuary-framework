@@ -1,3 +1,7 @@
+import { readDescriptorBytesBounded } from "../storage/custody-fs.js";
+/** Sixty-four KiB bounds a recovery output record including explanatory copy. */
+const RECOVERY_OUTPUT_MAX_BYTES = 64 * 1024;
+import { operatorChange, filesystemOperator, isPrivilegedFilesystemParent } from "../storage/operator-fs.js";
 /**
  * Secret disclosure (Finding U + Finding X / v1.1.1 + v1.1.3 hotfixes)
  *
@@ -35,7 +39,7 @@ import {
   statSync,
 } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { access, link, lstat, mkdir, open, readdir, unlink } from "node:fs/promises";
+import { access, lstat, open, readdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline/promises";
 
@@ -382,20 +386,17 @@ export async function preflightRecoveryKeyOutputFile(
 async function prepareRecoveryOutputParent(filePath: string): Promise<string> {
   const parent = dirname(filePath);
   let parentExisted = true;
-  try {
-    await lstat(parent);
-  } catch (err) {
-    if (!isMissingPathError(err)) throw err;
+  let handle;
+  try { handle = await openRecoveryOutputParentNoFollow(parent); }
+  catch (error) {
+    if (!isMissingPathError(error)) throw error;
     parentExisted = false;
+    await operatorChange({ op: "mkdir", path: parent, base: parent, mode: 0o700 }, filesystemOperator(parent));
+    handle = await openRecoveryOutputParentNoFollow(parent);
   }
-  await mkdir(parent, { recursive: true, mode: 0o700 });
   await assertRecoveryOutputParentSafe(parent, {
-    // Sanctuary owns exactly two kinds of parent: one it just created, and its
-    // own staging directory. Everything else belongs to the operator and is
-    // inspected, never rewritten.
-    mayTighten:
-      !parentExisted || basename(parent) === AGENT_GUIDED_RECOVERY_DIRNAME,
-  });
+    mayTighten: !parentExisted || basename(parent) === AGENT_GUIDED_RECOVERY_DIRNAME,
+  }, handle);
   return parent;
 }
 
@@ -442,6 +443,7 @@ async function prepareRecoveryOutputParent(filePath: string): Promise<string> {
 async function assertRecoveryOutputParentSafe(
   parent: string,
   opts: { mayTighten: boolean },
+  handle: Awaited<ReturnType<typeof open>>,
 ): Promise<void> {
   // Every check AND the mode change run against ONE directory descriptor, not
   // against the path: `lstat` then `chmod` is two lookups, and an attacker who
@@ -450,7 +452,6 @@ async function assertRecoveryOutputParentSafe(
   // non-directory last component at open time; fstat/fchmod on the resulting
   // fd cannot be redirected afterwards. Must match the no-follow directory
   // open in `openExistingDirectoryNoFollow`, server/src/storage/custody-fs.ts.
-  const handle = await openRecoveryOutputParentNoFollow(parent);
   try {
     const before = await handle.stat();
     if (!before.isDirectory()) {
@@ -458,7 +459,7 @@ async function assertRecoveryOutputParentSafe(
         `Recovery key output parent is not a stable directory: ${parent}`,
       );
     }
-    const uid = process.getuid?.();
+    const uid = filesystemOperator(parent).uid;
     if (uid !== undefined && before.uid !== uid) {
       throw new Error(
         `Recovery key output parent ${parent} is owned by uid ${before.uid}, not by this ` +
@@ -486,7 +487,8 @@ async function assertRecoveryOutputParentSafe(
       // the regression this branch exists to prevent.
       return;
     }
-    await handle.chmod(0o700);
+    if (isPrivilegedFilesystemParent()) await operatorChange({ op: "mode", path: parent, base: parent, mode: 0o700 }, filesystemOperator(parent));
+    else await handle.chmod(0o700);
     const after = await handle.stat();
     if (
       !after.isDirectory() ||
@@ -634,23 +636,28 @@ async function writeCustomRecoveryOutputFile(
   let finalPublished = false;
   let publicationAttempted = false;
   try {
-    handle = await open(stagePath, flags, 0o600);
-    stageCreated = true;
-    await handle.writeFile(content, { encoding: "utf-8" });
-    await handle.sync();
-    await handle.close();
-    handle = undefined;
+    if (isPrivilegedFilesystemParent()) {
+      await operatorChange({ op: "exclusive", path: stagePath, base: parent, data: content, mode: 0o600 }, filesystemOperator(parent));
+      stageCreated = true;
+    } else {
+      handle = await open(stagePath, flags, 0o600);
+      stageCreated = true;
+      await handle.writeFile(content, { encoding: "utf-8" });
+      await handle.sync();
+      await handle.close();
+      handle = undefined;
+    }
     await faultAfter?.("stage-synced");
 
     publicationAttempted = true;
-    await link(stagePath, filePath);
+    await operatorChange({ op: "link", path: stagePath, base: parent, destination: filePath, destinationBase: parent }, filesystemOperator(parent));
     finalPublished = true;
     await faultAfter?.("final-linked");
     const directory = await open(parent, "r");
     try {
       await directory.sync();
       await faultAfter?.("directory-synced");
-      await unlink(stagePath);
+      await operatorChange({ op: "unlink", path: stagePath, base: parent, missingOk: true }, filesystemOperator(parent));
       stageCreated = false;
       await directory.sync();
     } finally {
@@ -679,7 +686,7 @@ async function writeCustomRecoveryOutputFile(
     // link(2) has published the final inode, retain any stage alias on failure:
     // it is a crash-recovery signal and preflight will fail closed around it.
     if (stageCreated && !finalPublished) {
-      await unlink(stagePath).catch(() => undefined);
+      await operatorChange({ op: "unlink", path: stagePath, base: parent, missingOk: true }, filesystemOperator(parent)).catch(() => undefined);
     }
   }
   return true;
@@ -920,6 +927,8 @@ async function writeSecretFile(opts: {
     opts.copy.fileBody;
 
   if (opts.owner) {
+    const operator = filesystemOperator(filePath);
+    if (operator.uid !== opts.owner.uid || operator.gid !== opts.owner.gid) throw new Error(`Recovery output operator does not match declared custody at ${filePath}`);
     if (!opts.ownerBase) {
       throw new Error("recovery output owner requires an ownerBase containment root");
     }
@@ -939,26 +948,6 @@ async function writeSecretFile(opts: {
     opts.__testFaultAfterCustomOutputStage,
     opts.failIfExists === true,
   );
-  if (written && opts.owner) {
-    // The stage and final path are hard links to the same inode. Chowning the
-    // published final therefore applies to the durable object created above.
-    const handle = await open(
-      filePath,
-      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
-    );
-    try {
-      await handle.chown(opts.owner.uid, opts.owner.gid);
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    const directory = await open(dirname(filePath), "r");
-    try {
-      await directory.sync();
-    } finally {
-      await directory.close();
-    }
-  }
   return { filePath, written };
 }
 
@@ -1089,26 +1078,19 @@ export async function reconcileRotationRecoveryKeyFile(
   }> = [];
   for (const name of [...new Set(names)]) {
     const path = join(parent, name);
-    const stats = await lstat(path, { bigint: true }).catch((error) => {
-      if (isMissingPathError(error)) return null;
-      throw error;
-    });
-    if (stats === null) continue;
-    if (
-      stats.isSymbolicLink() || !stats.isFile()
-      || Number(stats.mode) & 0o077
-      || (authority.file_dev !== null && String(stats.dev) !== authority.file_dev)
-      || (authority.file_ino !== null && String(stats.ino) !== authority.file_ino)
-    ) {
-      throw new Error(`Recovery output inode is not the authenticated pending file: ${path}`);
-    }
-    const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    let handle;
+    try { handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+    catch (error) { if (isMissingPathError(error)) continue; throw error; }
     try {
-      const heldBefore = await handle.stat({ bigint: true });
-      if (!sameBigintIdentity(heldBefore, String(stats.dev), String(stats.ino))) {
-        throw new Error("Recovery output inode changed during open");
+      const stats = await handle.stat({ bigint: true });
+      // Reconciliation reads only the authorized operator inode through its verified, bounded descriptor.
+      if (!stats.isFile() || Number(stats.uid) !== filesystemOperator(parent).uid
+        || Number(stats.mode) & 0o077
+        || (authority.file_dev !== null && String(stats.dev) !== authority.file_dev)
+        || (authority.file_ino !== null && String(stats.ino) !== authority.file_ino)) {
+        throw new Error(`Recovery output inode is not the authenticated pending file: ${path}`);
       }
-      const bytes = await handle.readFile();
+      const bytes = await readDescriptorBytesBounded(handle, path, RECOVERY_OUTPUT_MAX_BYTES);
       const heldAfter = await handle.stat({ bigint: true });
       if (!sameBigintIdentity(heldAfter, String(stats.dev), String(stats.ino))) {
         throw new Error("Recovery output inode changed during verification");
@@ -1141,7 +1123,7 @@ export async function reconcileRotationRecoveryKeyFile(
     if (!sameBigintIdentity(named, candidate.dev, candidate.ino)) {
       throw new Error("Recovery output inode changed before cleanup");
     }
-    await unlink(candidate.path);
+    await operatorChange({ op: "unlink", path: candidate.path, base: parent, missingOk: true }, filesystemOperator(parent));
   }
   const parentAfter = await recoveryOutputParentIdentity(filePath);
   if (

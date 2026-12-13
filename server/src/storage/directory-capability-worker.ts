@@ -1,3 +1,4 @@
+import { refuseRootLeftover } from "./operator-fs-operations.js";
 /**
  * Darwin directory-capability worker.
  *
@@ -92,6 +93,11 @@ async function mkdirRelative(relativePath: string, mode: number, strictDurabilit
     relativePath.split(sep).some((part) => part === "" || part === "." || part === "..")
   ) {
     throw new Error("directory-capability mkdir path must be normalized and relative");
+  }
+  let checked = ".";
+  for (const part of relativePath.split(sep)) {
+    checked = join(checked, part);
+    await refuseRootLeftover(checked);
   }
   if (strictDurability) {
     // The forwarded strict binding supplies cwd authority and every child barrier retains its captured descriptor.
@@ -323,6 +329,7 @@ async function perform(
     }
     case "writeFileStrict":
     case "writeFile":
+      await refuseRootLeftover(singleFileName(a[0]));
       await writeFileCustodyWithDurability(singleFileName(a[0]), bytes(a[1]), {
         mode: a[2] === undefined ? 0o600 : Number(a[2]),
         // Must match writeStableFortressFile in filesystem.ts.
@@ -333,6 +340,7 @@ async function perform(
       return null;
     case "deleteFile": {
       const name = singleFileName(a[0]);
+      await refuseRootLeftover(name);
       try {
         const current = await lstat(name);
         if (current.isSymbolicLink() || !current.isFile()) {
@@ -376,6 +384,11 @@ async function main(): Promise<void> {
   if (owner && (!Number.isSafeInteger(owner.uid) || !Number.isSafeInteger(owner.gid))) {
     throw new Error("invalid directory-capability owner identity");
   }
+  // A declared owner is the launch identity; this executor never changes process credentials.
+  if (process.geteuid?.() === 0 || (owner && (process.getuid?.() !== owner.uid || process.geteuid?.() !== owner.uid || process.getgid?.() !== owner.gid || process.getegid?.() !== owner.gid || process.getgroups === undefined || process.getgroups().some(group => group !== owner.gid)))) {
+    throw new Error("directory-capability worker requires its declared non-root operator identity");
+  }
+  if (owner) await refuseRootLeftover(".");
   const storage = createDirectoryCapabilityWorkerStorage(".", owner);
   process.on("message", (raw: Request) => {
     void (async () => {

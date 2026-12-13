@@ -16,7 +16,7 @@ import {
 import { createConnection } from "node:net";
 import { createInterface } from "node:readline";
 import { createHash, randomBytes as nodeRandomBytes } from "node:crypto";
-import { lstat, mkdir, open, readFile, readdir, stat, unlink } from "node:fs/promises";
+import { lstat, open, readFile, readdir, stat } from "node:fs/promises";
 import { constants as fsConstants, readFileSync as nodeReadFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -157,6 +157,7 @@ import {
   ED25519_PRIVATE_KEY_BYTES,
   ED25519_PUBLIC_KEY_BYTES,
 } from "../core/crypto-suite-registry.js";
+import { operatorChange, filesystemOperator, isPrivilegedFilesystemParent } from "../storage/operator-fs.js";
 
 export { requestPolicyReload, type PolicyReloadResult };
 
@@ -1281,7 +1282,7 @@ export async function runProvisionPinAlreadyLocked(
     const storagePath = resolveFortressArg(parsed.fortress, env);
     const pubPath = join(storagePath, CASTLE_PINNED_PUBKEY);
     const privPath = join(storagePath, CASTLE_PINNED_PRIVKEY);
-    await mkdir(storagePath, { recursive: true, mode: 0o700 });
+    await operatorChange({ op: "mkdir", path: storagePath, base: storagePath, mode: 0o700 }, filesystemOperator(storagePath));
     if (masterKey === undefined) {
       throw new Error("provision-pin requires an already-authenticated master");
     }
@@ -1577,18 +1578,19 @@ async function readOptionalFile(
       );
       try {
         const before = await handle.stat();
-        const uid = process.getuid?.();
+        const uid = filesystemOperator(path).uid;
         if (
           !before.isFile() ||
           before.nlink !== 1 ||
           uid === undefined ||
           before.uid !== uid
         ) {
-          throw new Error(`Pinned public key at ${path} is not a uid-owned, single-link regular file.`);
+          throw new Error(`Pinned public key at ${path} is not a uid-owned, single-link regular file (uid ${before.uid}, links ${before.nlink}); run sanctuary castle-wall repair-custody for root-owned entries, or inspect other ownership before retrying.`);
         }
         const mode = before.mode & 0o777;
         if (mode === 0o644) {
-          await handle.chmod(0o600);
+          if (isPrivilegedFilesystemParent()) await operatorChange({ op: "mode", path, base: dirname(path), mode: 0o600 }, filesystemOperator(path));
+          else await handle.chmod(0o600);
           await handle.sync();
         } else if (mode !== 0o600) {
           throw new Error(`Pinned public key at ${path} has unsafe mode ${mode.toString(8)}; expected 0600.`);
@@ -1624,21 +1626,7 @@ async function writeExclusiveDurableFile(
   data: string | Uint8Array,
   mode: number,
 ): Promise<void> {
-  const noFollow = fsConstants.O_NOFOLLOW ?? 0;
-  const handle = await open(
-    path,
-    fsConstants.O_WRONLY |
-      fsConstants.O_CREAT |
-      fsConstants.O_EXCL |
-      noFollow,
-    mode,
-  );
-  try {
-    await handle.writeFile(data);
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
+  await operatorChange({ op: "exclusive", path, base: dirname(path), data, mode }, filesystemOperator(path));
   const directory = await open(dirname(path), "r");
   try {
     await directory.sync();
@@ -4243,6 +4231,7 @@ async function writeAgentOriginDescriptor(
   const originPath = agentOriginDescriptorPath(fortressPath);
   try {
     await writeFileCustody(originPath, JSON.stringify(validated, null, 2) + "\n", {
+      fortressBase: fortressPath,
       mode: 0o600,
       parentMode: 0o700,
       ...(owner !== undefined ? { owner, ownerBase: fortressPath } : {}),
@@ -4547,7 +4536,7 @@ export function makeLaunchServicesHostAppInvoke(
     } catch {
       raw = "";
     } finally {
-      await unlink(reportPath).catch(() => undefined);
+      await operatorChange({ op: "unlink", path: reportPath, base: dirname(reportPath), missingOk: true }, filesystemOperator(reportPath)).catch(() => undefined);
     }
 
     if (!raw.trim()) {
@@ -5528,7 +5517,7 @@ async function writeLeaseStatusBestEffort(
     await writeFileCustody(
       leaseStatusPath(fortressPath),
       JSON.stringify(lease, null, 2) + "\n",
-      { mode: 0o600, createParent: false },
+      { mode: 0o600, createParent: false, fortressBase: fortressPath },
     );
   } catch {
     // Advisory-only status surface; enforcement rides authenticated IPC.

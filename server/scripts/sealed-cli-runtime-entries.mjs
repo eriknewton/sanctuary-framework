@@ -44,6 +44,8 @@ export const SEALED_CLI_RUNTIME_DIST_ENTRIES = Object.freeze([
   // tsup entries (server/tsup.config.ts `entry`): the ESM output of each.
   Object.freeze({ path: "cli.js", kind: "file", source: "tsup" }),
   Object.freeze({ path: "directory-capability-worker.js", kind: "file", source: "tsup" }),
+  // Must match operator-fs-worker in server/tsup.config.ts.
+  Object.freeze({ path: "operator-fs-worker.js", kind: "file", source: "tsup" }),
   Object.freeze({ path: "response-worker.js", kind: "file", source: "tsup" }),
   Object.freeze({ path: "index.js", kind: "file", source: "tsup" }),
   Object.freeze({ path: "linux-policy-sign.js", kind: "file", source: "tsup" }),

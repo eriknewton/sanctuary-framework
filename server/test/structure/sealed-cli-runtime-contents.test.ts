@@ -1,3 +1,4 @@
+// fail-before-exempt: workflow contract check against .github/workflows/castle-wall-macos-release.yml outside server/src.
 // fail-before-exempt: simplification: Wave 1B feature museum excision
 // fail-before-exempt: simplification: Wave 1A feature museum excision
 
@@ -332,6 +333,7 @@ describe("sealed Castle Wall CLI runtime: whole-set parity", () => {
   it("the release workflow runs the shared gate at both verification sites and no bare test -d", () => {
     const gateCalls = releaseWorkflow.match(/sealed-cli-runtime-assert\.mjs "\$(?:CLI_RUNTIME|ARTIFACT_CLI_RUNTIME)\/dist"/g) ?? [];
     expect(gateCalls).toHaveLength(2);
+    expect(releaseWorkflow).not.toContain("test -d dist/templates");
     for (const variable of ["CLI_RUNTIME", "ARTIFACT_CLI_RUNTIME"]) {
       expect(releaseWorkflow).toContain(`test -s "$${variable}/dist/directory-capability-worker.js"`);
       // The stage script's link rejections, repeated on the built and the

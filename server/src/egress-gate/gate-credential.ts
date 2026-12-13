@@ -1,3 +1,4 @@
+import { requireSystemDirectory } from "../storage/system-directory.js";
 /**
  * Generation-bound, current-only bearer credential for the exclusive-egress
  * gate (Unified Protect Slice 5 S5-3, folds Codex M5; design 4b).
@@ -434,6 +435,7 @@ export function createFsGateCredentialAuthority(input: {
   fsOps?: GateCredentialFsOps;
 }): GateCredentialAuthority {
   const dir = input.dir ?? GATE_CRED_DIR;
+  requireSystemDirectory(dir, GATE_CRED_DIR);
   const acceptPath = (uid: number): string => gateCredentialAcceptPath(uid, dir);
   const tokenPath = (uid: number): string => gateCredentialTokenPath(uid, dir);
 

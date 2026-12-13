@@ -1,3 +1,4 @@
+import { assertOperatorEntryCustody } from "./custody-fs.js";
 /**
  * Storage permission migration — tightens pre-existing files in
  * ~/.sanctuary/ to owner-only (dirs 0o700, files 0o600).
@@ -15,6 +16,7 @@
 
 import { readdir, lstat, chmod } from "node:fs/promises";
 import { join } from "node:path";
+import { dispatchOperatorChange, filesystemOperator, isPrivilegedFilesystemParent } from "./operator-fs-parent.js";
 
 /**
  * True only for ENOENT (the entry does not exist). This is the ONLY error
@@ -45,6 +47,10 @@ function isBenignMissing(err: unknown): boolean {
  * caller and fails startup closed. See the module header for why.
  */
 export async function tightenStoragePermissions(root: string): Promise<void> {
+  if (isPrivilegedFilesystemParent()) {
+    await dispatchOperatorChange({ op: "tighten", path: root, base: root }, filesystemOperator(root));
+    return;
+  }
   await tightenEntry(root);
 }
 
@@ -63,6 +69,7 @@ async function tightenEntry(path: string): Promise<void> {
     throw err;
   }
 
+  assertOperatorEntryCustody(path, info, true);
   if (info.isSymbolicLink()) {
     return;
   }

@@ -30,13 +30,14 @@
  * acceptance evidence; this module advances no claim.
  */
 
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
   PF_ANCHOR_NAME,
   PF_BASE_CONF_PATH,
+  readPfBaseConfig,
   renderPfMainRulesetHook,
   type PfCommandRunner,
 } from "./pf-anchor.js";
@@ -152,7 +153,7 @@ export async function diffTransientPfRules(
 
   let baseConf: string;
   try {
-    baseConf = await readFile(mainConfPath, "utf8");
+    baseConf = await readPfBaseConfig(mainConfPath);
   } catch (err) {
     throw new Error(
       `drift guard: cannot read base pf config ${mainConfPath} ` +
@@ -165,7 +166,8 @@ export async function diffTransientPfRules(
   // then ask pf to parse-and-print it WITHOUT loading (-n). The rules-file
   // path inside the hook's load line is a placeholder: `-n` never loads the
   // anchor contents, and the anchor CALL rule prints identically regardless.
-  const dir = await mkdtemp(join(tmpdir(), "sanctuary-pf-diff-"));
+  // Continuing: complete staging and successful parse produce a diff; any read, staging or parse refusal throws before repair can use that diff.
+  const dir = await mkdtemp(join(process.geteuid?.() === 0 ? "/var/run" : tmpdir(), "sanctuary-pf-diff-"));
   let normalized: string;
   try {
     const composedPath = join(dir, "expected-main.conf");

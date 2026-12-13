@@ -1,3 +1,4 @@
+import { refuseRootLeftover } from "./operator-fs-operations.js";
 /**
  * Sanctuary MCP Server — Filesystem Storage Backend
  *
@@ -43,7 +44,7 @@
 
 import { isAgentDiscoverySkippedNamespace, isAgentAggregateReservedNamespace } from "./agent-discovery.js";
 import { constants as fsConstants, existsSync, lstatSync } from "node:fs";
-import { link, mkdir, open, opendir, unlink, readdir, stat, lstat } from "node:fs/promises";
+import { link, open, opendir, unlink, readdir, stat, lstat } from "node:fs/promises";
 import { NAMESPACE_DISCOVERY_LIMIT_REMEDIATION, MAX_DISCOVERED_NAMESPACES, MAX_NAMESPACE_DISCOVERY_ENTRIES, StorageReadBoundError, StorageEnumerationBoundError, assertEnumerationBound } from "./interface.js";
 import type { Stats } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -90,6 +91,7 @@ import {
   resolveStorageNamespacePath,
   storageNamespacePathComponent,
 } from "./namespace-component.js";
+import { operatorChange, filesystemOperator, isPrivilegedFilesystemParent } from "./operator-fs.js";
 
 // Starting the source worker requires loading tsx; on a saturated host that
 // handshake can legitimately exceed two seconds even though the child is
@@ -162,6 +164,7 @@ async function writeStableFortressFile(
 }
 
 async function deleteStableFortressFile(root: string, name: string): Promise<boolean> {
+  if (isPrivilegedFilesystemParent()) throw new Error(`Stable deletion at ${root} requires the operator directory worker`);
   const path = stableFortressFilePath(root, name);
   try {
     const current = await lstat(path);
@@ -268,13 +271,14 @@ class DarwinDirectoryCapabilityClient {
     { resolve: (value: unknown) => void; reject: (error: Error) => void }
   >();
   private dead: Error | undefined;
+  private stoppingError: Error | undefined;
 
   private constructor(
     private readonly child: ChildProcess,
     private readonly operationTimeoutMs: number,
   ) {
     child.on("message", (raw: CapabilityResponse) => {
-      if (raw.ready) return;
+      if (raw.ready || this.stoppingError) return;
       if (raw.id === undefined) return;
       const waiter = this.pending.get(raw.id);
       if (!waiter) return;
@@ -288,7 +292,7 @@ class DarwinDirectoryCapabilityClient {
     });
     const fail = (reason: unknown): void => {
       if (this.dead) return;
-      this.dead = new CrossProcessLockError(
+      this.dead = this.stoppingError ?? new CrossProcessLockError(
         `Darwin directory-capability worker was lost: ${reason instanceof Error ? reason.message : String(reason)}`,
         "holder-lost",
       );
@@ -322,13 +326,16 @@ class DarwinDirectoryCapabilityClient {
     const sourceLoader = fromSource
       ? createRequire(import.meta.url).resolve("tsx")
       : undefined;
+    const operator = isPrivilegedFilesystemParent() ? owner ?? filesystemOperator(cwd) : undefined;
+    if (operator && (!Number.isSafeInteger(operator.uid) || !Number.isSafeInteger(operator.gid) || operator.uid <= 0 || operator.gid <= 0)) throw new Error(`Directory worker at ${cwd} requires a non-root operator uid and gid`);
     const child = fork(fromSource ? sourceWorker : builtWorker, [
       identity.dev,
       identity.ino,
-      owner === undefined ? "" : String(owner.uid),
-      owner === undefined ? "" : String(owner.gid),
+      operator === undefined ? "" : String(operator.uid),
+      operator === undefined ? "" : String(operator.gid),
     ], {
       cwd,
+      ...(operator ? { uid: operator.uid, gid: operator.gid } : {}),
       execArgv: [
         ...(sourceLoader ? ["--import", sourceLoader] : []),
         // A fault preload can rewrite worker barriers, so it arrives only from withFilesystemLockTestHooks, and then only inside the test environment.
@@ -377,6 +384,7 @@ class DarwinDirectoryCapabilityClient {
       });
     } catch (error) {
       child.kill("SIGKILL");
+      await client.close();
       throw error;
     }
     return client;
@@ -412,13 +420,14 @@ class DarwinDirectoryCapabilityClient {
       const id = this.nextId++;
       return new Promise<T>((resolve, reject) => {
         const timeout = setTimeout(() => {
-          this.pending.delete(id);
+          if (this.stoppingError) return;
           const error = new CrossProcessLockError(
             `Darwin directory-capability operation '${op}' exceeded its ${this.operationTimeoutMs}ms bound`,
             "holder-lost",
           );
+          this.stoppingError = error;
+          // Every pending request remains live until exit confirms that publication has stopped.
           this.child.kill("SIGKILL");
-          reject(error);
         }, this.operationTimeoutMs);
         this.pending.set(id, {
           resolve: (value) => {
@@ -439,9 +448,8 @@ class DarwinDirectoryCapabilityClient {
           },
           (error) => {
             if (!error) return;
-            this.pending.delete(id);
-            clearTimeout(timeout);
-            reject(error);
+            this.stoppingError = error;
+            this.child.kill("SIGKILL");
           },
         );
       });
@@ -452,7 +460,7 @@ class DarwinDirectoryCapabilityClient {
   }
 
   async close(): Promise<void> {
-    if (this.child.exitCode !== null || this.child.signalCode !== null) return;
+    if (this.child.pid === undefined || this.child.exitCode !== null || this.child.signalCode !== null) return;
     await new Promise<void>((resolve) => {
       const timeout = setTimeout(() => {
         this.child.kill("SIGKILL");
@@ -464,8 +472,7 @@ class DarwinDirectoryCapabilityClient {
       try {
         this.child.disconnect();
       } catch {
-        clearTimeout(timeout);
-        resolve();
+        this.child.kill("SIGKILL");
       }
     });
   }
@@ -594,6 +601,8 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
     return directoryCapabilityWorkerExecutors.has(this);
   }
 
+  get filesystemOwner(): { uid: number; gid: number } | undefined { return this.owner; }
+
   private activeBasePath(): string {
     return this.boundBasePath.getStore()?.basePath ?? this.basePath;
   }
@@ -636,6 +645,20 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
       return capability.client.call<T>(op, args, { boundNamespace: true });
     }
     return capability.client.call<T>(op, [capability.namespace, ...args]);
+  }
+
+  private async callOperatorStorage<T>(namespace: string, op: string, args: unknown[]): Promise<T> {
+    const base = this.activeBasePath();
+    const operator = this.owner ?? filesystemOperator(base);
+    await operatorChange({ op: "mkdir", path: base, base, mode: 0o700 }, operator);
+    if (op !== "delete") await operatorChange({ op: "mkdir", path: encodedNamespacePath(base, namespace), base, mode: 0o700 }, operator);
+    const handle = await open(base, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW);
+    try {
+      const held = await handle.stat();
+      const client = await DarwinDirectoryCapabilityClient.start(base, { dev: String(held.dev), ino: String(held.ino) }, operator);
+      try { return await client.call<T>(op, [namespace, ...args]); }
+      finally { await client.close(); }
+    } finally { await handle.close(); }
   }
 
   private assertCallerNamespace(namespace: string): void {
@@ -704,7 +727,7 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
   ): Promise<T> {
     const strict = (requestedOptions as { [STRICT_NAMESPACE_LOCK]?: true })[STRICT_NAMESPACE_LOCK] === true;
     const nestedInStrictAuthority = this.strictLockLease.getStore()?.strict === true && this.strictLockLease.getStore()?.active === true;
-    let options: Parameters<typeof withPathLock<T>>[3] = { ...requestedOptions };
+    let options: Parameters<typeof withPathLock<T>>[3] = { ...requestedOptions, operator: this.owner ?? requestedOptions.operator };
     if (strict || nestedInStrictAuthority) {
       // Test hooks can bypass lock custody, so neither a strict lock nor a lock nested in strict authority forwards one, in any environment.
       options = withoutTestKeys(options);
@@ -726,7 +749,7 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
         this.namespacePath(namespace),
         lockFileName,
         operation,
-        options,
+        { ...options, operator: this.owner ?? options.operator },
       );
     }
 
@@ -740,9 +763,9 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
     if (strict) {
       expectedParent = await lstat(dirname(this.basePath));
       if (!expectedParent.isDirectory() || expectedParent.isSymbolicLink()) throw new Error("strict root parent must already be a directory");
-      try { await mkdir(this.basePath, { mode: 0o700 }); }
+      try { await operatorChange({ op: "mkdir", path: this.basePath, base: this.basePath, mode: 0o700 }, this.owner ?? filesystemOperator(this.basePath)); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-    } else await mkdir(this.basePath, { recursive: true, mode: 0o700 });
+    } else await operatorChange({ op: "mkdir", path: this.basePath, base: this.basePath, mode: 0o700 }, this.owner ?? filesystemOperator(this.basePath));
     const strictDirectoryFlags = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_DIRECTORY;
     // Strict capture refuses symlinks before granting held directory authority.
     const rootHandle = await open(this.basePath, strict ? strictDirectoryFlags : "r");
@@ -764,7 +787,7 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
       const directoryOnly = typeof fsConstants.O_DIRECTORY === "number"
         ? fsConstants.O_DIRECTORY
         : 0;
-      await mkdir(encodedNamespacePath(this.basePath, namespace), { recursive: false, mode: 0o700 }).catch(error => {
+      await operatorChange({ op: "mkdir", path: encodedNamespacePath(this.basePath, namespace), base: this.basePath, mode: 0o700 }, this.owner ?? filesystemOperator(this.basePath)).catch(error => {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       });
       namespaceHandle = await open(
@@ -814,7 +837,7 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
       const heldParent = await parentHandle.stat();
       // The parent barrier must retain the identity first verified before root creation.
       if (expectedParent && (expectedParent.dev !== heldParent.dev || expectedParent.ino !== heldParent.ino)) throw new Error("strict root parent identity changed");
-      if (host === "darwin") {
+      if (host === "darwin" || isPrivilegedFilesystemParent()) {
         rootClient = await DarwinDirectoryCapabilityClient.start(this.basePath, {
           dev: String(heldRoot.dev),
           ino: String(heldRoot.ino),
@@ -885,12 +908,12 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
         assertLexicalIdentity();
       }
       // The descriptor-root binding must match assertAuditWriterAuthority in operational/audit-log.ts.
-      const boundBasePath = host === "linux" ? descriptorRoot : this.basePath;
+      const boundBasePath = host === "linux" && !rootClient ? descriptorRoot : this.basePath;
       operationResult = await this.boundBasePath.run({
         basePath: boundBasePath,
         strictDurability: strict,
         lockedNamespace: namespace,
-        ...(host === "linux" ? { namespaceBasePath: descriptorNamespace } : {}),
+        ...(host === "linux" && !rootClient ? { namespaceBasePath: descriptorNamespace } : {}),
         ...(rootClient ? { darwinClient: rootClient } : {}),
         ...(namespaceClient ? { darwinNamespaceClient: namespaceClient } : {}),
       }, () =>
@@ -920,7 +943,7 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
               ...lease,
             stableStorageRoot: boundBasePath,
             stableStorageParent:
-              host === "linux" ? descriptorParent : dirname(this.basePath),
+              host === "linux" && !parentClient ? descriptorParent : dirname(this.basePath),
             ...(parentClient
               ? { stableFortressCapability: {
                   tightenPermissions: leased(() => parentClient!.call("tighten")),
@@ -1117,7 +1140,9 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
         Buffer.from(checkedData).toString("base64"),
       ]);
     }
+    if (isPrivilegedFilesystemParent()) return this.callOperatorStorage<boolean>(namespace, strictDurability ? "writeIfAbsentStrict" : "writeIfAbsent", [key, Buffer.from(checkedData).toString("base64")]);
     const filePath = this.entryPath(namespace, key);
+    if (this.owner || this.allowDirectoryCapabilityRootNamespace) await refuseRootLeftover(filePath);
     const dirPath = dirname(filePath);
     const stagedPath = join(
       dirPath,
@@ -1244,7 +1269,7 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
           throw error;
         }
       },
-      { metadata: { operation: "storage_compare_and_replace" } },
+      { operator: this.owner, metadata: { operation: "storage_compare_and_replace" } },
     );
     } catch (error) {
       // Preserve both uncertain failures; the lock may already carry the primary alongside cleanup, so never duplicate it.
@@ -1339,7 +1364,10 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
     // For owner writes, writeFileCustody verifies the namespace dir exists
     // inside basePath before opening the temp file. It will not recursively
     // create parent dirs as root.
+    if (isPrivilegedFilesystemParent()) await operatorChange({ op: "mkdir", path: dirname(filePath), base: this.activeBasePath(), mode: 0o700 }, this.owner ?? filesystemOperator(filePath));
+    if (this.owner || this.allowDirectoryCapabilityRootNamespace) await refuseRootLeftover(filePath);
     const directoryIdentity = await writeFileCustodyWithDurability(filePath, data, {
+      ...(isPrivilegedFilesystemParent() ? { fortressBase: this.activeBasePath() } : {}),
       strictDirectoryBase: this.allowDirectoryCapabilityRootNamespace ? "." : (this.boundBasePath.getStore()?.namespaceBasePath === dirname(filePath) ? dirname(filePath) : this.activeBasePath()),
       // Must match the required strictDurability option of writeFileCustodyWithDurability in custody-fs.ts so this write preserves every barrier.
       strictDurability,
@@ -1447,6 +1475,7 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
         secureOverwrite,
       ]);
     }
+    if (isPrivilegedFilesystemParent()) return this.callOperatorStorage<boolean>(namespace, "delete", [key, secureOverwrite]);
     const newPath = this.entryPath(namespace, key);
     if (await this.deleteAtPath(newPath, secureOverwrite)) {
       await this.fsyncDirectoryLegacy(dirname(newPath));
@@ -1465,6 +1494,7 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
     secureOverwrite: boolean
   ): Promise<boolean> {
     try {
+      if (this.owner || this.allowDirectoryCapabilityRootNamespace) await refuseRootLeftover(filePath);
       let openedStats: Stats | null = null;
       if (secureOverwrite) {
         const noFollow =

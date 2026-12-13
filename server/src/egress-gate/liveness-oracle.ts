@@ -1,3 +1,4 @@
+import { requireSystemDirectory } from "../storage/system-directory.js";
 /**
  * Root-owned liveness oracle: a short-TTL, generation-bound, SIGNED freshness
  * token the NON-ROOT gate verifies per-CONNECT (Unified Protect Slice 5 S5-3,
@@ -434,6 +435,8 @@ export function createFsLivenessOracleOps(input: {
   now?: () => number;
 }): LivenessOracleOps {
   const dir = input.dir ?? GATE_LIVENESS_DIR;
+  // Continuing: the named system directory permits token publication after a live probe; custody or publication refusal yields no successful refresh.
+  requireSystemDirectory(dir, GATE_LIVENESS_DIR);
   const tokenPath = (uid: number): string => gateLivenessTokenPath(uid, dir);
   return {
     async writeToken(agentUid, payload): Promise<void> {

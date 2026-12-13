@@ -32,15 +32,9 @@
  * blocking the fortress).
  */
 
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { writeFileCustody } from "../storage/custody-fs.js";
 
 import type { LocalAgentRecord } from "../contracts/v1.1/local-agent-records.js";
 
@@ -49,6 +43,29 @@ const PERSISTED_VERSION = "1.1" as const;
 interface PersistedHubAgents {
   version: typeof PERSISTED_VERSION;
   agents: LocalAgentRecord[];
+}
+
+const rosterMutations = new Map<string | object, Promise<void>>();
+
+/** Hold one fortress's read-modify-write section; the release is idempotent. */
+export async function acquireRosterMutation(storage: string | object): Promise<() => void> {
+  const key = typeof storage === "string" ? resolve(storage) : storage;
+  const prior = rosterMutations.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const held = new Promise<void>(done => { release = done; });
+  rosterMutations.set(key, held);
+  await prior;
+  return () => {
+    release();
+    // Only the last waiter removes the key, so retained state is bounded by active mutations.
+    if (rosterMutations.get(key) === held) rosterMutations.delete(key);
+  };
+}
+
+/** Serialize the complete read-modify-write, including publication. */
+export async function withRosterMutation<T>(storage: string | object, operation: () => Promise<T>): Promise<T> {
+  const release = await acquireRosterMutation(storage);
+  try { return await operation(); } finally { release(); }
 }
 
 /**
@@ -199,23 +216,20 @@ export function readPersistedLocalAgentsStrict(
  * a half-written replacement. Creates the parent directory chain with
  * mode 0700 if missing.
  */
-export function writePersistedLocalAgents(
+// Must match writePersistedLocalAgents in hub/types.ts so consumers await durable publication.
+export async function writePersistedLocalAgents(
   storagePath: string,
   agents: LocalAgentRecord[],
-): void {
+): Promise<void> {
   const filePath = localAgentsFilePath(storagePath);
-  const dir = dirname(filePath);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
   const payload: PersistedHubAgents = {
     version: PERSISTED_VERSION,
     agents,
   };
-  const tmpPath = `${filePath}.tmp`;
-  writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, {
+  await writeFileCustody(filePath, `${JSON.stringify(payload, null, 2)}\n`, {
     mode: 0o600,
+    fortressBase: storagePath,
   });
-  renameSync(tmpPath, filePath);
-  chmodSync(filePath, 0o600);
 }
 
 /**
@@ -227,29 +241,31 @@ export function writePersistedLocalAgents(
  * persisted state into an in-memory registry (e.g. wrap setting up the
  * v1.1 hub bindings on the wrap-auto dashboard) avoid a re-read race.
  */
-export function upsertPersistedLocalAgent(
+export async function upsertPersistedLocalAgent(
   storagePath: string,
   record: LocalAgentRecord,
-): LocalAgentRecord[] {
-  const existing = readPersistedLocalAgents(storagePath);
-  const idx = existing.findIndex((r) => r.agent_id === record.agent_id);
-  let next: LocalAgentRecord[];
-  if (idx >= 0) {
-    const prior = existing[idx];
-    if (prior === undefined) {
-      next = [...existing, record];
+): Promise<LocalAgentRecord[]> {
+  return withRosterMutation(storagePath, async () => {
+    const existing = readPersistedLocalAgents(storagePath);
+    const idx = existing.findIndex((r) => r.agent_id === record.agent_id);
+    let next: LocalAgentRecord[];
+    if (idx >= 0) {
+      const prior = existing[idx];
+      if (prior === undefined) {
+        next = [...existing, record];
+      } else {
+        const updated: LocalAgentRecord = {
+          ...record,
+          wrapped_at: prior.wrapped_at,
+          last_activity_at: new Date().toISOString(),
+        };
+        next = [...existing];
+        next[idx] = updated;
+      }
     } else {
-      const updated: LocalAgentRecord = {
-        ...record,
-        wrapped_at: prior.wrapped_at,
-        last_activity_at: new Date().toISOString(),
-      };
-      next = [...existing];
-      next[idx] = updated;
+      next = [...existing, record];
     }
-  } else {
-    next = [...existing, record];
-  }
-  writePersistedLocalAgents(storagePath, next);
-  return next;
+    await writePersistedLocalAgents(storagePath, next);
+    return next;
+  });
 }

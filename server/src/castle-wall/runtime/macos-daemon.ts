@@ -102,6 +102,7 @@ import {
   ED25519_PRIVATE_KEY_BYTES,
   ED25519_PUBLIC_KEY_BYTES,
 } from "../../core/crypto-suite-registry.js";
+import { operatorChange, filesystemOperator, isPrivilegedFilesystemParent, type OperatorIdentity } from "../../storage/operator-fs.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -767,15 +768,13 @@ export async function startMacOSCastleWallDaemon(
     fortressPath: input.fortressPath,
   });
 
-  await assertActiveConfigNotOwnedByLiveProcess(activeConfigPath, legacyActiveConfigPath);
-  await assertSocketNotOwnedByLiveProcess(socketPath);
-  // Create-with-fchown (fortress-ownership spec 2026-07-30): fortress-internal
-  // files a ROOT daemon creates are handed to the fortress owner at creation
-  // so operator readability never erodes boot over boot. Directories are not
-  // recursively created here as root; the rules directory must already exist.
+  // Fortress changes use the daemon's existing owner contract without relying on a sudo environment.
   const fortressCreateOwner = resolveFortressCreateOwner({
     fortressPath: input.fortressPath,
   });
+  if (isPrivilegedFilesystemParent() && !fortressCreateOwner) throw new Error(`Fortress operator is unresolved at ${input.fortressPath}; repair-custody must establish the operator fortress owner before starting the daemon`);
+  await assertActiveConfigNotOwnedByLiveProcess(activeConfigPath, legacyActiveConfigPath);
+  await assertSocketNotOwnedByLiveProcess(socketPath, fortressCreateOwner);
   const rulesDir = join(input.fortressPath, "policy", "egress", "rules");
   if (process.getuid?.() === 0) {
     // No mkdirat/openat in Node: a root recursive mkdir under the operator
@@ -791,7 +790,7 @@ export async function startMacOSCastleWallDaemon(
   }
 
   const signer = input.signer ?? (await loadSigningKey(input));
-  await writeSystemPinnedPublicKey(signer, input.globalPinnedPublicKeyPath);
+  await writeSystemPinnedPublicKey(signer, input.globalPinnedPublicKeyPath, fortressCreateOwner);
   const auditProducerKey = await loadMacOSAuditProducerPublicKey(
     input.auditProducerPublicKeyPath ?? CASTLE_GLOBAL_AUDIT_PRODUCER_PUBKEY_PATH,
   );
@@ -803,6 +802,7 @@ export async function startMacOSCastleWallDaemon(
       fortressCreateOwner,
     );
     const cursorSeed = await seedMacOSAuditProducerStateFromLocalAnchor({
+      operator: fortressCreateOwner,
       chainAnchorSource,
       pinnedProducerKeyB64url: auditProducerKey.keyB64url,
       ...(input.auditProducerStatePath !== undefined
@@ -1341,7 +1341,7 @@ export async function startMacOSCastleWallDaemon(
 
   // The full daemon's liveness recorder. It is independent telemetry: a failure here never disables enforcement or releases an audit lock.
   const livenessRecorder = daemonMode === "full"
-    ? await createLivenessRecorder(input, () => manifestState.signed.manifest.agent_origin, nowMs, () => lastWriteLockRecoveryAtMs, listener => { writeLockRecoverySink = listener; })
+    ? await createLivenessRecorder(input, fortressCreateOwner, () => manifestState.signed.manifest.agent_origin, nowMs, () => lastWriteLockRecoveryAtMs, listener => { writeLockRecoverySink = listener; })
     : null;
   const consumer = new MacOSFlowEventConsumer({
     manifestProvider: {
@@ -1429,6 +1429,7 @@ export async function startMacOSCastleWallDaemon(
   const listenerOptions: MacOSCastleWallListenerOptions = {
     socketPath,
     ...(socketOwnerUid !== undefined ? { socketOwnerUid } : {}),
+    ...(fortressCreateOwner !== undefined ? { operator: fortressCreateOwner } : {}),
     consumer,
     handshakeSigner: {
       fortressId: input.fortressId,
@@ -1600,6 +1601,7 @@ export async function startMacOSCastleWallDaemon(
       activeConfigPath,
       activeConfig,
       legacyActiveConfigPath,
+      fortressCreateOwner,
     );
     activeConfigWritten = true;
     await input.auditLog.append(
@@ -1895,7 +1897,7 @@ export async function startMacOSCastleWallDaemon(
         try {
           if (Date.now() - lastConfigRefresh < activeConfigRefreshIntervalMs && !await activeConfigMissing(writtenActiveConfigPath)) return;
           if (!await socketHasLiveListener(socketPath)) return;
-          const outcome = await (input.activeConfigRefreshForTest ?? refreshActiveConfig)(
+          const outcome = await (input.activeConfigRefreshForTest ?? ((path, config, fenced) => refreshActiveConfig(path, config, fenced, fortressCreateOwner)))(
             writtenActiveConfigPath,
             activeConfig,
             refreshFenced,
@@ -1936,7 +1938,7 @@ export async function startMacOSCastleWallDaemon(
     stopAgentEgressProbeTimer();
     stopEmissionLivenessTimer();
     if (activeConfigWritten) {
-      await removeActiveConfigIfCurrent(writtenActiveConfigPath, activeConfig);
+      await removeActiveConfigIfCurrent(writtenActiveConfigPath, activeConfig, fortressCreateOwner);
     }
     await listener.stop().catch(() => undefined);
     throw err;
@@ -2260,7 +2262,7 @@ export async function startMacOSCastleWallDaemon(
     // Cleanup initiation is guaranteed; an unsettled cleanup cannot be called complete.
     // A refresh still running finishes first, so it cannot recreate the file after removal.
     const cleanup = activeConfigRefreshInFlight.then(() =>
-      removeActiveConfigIfCurrent(writtenActiveConfigPath, activeConfig),
+      removeActiveConfigIfCurrent(writtenActiveConfigPath, activeConfig, fortressCreateOwner),
     );
     void cleanup.catch(() => undefined);
     const began = performance.now();
@@ -2722,6 +2724,7 @@ async function loadLocalSigningKey(
 export async function writeSystemPinnedPublicKey(
   signer: DaemonSigner,
   globalPinPath: string = CASTLE_GLOBAL_PINNED_PUBKEY_PATH,
+  operator?: OperatorIdentity,
 ): Promise<void> {
   if (signer.mode === "helper") {
     // SAFETY: daemon startup diagnostics are operator-facing stderr output.
@@ -2739,8 +2742,11 @@ export async function writeSystemPinnedPublicKey(
           `[castle-wall] global pin ${globalPinPath} already exists with a different key owned by the root signer helper (A2); the local-sign daemon does not overwrite it. Run 'sanctuary castle-wall re-pin' to migrate the trust anchor to the signer helper.`,
         ),
       freshWrite: async (path, key) => {
-        await mkdir(dirname(path), { recursive: true, mode: 0o755 });
+        const systemPath = path === CASTLE_GLOBAL_PINNED_PUBKEY_PATH;
+        if (systemPath) await mkdir(dirname(path), { recursive: true, mode: 0o755 });
+        else await operatorChange({ op: "mkdir", path: dirname(path), base: dirname(path), mode: 0o755 }, operator ?? filesystemOperator(path));
         await writeFileCustody(path, key, {
+          ...(systemPath ? { systemOwned: true as const } : { owner: operator ?? filesystemOperator(path), ownerBase: dirname(path), fortressBase: dirname(path) }),
           mode: 0o644,
           createParent: false,
         });
@@ -2791,6 +2797,7 @@ async function publishFortressAuditProducerPublicKey(
   owner?: { uid: number; gid: number },
 ): Promise<void> {
   await writeFileCustody(resolveProducerPubKeyPath(fortressPath), publicKey, {
+    fortressBase: fortressPath,
     mode: 0o644,
     createParent: true,
     // The fortress is the containment base for this owner-write.
@@ -3014,7 +3021,7 @@ export async function loadManifestState(input: {
   return { signed, rules: effectiveRules };
 }
 
-async function assertSocketNotOwnedByLiveProcess(socketPath: string): Promise<void> {
+async function assertSocketNotOwnedByLiveProcess(socketPath: string, operator?: OperatorIdentity): Promise<void> {
   // A socket FILE existing is not proof of a live daemon. A non-graceful exit
   // (crash, `kill -9`, or a reboot — the SIGTERM cleanup that unlinks the
   // socket never runs) leaves a stale `castle.sock` behind, which would
@@ -3040,7 +3047,7 @@ async function assertSocketNotOwnedByLiveProcess(socketPath: string): Promise<vo
     );
   }
 
-  await unlink(socketPath).catch((err: unknown) => {
+  await operatorChange({ op: "unlink", path: socketPath, base: dirname(socketPath), listenerProbeConfirmedStale: true, missingOk: true }, operator ?? filesystemOperator(socketPath)).catch((err: unknown) => {
     const code = err instanceof Error && "code" in err
       ? (err as NodeJS.ErrnoException).code
       : undefined;
@@ -3148,12 +3155,13 @@ export async function writeActiveConfig(
   configPath: string,
   config: ActiveCastleWallConfig,
   fallbackPath?: string,
+  operator?: OperatorIdentity,
 ): Promise<string> {
   // Never create the root-owned custody directory operator-owned (F-A2-1): only
   // the helper owns it. For test/dev paths outside that directory, create it.
   const createDir = dirname(configPath) !== CASTLE_GLOBAL_PINNED_PUBKEY_DIR;
   try {
-    return await writeActiveConfigAt(configPath, config, createDir);
+    return await writeActiveConfigAt(configPath, config, createDir, operator);
   } catch (error) {
     const code =
       error instanceof Error && "code" in error
@@ -3167,7 +3175,7 @@ export async function writeActiveConfig(
       console.error(
         `[castle-wall] custody dir is root-owned (A2); writing discovery active-config to ${fallbackPath} (${code}). Socket discovery only — the handshake binds the pinned key.`,
       );
-      return await writeActiveConfigAt(fallbackPath, config, true);
+      return await writeActiveConfigAt(fallbackPath, config, true, operator);
     }
     throw error;
   }
@@ -3177,11 +3185,15 @@ async function writeActiveConfigAt(
   configPath: string,
   config: ActiveCastleWallConfig,
   createDir: boolean,
+  operator?: OperatorIdentity,
 ): Promise<string> {
   if (createDir) {
-    await mkdir(dirname(configPath), { recursive: true, mode: 0o755 });
+    await operatorChange({ op: "mkdir", path: dirname(configPath), base: dirname(configPath), mode: 0o755 }, operator ?? filesystemOperator(configPath));
   }
   await writeFileCustody(configPath, `${JSON.stringify(config)}\n`, {
+    ...(dirname(configPath) === CASTLE_GLOBAL_PINNED_PUBKEY_DIR
+      ? { systemOwned: true as const }
+      : { owner: operator ?? filesystemOperator(configPath), ownerBase: dirname(configPath), fortressBase: dirname(configPath) }),
     mode: 0o644,
     createParent: false,
   });
@@ -3212,6 +3224,7 @@ export async function refreshActiveConfig(
   configPath: string,
   config: ActiveCastleWallConfig,
   fenced: () => boolean = () => false,
+  operator?: OperatorIdentity,
 ): Promise<"rewritten" | "left_foreign_record" | "fenced"> {
   if (fenced()) return "fenced";
   const current = await readActiveConfig(configPath);
@@ -3227,12 +3240,13 @@ export async function refreshActiveConfig(
   // Checked again after the read: shutdown may have begun while it was pending.
   if (fenced()) return "fenced";
   const createDir = dirname(configPath) !== CASTLE_GLOBAL_PINNED_PUBKEY_DIR;
-  return publishActiveConfigHeartbeat(configPath, config, fenced, createDir);
+  return publishActiveConfigHeartbeat(configPath, config, fenced, createDir, operator);
 }
 
 async function removeActiveConfigIfCurrent(
   configPath: string,
   own: ActiveCastleWallConfig,
+  operator?: OperatorIdentity,
 ): Promise<void> {
   const config = await readActiveConfig(configPath);
   // Same identity as refreshActiveConfig, start time included, so a record a
@@ -3244,7 +3258,9 @@ async function removeActiveConfigIfCurrent(
     config.fortress_id === own.fortress_id &&
     config.started_at === own.started_at
   ) {
-    await unlink(configPath).catch((err: unknown) => {
+    await (dirname(configPath) === CASTLE_GLOBAL_PINNED_PUBKEY_DIR
+      ? unlink(configPath)
+      : operatorChange({ op: "unlink", path: configPath, base: dirname(configPath), missingOk: true }, operator ?? filesystemOperator(configPath))).catch((err: unknown) => {
       const code = err instanceof Error && "code" in err
         ? (err as NodeJS.ErrnoException).code
         : undefined;
@@ -3369,6 +3385,7 @@ function canaryOriginFrom(fortressId: string, origin: { mode?: unknown; agent_ui
 /** Build the full daemon's recorder; the boot identity is read once here. */
 async function createLivenessRecorder(
   input: MacOSCastleWallDaemonInput,
+  operator: { uid: number; gid: number } | undefined,
   agentOrigin: () => { mode?: unknown; agent_uid?: unknown; gate_uid?: unknown } | undefined | null,
   now: () => number,
   lastWriteLockRecoveryAtMs: () => number | null,
@@ -3378,13 +3395,14 @@ async function createLivenessRecorder(
   // A failed boot read publishes boot_id null, which every reader takes as untrusted time.
   const bootId = await (input.livenessHostClock?.bootId() ?? Promise.resolve(null)).catch(() => null);
   return new LivenessRecorder({
+    operator,
     fortressPath: input.fortressPath,
     subject: {
       fortress_id: input.fortressId,
       // Must match observerHostId in server/src/castle-wall/liveness/observer.ts so daemon and observer name the same host.
       host_id: observerHostId(osHostname()),
       platform: input.platform ?? process.platform,
-      operator_uid: process.getuid?.() ?? -1,
+      operator_uid: operator?.uid ?? process.getuid?.() ?? -1,
     },
     bootId,
     instanceStartedUptimeMs: uptimeMs(),

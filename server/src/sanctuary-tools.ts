@@ -32,6 +32,12 @@ import { derivePurposeKey } from "./core/key-derivation.js";
 import { toBase64url } from "./core/encoding.js";
 import { createIdentity } from "./core/identity.js";
 import { assertAdmissibleIdentityLabel } from "./signing/reserved-label.js";
+import {
+  effectiveVerascoreUrl,
+  postToVerascore,
+  validateVerascoreUrl,
+  verascoreSendApprovalArgs,
+} from "./core/verascore-destination.js";
 
 export interface SanctuaryToolsOptions {
   config: SanctuaryConfig;
@@ -40,41 +46,6 @@ export interface SanctuaryToolsOptions {
   auditLog: AuditLog;
   policy: PrincipalPolicy;
   keyProtection: "passphrase" | "hardware-key" | "recovery-key";
-}
-
-/**
- * Validate a Verascore URL (HTTPS-only; must match configured host or a
- * known verascore.ai subdomain). Prevents SSRF.
- */
-function validateVerascoreUrl(
-  urlStr: string,
-  configuredUrl: string
-): { ok: true } | { ok: false; error: string } {
-  const allowed = new Set([
-    "verascore.ai",
-    "www.verascore.ai",
-    "api.verascore.ai",
-  ]);
-  try {
-    allowed.add(new URL(configuredUrl).hostname);
-  } catch {
-    // ignore
-  }
-  try {
-    const parsed = new URL(urlStr);
-    if (parsed.protocol !== "https:") {
-      return { ok: false, error: `Verascore URL must use HTTPS. Got: ${parsed.protocol}` };
-    }
-    if (!allowed.has(parsed.hostname)) {
-      return {
-        ok: false,
-        error: `Verascore URL must point to a known Verascore host (${[...allowed].join(", ")}). Got: ${parsed.hostname}`,
-      };
-    }
-    return { ok: true };
-  } catch {
-    return { ok: false, error: `Invalid Verascore URL: ${urlStr}` };
-  }
 }
 
 export function createSanctuaryTools(
@@ -259,7 +230,8 @@ export function createSanctuaryTools(
         "authenticate and subsequently claim this agent's DID. The email is " +
         "sent by Verascore to the supplied address. This tool only initiates " +
         "the flow; it does not directly bind the DID." +
-        " Requires operator approval under the default policy (not named in a policy tier; the gate's safe default).",
+        " Requires operator approval under the default policy (not named in a policy tier; the gate's safe default);" +
+        " the approval names the destination host.",
       inputSchema: {
         type: "object",
         properties: {
@@ -274,10 +246,10 @@ export function createSanctuaryTools(
         },
         required: ["email"],
       },
+      approvalTargetArgs: (args) => verascoreSendApprovalArgs(args, config.verascore.url),
       handler: async (args) => {
         const email = args.email as string;
-        const verascoreUrl =
-          (args.verascore_url as string) || config.verascore.url || "https://verascore.ai";
+        const verascoreUrl = effectiveVerascoreUrl(args.verascore_url, config.verascore.url);
 
         const urlCheck = validateVerascoreUrl(verascoreUrl, config.verascore.url);
         if (!urlCheck.ok) {
@@ -290,11 +262,7 @@ export function createSanctuaryTools(
         }
 
         try {
-          const response = await fetch(`${verascoreUrl.replace(/\/$/, "")}/api/auth/request`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ email }),
-          });
+          const response = await postToVerascore(`${verascoreUrl.replace(/\/$/, "")}/api/auth/request`, { email });
 
           await response.json().catch(() => ({}));
 

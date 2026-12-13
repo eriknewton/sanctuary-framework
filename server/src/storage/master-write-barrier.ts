@@ -9,6 +9,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import type { StorageBackend, FilesystemStorageCapabilities } from "./interface.js";
 import { CrossProcessLockError, type BaseCrossProcessLockOptions, type MasterWriteBarrierOptions, type MasterWriteBarrierLease } from "./lock-contract.js";
 import { code, same, directoryWitness, ensureKernelSocketRuntimeDirectory, KERNEL_SOCKET_PATH_MAX_BYTES, kernelBackedCrossProcessLockPlatformSupported } from "./lock-runtime.js";
+import { filesystemOperator, isPrivilegedFilesystemParent } from "./operator-fs.js";
 
 export const CROSS_PROCESS_LOCK_TIMEOUT_MS = 5_000; // Five seconds to acquire, never a holder expiry.
 export const CROSS_PROCESS_LOCK_RETRY_MS = 100; // Ten contention polls per second.
@@ -220,9 +221,9 @@ export async function finishWithRelease<T>(operation: () => Promise<T>, release:
 }
 export async function socketCoordinates(directory: string, name: string, options: BaseCrossProcessLockOptions = {}) {
   const host = options.__testPlatform ?? process.platform;
-  const target = await directoryWitness(directory, options.expectedDirOwnerUid ?? process.getuid?.(), host);
+  const target = await directoryWitness(directory, options.expectedDirOwnerUid, host, options.operator);
   const runtime = await ensureKernelSocketRuntimeDirectory(undefined, undefined, options.runtimeRoot, host);
-  const root = await directoryWitness(runtime, undefined, host);
+  const root = await directoryWitness(runtime, process.getuid?.(), host, undefined, true);
   // Preserve the existing 40-hex gate and 24-hex reader prefix so every barrier consumer recognizes these sockets.
   const digest = createHash("sha256").update(`${target.identity}:${name}`).digest("hex");
   return { socketPath: join(runtime, `${digest.slice(0, 40)}.sock`), readers: join(runtime, `${digest.slice(0, 24)}.reader-`),
@@ -278,9 +279,11 @@ async function liveReaders(path: string, check: () => void): Promise<number> {
 async function barrierCoordinates(storage: StorageBackend, namespace: string, name: string, options: MasterWriteBarrierOptions) {
   const backend = filesystem(storage);
   if (!backend) return undefined;
-  const uid = options.__testGetuid ? options.__testGetuid() : process.getuid?.();
+  const directory = backend.namespacePath(namespace);
+  const operator = backend.filesystemOwner ?? (isPrivilegedFilesystemParent() ? filesystemOperator(directory) : undefined);
+  const uid = options.__testGetuid ? options.__testGetuid() : (operator?.uid ?? process.getuid?.());
   if (uid === undefined) throw new CrossProcessLockError("Unix process owner identity unavailable", "capability");
-  return socketCoordinates(backend.namespacePath(namespace), name, { __testPlatform: options.__testPlatform, expectedDirOwnerUid: uid });
+  return socketCoordinates(directory, name, { __testPlatform: options.__testPlatform, expectedDirOwnerUid: uid, operator });
 }
 /** Admission takes the same gate as rotation; exclusive holders drain a closed set of earlier readers. */
 export async function acquireSharedBarrier(storage: StorageBackend, namespace: string, name: string, options: MasterWriteBarrierOptions = {}): Promise<MasterWriteBarrierLease> {

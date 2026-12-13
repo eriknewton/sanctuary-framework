@@ -11,7 +11,7 @@
 
 import { MEMORY_SAVE_AUDIT_OPERATIONS } from "../principal-policy/types.js";
 import { lstat, mkdir, open, readFile, readdir, rm, link, stat, unlink, rename } from "node:fs/promises";
-import { readFileSync, type Stats } from "node:fs";
+import { constants, readFileSync, type Stats } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
@@ -56,6 +56,7 @@ import {
   type CheckpointSignerFailureReasonClass,
 } from "../audit/checkpoint-identity.js";
 import type { PluginContribution } from "../substrate/attribution.js";
+import { operatorChange, filesystemOperator, isPrivilegedFilesystemParent } from "../storage/operator-fs.js";
 
 // Shared runaway ceiling for namespace repair and absent-root authority walks.
 // Sixteen hops exceed the deepest known three-level audit namespace.
@@ -5612,11 +5613,10 @@ export class AuditLog {
     ]) {
       const namespaceDir =
         this.filesystemCapabilities!.namespacePath(namespace);
-      const firstCreated = await mkdir(namespaceDir, {
-        recursive: true,
-        mode: 0o700,
-      });
-      if (this.createOwner !== undefined) {
+      const firstCreated = isPrivilegedFilesystemParent()
+        ? (await operatorChange({ op: "mkdir", path: namespaceDir, base: dirname(namespaceDir), mode: 0o700 }, this.createOwner ?? filesystemOperator(namespaceDir)), undefined)
+        : await mkdir(namespaceDir, { recursive: true, mode: 0o700 });
+      if (this.createOwner !== undefined && !isPrivilegedFilesystemParent()) {
         if (firstCreated !== undefined) {
           /**
            * Fortress-ownership spec 2026-07-30: recursive mkdir as root creates
@@ -5762,7 +5762,7 @@ export class AuditLog {
       if (heldLockStats) {
         await this.unlinkIfSameInode(this.auditWriteLockPath, heldLockStats);
       } else {
-        await rm(this.auditWriteLockPath, { force: true });
+        await this.changeAuditPath("remove", this.auditWriteLockPath);
       }
     }
   }
@@ -5789,7 +5789,7 @@ export class AuditLog {
         }
         // Failures consume quota too, so an unwritable directory cannot amplify attempts.
         auditLockTempSweepAttempts++;
-        await unlink(join(dir, name)).catch(() => undefined);
+        await this.changeAuditPath("unlink", join(dir, name)).catch(() => undefined);
       }
     } catch { /* Best-effort listing cannot grant lock recovery authority. */ }
   }
@@ -5822,6 +5822,22 @@ export class AuditLog {
    * cannot establish boot identity by itself. Token-less and unreadable-token
    * records retain the base wall-clock fallback when boot identity is unknown.
    */
+  private async changeAuditPath(op: "unlink" | "remove", path: string): Promise<void> {
+    if (isPrivilegedFilesystemParent()) {
+      const change = op === "unlink"
+        ? { op, path, base: dirname(path) } as const
+        : { op, path, base: dirname(path), recursive: false, force: true } as const;
+      await operatorChange(change, this.createOwner ?? filesystemOperator(path));
+    } else if (op === "unlink") await unlink(path);
+    else await rm(path, { force: true });
+  }
+
+  private async moveAuditPath(op: "rename" | "link", path: string, destination: string): Promise<void> {
+    if (isPrivilegedFilesystemParent()) await operatorChange({ op, path, base: dirname(path), destination, destinationBase: dirname(destination) }, this.createOwner ?? filesystemOperator(path));
+    else if (op === "rename") await rename(path, destination);
+    else await link(path, destination);
+  }
+
   private async atomicAcquireAuditLock(lockPath: string): Promise<Stats> {
     // The temp name uses a CRYPTO-RANDOM component (not just pid + time +
     // counter) so it is unpredictable: combined with the O_EXCL (`"wx"`) create
@@ -5841,6 +5857,19 @@ export class AuditLog {
     // will resolve to, with no window for another actor to swap it.
     let publishedStats: Stats | undefined;
     try {
+      if (isPrivilegedFilesystemParent()) {
+        const uptimeMs = currentUptimeMs();
+        const bootId = currentBootId();
+        const startToken = await ownProcessStartToken();
+        const data = JSON.stringify({ pid: process.pid, acquired_at: new Date().toISOString(),
+          ...(startToken !== undefined ? { start_token: startToken } : {}),
+          ...(uptimeMs !== undefined ? { uptime_ms: Math.round(uptimeMs) } : {}),
+          ...(bootId !== undefined ? { boot_id: bootId } : {}) });
+        await operatorChange({ op: "exclusive", path: tempPath, base: dirname(tempPath), mode: 0o600, data }, this.createOwner ?? filesystemOperator(tempPath));
+        tempCreated = true;
+        const handle = await open(tempPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+        try { publishedStats = await handle.stat(); } finally { await handle.close(); }
+      } else {
       const handle = await open(tempPath, "wx", 0o600);
       tempCreated = true;
       try {
@@ -5863,9 +5892,10 @@ export class AuditLog {
       } finally {
         await handle.close();
       }
+      }
       // Atomic publish: EEXIST here means the lock is already held; propagate it
       // so the caller's contention/break loop handles it exactly as before.
-      await link(tempPath, lockPath);
+      await this.moveAuditPath("link", tempPath, lockPath);
       // Registry identity protects a live local hold even if its record is rewritten in place.
       heldAuditLockInodes.set(auditLockInode(publishedStats!), lockPath);
     } finally {
@@ -5876,7 +5906,7 @@ export class AuditLog {
         // other path leaves only the orphan temp to reclaim. Cleaning up on the
         // whole post-create range (not just after a successful stamp) prevents
         // orphan-temp litter accumulating in the audit dir on partial failures.
-        await unlink(tempPath).catch(() => undefined);
+        await this.changeAuditPath("unlink", tempPath).catch(() => undefined);
       }
     }
     // Reached only when the link succeeded (any failure above threw); the handle
@@ -5932,7 +5962,7 @@ export class AuditLog {
     // intentional and must reach the caller: a swallowed release failure leaves
     // our lock on disk still carrying our live same-boot pid, which the next
     // acquirer cannot prove stale → permanent self-brick.
-    await rm(lockPath, { force: true });
+    await this.changeAuditPath("remove", lockPath);
     return true;
   }
 
@@ -6041,7 +6071,7 @@ export class AuditLog {
     const retainEvidence = async (tomb: string): Promise<string> => {
       // Must remain excluded by sweepStaleAcquireTempsOnce's strict claim pattern: evidence belongs to the operator even after this pid dies.
       const evidence = `${lockPath}${AUDIT_RAW_NAME_GRAMMARS.auditEvidence.infix}${tomb.slice(`${lockPath}${AUDIT_RAW_NAME_GRAMMARS.auditClaim.infix}`.length)}`;
-      await rename(tomb, evidence);
+      await this.moveAuditPath("rename", tomb, evidence);
       if (!retainedEvidenceReported) {
         retainedEvidenceReported = true;
         // SAFETY: restore refusal must be loud once, even when primary and rollback links both need retention.
@@ -6063,10 +6093,10 @@ export class AuditLog {
         // Must match sweepStaleAcquireTempsOnce: 24 hex = 12 random bytes, distinct from acquire temps.
         const tomb = `${lockPath}${AUDIT_RAW_NAME_GRAMMARS.auditClaim.infix}${process.pid}.${randomBytes(AUDIT_RAW_NAME_GRAMMARS.auditClaim.nonceBytes).toString("hex")}${AUDIT_RAW_NAME_GRAMMARS.auditClaim.suffix}`;
         lease.assertHeld();
-        await rename(lockPath, tomb);
+        await this.moveAuditPath("rename", lockPath, tomb);
         const restoreClaim = async (): Promise<void> => {
           // Restore after a failed verification preserves custody; a mismatch is reachable only through an out-of-protocol actor (an old binary during rollout).
-          try { await link(tomb, lockPath); }
+          try { await this.moveAuditPath("link", tomb, lockPath); }
           catch (error) {
             if ((error as NodeJS.ErrnoException).code === "EEXIST") {
               await retainEvidence(tomb);
@@ -6074,7 +6104,7 @@ export class AuditLog {
             throw error;
           }
           // state_RESTORED: the lock name is present before the tomb name is removed.
-          await unlink(tomb);
+          await this.changeAuditPath("unlink", tomb);
         };
         let matches: boolean;
         try {
@@ -6089,7 +6119,7 @@ export class AuditLog {
           if (matches) {
             // Keep the verified inode recoverable until guard release succeeds; must match the claim-tomb pattern in sweepStaleAcquireTempsOnce.
             const recovery = `${lockPath}${AUDIT_RAW_NAME_GRAMMARS.auditClaim.infix}${process.pid}.${randomBytes(AUDIT_RAW_NAME_GRAMMARS.auditClaim.nonceBytes).toString("hex")}${AUDIT_RAW_NAME_GRAMMARS.auditClaim.suffix}`;
-            await link(tomb, recovery);
+            await this.moveAuditPath("link", tomb, recovery);
             rollbackTomb = recovery;
             rollbackIdentity = guarded.proven;
           }
@@ -6107,7 +6137,7 @@ export class AuditLog {
           console.error(`[audit-log] AUDIT-WRITE-LOCK-RECOVERY reason=self_held_stale_forced_release lock=${lockPath} held_for_ms=${guarded.heldForMs} pid=${guarded.holderPid}`);
           this.recordWriteLockRecoveryEvent({ reason: "self_held_stale_forced_release", lockPath });
         }
-        try { await unlink(tomb); }
+        try { await this.changeAuditPath("unlink", tomb); }
         catch (cause) {
           // A failed unlink must leave the lock reachable at its original name.
           await restoreClaim();
@@ -6118,18 +6148,18 @@ export class AuditLog {
         kernelBacked: true,
         // Must match runtimeRoot, expectedDirOwnerUid and monotonicDeadlineMs in storage/cross-process-lock.ts.
         // Guard name must match the rendezvous child in test/operational/audit-log-guard-rendezvous-child.ts.
-        runtimeRoot, expectedDirOwnerUid: auditGuardExpectedDirOwnerUid(this.auditAuthorityUid()!, this.createOwner),
+        runtimeRoot, operator: this.createOwner, expectedDirOwnerUid: auditGuardExpectedDirOwnerUid(this.auditAuthorityUid()!, this.createOwner),
         scaffold: false, monotonicDeadlineMs: deadline, __testMonotonicNow: this.monotonicNow,
       });
       // state_COMMITTED: the guarded removal AND guard release succeeded; discard only the restoration link.
-      if (rollbackTomb !== undefined) await unlink(rollbackTomb);
+      if (rollbackTomb !== undefined) await this.changeAuditPath("unlink", rollbackTomb);
       rollbackTomb = undefined;
       return removed;
     } catch (caught) {
       let cause: unknown = caught;
       if (rollbackTomb !== undefined) {
         try {
-          try { await link(rollbackTomb, lockPath); }
+          try { await this.moveAuditPath("link", rollbackTomb, lockPath); }
           catch (restoreError) {
             if ((restoreError as NodeJS.ErrnoException).code !== "EEXIST") throw restoreError;
             const current = await stat(lockPath);
@@ -6140,7 +6170,7 @@ export class AuditLog {
             }
           }
           // state_RESTORED after release failure: unlink only the redundant tomb, never a successor.
-          await unlink(rollbackTomb);
+          await this.changeAuditPath("unlink", rollbackTomb);
         } catch (restoreError) {
           cause = new AggregateError([cause, restoreError], `audit lock recovery failed and restoration is obstructed at ${rollbackTomb}`, { cause });
         }

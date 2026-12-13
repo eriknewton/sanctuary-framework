@@ -186,7 +186,7 @@ describe("v1.1 dashboard wiring Castle Wall attribution", () => {
         identity_id: identityId,
         protection_subject: protectionSubject,
       });
-      writePersistedLocalAgents(storagePath, [record]);
+      await writePersistedLocalAgents(storagePath, [record]);
 
       const signed = signedMacOSEgressEntry({ fortressId, uid: 503 });
       await auditLog.appendCritical(signed);
@@ -243,7 +243,7 @@ describe("v1.1 dashboard wiring Castle Wall attribution", () => {
         identity_id: identityId,
         protection_subject: subjectForUid(fortressId, 777),
       });
-      writePersistedLocalAgents(storagePath, [unrelatedRecord]);
+      await writePersistedLocalAgents(storagePath, [unrelatedRecord]);
 
       const signed = signedMacOSEgressEntry({ fortressId, uid: 503 });
       await auditLog.appendCritical(signed);

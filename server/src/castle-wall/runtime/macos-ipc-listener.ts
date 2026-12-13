@@ -42,7 +42,9 @@
  */
 
 import { createServer, type Server, type Socket } from "node:net";
-import { unlink, chmod, lchown, lstat } from "node:fs/promises";
+import { dirname } from "node:path";
+import { operatorChange, filesystemOperator, type OperatorIdentity } from "../../storage/operator-fs.js";
+import { withOperatorIdentitySync } from "../../storage/operator-fs-parent.js";
 import { randomBytes } from "node:crypto";
 
 import { CASTLE_WALL_IPC_NAMESPACE } from "../constants.js";
@@ -137,6 +139,8 @@ export interface MacOSFlowIpcListenerOptions {
    * worse daemon-less brick).
    */
   socketOwnerUid?: number;
+  /** Declared fortress owner supplied by the daemon, including without sudo environment. */
+  operator?: OperatorIdentity;
   /**
    * Maximum number of concurrent extension connections. Default 8.
    * Production deployments expect exactly one (the single loaded
@@ -360,7 +364,7 @@ export class MacOSFlowIpcListener {
   private readonly socketPath: string;
   private readonly consumer: MacOSFlowEventConsumer;
   private readonly socketMode: number;
-  private readonly socketOwnerUid: number | undefined;
+  private readonly operator: OperatorIdentity | undefined;
   private readonly maxConnections: number;
   private readonly generateNonce: () => Uint8Array;
   private readonly handshakeSigner: MacOSHandshakeSigner | null;
@@ -428,7 +432,7 @@ export class MacOSFlowIpcListener {
     this.socketPath = opts.socketPath;
     this.consumer = opts.consumer;
     this.socketMode = opts.socketMode ?? 0o600;
-    this.socketOwnerUid = opts.socketOwnerUid;
+    this.operator = opts.operator;
     this.maxConnections = opts.maxConnections ?? 8;
     this.generateNonce = opts.generateNonce ?? defaultNonceBytes;
     this.handshakeSigner = opts.handshakeSigner ?? null;
@@ -451,72 +455,20 @@ export class MacOSFlowIpcListener {
         server.off("listening", onListening);
         reject(err);
       };
-      const onListening = async (): Promise<void> => {
+      const onListening = (): void => {
         server.off("error", onError);
-        try {
-          await chmod(this.socketPath, this.socketMode);
-        } catch (err) {
-          server.close();
-          reject(
-            new Error(
-              `chmod on socket failed: ${err instanceof Error ? err.message : String(err)}`,
-            ),
-          );
-          return;
-        }
-        // F1 #450 item 3: re-own the socket to the operator when a root daemon
-        // bound it (safe-mode boot daemon), so the operator CLI dead-man lever
-        // can reach it. Keep the existing gid; chmod ran first so 0600 holds
-        // (chown preserves regular perms). Best-effort + loud: a failed chown
-        // leaves the socket secure (root:0600) and the GUI toggle as backstop —
-        // we warn rather than abort, since aborting would drop to a daemon-less brick.
-        //
-        // SECURITY (codex 2026-06-14): the socket path lives under the
-        // operator-writable fortress dir, so a local operator/agent could unlink
-        // our just-bound socket and swap something in before we re-own it.
-        //   - `lstat` + `isSocket()` rejects a non-socket swap (we only re-own a
-        //     real socket), and `lchown` does NOT follow symlinks, so the
-        //     symlink-redirect-to-arbitrary-target escalation is closed.
-        //   - RESIDUAL (documented, not fully closed here): this is still a
-        //     by-NAME chown, so a hard-link/regular-file swap winning the tiny
-        //     window between `lstat` and `lchown` could re-own the swapped inode
-        //     to the operator uid. Fully eliminating it needs either binding the
-        //     safe-mode socket in a root-owned (non-operator-writable) directory
-        //     — a coordinated SocketPath.swift mirror change — or an fd-based
-        //     bind+fchown (not exposed by Node's net.Server). The safe-mode
-        //     socket's operator-reachability assumes the confined agent runs
-        //     under a separate uid from the operator; the operator-owned 0o700
-        //     fortress dir excludes the agent from the socket dir. A same-uid
-        //     agent is an unsupported config (it also breaks per-uid enforcement).
-        if (this.socketOwnerUid !== undefined) {
-          try {
-            const linkStat = await lstat(this.socketPath);
-            if (linkStat.isSocket()) {
-              await lchown(this.socketPath, this.socketOwnerUid, linkStat.gid);
-            } else {
-              // SAFETY: daemon startup diagnostics are operator-facing stderr output.
-              console.error(
-                `[castle-wall] warning: refusing to re-own the IPC socket — ${this.socketPath} is not a socket ` +
-                  "(possible swap). The operator CLI dead-man lever may be unreachable in the safe-mode window; " +
-                  "disarm via the System Settings VPN & Filters toggle if needed.",
-              );
-            }
-          } catch (err) {
-            // SAFETY: daemon startup diagnostics are operator-facing stderr output.
-            console.error(
-              `[castle-wall] warning: could not re-own the IPC socket to operator uid ${this.socketOwnerUid} ` +
-                `(${err instanceof Error ? err.message : String(err)}); the operator CLI dead-man lever may be ` +
-                `unreachable in the pre-login safe-mode window — disarm via the System Settings VPN & Filters toggle if needed.`,
-            );
-          }
-        }
         this.server = server;
         this.stats.isListening = true;
         resolve();
       };
       server.once("error", onError);
       server.once("listening", onListening);
-      server.listen(this.socketPath);
+      withOperatorIdentitySync(this.operator ?? filesystemOperator(this.socketPath), () => {
+        const socketBits = 0o777; // Unix socket creation starts with all permission bits.
+        const priorMask = process.umask(socketBits & ~this.socketMode);
+        // Bind applies the declared socket mode before the name becomes visible.
+        try { server.listen(this.socketPath); } finally { process.umask(priorMask); }
+      });
     });
   }
 
@@ -532,7 +484,9 @@ export class MacOSFlowIpcListener {
     }
     this.connections.clear();
     this.stats.activeConnections = 0;
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => {
+      withOperatorIdentitySync(this.operator ?? filesystemOperator(this.socketPath), () => { server.close(() => resolve()); });
+    });
     await this.unlinkStaleSocket();
   }
 
@@ -757,7 +711,7 @@ export class MacOSFlowIpcListener {
 
   private async unlinkStaleSocket(): Promise<void> {
     try {
-      await unlink(this.socketPath);
+      await operatorChange({ op: "unlink", path: this.socketPath, base: dirname(this.socketPath), missingOk: true }, this.operator ?? filesystemOperator(this.socketPath));
     } catch (err) {
       if (
         err instanceof Error &&

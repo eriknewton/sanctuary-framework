@@ -1,7 +1,10 @@
+import type { CustodyModeCheck, DirectoryCustodyOptions, WriteFileCustodyOptions } from "./custody-fs-types.js";
+export type { CustodyModeCheck, DirectoryCustodyOptions, WriteFileCustodyOptions } from "./custody-fs-types.js";
 import { constants as fsConstants, type Stats } from "node:fs";
-import { mkdir, open, rename, unlink, lstat } from "node:fs/promises";
+import { mkdir, open, rename, unlink, lstat, realpath } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join, relative, sep, resolve as resolvePath } from "node:path";
+import { dispatchOperatorChange, filesystemOperator, isPrivilegedFilesystemParent } from "./operator-fs-parent.js";
 import { isBenignDirectoryFsyncError } from "./directory-fsync.js";
 
 export type CustodyFsErrorCode =
@@ -40,21 +43,6 @@ export class CustodyFsError extends Error {
 
 export function isCustodyFsError(error: unknown): error is CustodyFsError {
   return error instanceof CustodyFsError;
-}
-
-export interface CustodyModeCheck {
-  /** Require the complete permission mode, masked to 0777, to match exactly. */
-  exact?: number;
-  /** Reject any group/other permission bit. Useful for key and token files. */
-  rejectGroupOrOther?: boolean;
-  /** Reject group/other write bits while allowing read/execute traversal. */
-  rejectGroupOrOtherWrite?: boolean;
-}
-
-export interface DirectoryCustodyOptions {
-  uid?: number;
-  gid?: number;
-  mode?: CustodyModeCheck;
 }
 
 export interface DirectoryWithinBaseCustodyOptions extends DirectoryCustodyOptions {
@@ -104,56 +92,6 @@ export type ReadFileCustodyOptions =
   | ReadFileCustodyBufferOptions
   | ReadFileCustodyTextOptions;
 
-export interface WriteFileCustodyOptions {
-  /** Must match strictDurability in filesystem.ts and directory-capability-worker.ts. */
-  strictDurability?: boolean;
-  /** Existing held boundary through which strict directory barriers are repeated. */
-  strictDirectoryBase?: string;
-  mode: number;
-  /**
-   * Create the parent directory before writing. Defaults to true. Set false for
-   * root-owned custody directories that must already exist.
-   */
-  createParent?: boolean;
-  parentMode?: number;
-  parent?: DirectoryCustodyOptions;
-  /**
-   * Called after the temp file is opened and chmod'ed but before any bytes are
-   * written. Use only when custody has to be applied before secret bytes exist
-   * on disk, e.g. root:wheel boot-token provisioning.
-   */
-  prepareTemp?: (tempPath: string) => void | Promise<void>;
-  /**
-   * Create-with-fchown (fortress-ownership spec 2026-07-30, open question 5):
-   * chown the file via its open descriptor before the atomic rename. Root
-   * daemons that write inside an operator-owned fortress pass the fortress
-   * owner here so fortress-internal files never accrete root ownership boot
-   * over boot. Parent directories must already exist and verify no-follow
-   * inside `ownerBase`; this API deliberately will not recursively create
-   * directories as root through a mutable path.
-   * FAIL-CLOSED: if the chown fails the write fails (never silently leave the
-   * file with the wrong owner).
-   */
-  owner?: { uid: number; gid: number };
-  /**
-   * Containment base for `owner` writes (2026-07-31 gate round 3). Every path
-   * component from this directory down to the parent is opened
-   * `O_NOFOLLOW | O_DIRECTORY` before the write and revalidated immediately
-   * before the path-based calls. This refuses pre-existing/static symlinked
-   * ancestors and narrows the race window, but Node does not expose the
-   * `renameat`/`openat` primitives needed to bind the final path syscall to
-   * the held descriptors. Required whenever `owner` is set; the fortress path
-   * is the natural value.
-   */
-  ownerBase?: string;
-  /**
-   * Internal storage-backend capability: `path` and `ownerBase` are rooted at
-   * a live `/dev/fd/<n>` or `/proc/self/fd/<n>` directory descriptor. The
-   * descriptor, rather than a revalidated pathname, provides containment and
-   * rename resistance. Callers outside FilesystemStorage must never set this.
-   */
-  stableDirectoryCapability?: boolean;
-}
 
 const O_NOFOLLOW =
   typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0;
@@ -287,7 +225,8 @@ async function openReadHandle(path: string) {
 const READ_BOUND_SENTINEL_BYTES = 1;
 const READ_BOUND_CHUNK_BYTES = 64 * 1024; // 64 KiB keeps allocation bounded while streaming descriptor reads.
 
-async function readDescriptorBytesBounded(
+/** Read at most the declared ceiling plus its overflow sentinel from an already verified descriptor. */
+export async function readDescriptorBytesBounded(
   handle: Awaited<ReturnType<typeof open>>,
   path: string,
   maxBytes: number,
@@ -413,7 +352,7 @@ export async function readFileCustodyWithStats(
 async function fsyncDirectoryLegacy(dir: string): Promise<void> {
   let handle;
   try {
-    handle = await open(dir, fsConstants.O_RDONLY);
+    handle = await open(dir, fsConstants.O_RDONLY, 0o600);
     await handle.sync();
   } catch (err) {
     if (!isBenignDirectoryFsyncError(err)) throw err;
@@ -444,6 +383,7 @@ export async function syncDirectoryStrict(dir: string, expected?: Stats): Promis
 
 /** Capture and sync every directory from the held boundary through the leaf on every attempt. */
 export async function ensureDirectoryStrict(dir: string, mode: number, base: string): Promise<Stats> {
+  if (isPrivilegedFilesystemParent()) throw new Error(`Strict directory creation at ${dir} requires the operator directory worker`);
   return syncDirectoryChainStrict(dir, base, mode);
 }
 
@@ -626,6 +566,9 @@ export async function chownCreatedDirChain(
     }
     for (const entry of handles) {
       if (createdChain.has(entry.path)) {
+        const metadata = await entry.handle.stat();
+        // A custody handback accepts only the creating principal or the declared operator on the descriptor.
+        if (!metadata.isDirectory() || ![0, owner.uid, process.getuid?.()].includes(metadata.uid)) throw new Error(`Directory custody refused at ${entry.path}: unexpected owner or type`);
         await entry.handle.chown(owner.uid, owner.gid);
       }
     }
@@ -815,29 +758,63 @@ export async function verifyDirectoryCustodyWithinBase(
   }
 }
 
-async function withOwnerEffectiveIdentity<T>(
-  owner: { uid: number; gid: number } | undefined,
-  fn: (dropped: boolean) => Promise<T>,
-): Promise<T> {
-  if (
-    owner === undefined ||
-    process.geteuid?.() !== 0 ||
-    process.seteuid === undefined ||
-    process.setegid === undefined
-  ) {
-    return fn(false);
+/** Fortress writers accept only real, privately writable directories owned by root or the operator. */
+export async function prepareFortressDirectoryCustody(base: string, directory: string, create = true, mode = 0o700, owner?: { uid: number; gid: number }): Promise<void> {
+  const requestedRoot = resolvePath(base);
+  let root = requestedRoot;
+  // Ordinary account runs resolve their fortress alias once; privileged runs retain the no-link boundary.
+  if (!isPrivilegedFilesystemParent()) {
+    try { root = await realpath(root); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   }
-  const oldUid = process.geteuid();
-  const oldGid = process.getegid?.();
-  try {
-    process.setegid(owner.gid);
-    process.seteuid(owner.uid);
-    return await fn(true);
-  } finally {
-    process.seteuid(oldUid);
-    if (oldGid !== undefined) {
-      process.setegid(oldGid);
+  const suffix = relative(requestedRoot, resolvePath(directory));
+  const leaf = resolvePath(root, suffix);
+  if (suffix === ".." || suffix.startsWith(`..${sep}`) || resolvePath(root, suffix) !== leaf) {
+    throw new CustodyFsError("directory_not_directory", "directory_not_directory: fortress boundary required");
+  }
+  const paths = [root];
+  for (const part of suffix.split(sep).filter(Boolean)) paths.push(join(paths[paths.length - 1]!, part));
+  const rootWrite = process.geteuid?.() === 0; // Zero is the POSIX root effective uid.
+  const operator = rootWrite ? owner ?? filesystemOperator(directory) : undefined;
+  // A daemon's declared owner carries the same non-root identity contract as sudo resolution.
+  if (operator && (!Number.isSafeInteger(operator.uid) || !Number.isSafeInteger(operator.gid) || operator.uid <= 0 || operator.gid <= 0)) throw new Error(`Directory custody refused at ${directory}: a non-root operator is required`);
+  const operatorUid = operator?.uid;
+  const missing: string[] = [];
+  for (const path of paths) {
+    let stats: Stats;
+    // Non-root init retains its held-directory boundary; helper requests never inherit parent descriptors.
+    const heldRoot = path === root && !isPrivilegedFilesystemParent() && /^\/(?:proc\/self\/fd|dev\/fd)\/\d+$/.test(root);
+    try { stats = await lstat(heldRoot ? `${path}/.` : path); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      missing.push(path);
+      continue;
     }
+    if (stats.isSymbolicLink()) throw new CustodyFsError("directory_symlink_rejected", `directory_symlink_rejected: ${path} is a symbolic link; replace it with a real directory before retrying`);
+    if (!stats.isDirectory()) throw new CustodyFsError("directory_not_directory", `directory_not_directory: ${path} is not a directory; restore the directory before retrying`);
+    if (rootWrite && stats.uid !== 0 && stats.uid !== operatorUid) throw new CustodyFsError("directory_uid_rejected", `directory_uid_rejected: ${path} has uid ${stats.uid}; restore operator ownership before retrying`);
+    if (rootWrite && modeRejected(fileMode(stats), { rejectGroupOrOtherWrite: true })) throw new CustodyFsError("directory_mode_rejected", `directory_mode_rejected: ${path} has mode ${fileMode(stats).toString(8)}; remove group and other write permissions before retrying`);
+  }
+  if (create && isPrivilegedFilesystemParent()) {
+    await dispatchOperatorChange({ op: "mkdir", path: directory, base, mode }, owner ?? filesystemOperator(directory));
+    return;
+  }
+  if (create) {
+    for (const path of missing) {
+      // Each new directory has owner-only access and all existing ancestors passed before creation.
+      try { await mkdir(path, { recursive: path === root, mode }); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        await prepareFortressDirectoryCustody(root, path, false);
+      }
+    }
+  }
+}
+
+/** A custody replacement never accepts a linked final entry. */
+export async function rejectLinkedWriteLeaf(path: string): Promise<void> {
+  try {
+    if ((await lstat(path)).isSymbolicLink()) throw new CustodyFsError("symlink_rejected", `symlink_rejected: ${path} is a symbolic link; replace it with a regular file before retrying`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
 }
 
@@ -868,7 +845,22 @@ export async function writeFileCustodyWithDurability(
   data: string | Uint8Array,
   options: WriteFileCustodyOptions & { strictDurability: boolean },
 ): Promise<Stats | undefined> {
+  if (isPrivilegedFilesystemParent() && !options.stableDirectoryCapability && (options.owner !== undefined || options.fortressBase !== undefined)) {
+    if (options.prepareTemp) throw new Error(`Operator write at ${path} cannot carry a parent callback`);
+    // The helper owns every path-resolving change, including directory creation and staging cleanup.
+    return await dispatchOperatorChange({ op: "write", path, data, options }, options.owner ?? filesystemOperator(path)) as Stats | undefined;
+  }
+  if (isPrivilegedFilesystemParent() && options.systemOwned !== true) {
+    throw new Error(`Filesystem change refused at ${path}: root caller must declare operator custody or a system-owned destination before retrying`);
+  }
   const dir = dirname(path);
+  const fortressBase = options.fortressBase ?? (isPrivilegedFilesystemParent() && !options.stableDirectoryCapability ? options.ownerBase : undefined);
+  if (fortressBase !== undefined) {
+    await prepareFortressDirectoryCustody(fortressBase, dir, false, undefined, options.owner);
+    await rejectLinkedWriteLeaf(path);
+    if (options.createParent !== false && options.owner === undefined) await prepareFortressDirectoryCustody(fortressBase, dir, true, undefined, options.owner);
+  }
+  const writeMode = options.mode;
   let publishedDirectory: Stats | undefined;
   let ownerGuard: NoFollowDirectoryGuard | undefined;
   if (options.strictDurability && options.owner !== undefined && options.createParent !== false) {
@@ -887,8 +879,8 @@ export async function writeFileCustodyWithDurability(
   }
   const failures: unknown[] = [];
   try {
-    await withOwnerEffectiveIdentity(options.owner, async (droppedToOwner) => {
-      if (options.createParent !== false && options.owner === undefined) {
+    await (async () => {
+      if (options.createParent !== false && options.owner === undefined && fortressBase === undefined) {
         if (options.strictDurability) {
           // A strict write needs the caller's held boundary so retries cannot forget a failed parent barrier.
           if (!options.strictDirectoryBase) throw new Error("strict directory setup requires a held boundary");
@@ -911,7 +903,7 @@ export async function writeFileCustodyWithDurability(
       let handle;
       let directoryHandle;
       let directoryIdentity: Stats | undefined;
-      let cleanupTemp = true;
+      let cleanupTemp = false;
       const writeFailures: unknown[] = [];
       try {
         await ownerGuard?.revalidate();
@@ -923,16 +915,18 @@ export async function writeFileCustodyWithDurability(
           if (!directoryIdentity.isDirectory() || !sameFile(directoryIdentity, await directoryHandle.stat())) throw new Error("strict publication directory changed");
           publishedDirectory = directoryIdentity;
         }
+        if (fortressBase !== undefined) await prepareFortressDirectoryCustody(fortressBase, dir, false, undefined, options.owner);
         handle = await open(
           tempPath,
           fsConstants.O_WRONLY |
             fsConstants.O_CREAT |
             fsConstants.O_EXCL |
             O_NOFOLLOW,
-          options.mode,
+          writeMode,
         );
-        await handle.chmod(options.mode);
-        if (options.owner !== undefined && !droppedToOwner) {
+        cleanupTemp = true;
+        await handle.chmod(writeMode);
+        if (options.owner !== undefined && (process.getuid?.() !== options.owner.uid || process.getgid?.() !== options.owner.gid)) {
           // Create-with-fchown: applied on the DESCRIPTOR before the atomic
           // rename, so the destination never exists with the wrong owner. A
           // failure here fails the whole write (fail-closed). When running as
@@ -947,6 +941,10 @@ export async function writeFileCustodyWithDurability(
         handle = undefined;
         await completedHandle.close();
         await ownerGuard?.revalidate();
+        if (fortressBase !== undefined) {
+          await prepareFortressDirectoryCustody(fortressBase, dir, false, undefined, options.owner);
+          await rejectLinkedWriteLeaf(path);
+        }
         await rename(tempPath, path);
         cleanupTemp = false;
         if (directoryHandle) {
@@ -955,7 +953,11 @@ export async function writeFileCustodyWithDurability(
           const directoryPath = /^\/(?:proc\/self\/fd|dev\/fd)\/\d+$/.test(dir) ? `${dir}/.` : dir;
           if (!sameFile(directoryIdentity!, await lstat(directoryPath))) throw new Error("strict publication directory changed");
         } else await fsyncDirectoryLegacy(dir);
-      } catch (error) { writeFailures.push(error); }
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        writeFailures.push(fortressBase !== undefined && (code === "EEXIST" || code === "ELOOP")
+          ? new CustodyFsError("symlink_rejected", "symlink_rejected: custody staging requires exclusive creation", { cause: error }) : error);
+      }
       finally {
         // Deferred close and cleanup errors retain the primary failure as evidence of uncertain durability.
         try { await handle?.close(); } catch (error) { if (options.strictDurability) writeFailures.push(error); }
@@ -971,7 +973,7 @@ export async function writeFileCustodyWithDurability(
       }
       if (writeFailures.length === 1) throw writeFailures[0];
       if (writeFailures.length > 1) throw new AggregateError(writeFailures, "strict file write and cleanup failed");
-    });
+    })();
   } catch (error) { failures.push(error); }
   finally {
     if (ownerGuard !== undefined) {
@@ -987,4 +989,13 @@ export async function writeFileCustodyWithDurability(
   if (failures.length > 1) throw new AggregateError(failures, "strict owner write and close failed");
   // Must match writeIfAbsentMode in filesystem.ts so publication retains the custody descriptor identity.
   return publishedDirectory;
+}
+
+/** Require existing entries to belong to the executing operator before publication. */
+export function assertOperatorEntryCustody(path: string, stats: Stats, allowModeRepair = false): void {
+    if (stats.uid === 0 && stats.isSocket?.()) throw new Error(`Filesystem change refused at ${path}: observed root-owned socket; stop its daemon, remove the stale socket as the operator, then restart the daemon.`);
+    if (stats.uid === 0 && !stats.isDirectory() && !stats.isFile()) throw new Error(`Filesystem change refused at ${path}: observed a root-owned entry without descriptor custody; remove the stale entry as the operator and recreate it with the owning service before retrying.`);
+    if (stats.uid === 0) throw new Error(`Filesystem change refused at ${path}: observed root ownership, mode ${ (stats.mode & 0o7777).toString(8) }; run sanctuary castle-wall repair-custody before retrying.`);
+    if (!allowModeRepair && stats.isDirectory() && (stats.mode & 0o022) !== 0) throw Object.assign(new Error(`Filesystem change refused at ${path}: observed mode ${(stats.mode & 0o7777).toString(8)}; remove group and other write permissions before retrying.`), { code: "directory_mode_rejected" });
+    if (stats.uid !== process.getuid?.()) throw Object.assign(new Error(`Filesystem change refused at ${path}: observed uid ${stats.uid}; restore operator ownership before retrying.`), { code: "directory_uid_rejected" });
 }

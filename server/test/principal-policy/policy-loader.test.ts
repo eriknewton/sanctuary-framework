@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: include sanctuary_bootstrap in forced Tier 1 list expectations
 // fail-before-exempt: simplification: Wave 1A feature museum excision
 /**
  * Principal Policy Loader Tests
@@ -82,6 +82,7 @@ approval_channel:
         "state_disclose_unattributed",
         "sdw_export",
         "sdw_import",
+        "sanctuary_bootstrap",
       ]);
       expect(policy.tier2_anomaly.new_namespace_access).toBe("approve");
       expect(policy.tier2_anomaly.new_counterparty).toBe("log");
@@ -276,6 +277,7 @@ approval_channel:
         "state_disclose_unattributed",
         "sdw_export",
         "sdw_import",
+        "sanctuary_bootstrap",
       ]);
     });
 
@@ -320,6 +322,7 @@ approval_channel:
         "state_disclose_unattributed",
         "sdw_export",
         "sdw_import",
+        "sanctuary_bootstrap",
       ]);
       // Tier 2 should have defaults
       expect(policy.tier2_anomaly.frequency_spike_multiplier).toBe(5);
@@ -377,6 +380,7 @@ approval_channel:
         "state_disclose_unattributed",
         "sdw_export",
         "sdw_import",
+        "sanctuary_bootstrap",
       ]);
       expect(policy.tier2_anomaly.new_namespace_access).toBe("log");
       expect(policy.tier2_anomaly.frequency_spike_multiplier).toBe(8);

@@ -1170,7 +1170,7 @@ describe("castle-wall enable/disable CLI verbs", () => {
     );
 
     expect(code).toBe(1);
-    expect(err.text()).toContain("refusing an owner-write through");
+    expect(err.text()).toContain(`${join(fortressPath, "policy")} is a symbolic link; replace it with a real directory before retrying`);
     await expect(readFile(join(outside, "egress", "agent-origin.json"), "utf8")).rejects.toThrow();
     expect(calls).toHaveLength(0);
   });

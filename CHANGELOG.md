@@ -6,24 +6,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
-- Updated tar and ws runtime dependencies; moved unused networking packages to development dependencies and refreshed cross-spawn in the lockfile.
-
-- A second `sanctuary protect` keeps the agent's account.
-- A process that waits for a local lock now uses its full waiting time when it sees the lock while another process is still setting it up. It could refuse after a few hundredths of a second on a busy machine.
-- A write that meets a key rotation just as it finishes, or a rotation that meets a write just as it finishes, now looks again within its waiting time instead of refusing at once.
-- Clearing an abandoned local lock no longer ends the waiting command when the cleanup is slow on a busy machine. The command looks again within its waiting time.
-- Overview shows blocks counted today and the newest blocked destinations from the last hour, with times and separate repeat reports.
-- Retained records can supply these counts, with their available time range stated on the page.
-- With the boot service installed, the dashboard now makes the same trust-anchor comparison as status, so a new vault clears its not-yet-walled note when the machine-wide pin matches the live signer helper and this vault's own wall is armed.
-- Agents enrolled with `protect` appear in the dashboard.
-- A locked-down agent stays shown as locked down.
-- Agent posture can show confirmed macOS protection with its evidence time, or a specific reason confirmation is unavailable. Confirmation expires when the evidence does.
-- Approvals history now survives restarts and appears in the standalone dashboard, with distinct labels for human and automatic decisions. Unverified history is clearly marked.
-- `sanctuary dashboard install-service` keeps the dashboard at one address on a Mac with a token that survives restarts; `sanctuary dashboard unlock` opens a locked service. Real Mac login and restart acceptance remains pending.
-- Overview stays visible while refreshing, describes daily and monthly budgets clearly, and identifies feeds unavailable in standalone mode.
-- Unchanged dashboard reads no longer add harness-scan audit entries.
-- Audit checks on the operator page finish sooner on large logs.
-
 ### Next Castle Wall Linux package (not in 0.1.0-1)
 
 - `sanctuary-linux policy-install`, `start` and `enable` refuse a policy whose `scope.agent_ids` entries are not the confined `uid-<agent uid>` form for the installed agent uid. An install carrying another form must re-sign its policy with the `uid-<uid>` form and reinstall it; `start` and `enable` refuse until then.
@@ -32,7 +14,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - `@sanctuary-framework/quickstart` 0.2.0: publishing is opt-in. In a terminal it shows the destination and the exact request body and asks `[y/N]` (default No); `--publish` publishes without asking, `--no-publish` never publishes, and a run without a terminal does not publish unless `--publish` is given. The local identity exists before the publish decision in every case. A saved identity in `~/.sanctuary/quickstart-identity.json` is reused and never rewritten; `--new-identity` mints a fresh one after copying the old file to a backup.
 
-## [1.9.0-rc.5] - unreleased
+## [1.9.0-rc.6] - unreleased
+
+Pre-release on npm's `next` channel; the stable `latest` channel stays at 1.8.4 until 1.9.0 ships. Consolidates the operator console onto one unified surface, adds a read-only Hermes memory save and recall activity view on the Evidence page, keeps the standalone macOS dashboard running as a login service with durable approval history, shows each enrolled agent as confirmed protected or with a specific reason why confirmation is unavailable, simplifies the runtime and custody lock implementation while dropping 19 external runtime dependencies and upgrading `tar` to 8.1.7, and carries privilege-boundary, approval-handling, and macOS wall transport hardening. No signed macOS app is attached to this preview yet; the v1.8.4 app does not pair with it. CI and test-only changes carry no notes line. Everything else in the rc.5, rc.4, rc.3, rc.2 and rc.1 notes below still applies.
+
+### Operator console and Hermes memory evidence
+
+- **Hermes memory activity on the Evidence page.** `/posture/evidence` and `#evidence` on the unified console include an operator-authenticated, read-only Hermes memory section (`GET /api/posture/hermes-memory`) showing up to the 50 newest save, recall, refused-save, unsettled-save, and owner-delete events across dedicated Hermes memory fortresses. Bridge admissions are paired against durable corpus key presence without reading or serving saved passage text. Attended real-Mac acceptance on a live Hermes install remains pending.
+- **Confirmed agent protection or a named reason.** Agents enrolled with `protect` appear in the dashboard, a locked-down agent stays shown as locked down, and Overview and the Agents page show confirmed macOS protection with its evidence time while enforcement evidence is current, or state a specific reason confirmation is unavailable. Confirmation expires when the evidence does.
+- **Blocked outbound traffic on Overview.** Overview shows blocked outbound connections counted today and the newest blocked destinations from the last hour, with times and separate repeat reports. Retained records can supply these counts, with their available time range stated on the page.
+- **Persistent macOS dashboard service and durable approval history.** `sanctuary dashboard install-service` keeps the standalone dashboard at one loopback address on a Mac with an operator token that survives restarts, `sanctuary dashboard unlock` opens a locked service, and approvals history survives restarts with distinct labels for human and automatic decisions and unverified history marked clearly. Attended Mac login and restart acceptance remains pending.
+- **Unified trust-anchor comparison and quieter steady refreshes.** With the boot service installed, the dashboard makes the same trust-anchor comparison as `status`, Overview stays visible while refreshing and identifies feeds unavailable in standalone mode, unchanged reads no longer add harness-scan audit entries, and audit checks finish sooner on large logs.
+
+### Runtime simplification, locks, and dependencies
+
+- **Leaner runtime and direct Unix socket custody locks.** Removed unused experimental and preview modules from the server package, reduced direct runtime npm dependencies to 12 packages (upgrading `tar` to 8.1.7 and refreshing `ws` and `cross-spawn`), and replaced subprocess lock helpers with direct process-owned Unix domain socket locks and cross-process live SSE audit notifications.
+- **Full lock waiting budget under contention.** Local lock acquisition, key-rotation barriers, and abandoned-lock cleanup use their full configured waiting time on busy machines instead of refusing early, and a second `sanctuary protect` keeps the agent's dedicated account.
+
+### Security
+
+- Privilege-boundary, approval handling, and macOS wall transport hardening; a notice with affected and fixed versions follows under the coordinated-disclosure terms in SECURITY.md.
+
+## [1.9.0-rc.5] - 2026-12-03
 
 Pre-release on npm's `next` channel; the stable `latest` channel stays at 1.8.4 until 1.9.0 ships. Adds Castle Wall health reporting on macOS, which changes what `castle-wall status` exits with on macOS and Linux, requires an established producer profile (including a mounted `/proc`) on Linux, adds two evidence export commands and `sanctuary verify-release`, lets an operator bind each agent session to an identity and gives the agent one fixed refusal while the cause goes to the operator, lets an agent hand a summary task to the local model with the result shown only to the operator, publishes the commitments ledger, improves `protect --hermes-memory` compatibility with Hermes-generated configuration, makes Hermes memory save ordinary Telegram messages by default with owner tools to report, show and delete what was saved, and carries groundwork merged since rc.4 that cannot be enabled in this release. No signed macOS app is attached to this preview yet; the v1.8.4 app does not pair with it. CI and test-only changes carry no notes line. Everything else in the rc.4, rc.3, rc.2 and rc.1 notes below still applies.
 

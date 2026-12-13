@@ -1,3 +1,6 @@
+import { constants as runtimeReadFlags } from "node:fs";
+import { open as openRuntimeDirectory } from "node:fs/promises";
+import { readFileCustody } from "../storage/custody-fs.js";
 /**
  * The exclusive-egress gate DAEMON (Unified Protect Slice 5 S5-6): the
  * long-lived LaunchDaemon that runs `startExclusiveEgressGate` under the
@@ -140,6 +143,20 @@ export function egressGateRuntimeUidDirPath(agentUid: number, dir: string = EGRE
 /** Runtime-state file path for one agent's gate (inside the gate-owned per-uid subdir). */
 export function egressGateRuntimeStatePath(agentUid: number, dir: string = EGRESS_GATE_RUNTIME_DIR): string {
   return join(egressGateRuntimeUidDirPath(agentUid, dir), "state.json");
+}
+
+/** Sixteen KiB bounds one gate runtime status record. */
+const GATE_RUNTIME_RECORD_MAX_BYTES = 16 * 1024;
+
+/** Read runtime state using the dedicated gate directory's existing owner contract. */
+export async function readEgressGateRuntimeStateText(agentUid: number, expectedUid?: number): Promise<string> {
+  const directory = await openRuntimeDirectory(egressGateRuntimeUidDirPath(agentUid), runtimeReadFlags.O_RDONLY | runtimeReadFlags.O_DIRECTORY | runtimeReadFlags.O_NOFOLLOW | runtimeReadFlags.O_NONBLOCK);
+  try {
+    const held = await directory.stat();
+    // Root provisions this named directory for the gate account; the state file never supplies its own expected owner.
+    if (!held.isDirectory() || held.uid <= 0 || expectedUid !== undefined && held.uid !== expectedUid) throw new Error("Gate runtime directory custody refused");
+    return await readFileCustody(egressGateRuntimeStatePath(agentUid), { encoding: "utf8", uid: expectedUid ?? held.uid, maxBytes: GATE_RUNTIME_RECORD_MAX_BYTES });
+  } finally { await directory.close(); }
 }
 
 /** The gate daemon's published runtime state (root supervisor + posture read it). */
@@ -486,6 +503,9 @@ export interface EgressGateDaemonHandle {
  * the gate constructor auto-disables single-flight).
  */
 export async function runEgressGateDaemon(deps: EgressGateDaemonDeps): Promise<EgressGateDaemonHandle> {
+  // Continuing: a non-root gate validates policy and generation before serving and publishes state before returning; root admission refuses before either effect.
+  // The gate service may serve and publish only as its dedicated non-root account.
+  if (process.getuid?.() === 0 || process.geteuid?.() === 0) throw new Error("egress-gate daemon requires its non-root service account");
   const configDir = deps.runtimeDir ?? EGRESS_GATE_RUNTIME_DIR;
   const loadPolicy =
     deps.loadGatePolicy ??

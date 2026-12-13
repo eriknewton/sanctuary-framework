@@ -444,7 +444,8 @@ export interface HubServiceDeps {
    * Optional persisted agent writer. Used when approved hub actions mutate
    * registry-local fields that should survive refresh and restart.
    */
-  writePersistedLocalAgents?: (records: LocalAgentRecord[]) => void;
+  // Must match writePersistedLocalAgents in hub/agent-registry-persistence.ts so consumers await durable publication.
+  writePersistedLocalAgents?: (records: LocalAgentRecord[]) => void | Promise<void>;
   /**
    * Optional fortress storage path. When supplied, fortress-scope lockdown
    * approval writes a plaintext posture marker so read-only CLI surfaces can

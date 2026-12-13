@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { operatorChange, filesystemOperator } from "../storage/operator-fs.js";
 import { fortressOwnerLabel } from "../paths.js";
 import {WRAP_PROFILE_REFUSAL_EXIT_STATUS, appliesLinuxProfileSelection, selectLinuxProfile, defaultSelectorRoots, rawCandidates, profileRefusalText, type SelectorRoots} from "../linux-business/index.js";
 /**
@@ -32,7 +33,7 @@ import {WRAP_PROFILE_REFUSAL_EXIT_STATUS, appliesLinuxProfileSelection, selectLi
  */
 
 import { runHermesPosture, refuseHermesMcpWithPosture, type HermesPostureHooks } from "./hermes-posture.js";
-import { writeFile, readFile, mkdir, access, lstat } from "node:fs/promises";
+import { readFile, access, lstat } from "node:fs/promises";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { Writable } from "node:stream";
 import { platform, homedir } from "node:os";
@@ -109,6 +110,9 @@ import {
 } from "../castle-wall/provision/fortress-custody.js";
 import {
   runAutoProvisionForWrap,
+  refuseLinkedProvisionFortress,
+  refuseLinkedOperatorProvisionFortress,
+  type OperatorIdentity,
   type AutoProvisionSummary,
 } from "./auto-provision.js";
 import {
@@ -2829,7 +2833,7 @@ function renderCustodyNormalizeLines(summary: AutoProvisionSummary): string[] {
 function abortedProvisionLines(outcome: Extract<ProvisionFlowOutcome, { kind: "aborted" }>): string[] {
   const backupNote =
     outcome.backupPaths !== undefined && outcome.backupPaths.length > 0
-      ? ` Backup copies remain at: ${outcome.backupPaths.join(", ")}.`
+      ? ` Backup copies remain at: ${outcome.backupPaths.map(path => `${path}; list with ${path.endsWith(".rehome.tar") ? "sudo /usr/bin/tar -tf" : "sudo ls -ld"} '${path.replace(/'/g, "'\\''")}'`).join("; ")}.`
       : "";
   // FIX (round 5 / R5-2): an R6 restore CONFLICT means the operator recreated
   // a re-homed file during provisioning; their recreated file was left intact
@@ -2905,9 +2909,11 @@ function abortedProvisionLines(outcome: Extract<ProvisionFlowOutcome, { kind: "a
     // `rehomeAttempted` (which only tracks whether a MOVE happened). At the
     // rehome stage create-account has already succeeded, so an orphaned hidden
     // account exists even though nothing moved.
-    const accountClause = outcome.accountCreated
-      ? `The dedicated account was created but no files were moved (it will be reused on the next run).`
-      : `No files were moved before this stop.`;
+    const accountClause = outcome.stage === "rehome"
+      ? `No completed move was recorded; inspect the paths reported above before retrying.${outcome.accountCreated ? " The dedicated account was created and will be reused on the next run." : ""}`
+      : outcome.accountCreated
+        ? `The dedicated account was created but no files were moved (it will be reused on the next run).`
+        : `No files were moved before this stop.`;
     return [
       `  Note: automatic account provisioning stopped at "${outcome.stage}" (${outcome.reason}). ` +
         `${accountClause} The cooperative wrap above still applies. ` +
@@ -3057,6 +3063,8 @@ async function resolveProtectCredential(
 }
 
 export interface RunWrapDeps {
+  /** Read-only operator lookup for temporary default-fortress fixtures. */
+  resolveProvisionOperatorIdentity?: () => Promise<OperatorIdentity | undefined>;
   /** Explicit isolated inventory for tests; production uses the root-owned inventory. */
   selectorRoots?: SelectorRoots;
   /** Stdin source for `--passphrase-stdin` (tests inject a Readable). */
@@ -3192,6 +3200,16 @@ export async function runWrap(
   options: WrapOptions,
   deps: RunWrapDeps = {}
 ): Promise<void> {
+  // The privileged entry refuses a linked fortress before config bootstrap or credential work.
+  if (process.getuid?.() === 0 || process.geteuid?.() === 0) {
+    const fortressOverride = effectiveFortressOverride(options) || process.env.SANCTUARY_STORAGE_PATH;
+    await refuseLinkedProvisionFortress(fortressOverride || resolveStoragePath());
+    if (platform() === "darwin" && !fortressOverride && !options.hermesMemory) {
+      // Only a test runner may supply the operator lookup.
+      if (deps.resolveProvisionOperatorIdentity) requireCliTestRunner("resolveProvisionOperatorIdentity");
+      await refuseLinkedOperatorProvisionFortress(deps.resolveProvisionOperatorIdentity);
+    }
+  }
   if (deps.selectorRoots !== undefined) {
     defaultSelectorRoots({
       roots: deps.selectorRoots, assertTestRunner: requireCliTestRunner("selectorRoots"),
@@ -4076,7 +4094,7 @@ export async function runWrap(
 
   // Write sovereignty profile into the per-tenant storage path resolved
   // above (honours SANCTUARY_STORAGE_PATH for multi-agent hosts).
-  await mkdir(storagePath, { recursive: true, mode: 0o700 });
+  await operatorChange({ op: "mkdir", path: storagePath, base: storagePath, mode: 0o700 }, filesystemOperator(storagePath));
 
   // Establish the fortress's unified custody (core/master-custody.ts) BEFORE
   // anything trust-bearing is written: one master, wrapped under the
@@ -4375,9 +4393,8 @@ export async function runWrap(
   // discovery (cli/agents/discovery.ts) also recognizes the legacy
   // pre-vocabulary-sweep filename so existing installs keep working.
   const profilePath = join(storagePath, "wrap-profile.json");
-  await writeFile(profilePath, JSON.stringify(profile, null, 2), {
-    mode: 0o600,
-  });
+  await operatorChange({ op: "write", path: profilePath, data: JSON.stringify(profile, null, 2),
+    options: { mode: 0o600, fortressBase: storagePath } }, filesystemOperator(profilePath));
 
   // The args list is a constant - never inject `--passphrase`. The launched
   // MCP server re-resolves the credential at runtime: SANCTUARY_PASSPHRASE /
@@ -4942,7 +4959,7 @@ export async function runWrap(
   }
 
   try {
-    upsertPersistedLocalAgent(storagePath, localAgentRecord);
+    await upsertPersistedLocalAgent(storagePath, localAgentRecord);
   } catch (err) {
     // SAFETY: stderr / stdout is the operator-facing CLI channel for this subcommand; no logger module is in scope yet.
     console.error(
@@ -6649,7 +6666,7 @@ async function bestEffortUpsertLocalAgentProtectionSubject(input: {
     if (dropped) console.error("Agent account binding dropped because its descriptor is missing, unreadable, invalid, or names another account; run sanctuary protect again to bind the account.");
     // The first write of the run already stored `written`; only a different decision needs a second write.
     if (next.protection_subject === written) return;
-    upsertPersistedLocalAgent(input.storagePath, next);
+    await upsertPersistedLocalAgent(input.storagePath, next);
   } catch (err) {
     // SAFETY: stderr / stdout is the operator-facing CLI channel for this subcommand; no logger module is in scope yet.
     console.error(

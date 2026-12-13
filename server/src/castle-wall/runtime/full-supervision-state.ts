@@ -105,6 +105,7 @@ export class FullSupervisionLedger {
     this.throttleMs = timestamp.parse((deps.throttleSeconds ?? FULL_SUPERVISION_THROTTLE_SECONDS) * MILLISECONDS_PER_SECOND);
     this.deadlineMs = timestamp.positive().parse(deps.writeDeadlineMs ?? FULL_SUPERVISION_WRITE_DEADLINE_MS);
     this.uid = process.getuid?.();
+    if (this.uid === 0 || process.geteuid?.() === 0) refuse("unsafe_state_dir");
     this.chargeCap = this.settings.budget;
     this.schema = z.object({
       version: z.literal(1), settings: settingsSchema,
