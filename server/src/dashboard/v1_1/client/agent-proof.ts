@@ -243,7 +243,8 @@ function renderOutboundConnections(d, overview, panel) {
   const body = counts + windowLabel + destinations + foot;
   if (overview && digestFresh && (d.chain_verdict === "verified" || d.chain_verdict === "verified_suffix_only") &&
       (d.window_incomplete_reason === "retention" || d.window_incomplete_reason === "read_limit")) {
-    return '<section class="card outbound-card"><details class="outbound-fold" data-fold-key="outbound-24h"><summary><span>24-hour rolling totals</span><span class="muted">partial 24h window on rotated log · live blocks shown above</span></summary><div class="outbound-fold-body"><h3>Outbound connections</h3>' + body + '</div></details></section>';
+    const foldOpen = typeof state !== "undefined" && state && state.posture && state.posture.openFolds && state.posture.openFolds["outbound-24h"] ? " open" : "";
+    return '<section class="card outbound-card"><details class="outbound-fold" data-fold-key="outbound-24h"' + foldOpen + '><summary><span>24-hour rolling totals</span><span class="muted">partial 24h window on rotated log · live blocks shown above</span></summary><div class="outbound-fold-body"><h3>Outbound connections</h3>' + body + '</div></details></section>';
   }
   return '<section class="card outbound-card"><h3>Outbound connections</h3>' + body + '</section>';
 }
@@ -306,21 +307,37 @@ function renderBlockedToday(d, panel) {
 function groupBlockedHourRows(hourRows) {
   const groups = [];
   const byKey = Object.create(null);
-  hourRows.forEach(function (r) {
+  hourRows.forEach(function (r, idx) {
     const label = r.destination === null ? "destination not recorded" : r.destination;
+    const ts = parseEvidenceTimestamp(r.captured_at);
     let g = byKey[label];
     if (!g) {
-      g = { label: label, count: 0, latestAt: r.captured_at, ips: [], protocols: [], uids: [], pids: [], rules: [], times: [] };
+      g = { label: label, count: 0, latestAt: r.captured_at, latestMs: ts, firstIndex: idx, ips: [], protocols: [], uids: [], pids: [], rules: [], times: [] };
       byKey[label] = g;
       groups.push(g);
+    } else if (Number.isFinite(ts) && (!Number.isFinite(g.latestMs) || ts > g.latestMs)) {
+      g.latestMs = ts;
+      g.latestAt = r.captured_at;
     }
     g.count += 1;
-    if (g.times.length < 12) g.times.push(shortTime(r.captured_at));
+    if (g.times.length < 12) g.times.push({ at: ts, text: shortTime(r.captured_at), idx: idx });
     if (typeof r.ip === "string" && r.ip && g.ips.indexOf(r.ip) < 0) g.ips.push(r.ip);
     if (typeof r.protocol === "string" && r.protocol && g.protocols.indexOf(r.protocol) < 0) g.protocols.push(r.protocol.toUpperCase());
     if (typeof r.uid === "number" && g.uids.indexOf(r.uid) < 0) g.uids.push(r.uid);
     if (typeof r.pid === "number" && g.pids.indexOf(r.pid) < 0) g.pids.push(r.pid);
     if (typeof r.rule_id === "string" && r.rule_id && g.rules.indexOf(r.rule_id) < 0) g.rules.push(r.rule_id);
+  });
+  groups.sort(function (a, b) {
+    const am = Number.isFinite(a.latestMs) ? a.latestMs : -Infinity;
+    const bm = Number.isFinite(b.latestMs) ? b.latestMs : -Infinity;
+    return bm !== am ? bm - am : a.firstIndex - b.firstIndex;
+  });
+  groups.forEach(function (g) {
+    g.times = g.times.sort(function (a, b) {
+      const am = Number.isFinite(a.at) ? a.at : -Infinity;
+      const bm = Number.isFinite(b.at) ? b.at : -Infinity;
+      return bm !== am ? bm - am : a.idx - b.idx;
+    }).map(function (t) { return t.text; });
   });
   return groups;
 }
@@ -346,8 +363,7 @@ function renderBlockedInspectDrawer(g) {
 function renderBlockedActivity(d, panel) {
   const reason = blockedActivityReason(d, panel);
   const a = d && d.blocked_activity;
-  const refreshingNote = panel && panel.retainedStale ? ' <span class="count-age">refreshing…</span>' : '';
-  const heading = '<section class="card blocked-hour"><div class="card-head-row"><h3>Blocked in the last hour' + refreshingNote + '</h3><a href="#enforcement">all outbound connections</a></div>';
+  const heading = '<section class="card blocked-hour"><div class="card-head-row"><h3>Blocked in the last hour</h3><a href="#enforcement">all outbound connections</a></div>';
   const withheld = function (why) { return heading + overviewChip("unknown", "Not evaluated") + ' <p>' + escHtml(why) + '</p></section>'; };
   if (reason) return withheld(reason);
   if (!Array.isArray(a.hour_rows) || a.hour_rows.length > BLOCKED_HOUR_LIMIT || a.hour_rows.length + a.hour_left_out !== a.hour ||
@@ -369,7 +385,8 @@ function renderBlockedActivity(d, panel) {
     const repeatTable = '<table class="overview-table repeat-table"><thead><tr><th>Address</th><th>Repeats</th><th>Last time</th></tr></thead><tbody>' +
       a.repeat_rows.map(function (r) { return '<tr><td class="mono">' + escHtml(r.destination === null ? "destination not recorded" : r.destination) + '</td><td>' + escHtml(r.count) + '</td><td class="mono muted">' + escHtml(shortTime(r.last_at)) + '</td></tr>'; }).join("") + '</tbody></table>' +
       (a.repeats_left_out > 0 ? '<p class="muted">' + escHtml(a.repeats_left_out) + ' more repeat rows left out</p>' : '');
-    repeats = '<details class="blocked-repeats-fold" data-fold-key="blocked-repeats"><summary>' + escHtml(repeatSummaryText || (a.repeats_hour + " coalesced repeats")) + '</summary>' + repeatTable + '</details>' + repeats;
+    const repeatsOpen = typeof state !== "undefined" && state && state.posture && state.posture.openFolds && state.posture.openFolds["blocked-repeats"] ? " open" : "";
+    repeats = '<details class="blocked-repeats-fold" data-fold-key="blocked-repeats"' + repeatsOpen + '><summary>' + escHtml(repeatSummaryText || (a.repeats_hour + " coalesced repeats")) + '</summary>' + repeatTable + '</details>' + repeats;
   } else if (repeatSummaryText) {
     repeats = '<p class="muted">' + escHtml(repeatSummaryText) + '</p>' + repeats;
   }

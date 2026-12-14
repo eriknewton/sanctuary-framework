@@ -107,18 +107,11 @@ function renderPostureScreen() {
     : digest.chain_verdict === "verified_suffix_only" && checkCurrent
       ? overviewChip("warn", "SUFFIX ONLY", "sealed history not re-verifiable at this privilege; " + (digest.window_end ? relTimeFromIso(digest.window_end) : ""))
       : overviewChip("unknown", "NOT YET VERIFIED", digest.window_end ? relTimeFromIso(digest.window_end) : "no check age");
-  const snapshot = state.posture.lastBlockedSnapshot;
-  const retainStaleBlocks = home.panels?.digest?.state === "stale" &&
-    home.panels?.digest?.reason === "budget_exceeded" &&
-    digest.chain_verdict !== "findings" &&
-    snapshot && snapshot.digest && (Date.now() - snapshot.savedAt <= 120000);
-  const blockedDigest = retainStaleBlocks ? snapshot.digest : digest;
-  const blockedPanel = retainStaleBlocks ? { state: "fresh", retainedStale: true } : home.panels?.digest;
   const metricCards =
     '<div class="overview-tiles" aria-label="At a glance">' +
       posturePanelContent(home, "unwrapped", renderOverviewProtection(home)) +
       overviewTile("Castle Wall", (posturePanelNote(home, "castle_wall") ? escHtml(posturePanelNote(home, "castle_wall")) : wallChip) + '<div id="castle-wall-liveness" aria-label="Castle Wall liveness"></div>', escHtml((home.castle_wall && home.castle_wall.platform) || "platform not served") + " · " + (wallEvidenceAt ? "evidence " + escHtml(wallAge) : "no enforcement evidence yet"), "#enforcement") +
-      renderBlockedToday(blockedDigest, blockedPanel) +
+      renderBlockedToday(digest, home.panels?.digest) +
       overviewTile("Approvals waiting", pendingKnown ? escHtml(pendingValue) : overviewChip("unknown", state.inboxRedacted ? "UNKNOWN" : "Not evaluated"), pendingKnown ? escHtml(pendingNote) + escHtml(oldestAge(pending)) + " · queue read " + escHtml(loadedSourceReadAge(HUB + "/inbox") || "Unknown") + ' · <a href="#approvals">decide</a>' : (state.inboxRedacted ? escHtml("approval queue hidden; pending count " + state.inboxRedactedCount) : escHtml(overviewSourceReason(HUB + "/inbox", "approval queue"))), "#approvals") +
       // A failed chain stays visibly failed beside its stale note; a stale note never restores a verified badge.
       overviewTile("Audit chain", chainChip + (posturePanelNote(home, "digest") ? escHtml(posturePanelNote(home, "digest")) : ""), Number.isFinite(chainWindowEnd) ? (checkCurrent ? "checked " : "digest from ") + escHtml(relTimeFromIso(digest.window_end)) + (checkCurrent ? "" : digest.chain_verdict !== "findings" && (!digestFresh || acceptedVerdict) ? ", not current" : ", not verified") : "last check Not evaluated", "#activity") +
@@ -130,7 +123,7 @@ function renderPostureScreen() {
       metricCards,
       vaultNotice,
       renderOverviewDecisionQueue(),
-      renderBlockedActivity(blockedDigest, blockedPanel),
+      renderBlockedActivity(digest, home.panels?.digest),
       posturePanelContent(home, "digest", renderOutboundConnections(digest, true, home.panels?.digest)),
       auditVerificationNote(home),
       posturePanelContent(home, "agents_roster", renderOverviewAgentsTable()),

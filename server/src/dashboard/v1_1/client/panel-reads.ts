@@ -272,12 +272,6 @@ async function fetchPostureHome(deadlineAt, refreshing) {
       body.anomaly_findings = state.posture.anomalies || [];
       body.anomaly_findings_unknown = state.posture.anomaliesUnknown !== false;
       if (!acceptPostureHome(body, res.sent)) return;
-      if (body.digest && body.digest.chain_verdict === "findings") {
-        state.posture.lastBlockedSnapshot = null;
-      } else if (body.panels && body.panels.digest && body.panels.digest.state === "fresh" &&
-                 body.digest && body.digest.blocked_activity && !body.digest.blocked_activity.unavailable_reason) {
-        state.posture.lastBlockedSnapshot = { digest: body.digest, savedAt: Date.now() };
-      }
       if (body.panels) {
         if (body.castle_wall) body.castle_wall.panel_state = body.panels.castle_wall && body.panels.castle_wall.state;
         (body.agents || []).forEach(function (agent) { agent.panel_state = body.panels.agents_roster && body.panels.agents_roster.state; });

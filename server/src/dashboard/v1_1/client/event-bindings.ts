@@ -169,6 +169,15 @@ if (mq) mq.addEventListener("change", function () {
 });
 
 // Escape closes the native token dialog without the Cancel handler; the field is emptied on every close too.
+document.addEventListener("toggle", function (ev) {
+  const el = ev && ev.target;
+  if (el && el.tagName === "DETAILS" && typeof el.getAttribute === "function") {
+    const foldKey = el.getAttribute("data-fold-key");
+    if (foldKey && state.posture && state.posture.openFolds) {
+      state.posture.openFolds[foldKey] = !!el.open;
+    }
+  }
+}, true);
 const operatorTokenDialogEl = document.getElementById("operator-token-dialog");
 if (operatorTokenDialogEl && typeof operatorTokenDialogEl.addEventListener === "function") {
   operatorTokenDialogEl.addEventListener("close", function () {

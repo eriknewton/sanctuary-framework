@@ -57,6 +57,7 @@ export {
 export {
   rewriteRehomedHermesConfigPaths,
   rewriteRehomedHermesConfigOnDisk,
+  rewriteRestoredHermesConfigStep,
 } from "./hermes-config-rehome.js";
 export type {
   AgentRehomeAdapter,

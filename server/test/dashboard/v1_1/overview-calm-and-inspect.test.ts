@@ -35,10 +35,12 @@ describe("Overview grouped blocked destinations, Inspect drawer, and seal Refres
       await writeFile(pinPath, producerPublicKey);
       const audit = new AuditLog(storage, key);
       const flow = blockedFlow(audit, fortressIdFromStoragePath(fortress), false);
-      for (let i = 0; i < 5; i++) {
-        await flow.block("pypi.org", Date.now() - 2000, "151.101.0.223", 443);
+      for (let i = 0; i < 4; i++) {
+        await flow.block("pypi.org", Date.now() - 4000, "151.101.0.223", 443);
       }
-      await flow.block("mysentinelai.com", Date.now() - 1000, "104.21.10.5", 443);
+      await flow.block("mysentinelai.com", Date.now() - 2000, "104.21.10.5", 443);
+      // Newer pypi.org block arrives after mysentinelai.com so pypi.org sorts above mysentinelai.com with its latest timestamp.
+      await flow.block("pypi.org", Date.now() - 1000, "151.101.0.223", 443);
     });
 
     const p = await page(h.base);
@@ -51,6 +53,7 @@ describe("Overview grouped blocked destinations, Inspect drawer, and seal Refres
     expect(blockedPanel()).toContain("across 2 destinations");
     expect(blockedPanel()).toContain("&times;5");
     expect(blockedPanel()).toContain("mysentinelai.com:443");
+    expect(blockedPanel().indexOf("pypi.org:443")).toBeLessThan(blockedPanel().indexOf("mysentinelai.com:443"));
     expect((blockedPanel().match(/data-action="toggle-block-inspect"/g) ?? []).length).toBe(2);
 
     // Open the Inspect drawer for mysentinelai.com:443 and verify kernel metadata + 0-bytes proof.

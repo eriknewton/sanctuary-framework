@@ -65,6 +65,7 @@ import {
   RehomeExecutionError,
   restoreRehomeSteps,
   rewriteRehomedHermesConfigOnDisk,
+  rewriteRestoredHermesConfigStep,
   resolveHermesGatewayArgv,
   realHarnessArgvOps,
   runProvisionFlow,
@@ -2246,10 +2247,12 @@ export async function runAutoProvisionForWrap(
         uid: consoleOwnerUid,
         gid: consoleOwnerGid,
       });
-      await rewriteRehomedHermesConfigOnDisk({ targetHome: operatorHome, fromHome: newAccountHome, toHome: operatorHome, expectedUid: consoleOwnerUid, expectedGid: consoleOwnerGid, adapter: hermesRehomeAdapter }).catch(() => undefined);
+      const reverseCfg = await rewriteRestoredHermesConfigStep({ steps: restoreResult.steps, operatorHome, newAccountHome, operatorUid: consoleOwnerUid, operatorGid: consoleOwnerGid, adapter: hermesRehomeAdapter });
+      const baseRestored = restoreResult.steps.filter((s) => s.status === "restored").length;
+      const baseFailed = restoreResult.steps.filter((s) => s.status === "failed").map((s) => s.sourcePath);
       return {
-        fullyRestored: restoreResult.fullyRestored,
-        restoredCount: restoreResult.steps.filter((s) => s.status === "restored").length,
+        fullyRestored: restoreResult.fullyRestored && reverseCfg.ok,
+        restoredCount: !reverseCfg.ok && reverseCfg.wasRestoredStep ? Math.max(0, baseRestored - 1) : baseRestored,
         attemptedCount: restoreResult.steps.filter((s) => s.status !== "skipped-absent").length,
         backupPaths: results.filter((r) => r.backupPath !== undefined).map((r) => r.backupPath!),
         // FIX (round 5 / R5-2): surface R6 conflict paths (recreated-source
@@ -2262,7 +2265,7 @@ export async function runAutoProvisionForWrap(
         // FIX (round 5 / R6-2): the GENUINELY-failed source paths (status
         // "failed", distinct from a safe "conflict"), so the CLI keeps the
         // loud manual-recovery frame even when conflicts also occur.
-        failedPaths: restoreResult.steps.filter((s) => s.status === "failed").map((s) => s.sourcePath),
+        failedPaths: reverseCfg.ok || baseFailed.includes(reverseCfg.failedPath) ? baseFailed : [...baseFailed, reverseCfg.failedPath],
         // restoreErrors must match safeRestore in castle-wall/provision/orchestrate.ts.
         restoreErrors: restoreResult.steps.flatMap(step => step.error ? [`${step.sourcePath}: ${step.error}`] : []),
       };

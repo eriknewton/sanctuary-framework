@@ -366,11 +366,25 @@ function patchSameShapeDom(liveRoot, nextHtml) {
   const tpl = document.createElement("template");
   if (!tpl || !tpl.content) return false;
   tpl.innerHTML = nextHtml;
+  function sameAttrsExceptTitle(a, b) {
+    if (!a.attributes || !b.attributes || a.attributes.length !== b.attributes.length) return false;
+    for (let i = 0; i < b.attributes.length; i++) {
+      const attr = b.attributes[i];
+      if (!a.hasAttribute(attr.name)) return false;
+      if (attr.name === "title") continue;
+      if (a.getAttribute(attr.name) !== attr.value) return false;
+    }
+    return true;
+  }
   function canPatch(a, b) {
     if (!a || !b || a.nodeType !== b.nodeType) return false;
     if (a.nodeType === 3 || a.nodeType === 8) return true;
     if (a.nodeType !== 1 || a.tagName !== b.tagName) return false;
-    if (a.id === "castle-wall-liveness") return true;
+    if (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.tagName === "SELECT" || a.tagName === "OPTION") return false;
+    if (!sameAttrsExceptTitle(a, b)) return false;
+    if (a.id === "castle-wall-liveness" || b.id === "castle-wall-liveness") {
+      return a.id === "castle-wall-liveness" && b.id === "castle-wall-liveness" && b.childNodes.length === 0;
+    }
     const ac = a.childNodes, bc = b.childNodes;
     if (!ac || !bc || ac.length !== bc.length) return false;
     for (let i = 0; i < ac.length; i++) if (!canPatch(ac[i], bc[i])) return false;
@@ -381,19 +395,10 @@ function patchSameShapeDom(liveRoot, nextHtml) {
       if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue;
       return;
     }
-    if (a.id === "castle-wall-liveness") return;
-    if (a.attributes && b.attributes) {
-      for (let i = a.attributes.length - 1; i >= 0; i--) {
-        const name = a.attributes[i].name;
-        if (name === "open" && a.tagName === "DETAILS") continue;
-        if (!b.hasAttribute(name)) a.removeAttribute(name);
-      }
-      for (let i = 0; i < b.attributes.length; i++) {
-        const attr = b.attributes[i];
-        if (attr.name === "open" && a.tagName === "DETAILS") continue;
-        if (a.getAttribute(attr.name) !== attr.value) a.setAttribute(attr.name, attr.value);
-      }
+    if (b.hasAttribute("title") && a.getAttribute("title") !== b.getAttribute("title")) {
+      a.setAttribute("title", b.getAttribute("title"));
     }
+    if (a.id === "castle-wall-liveness") return;
     for (let i = 0; i < a.childNodes.length; i++) applyPatch(a.childNodes[i], b.childNodes[i]);
   }
   const ac = liveRoot.childNodes, bc = tpl.content.childNodes;

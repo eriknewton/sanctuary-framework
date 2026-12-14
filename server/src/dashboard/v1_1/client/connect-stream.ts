@@ -359,6 +359,7 @@ document.addEventListener("click", function (ev) {
     const id = tgt.getAttribute("data-agent-id") || "";
     state.agentScope.selectedAgentId = id || null;
     state.approvals.filters.agent = "";
+    state.posture.inspectedBlockDest = null;
     resetApprovalConsent();
     state.agentScope.switcherOpen = false;
     // Scope the queue + ambient posture to the chosen agent and repaint
