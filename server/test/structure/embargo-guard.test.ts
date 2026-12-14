@@ -1,3 +1,4 @@
+// fail-before-exempt: feed test snippet over bash stdin (-s) rather than -c for CodeQL hygiene.
 /** Refuses ranges and PR text that cite listed ids, while retaining private input.
  * W24 runs the step under Darwin /bin/bash 3.2; the scanner uses PATH bash.
  * Linux executes the host bash and witnesses workflow wiring only.
@@ -191,7 +192,7 @@ describe("embargo guard", () => {
     }
   });
   it("W12 pins salt and newline hashing across implementations", () => {
-    const result = spawnSync("bash", ["-c", 'source "$1"; embargo_digest fixture-salt X-1', "fixture", lib], { cwd: repo, env, encoding: "utf8" });
+    const result = spawnSync("bash", ["-s", "--", lib], { input: 'source "$1"\nembargo_digest fixture-salt X-1\n', cwd: repo, env, encoding: "utf8" });
     expect(result.status).toBe(0);
     completed(result);
     expect(result.stdout.trim()).toBe(digest("X-1", "fixture-salt"));
