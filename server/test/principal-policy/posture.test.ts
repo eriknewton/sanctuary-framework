@@ -1344,7 +1344,7 @@ describe("buildRecognitionPanel — local-evidence-only", () => {
 });
 
 describe("liveness badges", () => {
-  it("presents labelled liveness badges from unchanged component verdicts", async () => {
+  it("renders real canary faults as Canary: Down while hiding unconfigured optional agent census pills", async () => {
     const projection = {
       wall: { state: "wall_DOWN", alarm: true, reasons: ["observer_stale"], cause: null },
       agent: { state: "agent_UNMONITORED", alarm: true, reasons: ["agent_not_configured"], cause: null },
@@ -1353,15 +1353,39 @@ describe("liveness badges", () => {
     } as const;
     const { buildLivenessBadges, renderLivenessBadges } = await import("../../src/principal-policy/posture.js");
     const badges = buildLivenessBadges(projection as any);
-    expect(badges.map(b => [b.label, b.text])).toEqual([["Wall", "Down"], ["Agent", "Not monitored"], ["Coverage", "Unavailable"]]);
+    expect(badges.map(b => [b.label, b.text, b.tone, b.optionalHidden])).toEqual([
+      ["Canary", "Down", "alarm", false],
+      ["Agent", "Not monitored", "neutral", true],
+      ["Coverage", "Unavailable", "neutral", true],
+    ]);
     const html = renderLivenessBadges(projection as any);
     expect(html).toContain('data-state="wall_DOWN"');
     expect(html).toContain('title="observer_stale"');
     const visible = textOutsideTags(html);
-    expect(visible).toBe("Wall: Down Agent: Not monitored Coverage: Unavailable");
+    expect(visible).toBe("Canary: Down");
     expect(visible).not.toMatch(/wall_DOWN|observer_stale|agent_UNMONITORED|coverage_UNAVAILABLE|\u2014/);
   });
-  it("uses the alarm tone unless a known healthy state earns green", async () => {
+  it("renders unprovisioned or platform-unsupported canary states in neutral tone without contradicting ENFORCING", async () => {
+    const { renderLivenessBadges } = await import("../../src/principal-policy/posture.js");
+    const unprovisioned = renderLivenessBadges({
+      wall: { state: "wall_DOWN", alarm: true, reasons: ["observation_invalid", "canary_unprovisioned", "canary_failed", "commissioning_unproven"], cause: null },
+      agent: { state: "agent_UNMONITORED", alarm: true, reasons: ["observation_invalid", "agent_unmonitored"], cause: null },
+      coverage: { state: "coverage_UNAVAILABLE", alarm: true, reasons: ["canary_unprovisioned", "commissioning_unproven", "agent_unmonitored"], cause: null },
+      exit_code: 1,
+    } as any);
+    expect(unprovisioned).toContain('class="pill neutral tone-unknown"');
+    expect(textOutsideTags(unprovisioned)).toBe("Canary: Not provisioned");
+
+    const linux = renderLivenessBadges({
+      wall: { state: "wall_DOWN", alarm: true, reasons: ["unsupported_adapter"], cause: null },
+      agent: { state: "agent_UNMONITORED", alarm: true, reasons: ["unsupported_adapter"], cause: null },
+      coverage: { state: "coverage_UNAVAILABLE", alarm: true, reasons: ["unsupported_adapter"], cause: null },
+      exit_code: 1,
+    } as any);
+    expect(linux).toContain('class="pill neutral tone-unknown"');
+    expect(textOutsideTags(linux)).toBe("Canary: macOS only");
+  });
+  it("uses the alarm tone unless a known healthy state earns green (or unconfigured optional state is neutral)", async () => {
     const { LIVENESS_STATES } = await import("../../src/castle-wall/liveness/constants.js");
     const { buildLivenessBadges, renderLivenessBadges } = await import("../../src/principal-policy/posture.js");
     for (const component of ["wall", "agent", "coverage"] as const) {
@@ -1373,10 +1397,17 @@ describe("liveness badges", () => {
           value[component] = { state, alarm, reasons: [] };
           const known = (LIVENESS_STATES[component] as readonly string[]).includes(state);
           const healthy = known && !alarm && (state.includes("_OK_") || state === "coverage_COMPLETE");
-          if (!known) expect(buildLivenessBadges(value).find(b => b.component === component)!.text).toBe("Down");
+          const badge = buildLivenessBadges(value).find(b => b.component === component)!;
+          if (!known) expect(badge.text).toBe("Down");
           const html = renderLivenessBadges(value);
-          expect(html).toContain('<span class="pill ' + (healthy ? 'green tone-verified' : 'amber tone-unverified') +
-            '" data-liveness-component="' + component + '" data-state="' + state + '"');
+          if (badge.optionalHidden) {
+            expect(html).not.toContain('" data-liveness-component="' + component + '"');
+          } else {
+            const expectedPill = badge.tone === "healthy" ? "green tone-verified" : badge.tone === "neutral" ? "neutral tone-unknown" : "amber tone-unverified";
+            expect(badge.tone === "healthy").toBe(healthy);
+            expect(html).toContain('<span class="pill ' + expectedPill +
+              '" data-liveness-component="' + component + '" data-state="' + state + '"');
+          }
         }
       }
     }
