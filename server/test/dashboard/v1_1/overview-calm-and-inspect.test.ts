@@ -59,7 +59,7 @@ describe("Overview grouped blocked destinations, Inspect drawer, and seal Refres
     // Open the Inspect drawer for mysentinelai.com:443 and verify kernel metadata + 0-bytes proof.
     p.read('state.posture.inspectedBlockDest = "mysentinelai.com:443"; renderMain();');
     expect(blockedPanel()).toContain("0 bytes");
-    expect(blockedPanel()).toContain("Default-deny");
+    expect(blockedPanel()).toContain("No allow rule matched");
     expect(blockedPanel()).toContain("104.21.10.5");
     expect(blockedPanel()).toContain("Origin UID:");
     expect(blockedPanel()).toContain("501");

@@ -2267,7 +2267,10 @@ export async function runAutoProvisionForWrap(
         // loud manual-recovery frame even when conflicts also occur.
         failedPaths: reverseCfg.ok || baseFailed.includes(reverseCfg.failedPath) ? baseFailed : [...baseFailed, reverseCfg.failedPath],
         // restoreErrors must match safeRestore in castle-wall/provision/orchestrate.ts.
-        restoreErrors: restoreResult.steps.flatMap(step => step.error ? [`${step.sourcePath}: ${step.error}`] : []),
+        restoreErrors: [
+          ...restoreResult.steps.flatMap(step => step.error ? [`${step.sourcePath}: ${step.error}`] : []),
+          ...(reverseCfg.ok ? [] : [`${reverseCfg.failedPath}: ${reverseCfg.error}`]),
+        ],
       };
     },
   };

@@ -46,14 +46,18 @@ export function rewriteRehomedHermesConfigPaths(
     const to = `${dstRoot}/${entry.destRelativePath}`.replace(/\/+/g, "/");
     replacements.set(from, to);
   }
-  replacements.set(`${srcRoot}/.hermes`, `${dstRoot}/.hermes`);
+  const bareHermesFrom = `${srcRoot}/.hermes`;
+  const bareHermesTo = `${dstRoot}/.hermes`;
 
   const orderedKeys = [...replacements.keys()].sort((a, b) => b.length - a.length);
-  const alternation = orderedKeys.map(escapeRegExp).join("|");
-  const pattern = new RegExp(`(^|[\\s"'=:\\[,])(${alternation})(?=$|[\\s"'/#,\\]])`, "gm");
+  const entryAlternation = orderedKeys.map((k) => `${escapeRegExp(k)}(?=$|[\\s"'/#,\\]])`);
+  const bareHermesClause = `${escapeRegExp(bareHermesFrom)}(?=$|[\\s"'#,\\]])`;
+  const alternation = [...entryAlternation, bareHermesClause].join("|");
+  const pattern = new RegExp(`(^|[\\s"'=:\\[,])(${alternation})`, "gm");
   const next = yamlText.replace(
     pattern,
-    (_whole, prefix: string, matched: string) => `${prefix}${replacements.get(matched) ?? matched}`,
+    (_whole, prefix: string, matched: string) =>
+      `${prefix}${matched === bareHermesFrom ? bareHermesTo : (replacements.get(matched) ?? matched)}`,
   );
   return { text: next, changed: next !== yamlText };
 }

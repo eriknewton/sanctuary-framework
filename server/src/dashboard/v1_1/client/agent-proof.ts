@@ -345,15 +345,19 @@ function groupBlockedHourRows(hourRows) {
 function renderBlockedInspectDrawer(g) {
   const ruleLine = g.rules.length
     ? 'Denied by policy rule <code>' + escHtml(g.rules.join(", ")) + '</code>'
-    : 'Default-deny (destination is not on the signed egress allowlist)';
+    : 'No allow rule matched (not on the signed egress allowlist, or rule ID not recorded)';
+  const hasNonTcp = g.protocols.some(function (p) { return p !== "TCP"; });
+  const dropBasis = hasNonTcp
+    ? "0 bytes (dropped by the OS kernel socket filter before transmission)"
+    : "0 bytes (blocked in the OS kernel before TCP/TLS handshake)";
   const originParts = [];
   if (g.protocols.length) originParts.push('Protocol: <strong>' + escHtml(g.protocols.join(", ")) + '</strong>');
   if (g.ips.length) originParts.push('Resolved IP: <span class="mono">' + escHtml(g.ips.slice(0, 4).join(", ")) + (g.ips.length > 4 ? " (+" + (g.ips.length - 4) + ")" : "") + '</span>');
   if (g.uids.length) originParts.push('Origin UID: <span class="mono">' + escHtml(g.uids.join(", ")) + '</span>');
-  if (g.pids.length) originParts.push('Process PID: <span class="mono">' + escHtml(g.pids.slice(0, 4).join(", ")) + '</span>');
+  if (g.pids.length) originParts.push('Process PID: <span class="mono">' + escHtml(g.pids.slice(0, 4).join(", ")) + (g.pids.length > 4 ? " (+" + (g.pids.length - 4) + ")" : "") + '</span>');
   const originHtml = originParts.length ? originParts.join(" · ") : "Kernel socket filter verdict (pre-handshake)";
   return '<tr class="blocked-inspect-row"><td colspan="4"><div class="blocked-inspect-box">' +
-    '<div class="bi-line"><strong>Payload sent:</strong> 0 bytes (blocked in the OS kernel before TCP/TLS handshake)</div>' +
+    '<div class="bi-line"><strong>Payload sent:</strong> ' + dropBasis + '</div>' +
     '<div class="bi-line"><strong>Why blocked:</strong> ' + ruleLine + '</div>' +
     '<div class="bi-line"><strong>Socket metadata:</strong> ' + originHtml + '</div>' +
     '<div class="bi-line muted"><strong>Captured attempts (' + escHtml(g.count) + '):</strong> ' + escHtml(g.times.join(", ")) + (g.count > g.times.length ? " …" : "") + '</div>' +
@@ -491,7 +495,7 @@ function renderOverviewDecisionQueue() {
   if (!all.length) {
     // The same evidence bound as Approvals prevents a full or unrecognized page from claiming an empty queue.
     if (!evidence.earned) return '<section class="card"><div class="card-head-row"><h3>Needs your decision <span class="count-age">queue read ' + escHtml(sourceReadAge(HUB + "/inbox") || "now") + '</span></h3></div>' + evidence.emptyHtml + evidence.warning + '<a class="btn" href="#approvals">Open Approvals</a></section>';
-    return '<section class="card compact-decision-card"><div class="card-head-row"><h3>Needs your decision</h3><span class="muted">No approvals waiting · <a href="#activity">Open Evidence</a></span></div></section>';
+    return '<section class="card compact-decision-card"><div class="card-head-row"><h3>Needs your decision</h3><span class="muted">No approvals waiting · queue read ' + escHtml(sourceReadAge(HUB + "/inbox") || "now") + ' · <a href="#activity">Open Evidence</a></span></div>' + evidence.warning + '</section>';
   }
   // The card's recognized total covers only the served page, so a full page cannot present it as exact.
   return '<section class="card"><div class="card-head-row"><h3>Needs your decision <span class="count-age">showing ' + escHtml(shown.length) + ' of ' + escHtml(all.length) + (evidence.full ? '+' : '') + ' · ' + escHtml(oldestAge(all)) + '</span></h3>' +

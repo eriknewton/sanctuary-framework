@@ -23,6 +23,8 @@ describe("Hermes config.yaml path rewriting during account re-home", () => {
       "mcp_servers:",
       "  google-workspace:",
       "    command: /Users/operator/src/google_workspace_mcp/.venv/bin/python",
+      "    unmoved_hermes_child: /Users/operator/.hermes/custom-mcp/server.py",
+      "    bare_hermes_root: /Users/operator/.hermes",
       "    archive_ref: /Volumes/archive/Users/operator/.hermes/config.yaml",
       "    args:",
       "    - /Users/operator/src/google_workspace_mcp/main.py",
@@ -41,6 +43,8 @@ describe("Hermes config.yaml path rewriting during account re-home", () => {
     );
     expect(forward.changed).toBe(true);
     expect(forward.text).toContain("command: /Users/operator/src/google_workspace_mcp/.venv/bin/python");
+    expect(forward.text).toContain("unmoved_hermes_child: /Users/operator/.hermes/custom-mcp/server.py");
+    expect(forward.text).toContain("bare_hermes_root: /var/sanctuary-agents/sanctuary-hermes/.hermes");
     expect(forward.text).toContain("archive_ref: /Volumes/archive/Users/operator/.hermes/config.yaml");
     expect(forward.text).toContain("- /Users/operator/src/google_workspace_mcp/main.py");
     expect(forward.text).toContain(

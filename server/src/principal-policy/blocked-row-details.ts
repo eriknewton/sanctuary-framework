@@ -51,7 +51,10 @@ export function extractBlockedHourRowContext(
         : undefined;
   const protoLower = cleanShortText(rawProto, 12)?.toLowerCase();
   const protocol = protoLower === "tcp" || protoLower === "udp" || protoLower === "icmp" ? protoLower : undefined;
-  const ruleId = cleanShortText(details.rule_id ?? details.matched_rule_id, MAX_RULE_ID_CHARS);
+  const ruleId = cleanShortText(
+    details.rule_id ?? details.rule_id_matched ?? details.matched_rule_id,
+    MAX_RULE_ID_CHARS,
+  );
 
   const rawAgentId =
     typeof details.agent_id === "string"
@@ -60,7 +63,7 @@ export function extractBlockedHourRowContext(
         ? (details.agent as Record<string, unknown>).id
         : undefined;
   const ruid = typeof rawAgentId === "string" ? ruidFromMacOSAuditTokenHex(rawAgentId) : null;
-  const uid = ruid !== null && ruid > 0 ? ruid : undefined;
+  const uid = ruid !== null && ruid >= 0 ? ruid : undefined;
   const pid = pidFromMacOSAuditTokenHex(rawAgentId);
 
   return {
