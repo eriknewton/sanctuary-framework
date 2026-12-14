@@ -1,16 +1,17 @@
 /**
  * Automatic and CLI-driven macOS Castle Wall liveness canary + watch observer
  * provisioning (`sudo sanctuary castle-wall install-canary` / `uninstall-canary`,
- * and invoked automatically when `sudo sanctuary protect` arms a dedicated
- * macOS agent account).
+ * and invoked automatically under `PROVISION_LOCK_PATH` when `sudo sanctuary protect`
+ * arms a dedicated macOS agent account).
  *
  * Security & CR-1806B custody invariants:
  * - Root never reads back a staged plist from operator-writable storage before
  *   installing `/Library/LaunchDaemons/ai.sanctuaryprotocol.castle-wall.canary.plist`.
  *   Instead, root validates the account name + bidirectional UID mapping, renders
- *   the deterministic plist bytes in memory via `generateCanaryPlist`, and writes
+ *   the deterministic plist bytes in memory via `generateCanaryPlist`, writes
  *   `CANARY_INSTALLED_PLIST_PATH` directly under `systemOwned: true` (`0o644`,
- *   `root:wheel` via `prepareTemp` `chown 0:0`).
+ *   `0:0` via `prepareTemp`), and verifies `0:0:644` ownership/mode before
+ *   bootstrapping launchd.
  * - All operator-owned files (`<fortress>/liveness/`, `config.json`, staged
  *   `canary.plist`, and `<operatorHome>/Library/LaunchAgents/<observer>.plist`)
  *   are created exclusively through `operatorChange` and `writeFileCustody`
@@ -34,7 +35,6 @@ import {
   systemJobNotFound,
   watchAgentLaunchAgentWellFormed,
 } from "../castle-wall/liveness/launchd-plists.js";
-import { LAUNCHCTL_PRINT_SERVICE_NOT_FOUND_STATUS } from "./castle-wall-full-agent.js";
 import { parseConfigRecord } from "../castle-wall/liveness/schema.js";
 import {
   normalizeFortressCustody,
@@ -48,6 +48,7 @@ import { operatorChange, type OperatorIdentity } from "../storage/operator-fs.js
 import { readOperatorFile } from "../storage/operator-read.js";
 import { consumeFlagValue } from "./argv.js";
 import { defaultExecFile, deriveOperatorHome, type ExecFileResult } from "./castle-wall-boot.js";
+import { LAUNCHCTL_PRINT_SERVICE_NOT_FOUND_STATUS } from "./castle-wall-full-agent.js";
 import { resolveStableRuntime, type StableRuntimeResult } from "./stable-runtime-path.js";
 
 const DEFAULT_LAUNCHD_LEEWAY_S = 5;
@@ -100,20 +101,48 @@ async function resolveBidirectionalAgentAccount(
   return candidate;
 }
 
+async function resolveOperatorHomeFromIdentity(
+  operatorUid: number,
+  sudoUser: string | undefined,
+  execCommand: CanaryExecFn,
+): Promise<string | undefined> {
+  let candidateUser = sudoUser && SAFE_NAME_RE.test(sudoUser) ? sudoUser : undefined;
+  if (!candidateUser && Number.isInteger(operatorUid) && operatorUid > 0) {
+    const res = await execCommand("/usr/bin/id", ["-un", String(operatorUid)]);
+    const name = res.code === 0 ? res.stdout.trim() : "";
+    if (SAFE_NAME_RE.test(name)) candidateUser = name;
+  }
+  if (!candidateUser) return undefined;
+  const dscl = await execCommand("dscl", [".", "-read", `/Users/${candidateUser}`, "NFSHomeDirectory"]);
+  if (dscl.code !== 0) return deriveOperatorHome(candidateUser, (c, a) => defaultExecFile(c, a)) ?? undefined;
+  const match = /NFSHomeDirectory:\s*(\S+)/.exec(dscl.stdout);
+  return match?.[1];
+}
+
 async function readExistingConfigObject(
   configPath: string,
   operator: OperatorIdentity,
 ): Promise<Record<string, unknown>> {
+  let raw: string;
   try {
-    const raw = await readOperatorFile(configPath, "utf8", operator);
-    const parsed = JSON.parse(raw) as unknown;
-    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return { ...(parsed as Record<string, unknown>) };
-    }
-  } catch {
-    // Missing or unreadable prior config falls back to a fresh minimal wall-commissioned record.
+    raw = await readOperatorFile(configPath, "utf8", operator);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return {};
+    throw new Error(
+      `could not read existing liveness config.json (${error instanceof Error ? error.message : String(error)})`,
+      { cause: error },
+    );
   }
-  return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error("existing liveness config.json contains invalid JSON; refusing to overwrite", { cause: error });
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("existing liveness config.json is not a JSON object; refusing to overwrite");
+  }
+  return { ...(parsed as Record<string, unknown>) };
 }
 
 export async function provisionMacosWallCanary(
@@ -127,6 +156,33 @@ export async function provisionMacosWallCanary(
   }
   if (agentUid === operator.uid) {
     throw new Error("agent_uid and operator uid must differ for canary enforcement");
+  }
+  const operatorHome = operator.home;
+  if (!operatorHome || !isAbsolute(operatorHome)) {
+    throw new Error("operator home directory is required and must be an absolute path to install the watch observer");
+  }
+
+  // Preflight stable runtime and observer plist BEFORE installing or starting the root canary LaunchDaemon,
+  // so an unresolvable runtime never leaves a loaded canary producing drops with no observer.
+  const runtime = (input.stableRuntime ?? resolveStableRuntime)({
+    execPath: input.execPath ?? process.execPath,
+    cliPath: input.cliPath ?? process.argv[1] ?? "",
+    operatorUid: operator.uid,
+  });
+  if (!runtime.ok) {
+    throw new Error(`observer runtime preflight refused: ${runtime.reason}`);
+  }
+  const watchPlist = generateWatchAgentPlist([
+    runtime.node,
+    runtime.cli,
+    "castle-wall",
+    "run-watch",
+    "--fortress",
+    fortressPath,
+    "--launch-agent",
+  ]);
+  if (!watchAgentLaunchAgentWellFormed(watchPlist)) {
+    throw new Error("generated observer LaunchAgent plist failed validation");
   }
 
   const accountName = await resolveBidirectionalAgentAccount(agentUid, input.accountName, execCommand);
@@ -156,15 +212,8 @@ export async function provisionMacosWallCanary(
   };
   const checked = parseConfigRecord(nextConfig);
   if (!checked.ok || checked.wallInvalid.length > 0) {
-    throw new Error("generated liveness config.json failed schema validation");
+    throw new Error(`liveness config.json failed schema validation (${checked.ok ? checked.wallInvalid.join(", ") : checked.failures.join(", ")})`);
   }
-  await writeFileCustody(configPath, `${JSON.stringify(nextConfig, null, 2)}\n`, {
-    owner,
-    ownerBase: fortressPath,
-    fortressBase: fortressPath,
-    mode: 0o600,
-    createParent: false,
-  });
 
   const canaryPlist = generateCanaryPlist(accountName);
   await writeFileCustody(join(livenessDir, CANARY_STAGED_PLIST_NAME), canaryPlist, {
@@ -192,57 +241,68 @@ export async function provisionMacosWallCanary(
     },
   });
 
-  await execCommand("/bin/launchctl", ["bootout", `system/${CANARY_LABEL}`]);
-  const bootCanary = await execCommand("/bin/launchctl", ["bootstrap", "system", installedPlistPath]);
-  if (bootCanary.code !== 0) {
-    throw new Error(`launchctl bootstrap system ${installedPlistPath} failed: ${bootCanary.stderr.trim()}`);
-  }
-
-  let observerPlistWritten = false;
-  let observerBootstrapped = false;
-  if (operator.home && isAbsolute(operator.home)) {
-    const runtime = (input.stableRuntime ?? resolveStableRuntime)({
-      execPath: input.execPath ?? process.execPath,
-      cliPath: input.cliPath ?? process.argv[1] ?? "",
-      operatorUid: operator.uid,
-    });
-    if (runtime.ok) {
-      const watchPlist = generateWatchAgentPlist([
-        runtime.node,
-        runtime.cli,
-        "castle-wall",
-        "run-watch",
-        "--fortress",
-        fortressPath,
-        "--launch-agent",
-      ]);
-      if (watchAgentLaunchAgentWellFormed(watchPlist)) {
-        const agentsParent = join(operator.home, "Library");
-        const launchAgentsDir = join(agentsParent, "LaunchAgents");
-        await operatorChange({ op: "mkdir", path: agentsParent, base: operator.home, mode: 0o700 }, owner);
-        await operatorChange({ op: "mkdir", path: launchAgentsDir, base: operator.home, mode: 0o755 }, owner);
-        const watchPlistPath = join(launchAgentsDir, `${OBSERVER_LABEL}.plist`);
-        await writeFileCustody(watchPlistPath, watchPlist, {
-          owner,
-          ownerBase: operator.home,
-          fortressBase: operator.home,
-          mode: 0o644,
-          createParent: false,
-        });
-        observerPlistWritten = true;
-        await execCommand("/bin/launchctl", ["bootout", `gui/${operator.uid}/${OBSERVER_LABEL}`]);
-        const bootWatch = await execCommand("/bin/launchctl", ["bootstrap", `gui/${operator.uid}`, watchPlistPath]);
-        observerBootstrapped = bootWatch.code === 0;
-      }
+  if (expectedSystemUid === 0) {
+    const statRes = await execCommand("/usr/bin/stat", ["-f", "%u:%g:%Lp", installedPlistPath]);
+    if (statRes.code !== 0 || statRes.stdout.trim() !== "0:0:644") {
+      await execCommand("/bin/rm", ["-f", installedPlistPath]);
+      throw new Error(`installed canary plist ownership/mode verification failed (got "${statRes.stdout.trim()}")`);
     }
   }
 
+  await execCommand("/bin/launchctl", ["bootout", `system/${CANARY_LABEL}`]);
+  const bootCanary = await execCommand("/bin/launchctl", ["bootstrap", "system", installedPlistPath]);
+  if (bootCanary.code !== 0) {
+    await execCommand("/bin/rm", ["-f", installedPlistPath]);
+    throw new Error(`launchctl bootstrap system ${installedPlistPath} failed: ${bootCanary.stderr.trim()}`);
+  }
+
+  const agentsParent = join(operatorHome, "Library");
+  const launchAgentsDir = join(agentsParent, "LaunchAgents");
+  const watchPlistPath = join(launchAgentsDir, `${OBSERVER_LABEL}.plist`);
+  let observerBootstrapped = false;
+  try {
+    await operatorChange({ op: "mkdir", path: agentsParent, base: operatorHome, mode: 0o700 }, owner);
+    await operatorChange({ op: "mkdir", path: launchAgentsDir, base: operatorHome, mode: 0o755 }, owner);
+    await writeFileCustody(watchPlistPath, watchPlist, {
+      owner,
+      ownerBase: operatorHome,
+      fortressBase: operatorHome,
+      mode: 0o644,
+      createParent: false,
+    });
+    await execCommand("/bin/launchctl", ["bootout", `gui/${operator.uid}/${OBSERVER_LABEL}`]);
+    const bootWatch = await execCommand("/bin/launchctl", ["bootstrap", `gui/${operator.uid}`, watchPlistPath]);
+    if (bootWatch.code === 0) {
+      observerBootstrapped = true;
+    } else {
+      const domainProbe = await execCommand("/bin/launchctl", ["print", `gui/${operator.uid}`]);
+      const domainText = `${domainProbe.stdout}\n${domainProbe.stderr}`;
+      const noGuiSession = domainProbe.code !== 0 && /Could not find domain/i.test(domainText);
+      if (!noGuiSession) {
+        throw new Error(`launchctl bootstrap gui/${operator.uid} ${watchPlistPath} failed: ${bootWatch.stderr.trim()}`);
+      }
+    }
+  } catch (error) {
+    await execCommand("/bin/launchctl", ["bootout", `system/${CANARY_LABEL}`]);
+    await execCommand("/bin/rm", ["-f", installedPlistPath]);
+    throw error;
+  }
+
+  // Persist commissioning.wall: true LAST so an earlier install/bootstrap failure never leaves a false commissioned record.
+  await writeFileCustody(configPath, `${JSON.stringify(nextConfig, null, 2)}\n`, {
+    owner,
+    ownerBase: fortressPath,
+    fortressBase: fortressPath,
+    mode: 0o600,
+    createParent: false,
+  });
+
   input.print?.(
     `Castle Wall liveness canary installed (${CANARY_LABEL} as ${accountName}; observer ${
-      observerBootstrapped ? "running" : observerPlistWritten ? "staged for next GUI login" : "unchanged"
+      observerBootstrapped ? "running" : "staged for next GUI login (no active Aqua session)"
     }).`,
   );
-  return { canaryInstalled: true, observerPlistWritten, observerBootstrapped, accountName };
+  return { canaryInstalled: true, observerPlistWritten: true, observerBootstrapped, accountName };
 }
 
 export interface TeardownMacosWallCanaryInput {
@@ -274,8 +334,11 @@ export async function teardownMacosWallCanary(input: TeardownMacosWallCanaryInpu
   if (Number.isInteger(operator.uid) && operator.uid > 0) {
     await execCommand("/bin/launchctl", ["bootout", `gui/${operator.uid}/${OBSERVER_LABEL}`]);
     const guiPrint = await execCommand("/bin/launchctl", ["print", `gui/${operator.uid}/${OBSERVER_LABEL}`]);
+    const guiCombined = `${guiPrint.stdout}\n${guiPrint.stderr}`;
     const guiUnloaded =
-      guiPrint.code === LAUNCHCTL_PRINT_SERVICE_NOT_FOUND_STATUS && !/^[^\n]*=\s*\{\s*$/m.test(guiPrint.stdout);
+      guiPrint.code === LAUNCHCTL_PRINT_SERVICE_NOT_FOUND_STATUS &&
+      !/^[^\n]*=\s*\{\s*$/m.test(guiCombined) &&
+      (/Could not find service/i.test(guiCombined) || /Could not find domain/i.test(guiCombined));
     if (!guiUnloaded) {
       problems.push(`observer LaunchAgent (${OBSERVER_LABEL}) was not confirmed unloaded`);
     }
@@ -297,6 +360,8 @@ export async function teardownMacosWallCanary(input: TeardownMacosWallCanaryInpu
       } catch (error) {
         problems.push(`observer LaunchAgent plist unlink failed (${error instanceof Error ? error.message : String(error)})`);
       }
+    } else {
+      problems.push("operator home directory could not be resolved to remove observer LaunchAgent plist");
     }
   }
 
@@ -306,10 +371,11 @@ export async function teardownMacosWallCanary(input: TeardownMacosWallCanaryInpu
 }
 
 async function inferAgentUidFromFortress(fortressPath: string, operator: OperatorIdentity): Promise<number | undefined> {
+  // Prefer the armed Castle Wall lease and daemon records before operator config.json.
   for (const rel of [
-    join(LIVENESS_DIRECTORY, CONFIG_RECORD_FILE),
-    join(LIVENESS_DIRECTORY, "daemon.json"),
     "castle-wall-lease.json",
+    join(LIVENESS_DIRECTORY, "daemon.json"),
+    join(LIVENESS_DIRECTORY, CONFIG_RECORD_FILE),
   ]) {
     try {
       const parsed = JSON.parse(await readOperatorFile(join(fortressPath, rel), "utf8", operator)) as Record<string, unknown>;
@@ -368,8 +434,7 @@ export async function runInstallCanaryCli(argv: string[] = [], ctx: CanaryCliCon
   if (uFlag.error) { err.write(`install-canary: ${uFlag.error}\n`); return 2; }
   if (uFlag.argv.length > 0) { err.write("install-canary: unknown argument\n"); return 2; }
 
-  const sudoUser = env.SUDO_USER && SAFE_NAME_RE.test(env.SUDO_USER) ? env.SUDO_USER : undefined;
-  const operatorHome = ctx.operatorHome ?? (sudoUser ? deriveOperatorHome(sudoUser, (c, a) => defaultExecFile(c, a)) ?? undefined : undefined);
+  const operatorHome = ctx.operatorHome ?? (await resolveOperatorHomeFromIdentity(sudoOp.uid, env.SUDO_USER, execCommand));
   const fortressPath = fFlag.value ?? (operatorHome ? join(operatorHome, ".sanctuary") : resolveStoragePath(env));
   if (!isAbsolute(fortressPath)) { err.write("install-canary: --fortress must be an absolute path\n"); return 2; }
 
@@ -435,8 +500,7 @@ export async function runUninstallCanaryCli(argv: string[] = [], ctx: CanaryCliC
   if (fFlag.error) { err.write(`uninstall-canary: ${fFlag.error}\n`); return 2; }
   if (fFlag.argv.length > 0) { err.write("uninstall-canary: unknown argument\n"); return 2; }
 
-  const sudoUser = env.SUDO_USER && SAFE_NAME_RE.test(env.SUDO_USER) ? env.SUDO_USER : undefined;
-  const operatorHome = ctx.operatorHome ?? (sudoUser ? deriveOperatorHome(sudoUser, (c, a) => defaultExecFile(c, a)) ?? undefined : undefined);
+  const operatorHome = ctx.operatorHome ?? (await resolveOperatorHomeFromIdentity(sudoOp.uid, env.SUDO_USER, execCommand));
   const fortressPath = fFlag.value ?? (operatorHome ? join(operatorHome, ".sanctuary") : resolveStoragePath(env));
   if (!isAbsolute(fortressPath)) { err.write("uninstall-canary: --fortress must be an absolute path\n"); return 2; }
 

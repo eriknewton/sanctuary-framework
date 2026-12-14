@@ -2283,8 +2283,8 @@ export async function runAutoProvisionForWrap(
   return withAccountFilesystemRuntime(operatorIdentity, async () => {
   // Every source is inspected before the flow may stop an agent or create an account.
   await verifyRehomeSourceCustody(hermesRehomeAdapter.pathsToRehome(operatorHome).map(entry => entry.sourcePath), operatorChange, hermesRehomeAdapter.pathsToRehome(operatorHome).map(entry => join(newAccountHome, entry.destRelativePath)));
-  const outcome = await withProvisionLock(PROVISION_LOCK_PATH, realLockOps(), () =>
-    runProvisionFlow(
+  const outcome = await withProvisionLock(PROVISION_LOCK_PATH, realLockOps(), async () => {
+    const flowOutcome = await runProvisionFlow(
       {
         agentId,
         accountName,
@@ -2302,27 +2302,27 @@ export async function runAutoProvisionForWrap(
         fineGrainedDeclared: options.exclusiveEgress === true,
       },
       { ...ops, ...(exclusiveEgressOps !== undefined ? { exclusiveEgress: exclusiveEgressOps } : {}) },
-    ),
-  );
-
-  if (
-    outcome.kind === "armed" ||
-    outcome.kind === "armed-exclusive" ||
-    outcome.kind === "armed-exclusive-repark-failed" ||
-    outcome.kind === "exclusive-egress-unarmed-coarse-active"
-  ) {
-    const { provisionMacosWallCanary } = await import("../cli/castle-wall-canary.js");
-    await provisionMacosWallCanary({
-      fortressPath: wallFortressPath,
-      operator: { uid: operatorIdentity.uid, gid: operatorIdentity.gid, home: operatorHome },
-      agentUid: outcome.uid,
-      accountName,
-      ...(options.cliBinary !== undefined ? { cliPath: options.cliBinary } : {}),
-      print,
-    }).catch((err: unknown) => {
-      print(`Note: automatic Castle Wall canary setup did not complete (${err instanceof Error ? err.message : String(err)}); enforcement remains armed.`);
-    });
-  }
+    );
+    if (
+      flowOutcome.kind === "armed" ||
+      flowOutcome.kind === "armed-exclusive" ||
+      flowOutcome.kind === "armed-exclusive-repark-failed" ||
+      flowOutcome.kind === "exclusive-egress-unarmed-coarse-active"
+    ) {
+      const { provisionMacosWallCanary } = await import("../cli/castle-wall-canary.js");
+      await provisionMacosWallCanary({
+        fortressPath: wallFortressPath,
+        operator: { uid: operatorIdentity.uid, gid: operatorIdentity.gid, home: operatorHome },
+        agentUid: flowOutcome.uid,
+        accountName,
+        ...(options.cliBinary !== undefined ? { cliPath: options.cliBinary } : {}),
+        print,
+      }).catch((err: unknown) => {
+        print(`Note: automatic Castle Wall canary setup did not complete (${err instanceof Error ? err.message : String(err)}); enforcement remains armed.`);
+      });
+    }
+    return flowOutcome;
+  });
 
   return finishProvisionOutcomeWithCustodyNormalize({
     outcome,
@@ -4399,27 +4399,31 @@ export async function runEgressGateUnprotectForCli(options: {
     return 2;
   }
   let canaryTeardownError: string | undefined;
-  const outcome = await withAccountFilesystemRuntime(operatorIdentity, async () => {
-    const result = await runEgressGateUnprotect(
-      { agentUid },
-      withExplicitStandDownAgent(createUnprotectExclusiveEgressOps(wiring), print, "--unprotect-egress-gate"),
-    );
-    if (result.kind === "unprotected" && result.flushed) {
-      const { teardownMacosWallCanary } = await import("../cli/castle-wall-canary.js");
-      await teardownMacosWallCanary({
-        fortressPath: wallFortressPath,
-        operator: { uid: operatorIdentity.uid, gid: operatorIdentity.gid, home: operatorIdentity.home },
-      }).catch((err: unknown) => {
-        canaryTeardownError = err instanceof Error ? err.message : String(err);
-      });
-    }
-    return result;
-  });
+  const baseUnprotectOps = withExplicitStandDownAgent(createUnprotectExclusiveEgressOps(wiring), print, "--unprotect-egress-gate");
+  const outcome = await withAccountFilesystemRuntime(operatorIdentity, () =>
+    baseUnprotectOps.withUnprotectLock(async () => {
+      const result = await runEgressGateUnprotect(
+        { agentUid },
+        { ...baseUnprotectOps, withUnprotectLock: <T>(fn: () => Promise<T>) => fn() },
+      );
+      if (result.kind === "unprotected" && result.flushed) {
+        const { teardownMacosWallCanary } = await import("../cli/castle-wall-canary.js");
+        await teardownMacosWallCanary({
+          fortressPath: wallFortressPath,
+          operator: { uid: operatorIdentity.uid, gid: operatorIdentity.gid, home: operatorIdentity.home },
+        }).catch((err: unknown) => {
+          canaryTeardownError = err instanceof Error ? err.message : String(err);
+        });
+      }
+      return result;
+    }),
+  );
   const unprotectCode = renderEgressGateUnprotectOutcome(outcome, agentUid, print);
   if (canaryTeardownError !== undefined) {
+    const quotedFortress = `'${wallFortressPath.replace(/'/g, "'\\''")}'`;
     print(
       `WARNING: Exclusive-egress protection was removed, but Castle Wall canary teardown failed (${canaryTeardownError}); ` +
-        `run 'sudo sanctuary castle-wall uninstall-canary --fortress ${wallFortressPath}' to unload any remaining canary job.`,
+        `run "sudo sanctuary castle-wall uninstall-canary --fortress ${quotedFortress}" to unload any remaining canary job.`,
     );
     return 2;
   }

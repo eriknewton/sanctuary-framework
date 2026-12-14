@@ -27,10 +27,12 @@ export interface LivenessBadge {
   detail: string;
 }
 
-function isPureUncommissionedWall(reasons: readonly string[]): boolean {
+function isPureUncommissionedWall(reasons: readonly string[], coverageReasons: readonly string[], agentUnconfigured: boolean): boolean {
   return (
+    agentUnconfigured &&
     reasons.includes("commissioning_unproven") &&
-    reasons.every(r => r === "commissioning_unproven" || r === "canary_unprovisioned" || r === "observer_missing")
+    reasons.every(r => r === "commissioning_unproven" || r === "canary_unprovisioned" || r === "observer_missing") &&
+    coverageReasons.every(r => r === "commissioning_unproven" || r === "canary_unprovisioned" || r === "observer_missing" || r === "agent_unmonitored")
   );
 }
 
@@ -50,6 +52,7 @@ function isPureUnsupportedWall(reasons: readonly string[]): boolean {
 export function buildLivenessBadges(projection: LivenessVerdicts): LivenessBadge[] {
   const labels = { wall: "Canary", agent: "Agent", coverage: "Coverage" };
   const agentReasons = Array.isArray(projection.agent?.reasons) ? projection.agent.reasons : [];
+  const coverageReasons = Array.isArray(projection.coverage?.reasons) ? projection.coverage.reasons : [];
   const agentUnconfigured =
     projection.agent?.state === "agent_UNMONITORED" && !agentReasons.includes("custody_invalid");
 
@@ -66,7 +69,7 @@ export function buildLivenessBadges(projection: LivenessVerdicts): LivenessBadge
           optionalHidden: false, text: "macOS only", detail: reasons.join(", "),
         };
       }
-      if (isPureUncommissionedWall(reasons)) {
+      if (isPureUncommissionedWall(reasons, coverageReasons, agentUnconfigured)) {
         return {
           component, label: labels[component], state: verdict.state, alarm: false, tone: "neutral",
           optionalHidden: false, text: "Not provisioned", detail: reasons.join(", "),
@@ -125,9 +128,11 @@ export function renderLivenessBadges(projection: LivenessVerdicts): string {
 /** Must match buildLivenessBadges/renderLivenessBadges above and the interpolation sites in posture-home-html.ts, posture-agent-html.ts and dashboard/v1_1/client.ts. */
 export const LIVENESS_BADGE_FN_SOURCE = String.raw`
 var livenessBadgeWords = ${JSON.stringify(LIVENESS_BADGE_WORDS)};
-function isPureUncommissionedWall(reasons) {
-  return reasons.includes("commissioning_unproven") &&
-    reasons.every(function(r) { return r === "commissioning_unproven" || r === "canary_unprovisioned" || r === "observer_missing"; });
+function isPureUncommissionedWall(reasons, coverageReasons, agentUnconfigured) {
+  return agentUnconfigured &&
+    reasons.includes("commissioning_unproven") &&
+    reasons.every(function(r) { return r === "commissioning_unproven" || r === "canary_unprovisioned" || r === "observer_missing"; }) &&
+    coverageReasons.every(function(r) { return r === "commissioning_unproven" || r === "canary_unprovisioned" || r === "observer_missing" || r === "agent_unmonitored"; });
 }
 function isPureUnsupportedWall(reasons) {
   return reasons.length > 0 && reasons.every(function(r) { return r === "unsupported_adapter"; });
@@ -135,6 +140,7 @@ function isPureUnsupportedWall(reasons) {
 function buildLivenessBadges(projection) {
   var labels = { wall: "Canary", agent: "Agent", coverage: "Coverage" };
   var agentReasons = projection.agent && Array.isArray(projection.agent.reasons) ? projection.agent.reasons : [];
+  var coverageReasons = projection.coverage && Array.isArray(projection.coverage.reasons) ? projection.coverage.reasons : [];
   var agentUnconfigured = projection.agent && projection.agent.state === "agent_UNMONITORED" && !agentReasons.includes("custody_invalid");
   return ["wall", "agent", "coverage"].map(function(component) {
     var verdict = projection[component];
@@ -146,7 +152,7 @@ function buildLivenessBadges(projection) {
         return { component: component, label: labels[component], state: verdict.state, alarm: false, tone: "neutral",
           optionalHidden: false, text: "macOS only", detail: reasons.join(", ") };
       }
-      if (isPureUncommissionedWall(reasons)) {
+      if (isPureUncommissionedWall(reasons, coverageReasons, agentUnconfigured)) {
         return { component: component, label: labels[component], state: verdict.state, alarm: false, tone: "neutral",
           optionalHidden: false, text: "Not provisioned", detail: reasons.join(", ") };
       }

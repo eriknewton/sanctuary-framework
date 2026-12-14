@@ -150,18 +150,30 @@ describe("provisionMacosWallCanary", () => {
     await expect(
       provisionMacosWallCanary({
         fortressPath,
-        operator: { uid, gid },
+        operator: { uid, gid, home: operatorHome },
         agentUid: uid,
+        stableRuntime: () => ({
+          ok: true,
+          node: "/opt/homebrew/opt/node/bin/node",
+          cli: "/opt/homebrew/lib/node_modules/@sanctuary-framework/mcp-server/dist/cli.js",
+          nodeVersion: "v24.22.3",
+        }),
         execCommand: () => ({ code: 0, stdout: "", stderr: "" }),
       }),
     ).rejects.toThrow(/must differ/);
 
     await provisionMacosWallCanary({
       fortressPath,
-      operator: { uid, gid },
+      operator: { uid, gid, home: operatorHome },
       agentUid,
       installedCanaryPlistPath: join(systemDaemonsDir, `${CANARY_LABEL}.plist`),
       expectedSystemParentUid: uid,
+      stableRuntime: () => ({
+        ok: true,
+        node: "/opt/homebrew/opt/node/bin/node",
+        cli: "/opt/homebrew/lib/node_modules/@sanctuary-framework/mcp-server/dist/cli.js",
+        nodeVersion: "v24.22.3",
+      }),
       execCommand: (cmd, args) => {
         if (cmd === "/usr/bin/id" && args[0] === "-un") return { code: 0, stdout: "sanctuary-agent\n", stderr: "" };
         if (cmd === "/usr/bin/id" && args[0] === "-u") return { code: 0, stdout: `${agentUid}\n`, stderr: "" };
@@ -172,6 +184,29 @@ describe("provisionMacosWallCanary", () => {
     expect(updated.launchd_leeway_s).toBe(8);
     expect(updated.poll_backoff_cap_s).toBe(30);
     expect(updated.commissioning).toEqual({ wall: true, agent: false, alert_drill: true });
+
+    await writeFile(join(livenessDir, CONFIG_RECORD_FILE), "{corrupt-json", { mode: 0o600 });
+    await expect(
+      provisionMacosWallCanary({
+        fortressPath,
+        operator: { uid, gid, home: operatorHome },
+        agentUid,
+        installedCanaryPlistPath: join(systemDaemonsDir, `${CANARY_LABEL}.plist`),
+        expectedSystemParentUid: uid,
+        stableRuntime: () => ({
+          ok: true,
+          node: "/opt/homebrew/opt/node/bin/node",
+          cli: "/opt/homebrew/lib/node_modules/@sanctuary-framework/mcp-server/dist/cli.js",
+          nodeVersion: "v24.22.3",
+        }),
+        execCommand: (cmd, args) => {
+          if (cmd === "/usr/bin/id" && args[0] === "-un") return { code: 0, stdout: "sanctuary-agent\n", stderr: "" };
+          if (cmd === "/usr/bin/id" && args[0] === "-u") return { code: 0, stdout: `${agentUid}\n`, stderr: "" };
+          return { code: 0, stdout: "", stderr: "" };
+        },
+      }),
+    ).rejects.toThrow(/invalid JSON; refusing to overwrite/);
+    expect((await readChecked(join(livenessDir, CONFIG_RECORD_FILE))).text).toBe("{corrupt-json");
   });
 
   it("infers agent_uid from daemon.json in runInstallCanaryCli and enforces sudo root preflight", async () => {
@@ -204,7 +239,12 @@ describe("provisionMacosWallCanary", () => {
       operatorHome,
       installedCanaryPlistPath: join(systemDaemonsDir, `${CANARY_LABEL}.plist`),
       expectedSystemParentUid: uid,
-      stableRuntime: () => ({ ok: false, reason: "test-no-watch" }),
+      stableRuntime: () => ({
+        ok: true,
+        node: "/opt/homebrew/opt/node/bin/node",
+        cli: "/opt/homebrew/lib/node_modules/@sanctuary-framework/mcp-server/dist/cli.js",
+        nodeVersion: "v24.22.3",
+      }),
       normalizeFortressCustody: async () => ({
         status: "clean",
         repaired: [],
