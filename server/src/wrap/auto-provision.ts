@@ -4400,24 +4400,25 @@ export async function runEgressGateUnprotectForCli(options: {
   }
   let canaryTeardownError: string | undefined;
   const baseUnprotectOps = withExplicitStandDownAgent(createUnprotectExclusiveEgressOps(wiring), print, "--unprotect-egress-gate");
-  const outcome = await withAccountFilesystemRuntime(operatorIdentity, () =>
-    baseUnprotectOps.withUnprotectLock(async () => {
-      const result = await runEgressGateUnprotect(
-        { agentUid },
-        { ...baseUnprotectOps, withUnprotectLock: <T>(fn: () => Promise<T>) => fn() },
-      );
-      if (result.kind === "unprotected" && result.flushed) {
-        const { teardownMacosWallCanary } = await import("../cli/castle-wall-canary.js");
-        await teardownMacosWallCanary({
+  const outcome = await baseUnprotectOps.withUnprotectLock(async () => {
+    const unprotectOps = { ...baseUnprotectOps, withUnprotectLock: <T>(fn: () => Promise<T>) => fn() };
+    const result = await withAccountFilesystemRuntime(operatorIdentity, () => runEgressGateUnprotect(
+      { agentUid },
+      unprotectOps,
+    ));
+    if (result.kind === "unprotected" && result.flushed) {
+      const { teardownMacosWallCanary } = await import("../cli/castle-wall-canary.js");
+      await withAccountFilesystemRuntime(operatorIdentity, () =>
+        teardownMacosWallCanary({
           fortressPath: wallFortressPath,
           operator: { uid: operatorIdentity.uid, gid: operatorIdentity.gid, home: operatorIdentity.home },
-        }).catch((err: unknown) => {
-          canaryTeardownError = err instanceof Error ? err.message : String(err);
-        });
-      }
-      return result;
-    }),
-  );
+        }),
+      ).catch((err: unknown) => {
+        canaryTeardownError = err instanceof Error ? err.message : String(err);
+      });
+    }
+    return result;
+  });
   const unprotectCode = renderEgressGateUnprotectOutcome(outcome, agentUid, print);
   if (canaryTeardownError !== undefined) {
     const quotedFortress = `'${wallFortressPath.replace(/'/g, "'\\''")}'`;
