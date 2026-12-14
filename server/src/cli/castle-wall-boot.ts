@@ -192,7 +192,7 @@ function writeBootParseError(parsed: ParsedBootArgs, err: Writable): boolean {
   return true;
 }
 
-function defaultExecFile(cmd: string, args: string[]): ExecFileResult {
+export function defaultExecFile(cmd: string, args: string[]): ExecFileResult {
   const result = spawnSync(cmd, args, {
     encoding: "utf8",
     timeout: LAUNCHCTL_TIMEOUT_MS,
@@ -642,7 +642,7 @@ function bootOutFailedCastleWallUnit(
 
 /**
  */
-function deriveOperatorHome(
+export function deriveOperatorHome(
   user: string,
   execFileFn: (cmd: string, args: string[]) => ExecFileResult,
 ): string | null {

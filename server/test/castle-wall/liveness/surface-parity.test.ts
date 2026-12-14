@@ -380,7 +380,16 @@ describe("liveness presentation contract", () => {
     expect(contract).not.toContain("principal-policy/posture");
     const shell = renderDashboardV11Html({ embedClient: false });
     expect(shell).toContain(".pill.tone-verified { background: var(--sage-bg); color: var(--sage)");
+    expect(shell).toContain(".pill.tone-unknown { background: var(--slate-bg); color: var(--slate)");
     expect(shell).toContain(".pill.tone-unverified { background: var(--rust-bg); color: var(--rust)");
+    expect(
+      renderLivenessBadges({
+        wall: { state: "wall_DOWN", alarm: true, reasons: ["commissioning_unproven", "canary_unprovisioned"], cause: null },
+        agent: { state: "agent_UNMONITORED", alarm: true, reasons: ["agent_unmonitored"], cause: null },
+        coverage: { state: "coverage_UNAVAILABLE", alarm: true, reasons: ["commissioning_unproven", "canary_unprovisioned"], cause: null },
+        exit_code: 1,
+      }),
+    ).toContain("<strong>Canary:</strong> Not provisioned");
     const context = vm.createContext({});
     vm.runInContext(LIVENESS_BADGE_FN_SOURCE, context);
     for (const component of components) for (const state of [...LIVENESS_STATES[component], component + "_FUTURE", component + "_OK_FUTURE", component === "wall" ? "agent_OK_PASSIVE" : "wall_OK_IDLE"]) {
@@ -442,13 +451,7 @@ describe("shipped browser clocks", () => {
       for (const t of instants) {
         page.tick(t, 0);
         expect(page.shown()).toEqual(select(scheduled, t));
-        for (const component of components) {
-          const verdict = select(scheduled, t)[component];
-          const healthy = !verdict.alarm && (verdict.state.includes("_OK_") || verdict.state === "coverage_COMPLETE");
-          expect(page.elements.get("castle-wall-liveness").innerHTML).toContain(
-            '<span class="pill ' + (healthy ? 'green tone-verified' : 'amber tone-unverified') +
-            '" data-liveness-component="' + component + '" data-state="' + verdict.state + '"');
-        }
+        expect(page.elements.get("castle-wall-liveness").innerHTML).toBe(renderLivenessBadges(select(scheduled, t)));
       }
     }
     const performancePage = browser(exposed, markup(), route); performancePage.install(projection());

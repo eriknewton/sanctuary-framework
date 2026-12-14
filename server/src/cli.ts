@@ -1245,6 +1245,16 @@ async function runCastleWallCommand(args: string[]): Promise<number> {
     return runUninstallWatch(args.slice(1));
   }
 
+  if (command === "install-canary") {
+    const { runInstallCanaryCli } = await import("./cli/castle-wall-canary.js");
+    return runInstallCanaryCli(args.slice(1));
+  }
+
+  if (command === "uninstall-canary") {
+    const { runUninstallCanaryCli } = await import("./cli/castle-wall-canary.js");
+    return runUninstallCanaryCli(args.slice(1));
+  }
+
   if (command === "uninstall-full") {
     const { runUninstallFull } = await import("./cli/castle-wall-full-agent.js");
     return runUninstallFull(args.slice(1));
@@ -1569,6 +1579,11 @@ function printCastleWallHelp(): void {
                      1 when the canary state cannot be read or removal failed; 3 partial removal.
                      Failure mode: a canary left loaded after uninstall-watch keeps producing drops
                      that no observer reads.
+    install-canary   Provision liveness/config.json, the root Castle Wall deny-canary LaunchDaemon,
+                     and the operator watch LaunchAgent in one step (macOS, run with sudo; also runs
+                     automatically during sudo sanctuary protect). --fortress <path> [--agent-uid <uid>].
+    uninstall-canary Remove the root Castle Wall deny-canary LaunchDaemon and operator watch LaunchAgent
+                     (macOS, run with sudo). --fortress <path>.
     full-status      Show the full daemon restart state and running pid.
                      Exits 0 only when stored wall liveness evidence reads OK (3 for a wall
                      warning); a running pid alone exits 1. status exits the same way.

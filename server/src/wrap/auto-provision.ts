@@ -2183,24 +2183,8 @@ export async function runAutoProvisionForWrap(
         ...(options.auditLog ? { audit: options.auditLog } : {}),
         auditIdentityId: agentId,
       }),
-    // FIX R1 (BLOCKER, fix-round 2): honest, fail-closed probe list -- see
-    // `hermesEndpointProbes` above. `resolvedAgentUidGid` is always set by
-    // `installHarnessDaemon` before this is called (steps 6 -> 7); if it is
-    // somehow still undefined, fail closed to an unreachable synthetic probe
-    // rather than defaulting to the CONSOLE owner's uid, which would silently
-    // check readability against the wrong identity.
-    // FIX F-COARSE-AFTER-EXCLUSIVE (honesty half): the real observation behind
-    // the refused-run enforcement sentence. Reads the committed egress-gate
-    // registry + this fortress's exclusive-routing marker; never throws, and
-    // an unreadable surface reports UNKNOWN rather than "nothing is confined".
+  // Observe egress-gate registry + exclusive-routing marker; reconcile stale residue directly; fall back to account lookup when stopped.
     observeAgentConfinement: () => observeAgentConfinementProduction(wallFortressPath),
-    // FIX F-COARSE-AFTER-EXCLUSIVE (class half): wired UNCONDITIONALLY, not
-    // under `options.exclusiveEgress === true`. The self-heal used to be
-    // reachable only through `exclusiveEgressOps` above, so the plain coarse
-    // run that hit the defect could not run it. Deliberately calls the
-    // production reconcile DIRECTLY rather than through
-    // `buildExclusiveWiringInput`, which throws before the parked install has
-    // resolved a uid -- this gate runs before any of that.
     reconcileExclusiveRoutingResidue: (armTargetUid, intent) =>
       reconcileStaleExclusiveRoutingProduction({
         agentUid: armTargetUid,
@@ -2209,13 +2193,6 @@ export async function runAutoProvisionForWrap(
         audit: castleWallAuditBestEffort,
         print,
       }),
-    // FIX G3 (re-gate, 2026-07-26): the residue gate's fallback subject. The
-    // detect probe resolves a uid only from a RUNNING gateway process in v1, so
-    // without this a host whose agent is merely stopped got the unknown-subject
-    // refusal -- whose remedy is a full destructive teardown -- on a fortress
-    // that is perfectly healthy. `lookupAccountUid` returns `undefined` when the
-    // account genuinely does not exist, which is exactly the state the
-    // unknown-subject sentence is written for.
     lookupDedicatedAccountUid: async () => realAccountProvisionOps().lookupAccountUid(accountName),
     preArmEndpoints: () => resolveEndpointProbes(newAccountHome, resolvedAgentUidGid, credentialDestPathsToVerify),
     checkUidExistence: async (uid) => {
@@ -2306,8 +2283,8 @@ export async function runAutoProvisionForWrap(
   return withAccountFilesystemRuntime(operatorIdentity, async () => {
   // Every source is inspected before the flow may stop an agent or create an account.
   await verifyRehomeSourceCustody(hermesRehomeAdapter.pathsToRehome(operatorHome).map(entry => entry.sourcePath), operatorChange, hermesRehomeAdapter.pathsToRehome(operatorHome).map(entry => join(newAccountHome, entry.destRelativePath)));
-  const outcome = await withProvisionLock(PROVISION_LOCK_PATH, realLockOps(), () =>
-    runProvisionFlow(
+  const outcome = await withProvisionLock(PROVISION_LOCK_PATH, realLockOps(), async () => {
+    const flowOutcome = await runProvisionFlow(
       {
         agentId,
         accountName,
@@ -2325,8 +2302,27 @@ export async function runAutoProvisionForWrap(
         fineGrainedDeclared: options.exclusiveEgress === true,
       },
       { ...ops, ...(exclusiveEgressOps !== undefined ? { exclusiveEgress: exclusiveEgressOps } : {}) },
-    ),
-  );
+    );
+    if (
+      flowOutcome.kind === "armed" ||
+      flowOutcome.kind === "armed-exclusive" ||
+      flowOutcome.kind === "armed-exclusive-repark-failed" ||
+      flowOutcome.kind === "exclusive-egress-unarmed-coarse-active"
+    ) {
+      const { provisionMacosWallCanary } = await import("../cli/castle-wall-canary.js");
+      await provisionMacosWallCanary({
+        fortressPath: wallFortressPath,
+        operator: { uid: operatorIdentity.uid, gid: operatorIdentity.gid, home: operatorHome },
+        agentUid: flowOutcome.uid,
+        accountName,
+        ...(options.cliBinary !== undefined ? { cliPath: options.cliBinary } : {}),
+        print,
+      }).catch((err: unknown) => {
+        print(`Note: automatic Castle Wall canary setup did not complete (${err instanceof Error ? err.message : String(err)}); enforcement remains armed.`);
+      });
+    }
+    return flowOutcome;
+  });
 
   return finishProvisionOutcomeWithCustodyNormalize({
     outcome,
@@ -2338,18 +2334,7 @@ export async function runAutoProvisionForWrap(
   });
 }
 
-/**
- * Custody-normalize chokepoint tail for the protect flow (fortress-ownership
- * spec 2026-07-30 §4(a2)(1), amendment 2): the flow runs with euid 0 and
- * touches the fortress (daemon install, lease writes, arm audit), so ANY
- * outcome -- including an abort after partial mutation -- can leave
- * root-owned entries behind (the Mini2 root-owned `~/.sanctuary` root
- * cause). Hand every root-owned entry back to the resolved operator before
- * the summary is returned; same semantics as `sudo sanctuary castle-wall
- * repair-custody`, loud on failure, never flow-fatal. Exported so the unit
- * suite can prove the production tail normalizes on every outcome kind
- * without driving the root-only provisioning flow end to end.
- */
+/** Normalize root-touched fortress entries back to the resolved operator on every outcome kind (never flow-fatal). */
 export async function finishProvisionOutcomeWithCustodyNormalize(input: {
   outcome: ProvisionFlowOutcome;
   wallFortressPath: string;
@@ -4380,21 +4365,7 @@ export async function runEgressGateUnprotectForCli(options: {
     print(rendered.line);
     return rendered.code;
   }
-  // MED-1 (teardown wedge on a damaged install): argv resolution needs the
-  // re-homed Hermes runtime tree (runtime files + system python + venv). If it
-  // was damaged or deleted, REFUSING here would wedge the unprotect verb
-  // permanently while pf rules + the registry entry + the gate daemon + the
-  // credential all persist -- a fail-closed dead-end with no recovery path. The
-  // argv is only needed to RE-RENDER the parked plist; an ABSENT plist is
-  // equally unbootable (and `verifyHarnessParkedPersistent` accepts it), so we
-  // fall back to a plist-REMOVAL park and still complete the teardown.
-  //
-  // FIX F-HARNESSENV: the pre-fix code invented a `/usr/bin/false` PLACEHOLDER
-  // argv here purely to keep the parked-plan renderer from throwing, and set a
-  // separate `parkPlistFallbackRemoval` boolean beside it. Two fields, one
-  // condition, and the placeholder was also what the parked-form COMPARISON
-  // rendered against. An UNRESOLVED launch is now simply `undefined`, and the
-  // removal disposition is derived from it downstream.
+  // Unresolved launch falls back to plist-removal park so damaged runtimes never wedge unprotect.
   let harnessLaunch: HarnessLaunchSpec | undefined;
   try {
     const resolved = await resolveHermesGatewayArgv(realHarnessArgvOps(), {
@@ -4427,11 +4398,37 @@ export async function runEgressGateUnprotectForCli(options: {
     print("Unprotect did not start because shutdown is already in flight; no exclusive-egress changes were made.");
     return 2;
   }
-  const outcome = await withAccountFilesystemRuntime(operatorIdentity, () => runEgressGateUnprotect(
-    { agentUid },
-    withExplicitStandDownAgent(createUnprotectExclusiveEgressOps(wiring), print, "--unprotect-egress-gate"),
-  ));
-  return renderEgressGateUnprotectOutcome(outcome, agentUid, print);
+  let canaryTeardownError: string | undefined;
+  const baseUnprotectOps = withExplicitStandDownAgent(createUnprotectExclusiveEgressOps(wiring), print, "--unprotect-egress-gate");
+  const outcome = await baseUnprotectOps.withUnprotectLock(async () => {
+    const unprotectOps = { ...baseUnprotectOps, withUnprotectLock: <T>(fn: () => Promise<T>) => fn() };
+    const result = await withAccountFilesystemRuntime(operatorIdentity, () => runEgressGateUnprotect(
+      { agentUid },
+      unprotectOps,
+    ));
+    if (result.kind === "unprotected" && result.flushed) {
+      const { teardownMacosWallCanary } = await import("../cli/castle-wall-canary.js");
+      await withAccountFilesystemRuntime(operatorIdentity, () =>
+        teardownMacosWallCanary({
+          fortressPath: wallFortressPath,
+          operator: { uid: operatorIdentity.uid, gid: operatorIdentity.gid, home: operatorIdentity.home },
+        }),
+      ).catch((err: unknown) => {
+        canaryTeardownError = err instanceof Error ? err.message : String(err);
+      });
+    }
+    return result;
+  });
+  const unprotectCode = renderEgressGateUnprotectOutcome(outcome, agentUid, print);
+  if (canaryTeardownError !== undefined) {
+    const quotedFortress = `'${wallFortressPath.replace(/'/g, "'\\''")}'`;
+    print(
+      `WARNING: Exclusive-egress protection was removed, but Castle Wall canary teardown failed (${canaryTeardownError}); ` +
+        `run "sudo sanctuary castle-wall uninstall-canary --fortress ${quotedFortress}" to unload any remaining canary job.`,
+    );
+    return 2;
+  }
+  return unprotectCode;
 }
 
 /** Report completed teardown separately from any account-owned folder it could not empty. */
