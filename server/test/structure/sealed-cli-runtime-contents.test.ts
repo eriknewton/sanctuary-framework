@@ -333,6 +333,8 @@ describe("sealed Castle Wall CLI runtime: whole-set parity", () => {
   it("the release workflow runs the shared gate at both verification sites and no bare test -d", () => {
     const gateCalls = releaseWorkflow.match(/sealed-cli-runtime-assert\.mjs "\$(?:CLI_RUNTIME|ARTIFACT_CLI_RUNTIME)\/dist"/g) ?? [];
     expect(gateCalls).toHaveLength(2);
+    // Raw pre-stage server/dist carries .cjs/.d.ts/.map outputs before stage-cli-runtime.sh strips them.
+    expect(releaseWorkflow).not.toMatch(/sealed-cli-runtime-assert\.mjs\s+dist\b/);
     expect(releaseWorkflow).not.toContain("test -d dist/templates");
     for (const variable of ["CLI_RUNTIME", "ARTIFACT_CLI_RUNTIME"]) {
       expect(releaseWorkflow).toContain(`test -s "$${variable}/dist/directory-capability-worker.js"`);
