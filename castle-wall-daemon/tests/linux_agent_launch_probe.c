@@ -20,8 +20,10 @@
 #include <sys/msg.h>
 #include <sys/syscall.h>
 int main(void) {
-  FILE *f=fopen("/var/lib/sanctuary-agent-workspace/p3-sandbox.tmp","w");
-  if(!f) return 2;
+  int out_fd=open("/var/lib/sanctuary-agent-workspace/p3-sandbox.tmp",O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
+  if(out_fd<0) return 2;
+  FILE *f=fdopen(out_fd,"w");
+  if(!f){close(out_fd);return 2;}
   DIR *d=opendir("/proc/self/fd");int foreign=0;struct dirent *entry;
   while(d && (entry=readdir(d))){char *end;long fd=strtol(entry->d_name,&end,10);if(!*end && fd>2 && fd!=fileno(f) && fd!=dirfd(d))foreign++;}
   if(d)closedir(d);fprintf(f,"inherited_fds %d\n",foreign);

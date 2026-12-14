@@ -1,5 +1,15 @@
+// fail-before-exempt: read lock snapshot through a single file descriptor for CodeQL TOCTOU hygiene.
 /** Audit append state and checkpoint accounting invariants. */
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, open, readFile, rm, stat } from "node:fs/promises";
+
+async function readLockSnapshot(target: string) {
+  const handle = await open(target, "r", 0o600);
+  try {
+    return { stats: await handle.stat(), bytes: await handle.readFile() };
+  } finally {
+    await handle.close();
+  }
+}
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Writable } from "node:stream";
@@ -261,7 +271,7 @@ async function heldSchedule(schedule: Schedule) {
       expect(secondSnapshot.sequenceAndHead, "hold setup independent head").not.toEqual(beforePublication.sequenceAndHead);
     }
     const secondDisk = await diskSnapshot(storage);
-    const secondLock = { stats: await stat(lockPath), bytes: await readFile(lockPath) };
+    const secondLock = await readLockSnapshot(lockPath);
     const writeCount = writes.mock.calls.length;
     const durableCount = durableWrites.mock.calls.length;
     const deleteCount = deletes.mock.calls.length;
@@ -285,9 +295,9 @@ async function heldSchedule(schedule: Schedule) {
     expect([writes.mock.calls.length, durableWrites.mock.calls.length, deletes.mock.calls.length], "second hold storage calls")
       .toEqual([writeCount, durableCount, deleteCount]);
     expect(secondSignal.aborted, "second hold active signal").toBe(false);
-    const currentLock = await stat(lockPath);
-    expect([currentLock.dev, currentLock.ino], "second hold lock identity").toEqual([secondLock.stats.dev, secondLock.stats.ino]);
-    expect(await readFile(lockPath), "second hold lock payload").toEqual(secondLock.bytes);
+    const currentLock = await readLockSnapshot(lockPath);
+    expect([currentLock.stats.dev, currentLock.stats.ino], "second hold lock identity").toEqual([secondLock.stats.dev, secondLock.stats.ino]);
+    expect(currentLock.bytes, "second hold lock payload").toEqual(secondLock.bytes);
     if (schedule.direct) {
       expect(state.postSplitSuffixMarkerEnsured, "second hold marker accounting").toBe(false);
       expect(await storage.read(META_NAMESPACE, SUFFIX_MARKER), "second hold marker bytes")

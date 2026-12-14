@@ -123,6 +123,9 @@ export async function directoryWitness(
     } catch (cause) { throw new CrossProcessLockError("custody directory identity changed or was lost", "holder-lost", { cause }); }
   } };
 }
+const openVerifiedRuntimeParent = (dir: string) =>
+  open(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW, 0o600);
+
 /** Create only the leaf beneath verified ancestry; never fall back after selecting a rendezvous. */
 export async function ensureKernelSocketRuntimeDirectory(context?: CustodyLockRootContext, hooks?: {
   __testAfterAncestryVerified?: () => void | Promise<void>;
@@ -144,7 +147,7 @@ export async function ensureKernelSocketRuntimeDirectory(context?: CustodyLockRo
     chain.push([current, s]);
     if (current === dirname(current)) break;
   }
-  const held = await open(parent, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  const held = await openVerifiedRuntimeParent(parent);
   try {
     if (!same(await held.stat(), chain[0]![1])) throw new CrossProcessLockError("runtime parent changed", "scaffold-integrity");
     await hooks?.__testAfterAncestryVerified?.();

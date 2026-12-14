@@ -1,3 +1,4 @@
+// fail-before-exempt: replace predictable temp directory naming with mkdtemp and private modes for CodeQL hygiene.
 /**
  * `installClaudeCodeAllowlist` / `removeClaudeCodeAllowlist`,
  * WP-V1.2 reshape allowlist installer coverage.
@@ -27,6 +28,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import {
   mkdir,
+  mkdtemp,
   rm,
   readFile,
   writeFile,
@@ -57,11 +59,7 @@ describe("installClaudeCodeAllowlist (WP-V1.2 reshape)", () => {
   let settingsPath: string;
 
   beforeEach(async () => {
-    tmpDir = join(
-      tmpdir(),
-      `sanctuary-allow-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-    );
-    await mkdir(tmpDir, { recursive: true });
+    tmpDir = await mkdtemp(join(tmpdir(), "sanctuary-allow-"));
     settingsPath = join(tmpDir, "settings.json");
   });
 
@@ -95,7 +93,7 @@ describe("installClaudeCodeAllowlist (WP-V1.2 reshape)", () => {
         allow: ["mcp__other-server__some_tool", "Bash(ls)"],
       },
     };
-    await writeFile(settingsPath, JSON.stringify(operator, null, 2), "utf8");
+    await writeFile(settingsPath, JSON.stringify(operator, null, 2), { encoding: "utf8", mode: 0o600 });
 
     const result = await installClaudeCodeAllowlist({
       settingsJsonPath: settingsPath,
@@ -121,7 +119,7 @@ describe("installClaudeCodeAllowlist (WP-V1.2 reshape)", () => {
       },
     };
     const seededText = JSON.stringify(seeded, null, 2);
-    await writeFile(settingsPath, seededText, "utf8");
+    await writeFile(settingsPath, seededText, { encoding: "utf8", mode: 0o600 });
 
     const result = await installClaudeCodeAllowlist({
       settingsJsonPath: settingsPath,
@@ -141,7 +139,7 @@ describe("installClaudeCodeAllowlist (WP-V1.2 reshape)", () => {
         allow: [SANCTUARY_BROKER_ALLOWLIST_ENTRIES[0]!],
       },
     };
-    await writeFile(settingsPath, JSON.stringify(seeded, null, 2), "utf8");
+    await writeFile(settingsPath, JSON.stringify(seeded, null, 2), { encoding: "utf8", mode: 0o600 });
 
     const result = await installClaudeCodeAllowlist({
       settingsJsonPath: settingsPath,
@@ -157,7 +155,7 @@ describe("installClaudeCodeAllowlist (WP-V1.2 reshape)", () => {
 
   it("malformed JSON: throws with a path-prefixed diagnostic; file untouched", async () => {
     const bad = "{not json";
-    await writeFile(settingsPath, bad, "utf8");
+    await writeFile(settingsPath, bad, { encoding: "utf8", mode: 0o600 });
 
     await expect(
       installClaudeCodeAllowlist({ settingsJsonPath: settingsPath }),
@@ -168,7 +166,7 @@ describe("installClaudeCodeAllowlist (WP-V1.2 reshape)", () => {
 
   it("permissions object with wrong allow shape: throws with diagnostic", async () => {
     const wrong = { permissions: { allow: "not-an-array" } };
-    await writeFile(settingsPath, JSON.stringify(wrong), "utf8");
+    await writeFile(settingsPath, JSON.stringify(wrong), { encoding: "utf8", mode: 0o600 });
 
     await expect(
       installClaudeCodeAllowlist({ settingsJsonPath: settingsPath }),
@@ -177,7 +175,7 @@ describe("installClaudeCodeAllowlist (WP-V1.2 reshape)", () => {
 
   it("permissions itself wrong shape: throws with diagnostic", async () => {
     const wrong = { permissions: "not-an-object" };
-    await writeFile(settingsPath, JSON.stringify(wrong), "utf8");
+    await writeFile(settingsPath, JSON.stringify(wrong), { encoding: "utf8", mode: 0o600 });
 
     await expect(
       installClaudeCodeAllowlist({ settingsJsonPath: settingsPath }),
@@ -186,7 +184,7 @@ describe("installClaudeCodeAllowlist (WP-V1.2 reshape)", () => {
 
   it("non-string entry in permissions.allow: throws with diagnostic", async () => {
     const wrong = { permissions: { allow: ["valid", 42] } };
-    await writeFile(settingsPath, JSON.stringify(wrong), "utf8");
+    await writeFile(settingsPath, JSON.stringify(wrong), { encoding: "utf8", mode: 0o600 });
 
     await expect(
       installClaudeCodeAllowlist({ settingsJsonPath: settingsPath }),
@@ -198,7 +196,7 @@ describe("installClaudeCodeAllowlist (WP-V1.2 reshape)", () => {
     await mkdir(victimDir, { recursive: true });
     const victimFile = join(victimDir, "settings.json");
     const victimContent = JSON.stringify({ victim: "do-not-touch" }, null, 2);
-    await writeFile(victimFile, victimContent, "utf8");
+    await writeFile(victimFile, victimContent, { encoding: "utf8", mode: 0o600 });
 
     const linkDir = join(tmpDir, "link");
     await symlink(victimDir, linkDir);
@@ -220,7 +218,7 @@ describe("installClaudeCodeAllowlist (WP-V1.2 reshape)", () => {
     await mkdir(realDir, { recursive: true });
     const victimFile = join(tmpDir, "victim.json");
     const victimContent = JSON.stringify({ victim: "do-not-touch" }, null, 2);
-    await writeFile(victimFile, victimContent, "utf8");
+    await writeFile(victimFile, victimContent, { encoding: "utf8", mode: 0o600 });
 
     // Pre-seed a valid settings file at the link target so the install reads
     // valid JSON, then redirect the leaf through a symlink to the victim.
@@ -253,11 +251,11 @@ describe("installClaudeCodeAllowlist (WP-V1.2 reshape)", () => {
     const operator = {
       permissions: { allow: ["mcp__other-server__some_tool"] },
     };
-    await writeFile(settingsPath, JSON.stringify(operator, null, 2), "utf8");
+    await writeFile(settingsPath, JSON.stringify(operator, null, 2), { encoding: "utf8", mode: 0o600 });
 
     const victimFile = join(tmpDir, "victim.json");
     const victimContent = JSON.stringify({ victim: "do-not-touch" }, null, 2);
-    await writeFile(victimFile, victimContent, "utf8");
+    await writeFile(victimFile, victimContent, { encoding: "utf8", mode: 0o600 });
 
     // Pre-plant a symlink at the exact backup path the install will target.
     const backupPath = `${settingsPath}${SANCTUARY_SETTINGS_BACKUP_SUFFIX}`;
@@ -290,11 +288,7 @@ describe("removeClaudeCodeAllowlist (WP-V1.2 reshape)", () => {
   let settingsPath: string;
 
   beforeEach(async () => {
-    tmpDir = join(
-      tmpdir(),
-      `sanctuary-allow-rm-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-    );
-    await mkdir(tmpDir, { recursive: true });
+    tmpDir = await mkdtemp(join(tmpdir(), "sanctuary-allow-rm-"));
     settingsPath = join(tmpDir, "settings.json");
   });
 
@@ -311,7 +305,7 @@ describe("removeClaudeCodeAllowlist (WP-V1.2 reshape)", () => {
       theme: "dark",
       permissions: { allow: ["mcp__other-server__some_tool"] },
     };
-    await writeFile(settingsPath, JSON.stringify(operator, null, 2), "utf8");
+    await writeFile(settingsPath, JSON.stringify(operator, null, 2), { encoding: "utf8", mode: 0o600 });
 
     await installClaudeCodeAllowlist({ settingsJsonPath: settingsPath });
     const result = await removeClaudeCodeAllowlist({
@@ -330,7 +324,7 @@ describe("removeClaudeCodeAllowlist (WP-V1.2 reshape)", () => {
     const operator = {
       permissions: { allow: ["mcp__other-server__some_tool"] },
     };
-    await writeFile(settingsPath, JSON.stringify(operator, null, 2), "utf8");
+    await writeFile(settingsPath, JSON.stringify(operator, null, 2), { encoding: "utf8", mode: 0o600 });
     const result = await removeClaudeCodeAllowlist({
       settingsJsonPath: settingsPath,
     });

@@ -1,4 +1,4 @@
-import { activeConfigMissing, publishActiveConfigHeartbeat } from "./active-config-heartbeat.js";
+import { activeConfigMissing, canonicalizeDarwinSystemTmpConfigPath, publishActiveConfigHeartbeat } from "./active-config-heartbeat.js";
 import { CASTLE_WALL_STOP_DEADLINE_MS, FLOW_STOP_FINAL_RECORD_RESERVE_MS } from "../constants.js";
 import { execFile } from "node:child_process";
 import { resolveFortressCreateOwner } from "./fortress-create-owner.js";
@@ -3181,15 +3181,9 @@ export async function writeActiveConfig(
   }
 }
 
-async function writeActiveConfigAt(
-  configPath: string,
-  config: ActiveCastleWallConfig,
-  createDir: boolean,
-  operator?: OperatorIdentity,
-): Promise<string> {
-  if (createDir) {
-    await operatorChange({ op: "mkdir", path: dirname(configPath), base: dirname(configPath), mode: 0o755 }, operator ?? filesystemOperator(configPath));
-  }
+async function writeActiveConfigAt(configPath: string, config: ActiveCastleWallConfig, createDir: boolean, operator?: OperatorIdentity): Promise<string> {
+  configPath = await canonicalizeDarwinSystemTmpConfigPath(configPath);
+  if (createDir) await operatorChange({ op: "mkdir", path: dirname(configPath), base: dirname(configPath), mode: 0o755 }, operator ?? filesystemOperator(configPath));
   await writeFileCustody(configPath, `${JSON.stringify(config)}\n`, {
     ...(dirname(configPath) === CASTLE_GLOBAL_PINNED_PUBKEY_DIR
       ? { systemOwned: true as const }
@@ -3243,27 +3237,15 @@ export async function refreshActiveConfig(
   return publishActiveConfigHeartbeat(configPath, config, fenced, createDir, operator);
 }
 
-async function removeActiveConfigIfCurrent(
-  configPath: string,
-  own: ActiveCastleWallConfig,
-  operator?: OperatorIdentity,
-): Promise<void> {
+async function removeActiveConfigIfCurrent(configPath: string, own: ActiveCastleWallConfig, operator?: OperatorIdentity): Promise<void> {
+  configPath = await canonicalizeDarwinSystemTmpConfigPath(configPath);
   const config = await readActiveConfig(configPath);
-  // Same identity as refreshActiveConfig, start time included, so a record a
-  // successor published is never deleted, even by a cleanup that ran late.
-  if (
-    config &&
-    config.pid === own.pid &&
-    config.socket_path === own.socket_path &&
-    config.fortress_id === own.fortress_id &&
-    config.started_at === own.started_at
-  ) {
+  // Same identity as refreshActiveConfig, start time included, so a successor's record is never deleted by late cleanup.
+  if (config && config.pid === own.pid && config.socket_path === own.socket_path && config.fortress_id === own.fortress_id && config.started_at === own.started_at) {
     await (dirname(configPath) === CASTLE_GLOBAL_PINNED_PUBKEY_DIR
       ? unlink(configPath)
       : operatorChange({ op: "unlink", path: configPath, base: dirname(configPath), missingOk: true }, operator ?? filesystemOperator(configPath))).catch((err: unknown) => {
-      const code = err instanceof Error && "code" in err
-        ? (err as NodeJS.ErrnoException).code
-        : undefined;
+      const code = err instanceof Error && "code" in err ? (err as NodeJS.ErrnoException).code : undefined;
       if (code !== "ENOENT") throw err;
     });
   }
