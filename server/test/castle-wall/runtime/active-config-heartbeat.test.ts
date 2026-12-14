@@ -1,4 +1,3 @@
-// fail-before-exempt: active-config heartbeat dot-dot path refusal, Darwin /tmp system symlink custody, and descriptor reads
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, mkdtemp, open, readdir, rm, symlink, unlink } from "node:fs/promises";
 import { join } from "node:path";
