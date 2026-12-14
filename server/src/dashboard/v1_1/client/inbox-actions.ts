@@ -324,7 +324,9 @@ function renderPostureSeal() {
     sub = "Lockdown revokes network access for every confined agent; agents keep running and keep local access. Protected is only shown when Castle Wall enforcement has current evidence.";
   } else if (seal.tone === "attention") {
     head = "Protected is not confirmed.";
-    sub = "The current enforcement observation is missing, stale, invalid, degraded, or missing a freshness window. Retry the protection evidence read.";
+    sub = seal.freshness && seal.freshness.state === "stale"
+      ? "No kernel flow verdict was observed within the " + seal.freshness.windowLabel + " freshness window (agent idle without an active canary, or evidence delayed)."
+      : "The current enforcement observation is missing, stale, invalid, degraded, or missing a freshness window.";
   } else {
     head = "Protection evidence is unavailable.";
     sub = "Current enforcement is Unknown. Retry the protection evidence read.";
@@ -335,12 +337,12 @@ function renderPostureSeal() {
       '<span class="pp-k">' + escHtml(l.k) + '</span>' +
       '<span class="pp-v">' + escHtml(l.v) + '</span></div>';
   }).join("");
-  // One-surface fold: the seal expands to a "See full posture detail" link that
-  // routes into the Posture screen (the folded-in metric cards, today's story,
-  // anomaly findings, and per-agent drill-down). data-seal keeps the click
-  // inside the seal so the outside-click dismiss does not fire first.
+  const sourceHtml = renderSourceRead("/api/sovereignty");
+  const refreshBtn = !sourceHtml
+    ? '<div class="pp-actions"><button type="button" class="btn btn-sm" data-action="retry-panel" data-read="/api/sovereignty">Refresh protection check</button></div>'
+    : "";
   const more = '<a class="pp-more" href="#posture" data-action="posture-detail-open">See full posture detail</a>';
-  popEl.innerHTML = '<h4>' + escHtml(head) + '</h4><p class="pp-sub">' + escHtml(sub) + '</p>' + lines + renderSourceRead("/api/sovereignty") + more;
+  popEl.innerHTML = '<h4>' + escHtml(head) + '</h4><p class="pp-sub">' + escHtml(sub) + '</p>' + lines + sourceHtml + refreshBtn + more;
 }
 
 // Per-route cache of the last HTML written to #main. Used by renderMain
@@ -351,7 +353,81 @@ function renderPostureSeal() {
 // destroyed click-and-drag and double-click selections in the concierge
 // chat surface, making it impossible for operators to copy a Sanctuary-
 // generated reply via the standard macOS selection mechanism.
-const __renderCache = { route: null, html: null };
+const __renderCache = { route: null, html: null, normalizedHtml: null };
+
+function normalizeLiveHtml(html) {
+  return String(html || "")
+    .replace(/\b\d+\s*(?:ms|s|m|h|d)\s+ago\b/g, "<age>")
+    .replace(/\bjust now\b/g, "<age>");
+}
+
+function patchSameShapeDom(liveRoot, nextHtml) {
+  if (!liveRoot || !liveRoot.childNodes || typeof document.createElement !== "function") return false;
+  const tpl = document.createElement("template");
+  if (!tpl || !tpl.content) return false;
+  tpl.innerHTML = nextHtml;
+  function canPatch(a, b) {
+    if (!a || !b || a.nodeType !== b.nodeType) return false;
+    if (a.nodeType === 3 || a.nodeType === 8) return true;
+    if (a.nodeType !== 1 || a.tagName !== b.tagName) return false;
+    if (a.id === "castle-wall-liveness") return true;
+    const ac = a.childNodes, bc = b.childNodes;
+    if (!ac || !bc || ac.length !== bc.length) return false;
+    for (let i = 0; i < ac.length; i++) if (!canPatch(ac[i], bc[i])) return false;
+    return true;
+  }
+  function applyPatch(a, b) {
+    if (a.nodeType === 3 || a.nodeType === 8) {
+      if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue;
+      return;
+    }
+    if (a.id === "castle-wall-liveness") return;
+    if (a.attributes && b.attributes) {
+      for (let i = a.attributes.length - 1; i >= 0; i--) {
+        const name = a.attributes[i].name;
+        if (name === "open" && a.tagName === "DETAILS") continue;
+        if (!b.hasAttribute(name)) a.removeAttribute(name);
+      }
+      for (let i = 0; i < b.attributes.length; i++) {
+        const attr = b.attributes[i];
+        if (attr.name === "open" && a.tagName === "DETAILS") continue;
+        if (a.getAttribute(attr.name) !== attr.value) a.setAttribute(attr.name, attr.value);
+      }
+    }
+    for (let i = 0; i < a.childNodes.length; i++) applyPatch(a.childNodes[i], b.childNodes[i]);
+  }
+  const ac = liveRoot.childNodes, bc = tpl.content.childNodes;
+  if (!ac || !bc || ac.length !== bc.length) return false;
+  for (let i = 0; i < ac.length; i++) if (!canPatch(ac[i], bc[i])) return false;
+  for (let i = 0; i < ac.length; i++) applyPatch(ac[i], bc[i]);
+  return true;
+}
+
+function captureViewScrollAndFolds(container) {
+  if (!container || typeof container.querySelectorAll !== "function") return null;
+  const scrollers = Array.from(container.querySelectorAll(".overview-table-scroll, #approval-queue")).map(function (el) {
+    return { top: el.scrollTop || 0, left: el.scrollLeft || 0 };
+  });
+  const openFolds = {};
+  Array.from(container.querySelectorAll("details[data-fold-key]")).forEach(function (el) {
+    const k = el.getAttribute("data-fold-key");
+    if (k) openFolds[k] = !!el.open;
+  });
+  return { mainTop: container.scrollTop || 0, mainLeft: container.scrollLeft || 0, scrollers: scrollers, openFolds: openFolds };
+}
+
+function restoreViewScrollAndFolds(container, saved) {
+  if (!container || !saved || typeof container.querySelectorAll !== "function") return;
+  Array.from(container.querySelectorAll("details[data-fold-key]")).forEach(function (el) {
+    const k = el.getAttribute("data-fold-key");
+    if (k && Object.prototype.hasOwnProperty.call(saved.openFolds, k)) el.open = saved.openFolds[k];
+  });
+  Array.from(container.querySelectorAll(".overview-table-scroll, #approval-queue")).forEach(function (el, idx) {
+    if (saved.scrollers[idx]) { el.scrollTop = saved.scrollers[idx].top; el.scrollLeft = saved.scrollers[idx].left; }
+  });
+  if (typeof saved.mainTop === "number") container.scrollTop = saved.mainTop;
+  if (typeof saved.mainLeft === "number") container.scrollLeft = saved.mainLeft;
+}
 
 // F8 fix: capture focused-input identity + caret position so an SSE-
 // triggered rerender during typing does not clobber the operator's typing
@@ -445,11 +521,20 @@ function renderMain() {
   if (restartBannerShown) nextHtml = '<div class="notice" role="status" data-stream-recovery-banner="1">' + STREAM_RESTART_BANNER + '</div>' + nextHtml;
   renderFeedback();
   renderOperatorTokenEntry();
+  const nextNormalized = normalizeLiveHtml(nextHtml);
   if (__renderCache.route !== state.route || __renderCache.html !== nextHtml) {
-    main.innerHTML = nextHtml;
-    if (typeof livenessDisplay !== "undefined") livenessDisplay.render();
+    const sameRoute = __renderCache.route === state.route;
+    if (sameRoute && __renderCache.normalizedHtml === nextNormalized && patchSameShapeDom(main, nextHtml)) {
+      if (typeof livenessDisplay !== "undefined") livenessDisplay.render();
+    } else {
+      const viewState = sameRoute ? captureViewScrollAndFolds(main) : null;
+      main.innerHTML = nextHtml;
+      if (typeof livenessDisplay !== "undefined") livenessDisplay.render();
+      if (viewState) restoreViewScrollAndFolds(main, viewState);
+    }
     __renderCache.route = state.route;
     __renderCache.html = nextHtml;
+    __renderCache.normalizedHtml = nextNormalized;
   }
   if (state.route === "machines") hydrateMachinesScreen();
   restoreInputFocus(main, focus);

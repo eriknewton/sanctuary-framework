@@ -64,6 +64,7 @@ import {
   executeRehomePlan,
   RehomeExecutionError,
   restoreRehomeSteps,
+  rewriteRehomedHermesConfigOnDisk,
   resolveHermesGatewayArgv,
   realHarnessArgvOps,
   runProvisionFlow,
@@ -1677,21 +1678,15 @@ export async function runAutoProvisionForWrap(
       if (perStepExcludedPaths.length > 0) {
         print(`Excluded macOS data-vault path(s) during per-path re-home ownership: ${perStepExcludedPaths.join(", ")}.`);
       }
-      // The account's helper verifies the completed home and reports data-vault exclusions without changing ownership.
+      // Verify ownership and rewrite moved operator-home references inside .hermes/config.yaml.
       try {
+        await rewriteRehomedHermesConfigOnDisk({ targetHome: newAccountHome, fromHome: operatorHome, toHome: newAccountHome, expectedUid: uid, expectedGid: gid, adapter: hermesRehomeAdapter });
         const chownReport = await rehomeOps.chown(newAccountHome, uid, gid);
         if (chownReport.excludedPaths.length > 0) {
           print(`Excluded macOS data-vault path(s) during account-home ownership repair: ${chownReport.excludedPaths.join(", ")}.`);
         }
       } catch (err) {
-        // The moves ALREADY succeeded by now; a failure chowning the home
-        // tree must NOT discard the moved results (the orchestrator's
-        // `safeRestore` needs them to reverse the move). Re-throw as a
-        // RehomeExecutionError carrying the completed `results`, exactly like
-        // executeRehomePlan's own mid-loop throw (the G3 straddling-entry
-        // pattern) -- otherwise a plain throw here would reach the
-        // orchestrator as an empty-partialResults abort and strand the moved
-        // secrets under the new account with nothing restored.
+        // Re-throw as RehomeExecutionError carrying completed results so safeRestore reverses the move.
         throw new RehomeExecutionError(err instanceof Error ? err.message : String(err), results, { cause: err });
       }
       // FIX (round 5 / R6-5): capture exactly the secret credentials that
@@ -2245,19 +2240,13 @@ export async function runAutoProvisionForWrap(
       return { nePreferenceOutcome };
     },
     restoreRehome: async (results: RehomeStepResult[]) => {
-      // FIX F2/F3 (2026-07-07 fix-round): thread the OPERATOR's uid/gid
-      // (the console-session owner this whole flow is provisioning away
-      // from) so restored secrets are handed back with correct custody, and
-      // report what ACTUALLY restored rather than assuming success.
-      // FIX R2 (HIGH, fix-round 2): under sudo, `consoleOwnerUid`/
-      // `consoleOwnerGid` (below) are resolved from the SUDO-aware operator
-      // identity, not the raw root identity `userInfo()` would otherwise
-      // report -- see the `operatorIdentity` resolution above.
+      // Hand restored secrets back to the console-session operator (SUDO-aware identity).
       if (!resolvedAgentUidGid) throw new Error("Rollback account identity is unresolved");
       const restoreResult = await restoreRehomeSteps(results, realRehomeOps({ home: newAccountHome, ...resolvedAgentUidGid }), {
         uid: consoleOwnerUid,
         gid: consoleOwnerGid,
       });
+      await rewriteRehomedHermesConfigOnDisk({ targetHome: operatorHome, fromHome: newAccountHome, toHome: operatorHome, expectedUid: consoleOwnerUid, expectedGid: consoleOwnerGid, adapter: hermesRehomeAdapter }).catch(() => undefined);
       return {
         fullyRestored: restoreResult.fullyRestored,
         restoredCount: restoreResult.steps.filter((s) => s.status === "restored").length,

@@ -285,4 +285,39 @@ export const styles = String.raw`.ambient-seal { display: flex; align-items: cen
 
 .browser-machines h1 { font-size: var(--text-lg); margin: 0; }
 
+/* Calm Overview & Blocked-connection Inspect drawer (1.9 polish) */
+.compact-decision-card { padding: 12px 16px; }
+.compact-decision-card .card-head-row { margin: 0; align-items: center; }
+.compact-decision-card h3 { margin: 0; font-size: var(--text-md); }
+.cell-sub { margin-top: 3px; font-size: var(--text-xs); line-height: 1.35; }
+.blocked-count-pill {
+  display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px;
+  border: 1px solid var(--rule-2); background: var(--surface-2);
+  font-family: var(--mono); font-size: var(--text-xs); font-weight: 600; color: var(--ink-2);
+}
+.blocked-inspect-row td { padding: 0 10px 12px !important; border-top: 0; }
+.blocked-inspect-box {
+  display: flex; flex-direction: column; gap: 6px; padding: 12px 14px;
+  border: 1px solid var(--rule-2); border-radius: 8px; background: var(--surface-2);
+  font-size: var(--text-sm); line-height: 1.45;
+}
+.blocked-inspect-box code {
+  font-family: var(--mono); font-size: var(--text-xs); padding: 1px 5px;
+  border-radius: 4px; background: var(--paper); border: 1px solid var(--rule);
+}
+.blocked-repeats-fold { margin-top: 10px; border-top: 1px solid var(--rule); padding-top: 8px; }
+.blocked-repeats-fold > summary {
+  cursor: pointer; font-size: var(--text-xs); font-family: var(--mono); color: var(--ink-3);
+  padding: 4px 0; user-select: none;
+}
+.blocked-repeats-fold > summary:hover { color: var(--ink); }
+.outbound-card:has(> .outbound-fold) { padding: 10px 16px; }
+.outbound-fold > summary {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+  cursor: pointer; font-size: var(--text-sm); font-weight: 600; color: var(--ink-2); user-select: none;
+}
+.outbound-fold > summary .muted { font-weight: 400; font-size: var(--text-xs); font-family: var(--mono); }
+.outbound-fold-body { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--rule); }
+.pp-actions { margin: 10px 0 6px; }
+
 `;

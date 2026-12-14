@@ -232,7 +232,7 @@ const state = {
   // Posture screen folded into this single surface renders from this, and links
   // out to the per-agent drill-down (/posture/agent/:id) and the evidence view
   // (/posture/evidence).
-  posture: { data: null, error: null, sealOpen: false, home: null, homeError: null },
+  posture: { data: null, error: null, sealOpen: false, home: null, homeError: null, inspectedBlockDest: null, lastBlockedSnapshot: null },
   tier1: {
     lockdown: { state: "idle", inboxItemId: null }
   },
