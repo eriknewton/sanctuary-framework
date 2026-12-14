@@ -1365,11 +1365,11 @@ describe("liveness badges", () => {
     expect(visible).toBe("Canary: Down");
     expect(visible).not.toMatch(/wall_DOWN|observer_stale|agent_UNMONITORED|coverage_UNAVAILABLE|\u2014/);
   });
-  it("renders unprovisioned or platform-unsupported canary states in neutral tone without contradicting ENFORCING", async () => {
+  it("renders purely uncommissioned or platform-unsupported canary states in neutral tone, while keeping real or mixed faults in alarm tone", async () => {
     const { renderLivenessBadges } = await import("../../src/principal-policy/posture.js");
     const unprovisioned = renderLivenessBadges({
-      wall: { state: "wall_DOWN", alarm: true, reasons: ["observation_invalid", "canary_unprovisioned", "canary_failed", "commissioning_unproven"], cause: null },
-      agent: { state: "agent_UNMONITORED", alarm: true, reasons: ["observation_invalid", "agent_unmonitored"], cause: null },
+      wall: { state: "wall_DOWN", alarm: true, reasons: ["commissioning_unproven", "canary_unprovisioned", "observer_missing"], cause: null },
+      agent: { state: "agent_UNMONITORED", alarm: true, reasons: ["commissioning_unproven", "agent_unmonitored"], cause: null },
       coverage: { state: "coverage_UNAVAILABLE", alarm: true, reasons: ["canary_unprovisioned", "commissioning_unproven", "agent_unmonitored"], cause: null },
       exit_code: 1,
     } as any);
@@ -1384,6 +1384,23 @@ describe("liveness badges", () => {
     } as any);
     expect(linux).toContain('class="pill neutral tone-unknown"');
     expect(textOutsideTags(linux)).toBe("Canary: macOS only");
+
+    for (const faultReasons of [
+      ["observer_stale", "enforcement_not_live", "canary_unprovisioned"],
+      ["canary_unprovisioned"],
+      ["commissioning_unproven", "canary_failed"],
+      ["commissioning_unproven", "observation_invalid"],
+      ["daemon_missing", "canary_unprovisioned", "commissioning_unproven"],
+    ]) {
+      const faulted = renderLivenessBadges({
+        wall: { state: "wall_DOWN", alarm: true, reasons: faultReasons, cause: null },
+        agent: { state: "agent_UNMONITORED", alarm: true, reasons: ["agent_unmonitored"], cause: null },
+        coverage: { state: "coverage_UNAVAILABLE", alarm: true, reasons: faultReasons, cause: null },
+        exit_code: 1,
+      } as any);
+      expect(faulted).toContain('class="pill amber tone-unverified"');
+      expect(textOutsideTags(faulted)).toBe("Canary: Down");
+    }
   });
   it("uses the alarm tone unless a known healthy state earns green (or unconfigured optional state is neutral)", async () => {
     const { LIVENESS_STATES } = await import("../../src/castle-wall/liveness/constants.js");

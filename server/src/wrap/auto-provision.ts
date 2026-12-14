@@ -2183,24 +2183,8 @@ export async function runAutoProvisionForWrap(
         ...(options.auditLog ? { audit: options.auditLog } : {}),
         auditIdentityId: agentId,
       }),
-    // FIX R1 (BLOCKER, fix-round 2): honest, fail-closed probe list -- see
-    // `hermesEndpointProbes` above. `resolvedAgentUidGid` is always set by
-    // `installHarnessDaemon` before this is called (steps 6 -> 7); if it is
-    // somehow still undefined, fail closed to an unreachable synthetic probe
-    // rather than defaulting to the CONSOLE owner's uid, which would silently
-    // check readability against the wrong identity.
-    // FIX F-COARSE-AFTER-EXCLUSIVE (honesty half): the real observation behind
-    // the refused-run enforcement sentence. Reads the committed egress-gate
-    // registry + this fortress's exclusive-routing marker; never throws, and
-    // an unreadable surface reports UNKNOWN rather than "nothing is confined".
+  // Observe egress-gate registry + exclusive-routing marker; reconcile stale residue directly; fall back to account lookup when stopped.
     observeAgentConfinement: () => observeAgentConfinementProduction(wallFortressPath),
-    // FIX F-COARSE-AFTER-EXCLUSIVE (class half): wired UNCONDITIONALLY, not
-    // under `options.exclusiveEgress === true`. The self-heal used to be
-    // reachable only through `exclusiveEgressOps` above, so the plain coarse
-    // run that hit the defect could not run it. Deliberately calls the
-    // production reconcile DIRECTLY rather than through
-    // `buildExclusiveWiringInput`, which throws before the parked install has
-    // resolved a uid -- this gate runs before any of that.
     reconcileExclusiveRoutingResidue: (armTargetUid, intent) =>
       reconcileStaleExclusiveRoutingProduction({
         agentUid: armTargetUid,
@@ -2209,13 +2193,6 @@ export async function runAutoProvisionForWrap(
         audit: castleWallAuditBestEffort,
         print,
       }),
-    // FIX G3 (re-gate, 2026-07-26): the residue gate's fallback subject. The
-    // detect probe resolves a uid only from a RUNNING gateway process in v1, so
-    // without this a host whose agent is merely stopped got the unknown-subject
-    // refusal -- whose remedy is a full destructive teardown -- on a fortress
-    // that is perfectly healthy. `lookupAccountUid` returns `undefined` when the
-    // account genuinely does not exist, which is exactly the state the
-    // unknown-subject sentence is written for.
     lookupDedicatedAccountUid: async () => realAccountProvisionOps().lookupAccountUid(accountName),
     preArmEndpoints: () => resolveEndpointProbes(newAccountHome, resolvedAgentUidGid, credentialDestPathsToVerify),
     checkUidExistence: async (uid) => {
@@ -2328,7 +2305,12 @@ export async function runAutoProvisionForWrap(
     ),
   );
 
-  if (outcome.kind === "armed") {
+  if (
+    outcome.kind === "armed" ||
+    outcome.kind === "armed-exclusive" ||
+    outcome.kind === "armed-exclusive-repark-failed" ||
+    outcome.kind === "exclusive-egress-unarmed-coarse-active"
+  ) {
     const { provisionMacosWallCanary } = await import("../cli/castle-wall-canary.js");
     await provisionMacosWallCanary({
       fortressPath: wallFortressPath,
@@ -4416,6 +4398,7 @@ export async function runEgressGateUnprotectForCli(options: {
     print("Unprotect did not start because shutdown is already in flight; no exclusive-egress changes were made.");
     return 2;
   }
+  let canaryTeardownError: string | undefined;
   const outcome = await withAccountFilesystemRuntime(operatorIdentity, async () => {
     const result = await runEgressGateUnprotect(
       { agentUid },
@@ -4426,11 +4409,21 @@ export async function runEgressGateUnprotectForCli(options: {
       await teardownMacosWallCanary({
         fortressPath: wallFortressPath,
         operator: { uid: operatorIdentity.uid, gid: operatorIdentity.gid, home: operatorIdentity.home },
-      }).catch(() => undefined);
+      }).catch((err: unknown) => {
+        canaryTeardownError = err instanceof Error ? err.message : String(err);
+      });
     }
     return result;
   });
-  return renderEgressGateUnprotectOutcome(outcome, agentUid, print);
+  const unprotectCode = renderEgressGateUnprotectOutcome(outcome, agentUid, print);
+  if (canaryTeardownError !== undefined) {
+    print(
+      `WARNING: Exclusive-egress protection was removed, but Castle Wall canary teardown failed (${canaryTeardownError}); ` +
+        `run 'sudo sanctuary castle-wall uninstall-canary --fortress ${wallFortressPath}' to unload any remaining canary job.`,
+    );
+    return 2;
+  }
+  return unprotectCode;
 }
 
 /** Report completed teardown separately from any account-owned folder it could not empty. */

@@ -31,8 +31,10 @@ import {
   canaryAccountNameValid,
   generateCanaryPlist,
   generateWatchAgentPlist,
+  systemJobNotFound,
   watchAgentLaunchAgentWellFormed,
 } from "../castle-wall/liveness/launchd-plists.js";
+import { LAUNCHCTL_PRINT_SERVICE_NOT_FOUND_STATUS } from "./castle-wall-full-agent.js";
 import { parseConfigRecord } from "../castle-wall/liveness/schema.js";
 import {
   normalizeFortressCustody,
@@ -255,21 +257,51 @@ export async function teardownMacosWallCanary(input: TeardownMacosWallCanaryInpu
   const execCommand = input.execCommand ?? defaultExecFile;
   const installedPlistPath = input.installedCanaryPlistPath ?? CANARY_INSTALLED_PLIST_PATH;
   if (!isAbsolute(installedPlistPath)) throw new Error("installedCanaryPlistPath must be an absolute path");
+  const problems: string[] = [];
+
   await execCommand("/bin/launchctl", ["bootout", `system/${CANARY_LABEL}`]);
-  await execCommand("/bin/rm", ["-f", installedPlistPath]);
+  const sysPrint = await execCommand("/bin/launchctl", ["print", `system/${CANARY_LABEL}`]);
+  if (!systemJobNotFound(sysPrint, CANARY_LABEL)) {
+    problems.push(`system canary job (${CANARY_LABEL}) was not confirmed unloaded`);
+  }
+
+  const rmRes = await execCommand("/bin/rm", ["-f", installedPlistPath]);
+  const absentRes = await execCommand("/bin/test", ["!", "-e", installedPlistPath]);
+  if (rmRes.code !== 0 || absentRes.code !== 0) {
+    problems.push(`installed canary plist (${installedPlistPath}) was not confirmed removed`);
+  }
+
   if (Number.isInteger(operator.uid) && operator.uid > 0) {
     await execCommand("/bin/launchctl", ["bootout", `gui/${operator.uid}/${OBSERVER_LABEL}`]);
-    const owner: OperatorIdentity = { uid: operator.uid, gid: operator.gid };
-    await operatorChange(
-      { op: "unlink", path: join(fortressPath, LIVENESS_DIRECTORY, CANARY_STAGED_PLIST_NAME), base: fortressPath, missingOk: true },
-      owner,
-    ).catch(() => undefined);
-    if (operator.home && isAbsolute(operator.home)) {
-      await operatorChange(
-        { op: "unlink", path: join(operator.home, "Library", "LaunchAgents", `${OBSERVER_LABEL}.plist`), base: operator.home, missingOk: true },
-        owner,
-      ).catch(() => undefined);
+    const guiPrint = await execCommand("/bin/launchctl", ["print", `gui/${operator.uid}/${OBSERVER_LABEL}`]);
+    const guiUnloaded =
+      guiPrint.code === LAUNCHCTL_PRINT_SERVICE_NOT_FOUND_STATUS && !/^[^\n]*=\s*\{\s*$/m.test(guiPrint.stdout);
+    if (!guiUnloaded) {
+      problems.push(`observer LaunchAgent (${OBSERVER_LABEL}) was not confirmed unloaded`);
     }
+    const owner: OperatorIdentity = { uid: operator.uid, gid: operator.gid };
+    try {
+      await operatorChange(
+        { op: "unlink", path: join(fortressPath, LIVENESS_DIRECTORY, CANARY_STAGED_PLIST_NAME), base: fortressPath, missingOk: true },
+        owner,
+      );
+    } catch (error) {
+      problems.push(`staged canary plist unlink failed (${error instanceof Error ? error.message : String(error)})`);
+    }
+    if (operator.home && isAbsolute(operator.home)) {
+      try {
+        await operatorChange(
+          { op: "unlink", path: join(operator.home, "Library", "LaunchAgents", `${OBSERVER_LABEL}.plist`), base: operator.home, missingOk: true },
+          owner,
+        );
+      } catch (error) {
+        problems.push(`observer LaunchAgent plist unlink failed (${error instanceof Error ? error.message : String(error)})`);
+      }
+    }
+  }
+
+  if (problems.length > 0) {
+    throw new Error(problems.join("; "));
   }
 }
 
@@ -408,12 +440,17 @@ export async function runUninstallCanaryCli(argv: string[] = [], ctx: CanaryCliC
   const fortressPath = fFlag.value ?? (operatorHome ? join(operatorHome, ".sanctuary") : resolveStoragePath(env));
   if (!isAbsolute(fortressPath)) { err.write("uninstall-canary: --fortress must be an absolute path\n"); return 2; }
 
-  await teardownMacosWallCanary({
-    fortressPath,
-    operator: { uid: sudoOp.uid, gid: sudoOp.gid, ...(operatorHome ? { home: operatorHome } : {}) },
-    installedCanaryPlistPath: ctx.installedCanaryPlistPath,
-    execCommand,
-  });
-  out.write("Castle Wall liveness canary and watch observer removed.\n");
-  return 0;
+  try {
+    await teardownMacosWallCanary({
+      fortressPath,
+      operator: { uid: sudoOp.uid, gid: sudoOp.gid, ...(operatorHome ? { home: operatorHome } : {}) },
+      installedCanaryPlistPath: ctx.installedCanaryPlistPath,
+      execCommand,
+    });
+    out.write("Castle Wall liveness canary and watch observer removed.\n");
+    return 0;
+  } catch (error) {
+    err.write(`uninstall-canary failed: ${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
 }

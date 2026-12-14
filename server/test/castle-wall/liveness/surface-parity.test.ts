@@ -384,9 +384,9 @@ describe("liveness presentation contract", () => {
     expect(shell).toContain(".pill.tone-unverified { background: var(--rust-bg); color: var(--rust)");
     expect(
       renderLivenessBadges({
-        wall: { state: "wall_DOWN", alarm: true, reasons: ["canary_unprovisioned"], cause: null },
+        wall: { state: "wall_DOWN", alarm: true, reasons: ["commissioning_unproven", "canary_unprovisioned"], cause: null },
         agent: { state: "agent_UNMONITORED", alarm: true, reasons: ["agent_unmonitored"], cause: null },
-        coverage: { state: "coverage_UNAVAILABLE", alarm: true, reasons: ["canary_unprovisioned"], cause: null },
+        coverage: { state: "coverage_UNAVAILABLE", alarm: true, reasons: ["commissioning_unproven", "canary_unprovisioned"], cause: null },
         exit_code: 1,
       }),
     ).toContain("<strong>Canary:</strong> Not provisioned");

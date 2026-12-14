@@ -27,12 +27,25 @@ export interface LivenessBadge {
   detail: string;
 }
 
+function isPureUncommissionedWall(reasons: readonly string[]): boolean {
+  return (
+    reasons.includes("commissioning_unproven") &&
+    reasons.every(r => r === "commissioning_unproven" || r === "canary_unprovisioned" || r === "observer_missing")
+  );
+}
+
+function isPureUnsupportedWall(reasons: readonly string[]): boolean {
+  return reasons.length > 0 && reasons.every(r => r === "unsupported_adapter");
+}
+
 /**
  * Must match LIVENESS_BADGE_FN_SOURCE below.
- * An unprovisioned or platform-unsupported canary renders as a quiet neutral
- * status ("Canary: Not provisioned" / "Canary: macOS only") rather than a red
- * "Wall: Down" alarm contradicting "ENFORCING", while any real failure on a
- * provisioned canary (or custody/allow fault) keeps the alarm tone.
+ * Purely uncommissioned setup (`commissioning_unproven` with no accompanying live
+ * fault) or pure `unsupported_adapter` renders as a neutral status ("Canary: Not provisioned"
+ * / "Canary: macOS only"), while any accompanying fault (`canary_failed`,
+ * `observer_stale`, `enforcement_not_live`, `observation_invalid`, `daemon_missing`,
+ * `canary_destination_allowed`, `custody_invalid`) or any `canary_unprovisioned`
+ * integrity failure on an already-commissioned host preserves the alarm tone.
  */
 export function buildLivenessBadges(projection: LivenessVerdicts): LivenessBadge[] {
   const labels = { wall: "Canary", agent: "Agent", coverage: "Coverage" };
@@ -45,16 +58,15 @@ export function buildLivenessBadges(projection: LivenessVerdicts): LivenessBadge
     const reasons = Array.isArray(verdict.reasons) ? verdict.reasons : [];
     const known = Object.hasOwn(LIVENESS_BADGE_WORDS, verdict.state) && verdict.state.startsWith(component + "_");
     const healthy = known && !verdict.alarm && (verdict.state.includes("_OK_") || verdict.state === "coverage_COMPLETE");
-    const hardWallFault = reasons.includes("canary_destination_allowed") || reasons.includes("custody_invalid");
 
-    if (component === "wall" && verdict.state === "wall_DOWN" && !hardWallFault) {
-      if (reasons.includes("unsupported_adapter")) {
+    if (component === "wall" && verdict.state === "wall_DOWN") {
+      if (isPureUnsupportedWall(reasons)) {
         return {
           component, label: labels[component], state: verdict.state, alarm: false, tone: "neutral",
           optionalHidden: false, text: "macOS only", detail: reasons.join(", "),
         };
       }
-      if (reasons.includes("canary_unprovisioned") || reasons.includes("commissioning_unproven")) {
+      if (isPureUncommissionedWall(reasons)) {
         return {
           component, label: labels[component], state: verdict.state, alarm: false, tone: "neutral",
           optionalHidden: false, text: "Not provisioned", detail: reasons.join(", "),
@@ -113,6 +125,13 @@ export function renderLivenessBadges(projection: LivenessVerdicts): string {
 /** Must match buildLivenessBadges/renderLivenessBadges above and the interpolation sites in posture-home-html.ts, posture-agent-html.ts and dashboard/v1_1/client.ts. */
 export const LIVENESS_BADGE_FN_SOURCE = String.raw`
 var livenessBadgeWords = ${JSON.stringify(LIVENESS_BADGE_WORDS)};
+function isPureUncommissionedWall(reasons) {
+  return reasons.includes("commissioning_unproven") &&
+    reasons.every(function(r) { return r === "commissioning_unproven" || r === "canary_unprovisioned" || r === "observer_missing"; });
+}
+function isPureUnsupportedWall(reasons) {
+  return reasons.length > 0 && reasons.every(function(r) { return r === "unsupported_adapter"; });
+}
 function buildLivenessBadges(projection) {
   var labels = { wall: "Canary", agent: "Agent", coverage: "Coverage" };
   var agentReasons = projection.agent && Array.isArray(projection.agent.reasons) ? projection.agent.reasons : [];
@@ -122,13 +141,12 @@ function buildLivenessBadges(projection) {
     var reasons = Array.isArray(verdict.reasons) ? verdict.reasons : [];
     var known = Object.hasOwn(livenessBadgeWords, verdict.state) && verdict.state.startsWith(component + "_");
     var healthy = known && !verdict.alarm && (verdict.state.includes("_OK_") || verdict.state === "coverage_COMPLETE");
-    var hardWallFault = reasons.includes("canary_destination_allowed") || reasons.includes("custody_invalid");
-    if (component === "wall" && verdict.state === "wall_DOWN" && !hardWallFault) {
-      if (reasons.includes("unsupported_adapter")) {
+    if (component === "wall" && verdict.state === "wall_DOWN") {
+      if (isPureUnsupportedWall(reasons)) {
         return { component: component, label: labels[component], state: verdict.state, alarm: false, tone: "neutral",
           optionalHidden: false, text: "macOS only", detail: reasons.join(", ") };
       }
-      if (reasons.includes("canary_unprovisioned") || reasons.includes("commissioning_unproven")) {
+      if (isPureUncommissionedWall(reasons)) {
         return { component: component, label: labels[component], state: verdict.state, alarm: false, tone: "neutral",
           optionalHidden: false, text: "Not provisioned", detail: reasons.join(", ") };
       }

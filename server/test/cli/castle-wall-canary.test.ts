@@ -115,6 +115,12 @@ describe("provisionMacosWallCanary", () => {
       installedCanaryPlistPath,
       execCommand: (cmd, args) => {
         calls.push([cmd, args]);
+        if (cmd === "/bin/launchctl" && args[0] === "print" && args[1] === `system/${CANARY_LABEL}`) {
+          return { code: 113, stdout: "", stderr: `Could not find service "${CANARY_LABEL}" in domain for system\n` };
+        }
+        if (cmd === "/bin/launchctl" && args[0] === "print" && args[1] === `gui/${uid}/${OBSERVER_LABEL}`) {
+          return { code: 113, stdout: "", stderr: `Could not find service "${OBSERVER_LABEL}" in domain\n` };
+        }
         return { code: 0, stdout: "", stderr: "" };
       },
     });
@@ -217,13 +223,37 @@ describe("provisionMacosWallCanary", () => {
     });
     expect(code).toBe(0);
 
+    const failedOut = new PassThrough();
+    const failedErr = new PassThrough();
+    const failedUninstallCode = await runUninstallCanaryCli(["--fortress", fortressPath], {
+      platform: "darwin",
+      getuid: () => 0,
+      env: { SUDO_UID: String(uid), SUDO_GID: String(gid), SUDO_USER: "operator" },
+      operatorHome,
+      installedCanaryPlistPath: join(systemDaemonsDir, `${CANARY_LABEL}.plist`),
+      execCommand: () => ({ code: 1, stdout: "", stderr: "injected failure" }),
+      out: failedOut,
+      err: failedErr,
+    });
+    expect(failedUninstallCode).toBe(1);
+    expect(failedOut.read()?.toString() ?? "").not.toContain("removed");
+    expect(failedErr.read()?.toString() ?? "").toContain("uninstall-canary failed:");
+
     const uninstallCode = await runUninstallCanaryCli(["--fortress", fortressPath], {
       platform: "darwin",
       getuid: () => 0,
       env: { SUDO_UID: String(uid), SUDO_GID: String(gid), SUDO_USER: "operator" },
       operatorHome,
       installedCanaryPlistPath: join(systemDaemonsDir, `${CANARY_LABEL}.plist`),
-      execCommand: () => ({ code: 0, stdout: "", stderr: "" }),
+      execCommand: (cmd, args) => {
+        if (cmd === "/bin/launchctl" && args[0] === "print" && args[1] === `system/${CANARY_LABEL}`) {
+          return { code: 113, stdout: "", stderr: `Could not find service "${CANARY_LABEL}" in domain for system\n` };
+        }
+        if (cmd === "/bin/launchctl" && args[0] === "print" && args[1] === `gui/${uid}/${OBSERVER_LABEL}`) {
+          return { code: 113, stdout: "", stderr: `Could not find service "${OBSERVER_LABEL}" in domain\n` };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
       out,
       err,
     });
