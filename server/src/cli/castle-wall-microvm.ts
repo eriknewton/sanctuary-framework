@@ -170,8 +170,8 @@ async function runStatusSubcommand(
     launcher_binary: { path: launcherPath, present: launcherPresent },
     host_gate_socket_parent: { path: parentPath, owner_only_0700: parentOk },
     notes: [
-      "Path B runs untrusted agent workloads inside a NIC-less Apple Virtualization.framework Linux microVM over virtio-vsock with inner seccomp-deny-AF_VSOCK confinement.",
-      "Assurance bound: software-tested in 1.9.x; no captured macOS Path B operational reboot drill is recorded in ASSURANCE_MATRIX.md yet.",
+      "Path B configures a NIC-less Apple Virtualization.framework Linux microVM over virtio-vsock, stages SHA-256-verified boot/jail artifacts into a private 0700 directory, and delivers sanctuary-jail + guest-launch.json on the read-only sanctuary_runtime VirtioFS mount (init=/sbin/sanctuary-init).",
+      "Inner guest execution of sanctuary-jail --profile plugin-v1 (seccomp-deny-AF_VSOCK) depends on the SHA-256-pinned guest initramfs/rootfs honoring /sbin/sanctuary-init; no captured macOS Path B operational drill is recorded in ASSURANCE_MATRIX.md yet.",
     ],
   };
 

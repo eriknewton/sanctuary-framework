@@ -2,7 +2,8 @@
 //
 // Accepts VZVirtioSocketConnection streams on the configured host vsock port
 // and relays framed bytes bidirectionally to Sanctuary's host gate socket,
-// enforcing parent-directory 0700 ownership and a hard concurrent stream cap.
+// enforcing full ancestor directory custody, post-connect `getpeereid` UID
+// authentication, blocking/poll safety, and coordinated half-close teardown.
 
 import Darwin
 import Foundation
@@ -27,6 +28,7 @@ public final class VsockUnixRelay: NSObject, VZVirtioSocketListenerDelegate {
 
     public let hostSocketPath: String
     public let maxConcurrentConnections: Int
+    public let halfCloseGraceSeconds: TimeInterval
 
     private let lock = NSLock()
     private var activeConnectionsCount: Int = 0
@@ -37,7 +39,11 @@ public final class VsockUnixRelay: NSObject, VZVirtioSocketListenerDelegate {
         return activeConnectionsCount
     }
 
-    public init(hostSocketPath: String, maxConcurrentConnections: Int = 16) throws {
+    public init(
+        hostSocketPath: String,
+        maxConcurrentConnections: Int = 16,
+        halfCloseGraceSeconds: TimeInterval = 2.0
+    ) throws {
         guard hostSocketPath.hasPrefix("/") else {
             throw VsockRelayError.invalidSocketPath("path must be absolute")
         }
@@ -47,13 +53,17 @@ public final class VsockUnixRelay: NSObject, VZVirtioSocketListenerDelegate {
         guard maxConcurrentConnections >= 1 && maxConcurrentConnections <= 128 else {
             throw VsockRelayError.invalidSocketPath("maxConcurrentConnections must be 1..128")
         }
+        guard halfCloseGraceSeconds >= 0.05 && halfCloseGraceSeconds <= 60.0 else {
+            throw VsockRelayError.invalidSocketPath("halfCloseGraceSeconds must be 0.05..60.0")
+        }
         self.hostSocketPath = hostSocketPath
         self.maxConcurrentConnections = maxConcurrentConnections
+        self.halfCloseGraceSeconds = halfCloseGraceSeconds
         super.init()
-        try Self.verifyOwnerOnlyParentDirectory(of: hostSocketPath)
+        try Self.verifySecureSocketPathAncestors(of: hostSocketPath)
     }
 
-    public static func verifyOwnerOnlyParentDirectory(of socketPath: String) throws {
+    public static func verifySecureSocketPathAncestors(of socketPath: String) throws {
         let parentPath = (socketPath as NSString).deletingLastPathComponent
         var st = Darwin.stat()
         guard Darwin.lstat(parentPath, &st) == 0 else {
@@ -68,6 +78,33 @@ public final class VsockUnixRelay: NSObject, VZVirtioSocketListenerDelegate {
         }
         guard (st.st_mode & 0o077) == 0 else {
             throw VsockRelayError.insecureSocketParent("parent directory must have mode 0700")
+        }
+
+        guard let resolvedPtr = Darwin.realpath(parentPath, nil) else {
+            throw VsockRelayError.insecureSocketParent("realpath failed on parent directory")
+        }
+        defer { Darwin.free(resolvedPtr) }
+        var cur = (String(cString: resolvedPtr) as NSString).deletingLastPathComponent
+
+        while true {
+            var anc = Darwin.stat()
+            guard Darwin.lstat(cur, &anc) == 0, (anc.st_mode & S_IFMT) == S_IFDIR else {
+                throw VsockRelayError.insecureSocketParent("ancestor \(cur) is not a real directory")
+            }
+            guard anc.st_uid == 0 || anc.st_uid == uid else {
+                throw VsockRelayError.insecureSocketParent("ancestor \(cur) owned by untrusted uid \(anc.st_uid)")
+            }
+            let writableByGroupOrOther = (anc.st_mode & 0o022) != 0
+            let isSticky = (anc.st_mode & S_ISVTX) != 0
+            if writableByGroupOrOther && !isSticky {
+                throw VsockRelayError.insecureSocketParent(
+                    "ancestor \(cur) is group/world-writable without sticky bit"
+                )
+            }
+            if cur == "/" { break }
+            let next = (cur as NSString).deletingLastPathComponent
+            if next == cur || next.isEmpty { break }
+            cur = next
         }
     }
 
@@ -107,25 +144,49 @@ public final class VsockUnixRelay: NSObject, VZVirtioSocketListenerDelegate {
             return false
         }
 
+        let fl = Darwin.fcntl(guestFd, F_GETFL)
+        if fl >= 0 {
+            _ = Darwin.fcntl(guestFd, F_SETFL, fl & ~O_NONBLOCK)
+        }
         var one: Int32 = 1
         _ = Darwin.setsockopt(guestFd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
 
+        let grace = halfCloseGraceSeconds
+        let stateLock = NSLock()
+        var closedBoth = false
+
         let group = DispatchGroup()
+
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
             Self.pumpAllBytes(from: guestFd, to: hostFd)
             _ = Darwin.shutdown(hostFd, SHUT_WR)
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + grace) {
+                stateLock.lock()
+                let alreadyClosed = closedBoth
+                stateLock.unlock()
+                if !alreadyClosed {
+                    _ = Darwin.shutdown(hostFd, SHUT_RDWR)
+                    _ = Darwin.shutdown(guestFd, SHUT_RDWR)
+                }
+            }
             group.leave()
         }
 
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
             Self.pumpAllBytes(from: hostFd, to: guestFd)
-            _ = Darwin.shutdown(guestFd, SHUT_WR)
+            // Once the host gate closes its stream, no further guest request bytes can be served;
+            // wake up any blocked guest->host read immediately so silent guests cannot pin slots.
+            _ = Darwin.shutdown(guestFd, SHUT_RDWR)
+            _ = Darwin.shutdown(hostFd, SHUT_RDWR)
             group.leave()
         }
 
         group.notify(queue: DispatchQueue.global(qos: .utility)) { [weak self] in
+            stateLock.lock()
+            closedBoth = true
+            stateLock.unlock()
             _ = Darwin.close(guestFd)
             _ = Darwin.close(hostFd)
             self?.releaseSlot()
@@ -140,13 +201,14 @@ public final class VsockUnixRelay: NSObject, VZVirtioSocketListenerDelegate {
     }
 
     private static func connectOwnerUnixSocket(path: String) throws -> Int32 {
-        try verifyOwnerOnlyParentDirectory(of: path)
+        try verifySecureSocketPathAncestors(of: path)
 
         var lst = Darwin.stat()
         guard Darwin.lstat(path, &lst) == 0, (lst.st_mode & S_IFMT) == S_IFSOCK else {
             throw VsockRelayError.connectFailed(ENOENT)
         }
-        guard lst.st_uid == Darwin.getuid() else {
+        let expectedUid = Darwin.getuid()
+        guard lst.st_uid == expectedUid else {
             throw VsockRelayError.insecureSocketParent("socket owner uid mismatch")
         }
 
@@ -185,7 +247,29 @@ public final class VsockUnixRelay: NSObject, VZVirtioSocketListenerDelegate {
             _ = Darwin.close(fd)
             throw VsockRelayError.connectFailed(err)
         }
+
+        // Authenticate the connected peer UID directly on the socket descriptor (TOCTOU-proof).
+        var peerUid: uid_t = UInt32.max
+        var peerGid: gid_t = UInt32.max
+        if Darwin.getpeereid(fd, &peerUid, &peerGid) != 0 || peerUid != expectedUid {
+            _ = Darwin.close(fd)
+            throw VsockRelayError.insecureSocketParent("connected socket peer uid mismatch")
+        }
         return fd
+    }
+
+    private static func waitReadableOrWritable(fd: Int32, events: Int16) -> Bool {
+        var pfd = Darwin.pollfd(fd: fd, events: events, revents: 0)
+        while true {
+            let rc = Darwin.poll(&pfd, 1, 5_000)
+            if rc > 0 {
+                return (pfd.revents & Int16(POLLERR | POLLHUP | POLLNVAL)) == 0 || (pfd.revents & events) != 0
+            }
+            if rc < 0 && Darwin.errno == EINTR {
+                continue
+            }
+            return false
+        }
     }
 
     private static func pumpAllBytes(from srcFd: Int32, to dstFd: Int32) {
@@ -199,7 +283,9 @@ public final class VsockUnixRelay: NSObject, VZVirtioSocketListenerDelegate {
                 return
             }
             if nRead < 0 {
-                if Darwin.errno == EINTR { continue }
+                let err = Darwin.errno
+                if err == EINTR { continue }
+                if err == EAGAIN && waitReadableOrWritable(fd: srcFd, events: Int16(POLLIN)) { continue }
                 return
             }
 
@@ -211,8 +297,11 @@ public final class VsockUnixRelay: NSObject, VZVirtioSocketListenerDelegate {
                 }
                 if nWritten > 0 {
                     written += nWritten
-                } else if nWritten < 0 && Darwin.errno == EINTR {
-                    continue
+                } else if nWritten < 0 {
+                    let err = Darwin.errno
+                    if err == EINTR { continue }
+                    if err == EAGAIN && waitReadableOrWritable(fd: dstFd, events: Int16(POLLOUT)) { continue }
+                    return
                 } else {
                     return
                 }

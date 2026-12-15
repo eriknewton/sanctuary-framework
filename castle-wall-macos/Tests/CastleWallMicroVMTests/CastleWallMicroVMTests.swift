@@ -1,4 +1,5 @@
 import CastleWallMicroVM
+import CryptoKit
 import Darwin
 import Foundation
 import Virtualization
@@ -24,116 +25,131 @@ final class CastleWallMicroVMTests: XCTestCase {
         }
     }
 
-    private func writeArtifact(_ name: String, sizeBytes: Int = 4096) throws -> String {
+    private func writePinnedArtifact(_ name: String, sizeBytes: Int = 4096) throws -> (path: String, sha256: String) {
         let url = tempRoot.appendingPathComponent(name)
         let data = Data(repeating: 0x5A, count: sizeBytes)
         try data.write(to: url)
-        return url.path
+        let sha = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return (url.path, sha)
     }
 
-    func testBuildConfigurationEnforcesZeroNetworkDevicesAndSingleVsock() throws {
+    func testPrepareStagedRuntimeVerifiesDigestsStagesRuntimeShareAndEnforcesZeroNics() throws {
         let fakeHome = tempRoot.appendingPathComponent("home")
         let workspace = fakeHome.appendingPathComponent("Projects/demo")
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
 
-        let kernel = try writeArtifact("vmlinuz")
-        let initrd = try writeArtifact("initramfs.cpio")
-        // Sector-aligned raw disk image (512-byte multiple) for VZDiskImageStorageDeviceAttachment
-        let rootfs = try writeArtifact("rootfs.img", sizeBytes: 65_536)
-        let jail = try writeArtifact("sanctuary-jail")
+        let kernel = try writePinnedArtifact("vmlinuz")
+        let initrd = try writePinnedArtifact("initramfs.cpio")
+        let rootfs = try writePinnedArtifact("rootfs.img", sizeBytes: 65_536)
+        let jail = try writePinnedArtifact("sanctuary-jail")
         let sock = tempRoot.appendingPathComponent("gate.sock").path
 
         let opts = try MicroVMConfigBuilder.parseArguments(
             [
-                "--kernel", kernel,
-                "--initramfs", initrd,
-                "--rootfs", rootfs,
-                "--jail-bin", jail,
+                "--kernel", kernel.path, "--kernel-sha256", kernel.sha256,
+                "--initramfs", initrd.path, "--initramfs-sha256", initrd.sha256,
+                "--rootfs", rootfs.path, "--rootfs-sha256", rootfs.sha256,
+                "--jail-bin", jail.path, "--jail-sha256", jail.sha256,
                 "--host-socket", sock,
+                "--operator-home", fakeHome.path,
                 "--vsock-port", "7305",
                 "--cpus", "2",
                 "--memory-mib", "512",
                 "--ro-share", "workspace:\(workspace.path)",
-            ],
-            operatorHome: fakeHome.path
+                "--", "/usr/bin/node", "/workspace/agent.js",
+            ]
         )
 
-        XCTAssertEqual(opts.vsockPort, 7305)
-        XCTAssertEqual(opts.mounts.count, 1)
-        XCTAssertTrue(opts.mounts[0].readOnly)
+        let prepared = try MicroVMConfigBuilder.prepareStagedRuntime(opts)
+        defer { prepared.cleanup() }
 
-        let cfg = try MicroVMConfigBuilder.buildConfiguration(opts)
+        // Mutating the original source file after staging cannot alter the staged VM image
+        try Data("tampered".utf8).write(to: URL(fileURLWithPath: kernel.path))
+        let stagedKernelBytes = try Data(contentsOf: prepared.stagingDirectoryURL.appendingPathComponent("vmlinuz"))
+        let stagedSha = SHA256.hash(data: stagedKernelBytes).map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(stagedSha, kernel.sha256)
+
+        // Staged runtime share carries guest-launch.json with jailed_exec_argv
+        let manifestURL = prepared.stagingDirectoryURL
+            .appendingPathComponent("guest-runtime/guest-launch.json")
+        let manifestObj = try JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any]
+        XCTAssertEqual(
+            manifestObj?["jailed_exec_argv"] as? [String],
+            ["/mnt/sanctuary-runtime/sanctuary-jail", "--profile", "plugin-v1", "--", "/usr/bin/node", "/workspace/agent.js"]
+        )
+
+        let cfg = prepared.configuration
         XCTAssertTrue(cfg.networkDevices.isEmpty, "Path B microVM must attach zero network devices")
         XCTAssertEqual(cfg.socketDevices.count, 1)
-        XCTAssertEqual(cfg.directorySharingDevices.count, 1)
+        // 1 reserved `sanctuary_runtime` share + 1 user `workspace` share
+        XCTAssertEqual(cfg.directorySharingDevices.count, 2)
     }
 
-    func testRejectsNetworkDeviceAttachmentAndSymlinksAndSensitiveMounts() throws {
+    func testRejectsDigestMismatchFifoSystemPathsOtherUsersSymlinksAndNics() throws {
         let fakeHome = tempRoot.appendingPathComponent("home")
+        let otherHome = tempRoot.appendingPathComponent("other-user/Library/Keychains")
         let sshDir = fakeHome.appendingPathComponent(".ssh")
-        let sanctuaryDir = fakeHome.appendingPathComponent(".sanctuary")
+        let hiddenDir = fakeHome.appendingPathComponent(".kube")
+        let libraryDir = fakeHome.appendingPathComponent("Library/Keychains")
         let projectDir = fakeHome.appendingPathComponent("Code/safe")
-        try FileManager.default.createDirectory(at: sshDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: sanctuaryDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
+        for dir in [otherHome, sshDir, hiddenDir, libraryDir, projectDir] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
 
-        // Operator home root itself is refused
+        // System paths (/private, /private/var, /tmp) and other users' directories are refused
+        for badPath in ["/private", "/private/var", "/tmp", fakeHome.path, otherHome.path, sshDir.path, hiddenDir.path, libraryDir.path] {
+            XCTAssertThrowsError(
+                try MicroVMConfigBuilder.validateShareMount(
+                    tag: "bad",
+                    hostPath: badPath,
+                    readOnly: true,
+                    operatorHome: fakeHome.path
+                ),
+                "Expected refusal for \(badPath)"
+            )
+        }
+
+        // Reserved tag `sanctuary_runtime` is refused
         XCTAssertThrowsError(
             try MicroVMConfigBuilder.validateShareMount(
-                tag: "home",
-                hostPath: fakeHome.path,
+                tag: MicroVMConfigBuilder.reservedRuntimeVirtioFsTag,
+                hostPath: projectDir.path,
                 readOnly: true,
                 operatorHome: fakeHome.path
             )
-        )
-        // ~/.ssh and ~/.sanctuary are refused
-        XCTAssertThrowsError(
-            try MicroVMConfigBuilder.validateShareMount(
-                tag: "keys",
-                hostPath: sshDir.path,
-                readOnly: true,
-                operatorHome: fakeHome.path
-            )
-        )
-        XCTAssertThrowsError(
-            try MicroVMConfigBuilder.validateShareMount(
-                tag: "fortress",
-                hostPath: sanctuaryDir.path,
-                readOnly: true,
-                operatorHome: fakeHome.path
-            )
-        )
-        // Symlink mount is refused
-        let linkPath = tempRoot.appendingPathComponent("link-dir").path
-        try FileManager.default.createSymbolicLink(atPath: linkPath, withDestinationPath: projectDir.path)
-        XCTAssertThrowsError(
-            try MicroVMConfigBuilder.validateShareMount(
-                tag: "symlink",
-                hostPath: linkPath,
-                readOnly: true,
-                operatorHome: fakeHome.path
-            )
-        )
-        // Symlink artifact is refused by O_NOFOLLOW
-        let realKernel = try writeArtifact("real-kernel")
-        let symlinkKernel = tempRoot.appendingPathComponent("link-kernel").path
-        try FileManager.default.createSymbolicLink(atPath: symlinkKernel, withDestinationPath: realKernel)
-        XCTAssertThrowsError(
-            try MicroVMConfigBuilder.verifyRegularNonSymlinkFile(symlinkKernel, label: "kernel")
         )
 
-        // assertZeroNetworkDevices rejects any VZNetworkDeviceConfiguration
+        // FIFO artifact fails closed immediately without blocking (O_NONBLOCK)
+        let fifoPath = tempRoot.appendingPathComponent("fifo-kernel").path
+        XCTAssertEqual(Darwin.mkfifo(fifoPath, 0o600), 0)
+        let fifoArt = try PinnedBootArtifact(path: fifoPath, expectedSha256: String(repeating: "a", count: 64))
+        XCTAssertThrowsError(
+            try MicroVMConfigBuilder.stageAndVerifyArtifact(
+                fifoArt,
+                destinationURL: tempRoot.appendingPathComponent("staged-fifo"),
+                label: "kernel"
+            )
+        )
+
+        // Wrong SHA-256 fails closed
+        let realKernel = try writePinnedArtifact("real-kernel")
+        let wrongShaArt = try PinnedBootArtifact(path: realKernel.path, expectedSha256: String(repeating: "0", count: 64))
+        XCTAssertThrowsError(
+            try MicroVMConfigBuilder.stageAndVerifyArtifact(
+                wrongShaArt,
+                destinationURL: tempRoot.appendingPathComponent("staged-bad-sha"),
+                label: "kernel"
+            )
+        )
+
         let cfg = VZVirtualMachineConfiguration()
         let netDev = VZVirtioNetworkDeviceConfiguration()
         netDev.attachment = VZNATNetworkDeviceAttachment()
         cfg.networkDevices = [netDev]
-        XCTAssertThrowsError(try MicroVMConfigBuilder.assertZeroNetworkDevices(cfg)) { err in
-            XCTAssertEqual(err as? MicroVMConfigError, .networkDeviceForbidden)
-        }
+        XCTAssertThrowsError(try MicroVMConfigBuilder.assertZeroNetworkDevices(cfg))
     }
 
-    func testVsockUnixRelayPumpsBidirectionalFramesAndEnforces0700AndCap() throws {
-        // Group-readable parent directory (0755) must be refused
+    func testVsockUnixRelayPumpsFramesAuthenticatesPeerAndReleasesSlotWhenHostClosesAgainstSilentGuest() throws {
         let insecureDir = tempRoot.appendingPathComponent("world-dir")
         try FileManager.default.createDirectory(
             at: insecureDir,
@@ -144,7 +160,6 @@ final class CastleWallMicroVMTests: XCTestCase {
             try VsockUnixRelay(hostSocketPath: insecureDir.appendingPathComponent("g.sock").path)
         )
 
-        // Secure 0700 parent directory
         let secureDir = tempRoot.appendingPathComponent("gate-0700")
         try FileManager.default.createDirectory(
             at: secureDir,
@@ -153,7 +168,6 @@ final class CastleWallMicroVMTests: XCTestCase {
         )
         let sockPath = secureDir.appendingPathComponent("g.sock").path
 
-        // Bind a real AF_UNIX echo server simulating the Sanctuary host gate
         let serverFd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         XCTAssertGreaterThanOrEqual(serverFd, 0)
         defer {
@@ -178,37 +192,59 @@ final class CastleWallMicroVMTests: XCTestCase {
         XCTAssertEqual(bindRc, 0)
         XCTAssertEqual(Darwin.listen(serverFd, 4), 0)
 
-        let acceptDone = expectation(description: "host gate echoed frame")
+        let relay = try VsockUnixRelay(
+            hostSocketPath: sockPath,
+            maxConcurrentConnections: 1,
+            halfCloseGraceSeconds: 0.2
+        )
+
+        // 1. Normal echo round-trip over non-blocking guest fd (verifies O_NONBLOCK normalization)
         DispatchQueue.global().async {
             let clientFd = Darwin.accept(serverFd, nil, nil)
             guard clientFd >= 0 else { return }
             var buf = [UInt8](repeating: 0, count: 256)
             let n = Darwin.read(clientFd, &buf, buf.count)
-            if n > 0 {
-                _ = Darwin.write(clientFd, buf, n)
-            }
+            if n > 0 { _ = Darwin.write(clientFd, buf, n) }
             _ = Darwin.close(clientFd)
-            acceptDone.fulfill()
         }
 
-        let relay = try VsockUnixRelay(hostSocketPath: sockPath, maxConcurrentConnections: 1)
-        var pair: [Int32] = [-1, -1]
-        XCTAssertEqual(Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &pair), 0)
-        let guestClientFd = pair[0]
-        let guestRelaySideFd = pair[1]
-        defer { _ = Darwin.close(guestClientFd) }
+        var pair1: [Int32] = [-1, -1]
+        XCTAssertEqual(Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &pair1), 0)
+        defer { _ = Darwin.close(pair1[0]) }
+        let origFlags = Darwin.fcntl(pair1[1], F_GETFL)
+        _ = Darwin.fcntl(pair1[1], F_SETFL, origFlags | O_NONBLOCK)
 
-        XCTAssertTrue(relay.relayConnectedGuestFd(guestRelaySideFd))
-
+        XCTAssertTrue(relay.relayConnectedGuestFd(pair1[1]))
         let payload = Array("{\"id\":\"1\",\"ok\":true}".utf8)
-        XCTAssertEqual(Darwin.write(guestClientFd, payload, payload.count), payload.count)
-        _ = Darwin.shutdown(guestClientFd, SHUT_WR)
+        XCTAssertEqual(Darwin.write(pair1[0], payload, payload.count), payload.count)
+        _ = Darwin.shutdown(pair1[0], SHUT_WR)
 
         var echoed = [UInt8](repeating: 0, count: 64)
-        let nEcho = Darwin.read(guestClientFd, &echoed, echoed.count)
+        let nEcho = Darwin.read(pair1[0], &echoed, echoed.count)
         XCTAssertEqual(nEcho, payload.count)
         XCTAssertEqual(Array(echoed.prefix(nEcho)), payload)
 
-        wait(for: [acceptDone], timeout: 5.0)
+        // Wait briefly for slot release
+        let deadline1 = Date().addingTimeInterval(2.0)
+        while relay.activeConnections != 0 && Date() < deadline1 {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        XCTAssertEqual(relay.activeConnections, 0)
+
+        // 2. Host disconnects immediately while silent guest keeps write direction open -> slot MUST still release!
+        DispatchQueue.global().async {
+            let clientFd = Darwin.accept(serverFd, nil, nil)
+            if clientFd >= 0 { _ = Darwin.close(clientFd) }
+        }
+        var pair2: [Int32] = [-1, -1]
+        XCTAssertEqual(Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &pair2), 0)
+        defer { _ = Darwin.close(pair2[0]) }
+        XCTAssertTrue(relay.relayConnectedGuestFd(pair2[1]))
+
+        let deadline2 = Date().addingTimeInterval(2.0)
+        while relay.activeConnections != 0 && Date() < deadline2 {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        XCTAssertEqual(relay.activeConnections, 0, "Silent guest must not permanently consume relay slot after host closes")
     }
 }

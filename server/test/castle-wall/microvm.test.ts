@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, lstat, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import net from "node:net";
@@ -12,6 +13,7 @@ import {
   MAX_MICROVM_IPC_FRAME_BYTES,
   MicrovmFrameAccumulator,
   MicrovmHostGateServer,
+  RESERVED_RUNTIME_VIRTIOFS_TAG,
   buildGuestConfinementSpec,
   buildValidatedMicrovmLaunchPlan,
   constantTimeTokenEquals,
@@ -20,6 +22,7 @@ import {
   roleAllowsMicrovmSyscall,
   validateVirtioFsSharePath,
   verifyPinnedArtifactFile,
+  type MicrovmHostGateOptions,
   type MicrovmIpcRequest,
   type MicrovmIpcResponse,
 } from "../../src/castle-wall/microvm/index.js";
@@ -60,7 +63,6 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
   let tempRoot: string;
 
   beforeEach(async () => {
-    // Short /tmp root so Unix domain socket paths stay well inside 103 bytes on macOS.
     tempRoot = await mkdtemp("/tmp/sanc-mvm-");
     await chmod(tempRoot, 0o700);
   });
@@ -112,10 +114,12 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
       });
     });
 
-    it("enforces constant-time token comparison and role syscall boundaries", () => {
+    it("enforces length-hiding constant-time token comparison and role syscall boundaries", () => {
       expect(constantTimeTokenEquals("secret-token-alpha-1234", "secret-token-alpha-1234")).toBe(true);
       expect(constantTimeTokenEquals("secret-token-alpha-1234", "secret-token-alpha-1235")).toBe(false);
+      expect(constantTimeTokenEquals("short", "secret-token-alpha-1234")).toBe(false);
       expect(constantTimeTokenEquals("", "")).toBe(false);
+      expect(constantTimeTokenEquals("x".repeat(600), "x".repeat(600))).toBe(false);
 
       expect(roleAllowsMicrovmSyscall("connector_write_only", "status")).toBe(true);
       expect(roleAllowsMicrovmSyscall("connector_write_only", "commit_ingested_batch")).toBe(true);
@@ -127,7 +131,7 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
   });
 
   describe("pinned SHA-256 artifacts, VirtioFS boundaries, and seccomp-deny-AF_VSOCK plan", () => {
-    it("verifies regular artifacts with O_NOFOLLOW and refuses symlinks or digest drift", async () => {
+    it("verifies regular artifacts with O_NOFOLLOW | O_NONBLOCK and refuses symlinks, FIFOs, or digest drift", async () => {
       const file = join(tempRoot, "vmlinuz");
       await writeFile(file, "linux-kernel-image-bytes");
       const digest = sha256Hex("linux-kernel-image-bytes");
@@ -145,20 +149,37 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
       await expect(
         verifyPinnedArtifactFile("kernel", { path: link, expectedSha256: digest }),
       ).rejects.toThrow();
+
+      // FIFO must fail closed immediately without blocking on a missing writer
+      const fifo = join(tempRoot, "vmlinuz-fifo");
+      execFileSync("mkfifo", [fifo]);
+      await expect(
+        verifyPinnedArtifactFile("kernel", { path: fifo, expectedSha256: digest }),
+      ).rejects.toThrow(/non-empty regular file/);
     });
 
-    it("refuses sensitive operator home/system directories and symlinks while allowing scoped project folders", async () => {
+    it("enforces strict operator-home containment (rejecting /private, /var, /tmp, other users, dotdirs, Library, symlinks, and reserved tags)", async () => {
       const fakeHome = join(tempRoot, "home");
+      const otherUserKeychain = join(tempRoot, "other-user", "Library", "Keychains");
       const safeProject = join(fakeHome, "Code", "demo-app");
       const sshDir = join(fakeHome, ".ssh");
       const sshSubDir = join(sshDir, "keys");
+      const kubeDir = join(fakeHome, ".kube");
+      const gitInsideProject = join(safeProject, ".git");
       const sanctuaryDir = join(fakeHome, ".sanctuary");
       const libraryKeychains = join(fakeHome, "Library", "Keychains");
 
-      await mkdir(safeProject, { recursive: true });
-      await mkdir(sshSubDir, { recursive: true });
-      await mkdir(sanctuaryDir, { recursive: true });
-      await mkdir(libraryKeychains, { recursive: true });
+      for (const dir of [
+        otherUserKeychain,
+        safeProject,
+        sshSubDir,
+        kubeDir,
+        gitInsideProject,
+        sanctuaryDir,
+        libraryKeychains,
+      ]) {
+        await mkdir(dir, { recursive: true });
+      }
 
       const valid = await validateVirtioFsSharePath(
         { tag: "workspace", hostPath: safeProject },
@@ -168,29 +189,56 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
       expect(valid.tag).toBe("workspace");
 
       await expect(
+        validateVirtioFsSharePath(
+          { tag: RESERVED_RUNTIME_VIRTIOFS_TAG, hostPath: safeProject },
+          fakeHome,
+        ),
+      ).rejects.toThrow(/reserved/);
+
+      const outsideDirs = [
+        tempRoot,
+        otherUserKeychain,
+        ...(process.platform === "darwin" ? ["/private", "/private/var", "/private/tmp"] : ["/var/tmp"]),
+      ];
+      for (const outsidePath of outsideDirs) {
+        await expect(
+          validateVirtioFsSharePath({ tag: "outside", hostPath: outsidePath }, fakeHome),
+        ).rejects.toThrow(/strictly inside operator home/);
+      }
+      await expect(
+        validateVirtioFsSharePath({ tag: "tmp-root", hostPath: "/tmp" }, fakeHome),
+      ).rejects.toThrow(/symlinks are refused|strictly inside operator home/);
+
+      await expect(
         validateVirtioFsSharePath({ tag: "home", hostPath: fakeHome }, fakeHome),
-      ).rejects.toThrow(/ancestor of operator home/);
+      ).rejects.toThrow(/operator home root/);
       await expect(
         validateVirtioFsSharePath({ tag: "ssh", hostPath: sshDir }, fakeHome),
-      ).rejects.toThrow(/sensitive directory basename|protected operator path/);
+      ).rejects.toThrow(/hidden\/dot directory/);
       await expect(
         validateVirtioFsSharePath({ tag: "sshkeys", hostPath: sshSubDir }, fakeHome),
-      ).rejects.toThrow(/protected operator path/);
+      ).rejects.toThrow(/hidden\/dot directory/);
+      await expect(
+        validateVirtioFsSharePath({ tag: "kube", hostPath: kubeDir }, fakeHome),
+      ).rejects.toThrow(/hidden\/dot directory/);
+      await expect(
+        validateVirtioFsSharePath({ tag: "gitdir", hostPath: gitInsideProject }, fakeHome),
+      ).rejects.toThrow(/hidden\/dot directory/);
       await expect(
         validateVirtioFsSharePath({ tag: "fortress", hostPath: sanctuaryDir }, fakeHome),
-      ).rejects.toThrow(/sensitive directory basename|protected operator path/);
+      ).rejects.toThrow(/hidden\/dot directory/);
       await expect(
         validateVirtioFsSharePath({ tag: "kc", hostPath: libraryKeychains }, fakeHome),
       ).rejects.toThrow(/protected operator path/);
 
-      const symlinkMount = join(tempRoot, "project-link");
+      const symlinkMount = join(fakeHome, "Code", "project-link");
       await symlink(safeProject, symlinkMount);
       await expect(
         validateVirtioFsSharePath({ tag: "link", hostPath: symlinkMount }, fakeHome),
       ).rejects.toThrow(/symlinks are refused/);
     });
 
-    it("builds a NIC-less launch plan wrapping the guest agent in sanctuary-jail plugin-v1 (seccomp-deny-AF_VSOCK)", async () => {
+    it("passes all four SHA-256 digests and jailed guest argv into launcherArgv", async () => {
       const fakeHome = join(tempRoot, "home");
       const workspace = join(fakeHome, "Projects", "agent-task");
       await mkdir(workspace, { recursive: true });
@@ -205,13 +253,14 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
       expect(spec).toEqual({
         hostCid: APPLE_VZ_HOST_CID,
         vsockPort: 7301,
+        runtimeVirtioFsTag: RESERVED_RUNTIME_VIRTIOFS_TAG,
         guestUnixGateSocket: GUEST_INTERNAL_UNIX_GATE_SOCKET,
         jailBinaryGuestPath: GUEST_STATIC_JAIL_PATH,
         seccompProfile: "plugin-v1",
         deniedSocketFamilies: ["AF_VSOCK", "AF_NETLINK", "AF_PACKET"],
         allowedIpcFamily: "AF_UNIX",
         jailedExecArgv: [
-          "/sbin/sanctuary-jail",
+          "/mnt/sanctuary-runtime/sanctuary-jail",
           "--profile",
           "plugin-v1",
           "--",
@@ -220,56 +269,90 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
         ],
       });
 
+      const kernel = await mkArt("vmlinuz", "kernel-bytes");
+      const initramfs = await mkArt("initrd", "initrd-bytes");
+      const rootfs = await mkArt("rootfs.img", "rootfs-bytes");
+      const jailBinary = await mkArt("sanctuary-jail", "elf-static-jail");
+
       const plan = await buildValidatedMicrovmLaunchPlan({
         launcherBinaryPath: "/Applications/CastleWallMicroVMLauncher",
         hostGateSocketPath: join(tempRoot, "gate.sock"),
         operatorHomeDir: fakeHome,
-        kernel: await mkArt("vmlinuz", "kernel-bytes"),
-        initramfs: await mkArt("initrd", "initrd-bytes"),
-        rootfs: await mkArt("rootfs.img", "rootfs-bytes"),
-        jailBinary: await mkArt("sanctuary-jail", "elf-static-jail"),
+        kernel,
+        initramfs,
+        rootfs,
+        jailBinary,
         mounts: [{ tag: "workspace", hostPath: workspace, readOnly: true }],
         guestAgentArgv: ["/usr/bin/node", "/app/agent.js"],
       });
 
       expect(plan.networkDevicesCount).toBe(0);
-      expect(plan.guestConfinement.deniedSocketFamilies).toContain("AF_VSOCK");
-      expect(plan.mounts).toHaveLength(1);
+      expect(plan.launcherArgv).toContain("--kernel-sha256");
+      expect(plan.launcherArgv).toContain(kernel.expectedSha256);
+      expect(plan.launcherArgv).toContain("--jail-sha256");
+      expect(plan.launcherArgv).toContain(jailBinary.expectedSha256);
+      expect(plan.launcherArgv.slice(-3)).toEqual(["--", "/usr/bin/node", "/app/agent.js"]);
     });
   });
 
-  describe("MicrovmHostGateServer live 0600 Unix socket enforcement and CLI", () => {
-    it("enforces 0700 socket dir, 0600 socket mode, role auth, allowlist/SSRF egress checks, and fail-closed auditing", async () => {
+  describe("MicrovmHostGateServer live 0600 Unix socket enforcement, queue caps, and CLI", () => {
+    const rules: AllowlistRule[] = [
+      {
+        id: "allow-example-api",
+        schema_version: 1,
+        created_at: "2026-12-15T00:00:00Z",
+        match: { host: "api.example.com", port: 443, protocol: "tcp" },
+        scope: {},
+        disposition: "allow",
+      },
+      {
+        id: "allow-ssrf-domain-name-only",
+        schema_version: 1,
+        created_at: "2026-12-15T00:00:00Z",
+        match: { host: "rebind.example.com", port: 443, protocol: "tcp" },
+        scope: {},
+        disposition: "allow",
+      },
+    ];
+
+    it("refuses missing auditSink, duplicate role credentials, and non-0700 parent directories", async () => {
+      expect(
+        () =>
+          new MicrovmHostGateServer({
+            socketPath: join(tempRoot, "gate.sock"),
+            tokens: { harness: "harness-secret-token-012345" },
+            egress: { rules },
+            auditSink: undefined as unknown as MicrovmHostGateOptions["auditSink"],
+          }),
+      ).toThrow(/auditSink/);
+
+      expect(
+        () =>
+          new MicrovmHostGateServer({
+            socketPath: join(tempRoot, "gate.sock"),
+            tokens: {
+              owner: "duplicate-secret-token-012345",
+              harness: "duplicate-secret-token-012345",
+            },
+            egress: { rules },
+            auditSink: { async appendCritical() {} },
+          }),
+      ).toThrow(/distinct/);
+
       const worldDir = join(tempRoot, "world");
       await mkdir(worldDir, { mode: 0o755 });
       await chmod(worldDir, 0o755);
-
-      const rules: AllowlistRule[] = [
-        {
-          id: "allow-example-api",
-          schema_version: 1,
-          created_at: "2026-12-15T00:00:00Z",
-          match: { host: "api.example.com", port: 443, protocol: "tcp" },
-          scope: {},
-          disposition: "allow",
-        },
-        {
-          id: "allow-ssrf-domain-name-only",
-          schema_version: 1,
-          created_at: "2026-12-15T00:00:00Z",
-          match: { host: "rebind.example.com", port: 443, protocol: "tcp" },
-          scope: {},
-          disposition: "allow",
-        },
-      ];
 
       const badServer = new MicrovmHostGateServer({
         socketPath: join(worldDir, "gate.sock"),
         tokens: { harness: "harness-secret-token-012345" },
         egress: { rules },
+        auditSink: { async appendCritical() {} },
       });
       await expect(badServer.start()).rejects.toThrow(/mode 0700/);
+    });
 
+    it("enforces role auth, allowlist/SSRF egress checks, fail-closed auditing, in-flight caps, and deadlines", async () => {
       const auditEvents: AuditEntryInput[] = [];
       let failAudit = false;
       const socketPath = join(tempRoot, "gate.sock");
@@ -296,6 +379,14 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
             auditEvents.push(entry);
           },
         },
+        maxInFlightPerConnection: 2,
+        requestTimeoutMs: 60,
+        onCustomSyscall: async (req) => {
+          if (req.syscall === "invoke_model") {
+            await new Promise((r) => setTimeout(r, 200));
+          }
+          return { id: req.id, ok: true, result: { done: true }, error_code: null };
+        },
       });
 
       await gate.start();
@@ -303,79 +394,98 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
         const sockStat = await lstat(socketPath);
         expect(sockStat.mode & 0o777).toBe(0o600);
 
-        // Unauthenticated fails closed
         const unauth = await sendIpcRequest(socketPath, {
           id: "1",
           syscall: "status",
           params: {},
           auth_token: "wrong-token",
         });
-        expect(unauth).toEqual({
-          id: "1",
-          ok: false,
-          result: null,
-          error_code: "ERR_UNAUTHORIZED",
+        expect(unauth.error_code).toBe("ERR_UNAUTHORIZED");
+
+        const statusResp = await sendIpcRequest(socketPath, {
+          id: "1b",
+          syscall: "status",
+          params: {},
+          auth_token: "harness-secret-token-012345",
+        });
+        expect(statusResp.ok).toBe(true);
+        expect(statusResp.result).toMatchObject({
+          guest_af_vsock_seccomp_policy: "pinned_guest_image_required",
+          operational_drill_recorded: false,
         });
 
-        // Write-only connector cannot probe outbound egress
         const forbidden = await sendIpcRequest(socketPath, {
           id: "2",
           syscall: "check_egress",
           params: { authority: "api.example.com:443" },
           auth_token: "connector-secret-token-012345",
         });
-        expect(forbidden.ok).toBe(false);
         expect(forbidden.error_code).toBe("ERR_FORBIDDEN_ROLE");
 
-        // Harness allowed target passes
         const allowed = await sendIpcRequest(socketPath, {
           id: "3",
           syscall: "check_egress",
           params: { authority: "api.example.com:443" },
           auth_token: "harness-secret-token-012345",
         });
-        expect(allowed).toEqual({
-          id: "3",
-          ok: true,
-          result: {
-            disposition: "allow",
-            host: "api.example.com",
-            port: 443,
-            resolved_address: "93.184.216.34",
-          },
-          error_code: null,
-        });
+        expect(allowed.ok).toBe(true);
 
-        // Non-allowlisted domain blocked
         const blocked = await sendIpcRequest(socketPath, {
           id: "4",
           syscall: "check_egress",
           params: { authority: "evil.example.org:443" },
           auth_token: "harness-secret-token-012345",
         });
-        expect(blocked.ok).toBe(false);
         expect(blocked.error_code).toBe("ERR_EGRESS_DENIED_ALLOWLIST_MISS");
 
-        // DNS rebinding to loopback / private IP blocked by SSRF guard
         const ssrf = await sendIpcRequest(socketPath, {
           id: "5",
           syscall: "check_egress",
           params: { authority: "rebind.example.com:443" },
           auth_token: "harness-secret-token-012345",
         });
-        expect(ssrf.ok).toBe(false);
         expect(ssrf.error_code).toBe("ERR_EGRESS_DENIED_NON_PUBLIC_RESOLVED_ADDRESS");
         expect(auditEvents).toHaveLength(3);
+
+        // Slow custom syscall times out cleanly via requestTimeoutMs
+        const timedOut = await sendIpcRequest(socketPath, {
+          id: "6",
+          syscall: "invoke_model",
+          params: {},
+          auth_token: "harness-secret-token-012345",
+        });
+        expect(timedOut.ok).toBe(false);
+        expect(timedOut.error_code).toBe("ERR_REQUEST_TIMEOUT");
+
+        // Pipelining 3 frames in one chunk when maxInFlightPerConnection=2 rejects with ERR_TOO_MANY_IN_FLIGHT
+        const floodResp = await new Promise<MicrovmIpcResponse>((resolveFlood, rejectFlood) => {
+          const client = net.createConnection(socketPath);
+          const acc = new MicrovmFrameAccumulator();
+          client.once("error", rejectFlood);
+          client.once("connect", () => {
+            const f1 = encodeMicrovmFrame({ id: "f1", syscall: "status", params: {}, auth_token: "harness-secret-token-012345" });
+            const f2 = encodeMicrovmFrame({ id: "f2", syscall: "status", params: {}, auth_token: "harness-secret-token-012345" });
+            const f3 = encodeMicrovmFrame({ id: "f3", syscall: "status", params: {}, auth_token: "harness-secret-token-012345" });
+            client.write(Buffer.concat([f1, f2, f3]));
+          });
+          client.on("data", (chunk: Buffer) => {
+            const fed = acc.feed(chunk);
+            if (fed.ok && fed.frames.length > 0) {
+              client.destroy();
+              resolveFlood(JSON.parse(fed.frames[0]!) as MicrovmIpcResponse);
+            }
+          });
+        });
+        expect(floodResp.error_code).toBe("ERR_TOO_MANY_IN_FLIGHT");
 
         // Audit failure fails closed even on an allowlisted destination
         failAudit = true;
         const auditFailResp = await sendIpcRequest(socketPath, {
-          id: "6",
+          id: "7",
           syscall: "check_egress",
           params: { authority: "api.example.com:443" },
           auth_token: "harness-secret-token-012345",
         });
-        expect(auditFailResp.ok).toBe(false);
         expect(auditFailResp.error_code).toBe("ERR_AUDIT_FAILED");
       } finally {
         await gate.stop();

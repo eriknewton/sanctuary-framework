@@ -10,8 +10,9 @@
  *   1. Length bounds are checked on the 4-byte header BEFORE allocating or
  *      buffering `N` body bytes, so an adversarial guest sending `0xFFFFFFFF`
  *      is rejected immediately after 4 bytes.
- *   2. Bearer tokens compare in constant time over fixed-length SHA-256 digests
- *      with explicit byte-length equality.
+ *   2. Bearer tokens compare in constant time over SHA-256 digests of
+ *      length-prefixed byte buffers (`u32be(len) || utf8`) without branching on
+ *      secret token length.
  *   3. Per-caller roles (`owner`, `connector_write_only`, `harness`) fail
  *      closed on unknown or unauthorized syscalls.
  */
@@ -24,7 +25,8 @@ export const MAX_MICROVM_IPC_FRAME_BYTES = 1_048_576;
 const HEADER_BYTES = 4;
 const REQUEST_ID_RE = /^[\x21-\x7e]{1,128}$/;
 const SYSCALL_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
-const MAX_AUTH_TOKEN_BYTES = 512;
+export const MIN_MICROVM_AUTH_TOKEN_BYTES = 16;
+export const MAX_MICROVM_AUTH_TOKEN_BYTES = 512;
 
 export type MicrovmCallerRole = "owner" | "connector_write_only" | "harness";
 
@@ -77,22 +79,37 @@ export function roleAllowsMicrovmSyscall(role: MicrovmCallerRole, syscall: strin
   }
 }
 
-/** Constant-time non-empty token comparison preventing timing side-channels on IPC tokens. */
+function lengthPrefixedSha256(buf: Buffer): Buffer {
+  const lenHdr = Buffer.allocUnsafe(4);
+  lenHdr.writeUInt32BE(buf.length, 0);
+  return createHash("sha256").update(lenHdr).update(buf).digest();
+}
+
+/**
+ * Length-hiding constant-time token comparison. Hashes `u32be(len) || bytes`
+ * on both inputs before `timingSafeEqual` so differing lengths do not leak
+ * `expected.length` via short-circuit branching.
+ */
 export function constantTimeTokenEquals(candidate: string, expected: string): boolean {
   const candidateBuf = Buffer.from(candidate, "utf8");
   const expectedBuf = Buffer.from(expected, "utf8");
-  if (
-    candidateBuf.length === 0 ||
-    expectedBuf.length === 0 ||
-    candidateBuf.length > MAX_AUTH_TOKEN_BYTES ||
-    expectedBuf.length > MAX_AUTH_TOKEN_BYTES
-  ) {
-    return false;
-  }
-  const digestA = createHash("sha256").update(candidateBuf).digest();
-  const digestB = createHash("sha256").update(expectedBuf).digest();
-  const digestsMatch = timingSafeEqual(digestA, digestB);
-  return candidateBuf.length === expectedBuf.length && digestsMatch;
+  const candidateLenValid =
+    candidateBuf.length > 0 && candidateBuf.length <= MAX_MICROVM_AUTH_TOKEN_BYTES;
+  const expectedLenValid =
+    expectedBuf.length > 0 && expectedBuf.length <= MAX_MICROVM_AUTH_TOKEN_BYTES;
+  const boundedCandidate =
+    candidateBuf.length <= MAX_MICROVM_AUTH_TOKEN_BYTES
+      ? candidateBuf
+      : candidateBuf.subarray(0, MAX_MICROVM_AUTH_TOKEN_BYTES);
+  const boundedExpected =
+    expectedBuf.length <= MAX_MICROVM_AUTH_TOKEN_BYTES
+      ? expectedBuf
+      : expectedBuf.subarray(0, MAX_MICROVM_AUTH_TOKEN_BYTES);
+
+  const digestA = lengthPrefixedSha256(boundedCandidate);
+  const digestB = lengthPrefixedSha256(boundedExpected);
+  const digestsEqual = timingSafeEqual(digestA, digestB);
+  return candidateLenValid && expectedLenValid && digestsEqual;
 }
 
 export function buildMicrovmSuccessResponse(id: string, result: unknown): MicrovmIpcResponse {
@@ -160,7 +177,7 @@ export function parseMicrovmRequestJson(
   if (parsed.auth_token !== undefined && parsed.auth_token !== null) {
     if (
       typeof parsed.auth_token !== "string" ||
-      Buffer.byteLength(parsed.auth_token, "utf8") > MAX_AUTH_TOKEN_BYTES
+      Buffer.byteLength(parsed.auth_token, "utf8") > MAX_MICROVM_AUTH_TOKEN_BYTES
     ) {
       return { ok: false, id: rawId, code: "ERR_INVALID_REQUEST" };
     }

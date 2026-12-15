@@ -2,7 +2,7 @@
 
 ## Assurance bound
 
-Path B is **built and software-test-proven** in `1.9.x` (`castle-wall-macos/Sources/CastleWallMicroVM`, `server/src/castle-wall/microvm`, `sanctuary castle-wall microvm`). No captured multi-boot operational drill on a signed macOS host is recorded in [`ASSURANCE_MATRIX.md`](../ASSURANCE_MATRIX.md) yet (`operational_drill_recorded: false`), so Sanctuary's public macOS egress enforcement proof continues to rest on Path A (`Sanctuary-CastleWall.app` System Extension) until the Path B operational drill lands under `docs/audit/`.
+Path B's host launcher, `virtio-vsock` Unix-socket relay, length-prefixed JSON host gate, and launch-plan validator are **built and software-test-proven** in `1.9.x` (`castle-wall-macos/Sources/CastleWallMicroVM`, `server/src/castle-wall/microvm`, `sanctuary castle-wall microvm`). No captured multi-boot operational drill on a signed macOS host with a pinned guest Linux image is recorded in [`ASSURANCE_MATRIX.md`](../ASSURANCE_MATRIX.md) yet (`operational_drill_recorded: false`), so Sanctuary's public macOS egress enforcement proof continues to rest on Path A (`Sanctuary-CastleWall.app` System Extension) until the Path B operational drill lands under `docs/audit/`.
 
 ---
 
@@ -14,29 +14,36 @@ Path B targets daily-driver macOS workloads that run Linux-compatible agent harn
 
 ```text
 [ macOS Host (Operator UID, Zero sudo, Zero System Extension) ]
-   |-- MicrovmHostGateServer (0700 dir / 0600 Unix socket, u32be framed JSON,
-   |   constant-time role auth, decideEgressProxyConnect allowlist + SSRF guard,
-   |   critical audit sink)
+   |-- MicrovmHostGateServer (0700 parent + verified ancestors / 0600 Unix socket,
+   |   u32be framed JSON, length-hiding constant-time distinct role auth,
+   |   bounded per-socket concurrency/deadlines/backpressure,
+   |   decideEgressProxyConnect allowlist + SSRF guard, mandatory critical auditSink)
    |-- CastleWallMicroVMLauncher (Apple Virtualization.framework, macOS 13+)
+   |   * Private 0700 staging dir: copies & verifies SHA-256 on vmlinuz, initramfs,
+   |     rootfs.img, and static sanctuary-jail (O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
    |   * cfg.networkDevices = [] (physically zero guest NICs)
-   |   * VsockUnixRelay (VZVirtioSocketListener -> host 0600 gate socket)
-   |   * Scoped VirtioFS mounts (refuses ~, ~/.sanctuary, ~/.ssh, ~/Library, symlinks)
+   |   * VsockUnixRelay (VZVirtioSocketListener -> host 0600 gate socket, getpeereid
+   |     peer UID check, coordinated half-close teardown)
+   |   * VirtioFS mounts: reserved read-only `sanctuary_runtime` (delivering
+   |     sanctuary-jail + guest-launch.json) + operator-home-contained project shares
                 |
                 v  (virtio-vsock CID 2, port 7301; MAX_MICROVM_IPC_FRAME_BYTES = 1 MiB)
-[ NIC-less Linux MicroVM Guest ]
-   |-- Guest mediator bridge (sole AF_VSOCK client -> /run/sanctuary/gate.sock)
-   +-- Untrusted agent / plugins under `/sbin/sanctuary-jail --profile plugin-v1`
-       (`seccomp-deny-AF_VSOCK`: AF_VSOCK, AF_NETLINK, AF_PACKET -> EPERM; AF_UNIX intact)
+[ NIC-less Linux MicroVM Guest (SHA-256-pinned kernel / initramfs / rootfs) ]
+   |-- Pinned guest `/sbin/sanctuary-init` mounts `sanctuary_runtime`, starts the
+   |   guest mediator bridge (AF_VSOCK -> /run/sanctuary/gate.sock), and invokes:
+   +-- `/mnt/sanctuary-runtime/sanctuary-jail --profile plugin-v1 -- <agent-cmd...>`
+       (when honored by the pinned guest init: AF_VSOCK, AF_NETLINK, AF_PACKET -> EPERM)
 ```
 
 ---
 
-## Key security properties (software-tested)
+## Key security properties and trust boundary (software-tested)
 
-1. **Hardware NIC absence (`networkDevices = []`).** `MicroVMConfigBuilder` attaches zero `VZNetworkDeviceConfiguration` instances and asserts `cfg.networkDevices.isEmpty` prior to `VZVirtualMachineConfiguration.validate()`. Direct off-box IP connections inside the guest fail at the Linux kernel (`ENETUNREACH`).
-2. **Inner guest `seccomp-deny-AF_VSOCK` isolation.** To prevent untrusted plugins or sub-processes inside the Linux guest from bypassing guest-side mediation or probing raw host `AF_VSOCK` ports (the escape class documented in `ASSURANCE_MATRIX.md` row 32), `buildGuestConfinementSpec` wraps guest agent execution in Sanctuary's static `sanctuary-jail --profile plugin-v1` (`castle-wall-daemon/src/jail.rs`), blocking `AF_VSOCK` (`40`), `AF_NETLINK` (`16`), and `AF_PACKET` (`17`) while preserving `AF_UNIX` to `/run/sanctuary/gate.sock`.
-3. **`O_NOFOLLOW` + pinned SHA-256 boot artifacts and VirtioFS boundaries.** Both `CastleWallMicroVM` (Swift) and `guest-confinement.ts` (TypeScript) open `vmlinuz`, `initramfs`, `rootfs.img`, and `sanctuary-jail` with `O_RDONLY | O_NOFOLLOW`, verify SHA-256 digests on the opened descriptor, and reject VirtioFS mounts targeting `/`, system trees, the operator home root, `~/.sanctuary`, `~/.ssh`, `~/Library`, or symlinks.
-4. **Shared `u32be` framed JSON wire contract.** `server/src/castle-wall/microvm/framing.ts` implements the 4-byte big-endian length-prefixed JSON protocol (`MAX_MICROVM_IPC_FRAME_BYTES = 1_048_576` checked on the 4-byte header before body allocation), constant-time per-role bearer authentication (`owner`, `connector_write_only`, `harness`), and fail-closed `decideEgressProxyConnect` + critical audit verification.
+1. **Hardware NIC absence (`networkDevices = []`).** `MicroVMConfigBuilder.prepareStagedRuntime` attaches zero `VZNetworkDeviceConfiguration` instances and asserts `cfg.networkDevices.isEmpty` prior to `VZVirtualMachineConfiguration.validate()`. Direct off-box IP connections inside the guest have no virtual NIC in the Linux kernel (`ENETUNREACH`).
+2. **TOCTOU-free SHA-256 staging (`O_NOFOLLOW | O_NONBLOCK`).** Both `guest-confinement.ts` (TypeScript planner) and `MicroVMConfigBuilder.stageAndVerifyArtifact` (Swift launcher) open `vmlinuz`, `initramfs`, `rootfs.img`, and `sanctuary-jail` with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` (failing closed immediately on symlinks or FIFOs). Before constructing `VZVirtualMachineConfiguration`, the Swift launcher copies all four artifacts into immutable `0400`/`0555` files inside a private `0700` `mkdtemp` staging directory while computing `CryptoKit.SHA256`, verifying all four 64-hex digests on the staged bytes and binding `Virtualization.framework` exclusively to the staged copies.
+3. **Guest `seccomp-deny-AF_VSOCK` delivery and pinned-image boundary.** The Swift launcher stages the verified static `sanctuary-jail` binary and `guest-launch.json` (`jailed_exec_argv`) inside the reserved read-only VirtioFS share `sanctuary_runtime` and sets kernel `commandLine` `init=/sbin/sanctuary-init sanctuary.runtime_tag=sanctuary_runtime`. Inner guest execution of `sanctuary-jail --profile plugin-v1` (`castle-wall-daemon/src/jail.rs`, blocking `AF_VSOCK`, `AF_NETLINK`, and `AF_PACKET` while keeping `AF_UNIX` intact) relies on the operator-pinned guest `initramfs`/`rootfs` honoring `/sbin/sanctuary-init`; the host gate does not claim unverified runtime attestation of guest seccomp state (`guest_af_vsock_seccomp_policy: "pinned_guest_image_required"`).
+4. **Strict operator-home VirtioFS containment and directory custody.** User VirtioFS shares must resolve via `realpath` strictly underneath `realpath(operatorHome)` (rejecting `/`, `/private/*`, `/var/*`, `/tmp/*`, `/Users/other/*`, and `operatorHome` itself), must not traverse `~/Library`, `~/sanctuary-fortress-key-backups`, or any dot-prefixed directory segment (`~/.<anything>`, `.git`, `.env`), and are re-verified via `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` `(st_dev, st_ino)` + `F_GETPATH` at attachment time.
+5. **Bounded `u32be` framed JSON host gate and `getpeereid`-authenticated relay.** `MicrovmHostGateServer` requires a mandatory critical `auditSink` and distinct `16..512`-byte role tokens (`owner`, `connector_write_only`, `harness`), verifies `0700` parent and sticky/root-or-owner ancestor custody, caps per-connection in-flight requests, request deadlines, and outbound write buffers, and evaluates `check_egress` through `decideEgressProxyConnect`. `VsockUnixRelay` authenticates the connected host socket peer UID via `getpeereid` and tears down both directions on host close so silent guests cannot exhaust relay slots.
 
 ---
 

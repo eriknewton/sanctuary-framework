@@ -5,17 +5,22 @@
  * Unix domain socket fed by `CastleWallMicroVMLauncher`'s `VZVirtioSocketListener`.
  *
  * Security invariants:
- *   1. Parent directory must be a real, non-symlink directory owned by the
- *      current UID with zero group/other permission bits (`0700`), and the
- *      listening socket is bound under `0600` permissions.
- *   2. Every request authenticates against per-role bearer credentials using
- *      `constantTimeTokenEquals` and `roleAllowsMicrovmSyscall` before dispatch.
- *   3. `"check_egress"` routes through Sanctuary's canonical
+ *   1. Immediate parent directory must be a real, non-symlink directory owned
+ *      by the current UID with mode `0700`, and every ancestor up to `/` must
+ *      be a non-symlink directory owned by root (`0`) or current UID and never
+ *      group/world-writable unless sticky (`01000`).
+ *   2. Critical `auditSink` is mandatory; configured role tokens must be
+ *      `16..512` UTF-8 bytes and pairwise distinct.
+ *   3. Per-socket in-flight request count (`maxInFlightPerConnection`),
+ *      per-request execution timeout (`requestTimeoutMs`), and outbound write
+ *      buffer (`maxOutboundBufferedBytes` + stream `drain` backpressure) are
+ *      strictly bounded.
+ *   4. `"check_egress"` routes through Sanctuary's canonical
  *      `decideEgressProxyConnect` (`allowlist` + DNS + `isPublicRoutableIp`
  *      SSRF guard) and fails closed if critical audit emission fails.
  */
 
-import { chmod, lstat, unlink } from "node:fs/promises";
+import { chmod, lstat, realpath, unlink } from "node:fs/promises";
 import net from "node:net";
 import { dirname, isAbsolute } from "node:path";
 
@@ -26,7 +31,9 @@ import {
   type EgressProxyOptions,
 } from "../egress-proxy.js";
 import {
+  MAX_MICROVM_AUTH_TOKEN_BYTES,
   MAX_MICROVM_IPC_FRAME_BYTES,
+  MIN_MICROVM_AUTH_TOKEN_BYTES,
   MicrovmFrameAccumulator,
   buildMicrovmErrorResponse,
   buildMicrovmSuccessResponse,
@@ -40,8 +47,11 @@ import {
 } from "./framing.js";
 
 const DEFAULT_MAX_CONNECTIONS = 16;
+const DEFAULT_MAX_IN_FLIGHT_PER_CONNECTION = 8;
+const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 const DEFAULT_IDLE_TIMEOUT_MS = 30_000;
 const UNIX_SOCKET_MAX_PATH_BYTES = 103;
+const STICKY_BIT = 0o1000;
 
 export interface MicrovmRoleTokens {
   owner?: string;
@@ -58,12 +68,48 @@ export interface MicrovmHostGateOptions {
   socketPath: string;
   tokens: MicrovmRoleTokens;
   egress: EgressProxyOptions;
-  auditSink?: EgressAuditSink;
+  auditSink: EgressAuditSink;
   auditIdentityId?: string;
   maxFrameBytes?: number;
   maxConnections?: number;
+  maxInFlightPerConnection?: number;
+  requestTimeoutMs?: number;
   idleTimeoutMs?: number;
   onCustomSyscall?: MicrovmCustomSyscallHandler;
+}
+
+function validateDistinctRoleTokens(tokens: MicrovmRoleTokens): void {
+  const entries: Array<[MicrovmCallerRole, string]> = [["harness", tokens.harness]];
+  if (tokens.connectorWriteOnly !== undefined) {
+    entries.push(["connector_write_only", tokens.connectorWriteOnly]);
+  }
+  if (tokens.owner !== undefined) {
+    entries.push(["owner", tokens.owner]);
+  }
+
+  for (const [role, value] of entries) {
+    const byteLen = Buffer.byteLength(value ?? "", "utf8");
+    if (
+      typeof value !== "string" ||
+      value.trim().length < MIN_MICROVM_AUTH_TOKEN_BYTES ||
+      byteLen < MIN_MICROVM_AUTH_TOKEN_BYTES ||
+      byteLen > MAX_MICROVM_AUTH_TOKEN_BYTES
+    ) {
+      throw new Error(
+        `MicroVM host gate role '${role}' token must be ${MIN_MICROVM_AUTH_TOKEN_BYTES}..${MAX_MICROVM_AUTH_TOKEN_BYTES} UTF-8 bytes`,
+      );
+    }
+  }
+
+  for (let i = 0; i < entries.length; i++) {
+    for (let j = i + 1; j < entries.length; j++) {
+      if (constantTimeTokenEquals(entries[i]![1], entries[j]![1])) {
+        throw new Error(
+          `MicroVM host gate role tokens for '${entries[i]![0]}' and '${entries[j]![0]}' must be distinct`,
+        );
+      }
+    }
+  }
 }
 
 function authenticateCallerRole(
@@ -71,7 +117,6 @@ function authenticateCallerRole(
   tokens: MicrovmRoleTokens,
 ): MicrovmCallerRole | null {
   if (typeof token !== "string" || token.length === 0) return null;
-  // Evaluate every configured slot so role resolution does not short-circuit early.
   const isOwner = tokens.owner ? constantTimeTokenEquals(token, tokens.owner) : false;
   const isConnector = tokens.connectorWriteOnly
     ? constantTimeTokenEquals(token, tokens.connectorWriteOnly)
@@ -83,7 +128,7 @@ function authenticateCallerRole(
   return null;
 }
 
-async function assertOwnerOnlySocketParentDir(socketPath: string): Promise<void> {
+export async function assertSecureSocketPathAncestors(socketPath: string): Promise<void> {
   if (!socketPath || !isAbsolute(socketPath)) {
     throw new Error("MicroVM host gate socketPath must be an absolute path");
   }
@@ -97,17 +142,56 @@ async function assertOwnerOnlySocketParentDir(socketPath: string): Promise<void>
   if (st.isSymbolicLink() || !st.isDirectory()) {
     throw new Error(`MicroVM host gate parent path must be a real directory (${parentDir})`);
   }
-  if (typeof process.getuid === "function") {
-    const uid = process.getuid();
-    if (st.uid !== uid) {
-      throw new Error(`MicroVM host gate parent directory uid ${st.uid} does not match current uid ${uid}`);
-    }
+  const uid = typeof process.getuid === "function" ? process.getuid() : -1;
+  if (uid >= 0 && st.uid !== uid) {
+    throw new Error(`MicroVM host gate parent directory uid ${st.uid} does not match current uid ${uid}`);
   }
   if ((st.mode & 0o077) !== 0) {
     throw new Error(
       `MicroVM host gate parent directory must be mode 0700 (got 0${(st.mode & 0o777).toString(8)})`,
     );
   }
+
+  // Verify canonical ancestor chain up to `/` cannot be replaced by an unprivileged peer.
+  let cur = dirname(await realpath(parentDir));
+  while (true) {
+    const anc = await lstat(cur);
+    if (anc.isSymbolicLink() || !anc.isDirectory()) {
+      throw new Error(`MicroVM host gate ancestor must be a real directory (${cur})`);
+    }
+    if (uid >= 0 && anc.uid !== 0 && anc.uid !== uid) {
+      throw new Error(`MicroVM host gate ancestor ${cur} owned by untrusted uid ${anc.uid}`);
+    }
+    const groupOrWorldWritable = (anc.mode & 0o022) !== 0;
+    const isSticky = (anc.mode & STICKY_BIT) !== 0;
+    if (groupOrWorldWritable && !isSticky) {
+      throw new Error(
+        `MicroVM host gate ancestor ${cur} is group/world-writable without sticky bit`,
+      );
+    }
+    if (cur === "/") break;
+    const next = dirname(cur);
+    if (next === cur) break;
+    cur = next;
+  }
+}
+
+async function withDeadline<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+  return await new Promise<T>((resolveOut, rejectOut) => {
+    const timer = setTimeout(() => {
+      rejectOut(new Error("ERR_REQUEST_TIMEOUT"));
+    }, timeoutMs);
+    work.then(
+      (val) => {
+        clearTimeout(timer);
+        resolveOut(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        rejectOut(err);
+      },
+    );
+  });
 }
 
 export class MicrovmHostGateServer {
@@ -117,9 +201,10 @@ export class MicrovmHostGateServer {
   private boundSocketPath: string | null = null;
 
   constructor(options: MicrovmHostGateOptions) {
-    if (!options.tokens.harness || options.tokens.harness.trim().length < 16) {
-      throw new Error("MicroVM host gate requires a non-empty harness token (>= 16 chars)");
+    if (!options.auditSink || typeof options.auditSink.appendCritical !== "function") {
+      throw new Error("MicroVM host gate requires a critical auditSink");
     }
+    validateDistinctRoleTokens(options.tokens);
     this.options = options;
   }
 
@@ -128,9 +213,8 @@ export class MicrovmHostGateServer {
       throw new Error("MicroVM host gate server is already running");
     }
     const { socketPath } = this.options;
-    await assertOwnerOnlySocketParentDir(socketPath);
+    await assertSecureSocketPathAncestors(socketPath);
 
-    // Refuse to unlink a non-socket file; clean up only a stale Unix socket if present.
     const existing = await lstat(socketPath).catch(() => null);
     if (existing !== null) {
       if (!existing.isSocket()) {
@@ -199,21 +283,55 @@ export class MicrovmHostGateServer {
 
   private attachConnectionHandler(socket: net.Socket, maxFrameBytes: number): void {
     const accumulator = new MicrovmFrameAccumulator(maxFrameBytes);
+    const maxInFlight =
+      this.options.maxInFlightPerConnection ?? DEFAULT_MAX_MAX_IN_FLIGHT(DEFAULT_MAX_IN_FLIGHT_PER_CONNECTION);
+    const requestTimeoutMs = this.options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    const maxOutboundBufferedBytes = maxFrameBytes * 2;
+    let inFlight = 0;
     let queue: Promise<void> = Promise.resolve();
 
     socket.on("data", (chunk: Buffer) => {
       const fed = accumulator.feed(chunk);
       if (!fed.ok) {
-        this.tryWriteResponse(socket, buildMicrovmErrorResponse("invalid", fed.code), maxFrameBytes);
+        this.tryWriteResponse(socket, buildMicrovmErrorResponse("invalid", fed.code), maxFrameBytes, maxOutboundBufferedBytes);
         socket.end();
         return;
+      }
+      if (inFlight + fed.frames.length > maxInFlight) {
+        this.tryWriteResponse(
+          socket,
+          buildMicrovmErrorResponse("invalid", "ERR_TOO_MANY_IN_FLIGHT"),
+          maxFrameBytes,
+          maxOutboundBufferedBytes,
+        );
+        socket.destroy();
+        return;
+      }
+      inFlight += fed.frames.length;
+      if (inFlight >= maxInFlight) {
+        socket.pause();
       }
       for (const rawFrame of fed.frames) {
         queue = queue
           .then(async () => {
             if (socket.destroyed) return;
-            const resp = await this.handleRawFrame(rawFrame);
-            this.tryWriteResponse(socket, resp, maxFrameBytes);
+            let resp: MicrovmIpcResponse;
+            try {
+              resp = await withDeadline(this.handleRawFrame(rawFrame), requestTimeoutMs);
+            } catch (err) {
+              const code =
+                err instanceof Error && err.message === "ERR_REQUEST_TIMEOUT"
+                  ? "ERR_REQUEST_TIMEOUT"
+                  : "ERR_SYSCALL_FAILED";
+              resp = buildMicrovmErrorResponse("invalid", code);
+            }
+            this.tryWriteResponse(socket, resp, maxFrameBytes, maxOutboundBufferedBytes);
+          })
+          .finally(() => {
+            inFlight = Math.max(0, inFlight - 1);
+            if (!socket.destroyed && inFlight < maxInFlight && socket.writableLength <= maxFrameBytes) {
+              socket.resume();
+            }
           })
           .catch(() => {
             socket.destroy();
@@ -226,10 +344,22 @@ export class MicrovmHostGateServer {
     socket: net.Socket,
     response: MicrovmIpcResponse,
     maxFrameBytes: number,
+    maxOutboundBufferedBytes: number,
   ): void {
     if (socket.destroyed || !socket.writable) return;
     try {
-      socket.write(encodeMicrovmFrame(response, maxFrameBytes));
+      const encoded = encodeMicrovmFrame(response, maxFrameBytes);
+      if (socket.writableLength + encoded.length > maxOutboundBufferedBytes) {
+        socket.destroy();
+        return;
+      }
+      const flushed = socket.write(encoded);
+      if (!flushed && !socket.destroyed) {
+        socket.pause();
+        socket.once("drain", () => {
+          if (!socket.destroyed) socket.resume();
+        });
+      }
     } catch {
       socket.destroy();
     }
@@ -252,8 +382,9 @@ export class MicrovmHostGateServer {
     if (request.syscall === "status") {
       return buildMicrovmSuccessResponse(request.id, {
         protocol: "sanctuary.path-b.v1",
-        nic_less: true,
-        guest_af_vsock_seccomp_denied: true,
+        nic_less_host_config: true,
+        guest_af_vsock_seccomp_policy: "pinned_guest_image_required",
+        operational_drill_recorded: false,
         caller_role: role,
       });
     }
@@ -283,29 +414,27 @@ export class MicrovmHostGateServer {
     }
 
     const decision = await decideEgressProxyConnect(authority, this.options.egress);
-    if (this.options.auditSink) {
-      try {
-        await this.options.auditSink.appendCritical({
-          layer: "l2",
-          operation:
+    try {
+      await this.options.auditSink.appendCritical({
+        layer: "l2",
+        operation:
+          decision.disposition === "allow"
+            ? "microvm_gate_egress_allow"
+            : "microvm_gate_egress_deny",
+        result: decision.disposition === "allow" ? "success" : "failure",
+        identity_id: this.options.auditIdentityId ?? "microvm-host-gate",
+        details: {
+          caller_role: role,
+          disposition: decision.disposition,
+          reason: decision.disposition === "deny" ? decision.reason : "allowlist_match",
+          target:
             decision.disposition === "allow"
-              ? "microvm_gate_egress_allow"
-              : "microvm_gate_egress_deny",
-          result: decision.disposition === "allow" ? "success" : "failure",
-          identity_id: this.options.auditIdentityId ?? "microvm-host-gate",
-          details: {
-            caller_role: role,
-            disposition: decision.disposition,
-            reason: decision.disposition === "deny" ? decision.reason : "allowlist_match",
-            target:
-              decision.disposition === "allow"
-                ? `${decision.target.host}:${decision.target.port}`
-                : describeUntrusted(authority),
-          },
-        });
-      } catch {
-        return buildMicrovmErrorResponse(request.id, "ERR_AUDIT_FAILED");
-      }
+              ? `${decision.target.host}:${decision.target.port}`
+              : describeUntrusted(authority),
+        },
+      });
+    } catch {
+      return buildMicrovmErrorResponse(request.id, "ERR_AUDIT_FAILED");
     }
 
     if (decision.disposition === "deny") {
@@ -318,4 +447,8 @@ export class MicrovmHostGateServer {
       resolved_address: decision.address,
     });
   }
+}
+
+function DEFAULT_MAX_MAX_IN_FLIGHT(fallback: number): number {
+  return fallback;
 }

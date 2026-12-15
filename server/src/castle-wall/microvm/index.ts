@@ -1,5 +1,7 @@
 export {
+  MAX_MICROVM_AUTH_TOKEN_BYTES,
   MAX_MICROVM_IPC_FRAME_BYTES,
+  MIN_MICROVM_AUTH_TOKEN_BYTES,
   MicrovmFrameAccumulator,
   buildMicrovmErrorResponse,
   buildMicrovmSuccessResponse,
@@ -18,7 +20,9 @@ export {
   APPLE_VZ_HOST_CID,
   DEFAULT_MICROVM_VSOCK_PORT,
   GUEST_INTERNAL_UNIX_GATE_SOCKET,
+  GUEST_RUNTIME_MOUNT_DIR,
   GUEST_STATIC_JAIL_PATH,
+  RESERVED_RUNTIME_VIRTIOFS_TAG,
   buildGuestConfinementSpec,
   buildValidatedMicrovmLaunchPlan,
   validateVirtioFsSharePath,
@@ -33,6 +37,7 @@ export {
 
 export {
   MicrovmHostGateServer,
+  assertSecureSocketPathAncestors,
   type MicrovmCustomSyscallHandler,
   type MicrovmHostGateOptions,
   type MicrovmRoleTokens,
