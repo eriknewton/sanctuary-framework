@@ -97,3 +97,13 @@ The exported `.p12` contains the signing private key. Do not commit it, do not p
 ### Verifying
 
 Dispatch the workflow with a version tag. The preflight reports either which credentials are missing or that all five are present and the `.p12` parses. A wrong export password is deliberately not distinguished by the preflight and will fail at the import step instead, so that a public log cannot be used to probe the password.
+
+### Attaching the signed macOS app to the GitHub Release
+
+`publish-on-tag.yml` asserts during draft staging and `finalize-release` that the GitHub Release contains only the two-file signed npm set (`release-manifest.json` and `sanctuary-framework-mcp-server-<version>.tgz`). `castle-wall-macos-release.yml` therefore uploads the stapled `Sanctuary-CastleWall.app.zip` as the `Sanctuary-CastleWall-v<version>` GitHub Actions artifact and prints its SHA-256 in the workflow's `SHA-256` step rather than mutating the draft release mid-flight.
+
+Once both `publish-on-tag.yml` and `castle-wall-macos-release.yml` succeed for `v<version>`:
+
+1. Download the `Sanctuary-CastleWall-v<version>` workflow artifact (`gh run download <macos-run-id> -n "Sanctuary-CastleWall-v<version>"`).
+2. Generate `shasum -a 256 Sanctuary-CastleWall.app.zip > Sanctuary-CastleWall.app.zip.sha256` and confirm the digest matches the `SHA-256` step of that workflow run.
+3. Attach both files to the finalized public release (`gh release upload "v<version>" --clobber Sanctuary-CastleWall.app.zip Sanctuary-CastleWall.app.zip.sha256`), then record the verified SHA-256 in `README.md` on `main`.

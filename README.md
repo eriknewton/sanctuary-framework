@@ -18,7 +18,7 @@ That one command puts the keys, audit trail, and policy gates around the agent y
 
 ### Summary for agents
 
-Quote the block below to your operator. It was written against v1.8.4, the npm `latest` release; `main` can be ahead of it, and every sentence traces to a line of this README or a row of the [Assurance Matrix](ASSURANCE_MATRIX.md).
+Quote the block below to your operator. It was written against v1.9.0, the npm `latest` release; `main` can be ahead of it, and every sentence traces to a line of this README or a row of the [Assurance Matrix](ASSURANCE_MATRIX.md).
 
 ```text
 What Sanctuary is: cooperative MCP policy gates and encrypted local state under operator-controlled credentials. OS egress enforcement requires a separately installed and armed Castle Wall. Host compromise and data sent to inference providers are outside the stored-state confidentiality guarantee. Audit assurance remains partial.
@@ -135,49 +135,33 @@ npx -y @sanctuary-framework/mcp-server uninstall
 
 ## Release status
 
-`main` is the development branch. The current stable release is **v1.8.4** on the npm `latest` channel. The macOS Castle Wall app for this release is attached to the GitHub release as `Sanctuary-CastleWall.app.zip`, with SHA-256 `a19b71e8a5cb25070f8efff6df43cbb77c451da8b0f41bcb47680193553081c7`. The npm package installs the cooperative Sanctuary surface; the signed macOS app, system extension, signer helper, and root boot service are installed and armed through the separate [Castle Wall macOS install and arm guide](docs/castle-wall-macos-install.md). The macOS Castle Wall bounds remain per-uid allow/deny plus attended boot-survival; there is no per-flow rule-attributed audit trail. See the [v1.8.4 release notes](docs/releases/v1.8.4.md), the [v1.7.2 release notes](docs/releases/v1.7.2.md), and [CHANGELOG.md](CHANGELOG.md) for the full history.
+`main` is the development branch. The current stable release is **v1.9.0** on the npm `latest` channel, stating no capability beyond the bounded rows of the [Assurance Matrix](ASSURANCE_MATRIX.md). The npm package installs the cooperative Sanctuary surface; the signed macOS app (`Sanctuary-CastleWall.app.zip`, built from the `v1.9.0` tag by `Castle Wall macOS Release Build` and attached with `Sanctuary-CastleWall.app.zip.sha256` to the [v1.9.0 GitHub release](https://github.com/eriknewton/sanctuary-framework/releases/tag/v1.9.0) after `Publish (manual)` finalizes the release per [`.github/RELEASING.md`](.github/RELEASING.md), with its verified SHA-256 recorded in `README.md` on `main` post-release; the older v1.8.4 app with SHA-256 `a19b71e8a5cb25070f8efff6df43cbb77c451da8b0f41bcb47680193553081c7` pairs only with the v1.8.4 CLI), system extension, signer helper, and root boot service are installed and armed through the separate [Castle Wall macOS install and arm guide](docs/castle-wall-macos-install.md). The macOS Castle Wall bounds remain per-uid allow/deny plus attended boot-survival; there is no per-flow rule-attributed audit trail. See the [v1.9.0 release notes](docs/releases/v1.9.0.md), the [v1.8.4 release notes](docs/releases/v1.8.4.md), the [v1.7.2 release notes](docs/releases/v1.7.2.md), and [CHANGELOG.md](CHANGELOG.md) for the full history.
 
 ```bash
 npm install -g @sanctuary-framework/mcp-server
-```
-
-The current opt-in preview is **v1.9.0-rc.6** on npm's `next` channel. Default
-installs still resolve to v1.8.4, and rc.6 states no capability beyond the
-bounded rows of the [Assurance Matrix](ASSURANCE_MATRIX.md).
-
-```bash
-npm install -g @sanctuary-framework/mcp-server@1.9.0-rc.6
 # or run the guided installer without a global install
-npx -y @sanctuary-framework/mcp-server@1.9.0-rc.6 protect --claude-code --no-open --no-dashboard
+npx -y @sanctuary-framework/mcp-server@1.9.0 protect --claude-code --no-open --no-dashboard
 ```
-
-No signed macOS app is attached for this preview yet. Castle Wall `enable`
-requires an app built from the same commit as the CLI, so macOS wall testing of
-rc.6 waits for `Sanctuary-CastleWall.app.zip` on the
-[v1.9.0-rc.6 GitHub prerelease](https://github.com/eriknewton/sanctuary-framework/releases/tag/v1.9.0-rc.6),
-whose SHA-256 will be recorded here once verified. The v1.8.4 app above pairs
-only with the v1.8.4 CLI.
-See the [1.9.0 release notes](docs/releases/v1.9.0.md) for what changed since 1.8.4.
 
 ### Verify before you trust
 
 An agent can run the provenance and tarball checks below before it installs anything; the `curl` form needs no account, and `gh release download` needs a `gh auth login`.
 
 ```bash
-npm view @sanctuary-framework/mcp-server@1.8.4 dist.attestations
+npm view @sanctuary-framework/mcp-server@1.9.0 dist.attestations
 ```
 
-This prints the npm provenance attestation for the release (`predicateType: https://slsa.dev/provenance/v1`): the package was published from this repository's release workflow with `npm publish --provenance` through npm Trusted Publishing. After installing into a project (`npm install @sanctuary-framework/mcp-server@1.8.4` in that project's directory), `npm audit signatures` there verifies registry signatures and provenance for every package in its `node_modules`; it is a post-install check, and an empty directory reports nothing to audit, which is not a pass.
+This prints the npm provenance attestation for the release (`predicateType: https://slsa.dev/provenance/v1`): the package was published from this repository's release workflow with `npm publish --provenance` through npm Trusted Publishing. After installing into a project (`npm install @sanctuary-framework/mcp-server@1.9.0` in that project's directory), `npm audit signatures` there verifies registry signatures and provenance for every package in its `node_modules`; it is a post-install check, and an empty directory reports nothing to audit, which is not a pass.
 
-The release tarball is also signed with a pinned Ed25519 key, and the verifier ships in this repository. From a clone at the tag:
+The release tarball is also signed with a pinned Ed25519 key, and the verifier ships in this repository (`sanctuary verify-release --target <dir>` or the standalone script below). From a clone at the tag:
 
 ```bash
-curl -LO https://github.com/eriknewton/sanctuary-framework/releases/download/v1.8.4/release-manifest.json
-curl -LO https://github.com/eriknewton/sanctuary-framework/releases/download/v1.8.4/sanctuary-framework-mcp-server-1.8.4.tgz
-node scripts/verify-release-artifact.mjs --tarball sanctuary-framework-mcp-server-1.8.4.tgz --manifest release-manifest.json --version 1.8.4 --expected-public-key 61YBfiq_zlbTP5rl_r_msbPk40IXJL-_PuAxlpBVeF0
+curl -LO https://github.com/eriknewton/sanctuary-framework/releases/download/v1.9.0/release-manifest.json
+curl -LO https://github.com/eriknewton/sanctuary-framework/releases/download/v1.9.0/sanctuary-framework-mcp-server-1.9.0.tgz
+node scripts/verify-release-artifact.mjs --tarball sanctuary-framework-mcp-server-1.9.0.tgz --manifest release-manifest.json --version 1.9.0 --expected-public-key 61YBfiq_zlbTP5rl_r_msbPk40IXJL-_PuAxlpBVeF0
 ```
 
-With `gh auth login` done, `gh release download v1.8.4 --pattern release-manifest.json --pattern sanctuary-framework-mcp-server-1.8.4.tgz` fetches the same two assets. The expected public key is `PINNED_RELEASE_SIGNING_PUBLIC_KEY_B64URL` in [`server/src/release-manifest.ts`](server/src/release-manifest.ts); if this paragraph and that constant at the tag ever differ, the constant wins. The script prints `Verified sanctuary-framework-mcp-server-1.8.4.tgz for release 1.8.4.` and exits 0 on success; any mismatch exits 1 with `Release verification refused:` and the reason. For the macOS app, compare `shasum -a 256 Sanctuary-CastleWall.app.zip` with the SHA-256 printed above for the release you downloaded. The Linux package is checksum-only today: the [Castle Wall Linux 0.1.0-1](https://github.com/eriknewton/sanctuary-framework/releases/tag/castle-wall-linux-0.1.0-1) pre-release ships a `.sha256` beside the `.deb`, with no signature and no apt repository, so `sha256sum -c sanctuary-castle-wall_0.1.0-1_amd64.deb.sha256` is the whole check.
+With `gh auth login` done, `gh release download v1.9.0 --pattern release-manifest.json --pattern sanctuary-framework-mcp-server-1.9.0.tgz` fetches the same two assets. The expected public key is `PINNED_RELEASE_SIGNING_PUBLIC_KEY_B64URL` in [`server/src/release-manifest.ts`](server/src/release-manifest.ts); if this paragraph and that constant at the tag ever differ, the constant wins. The script prints `Verified sanctuary-framework-mcp-server-1.9.0.tgz for release 1.9.0.` and exits 0 on success; any mismatch exits 1 with `Release verification refused:` and the reason. For the macOS app, once the post-finalization step in [`.github/RELEASING.md`](.github/RELEASING.md) attaches `Sanctuary-CastleWall.app.zip` and `Sanctuary-CastleWall.app.zip.sha256` to the `v1.9.0` GitHub release, verify `shasum -a 256 -c Sanctuary-CastleWall.app.zip.sha256` and cross-check against the GitHub release asset digest metadata and the `SHA-256` step of the `Castle Wall macOS Release Build` run for `v1.9.0` (the inline checksum printed above at tag time belongs to v1.8.4 only). The Linux package is checksum-only today: the [Castle Wall Linux 0.1.0-1](https://github.com/eriknewton/sanctuary-framework/releases/tag/castle-wall-linux-0.1.0-1) pre-release ships a `.sha256` beside the `.deb`, with no signature and no apt repository, so `sha256sum -c sanctuary-castle-wall_0.1.0-1_amd64.deb.sha256` is the whole check.
 
 Current capability summary:
 
