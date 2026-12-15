@@ -8,7 +8,7 @@
 
 An AI agent running on your machine can do anything your account can do. It holds your credentials, reads your files, and talks to the whole internet, and a single poisoned web page can turn that into exfiltration. Every sandbox on offer today is one the agent, or its vendor, chooses to run inside. That is not a wall. That is a request.
 
-Sanctuary is the wall under the agent, imposed by the operating system under a policy you sign, and it does not depend on the agent's cooperation. Sanctuary encrypts stored state under operator-controlled credentials. Host compromise and data sent to inference providers are outside that confidentiality guarantee. Calls routed through Sanctuary are recorded in a hash-chained audit log whose assurance remains partial. It works with the harness you already run: Claude Code, Cursor, Hermes, OpenClaw, Cline, or Mastra (fixture-tested only; no live Mastra-agent drill is recorded), on your own machine today, any number of wrapped harnesses behind one persistent dashboard, with wrapping tested on representative harness paths and not proven for every harness version (Assurance Matrix, Agent wrapping, partial); another MCP-compatible harness can point its MCP config at Sanctuary, without a tested wrapping path; the fleet console and operator-cloud deployment are roadmapped (see [Deployment modes](#deployment-modes)).
+Sanctuary is the wall under the agent, imposed by the operating system under a policy you sign, and it does not depend on the agent's cooperation. Sanctuary encrypts stored state under operator-controlled credentials. Host compromise and data sent to inference providers are outside that confidentiality guarantee. Calls routed through Sanctuary are recorded in a hash-chained audit log whose assurance remains partial. It works with the harness you already run: Claude Code, Cursor, Hermes, OpenClaw, Cline, or Mastra (fixture-tested only; no live Mastra-agent drill is recorded), on your own machine today, any number of wrapped harnesses behind one persistent dashboard, with wrapping tested on representative harness paths and not proven for every harness version (Assurance Matrix, Agent wrapping, partial); another MCP-compatible harness can point its MCP config at Sanctuary, without a tested wrapping path.
 
 ```bash
 npx -y @sanctuary-framework/mcp-server protect --claude-code --no-open --no-dashboard
@@ -170,17 +170,14 @@ Current capability summary:
 | Local `sanctuary protect` (alias `wrap`), unified operator console, policy gates, encrypted state, signed SDW/Hermes memory, audit trail | Shipped; audit assurance remains partial in the Assurance Matrix (IC-05) |
 | Cooperative MCP gates: three-tier approval, behavioral baseline tracking, context gating, and selective disclosure | Shipped |
 | Portable identity, encrypted state export/import, passphrase rotation, and recovery-key custody | Shipped |
-| Local multi-agent coordination, fortress-local hub APIs, and cross-process live SSE event relay | Shipped |
 | Concordia composition (commitment receipts) and Verascore composition (external reputation) | Optional external protocols; zero required runtime coupling |
 | Castle Wall (OS-level egress enforcement): Linux | Proven only for the narrowed Ubuntu 24.04 (x86-64) claim: a fresh install of the separate Castle Wall Linux 0.1.0-1 package (a GitHub pre-release, not part of the npm package) enforces a signed operator policy per user account, blocked destinations stay blocked and allowed ones connect, through five reboots, on three fresh servers, with evidence checked by two independent reviewers. Fault-injection witnesses, a real-agent harness, and every other distribution or architecture remain unproven |
 | Castle Wall macOS: signed sysext, host app, content-filter provider, retail UX | Shipped; enforces a signed operator policy with a clean per-uid allow/deny demonstration that survives attended reboot cycles (N=5, drill 2026-06-22, one host / one OS version, Dev-ID-signed and notarized). Not an audited per-rule-per-flow trail |
-| Castle Wall Windows | Roadmapped |
-| Mobile (PWA) operator companion | Roadmapped |
-| Fleet console, operator-cloud deployment, sovereign-managed TEE | Roadmapped |
+| Castle Wall Windows | Roadmapped; Windows can open an already-enveloped fortress for authenticated custody read with an available credential, while custody creation, migration, rekey, reset, and `restore-attest` remain unavailable until a crash-recoverable cross-process lock is implemented; install readiness stays fail-closed |
 
 Trust and security claims are tracked in the [Sanctuary Assurance Matrix](ASSURANCE_MATRIX.md). Public-facing claims trace to `proven`, `proven (tests)` or `partial` rows in that matrix; the platform, gap, and next-proof limits named on each row are preserved.
 
-Roadmap shape: with the Mac Castle Wall per-uid allow/deny plus attended reboot-survival demonstration proven, the current focus is the per-flow rule-attributed audit trail (still the real gap), the Castle Wall Windows backend, and the fleet / operator-cloud surfaces. See [ROADMAP.md](ROADMAP.md).
+Roadmap shape: with the Mac Castle Wall per-uid allow/deny plus attended reboot-survival demonstration proven, the `1.9.x` focus is operator console UX clarity, the producer-signed per-flow rule-attributed wall audit trail, on-host audit-chain tamper-evidence and same-account containment drills, Linux Castle Wall expansion, and credential surrogacy drills/TLS termination, with Castle Wall Windows and hardware-backed/post-quantum operational signing on the horizon. See [ROADMAP.md](ROADMAP.md).
 
 Supply-chain posture: release binaries for the macOS enforcement path are Dev-ID-signed and notarized, the CLI authenticates update availability with a signed release manifest before showing signed-channel advice, and every commit to main passes a structural typecheck-plus-test-baseline gate locally and again in CI. Sanctuary does not currently download or apply updates for the operator. Mechanisms and their history: [CHANGELOG.md](CHANGELOG.md) and [docs/audit/](docs/audit/).
 
@@ -334,7 +331,7 @@ shortcut.
 | macOS | Shipped | Proven: a signed operator policy with a clean per-uid allow/deny demonstration that survives attended reboot cycles; one host and one OS version; not an audited per-rule, per-flow trail |
 | Ubuntu 24.04 (x86-64) | Shipped; generated custody needs an unlocked Secret Service and fails closed without it | Proven for exactly this claim: a fresh install of the separate Castle Wall Linux 0.1.0-1 package (a GitHub pre-release, not part of the npm package) enforces a signed operator policy per user account, blocked destinations stay blocked and allowed ones connect, through five reboots, on three fresh servers, with the evidence checked by two independent reviewers |
 | Other Linux distributions or architectures | Shipped, with the same Secret Service bound | Unproven |
-| Windows | Read-only custody may open an already-enveloped fortress; custody creation, migration, rekey, reset, and install readiness fail closed | Roadmapped |
+| Windows | Windows can open an already-enveloped fortress for authenticated custody read with an available credential, while custody creation, migration, rekey, reset, and `restore-attest` remain unavailable until a crash-recoverable cross-process lock is implemented; install readiness stays fail-closed | Roadmapped |
 
 The memory-movement verbs that require a local-human approval dialog (`memory_emit`, `memory_transcode`, `memory_transcode_restore`, memory and archive export and import) have that dialog on macOS only; Linux and Windows fail closed on those verbs.
 
@@ -367,20 +364,6 @@ Read-only diagnostics for the state directory, identity, principal policy, audit
 
 ---
 
-## Deployment modes
-
-Sanctuary is designed to run the same rights substrate in three places. Local mode is shipping today; operator-cloud and sovereign-managed TEE modes are roadmap surfaces that build on the same federation and policy foundations.
-
-| Mode | Status | What it is | Who picks this |
-|---|---|---|---|
-| **On your machines** (Local) | Shipping on macOS/Linux | Runs on Macs and Linux boxes you already own. On macOS with the wall armed, unauthorized outbound is blocked below the agent within the macOS row bounds; on Ubuntu 24.04 (x86-64), the Linux wall is proven only for the narrowed per-account signed-policy claim in the Assurance Matrix. Windows cooperative and authenticated read-only custody surfaces may run when an exact-fortress stored fallback opens the envelope, but custody mutation and install readiness fail closed until a crash-recoverable cross-process lock is implemented. | Self-hosters, privacy-maximalists, anyone who already runs a homelab. |
-| **In your cloud** (Operator cloud) | Roadmapped | Runs in your own GCP / Azure / AWS account with operator-approved scoped node custody. The provider is inside the node runtime trust boundary until sovereign TEE mode is verified by hardware attestation. | Prosumers, small businesses, operators with light IT but no rack at home. |
-| **In a sealed cloud box we manage** (Sovereign-managed TEE) | Roadmapped (v2) | Runs on hardware Sanctuary operates, but the hardware proves to your console that even Sanctuary cannot see what's inside. You hold the keys; we hold the metal. | Regulated industries, operators who want sovereignty without operational burden. |
-
-The operator remains the custody root in every mode. Commodity operator-cloud mode does not put the cloud provider outside the runtime trust boundary; sovereign-managed mode requires hardware attestation before it is treated as shipped.
-
----
-
 ## The Castle Architecture
 
 A fortress has its own custody root. Harness registration, OS-account enforcement, and memory ownership are separate mappings that must be configured and verified. Multiple wrapped harnesses can use one fortress behind one unified operator console.
@@ -401,11 +384,8 @@ The substrate enforces rights that normally only ship to enterprises with dedica
 
 - **Identity.** Your agent uses an operator-controlled signing identity. Host compromise is outside the custody guarantee.
 - **Data.** State in Sanctuary's encrypted stores is encrypted at rest. Inference providers receive content sent to them; host compromise is outside that confidentiality guarantee.
-- **Portability.** Export paths are available; complete exit portability remains partial in the Assurance Matrix.
+- **Portability.** Encrypted state (`state_export`), audit chains (`sanctuary audit-chain export`), and SDW archives (`sdw_export`) can be exported through shipped paths; the unified exit-bundle capability is retired (`not_implemented` in the Assurance Matrix).
 - **Attestation.** Signed records authenticate assertions; audit completeness and tamper evidence remain partial in the Assurance Matrix (**IC-05**).
-- **Exit.** Keys, state, reputation, and commitments are yours to move, copy, or keep offline through the shipped paths, with complete exit portability remaining partial in the Assurance Matrix.
-
-Sanctuary ships the rights substrate. Access (compute, devices, bandwidth, literacy) belongs to civic-infrastructure partners (public libraries, legal-aid organizations, labor unions, public-interest tech groups, community colleges) who host agentic AI on behalf of users who do not self-host. The partner provides access; Sanctuary provides rights. The two compose; they do not substitute.
 
 ---
 
@@ -443,12 +423,11 @@ pip install concordia-protocol
 
 ## Open standards
 
-Sanctuary composes with the existing open ecosystem.
+Sanctuary builds on standard cryptographic and identity primitives:
 
-- **Identity:** W3C DIDs, KERI, Verifiable Credentials.
-- **Execution:** Trusted Execution Environments (Intel TDX, AMD SEV-SNP, ARM CCA) on the v2 roadmap.
-- **Cryptography:** Ed25519, Ristretto255, HKDF-SHA256, Argon2id, and AES-256-GCM today; post-quantum migration and hardware-backed custody on the roadmap.
-- **Settlement:** x402 (Coinbase micropayments), AP2 (Google Agent Payments Protocol), ACP.
+- **Identity:** W3C `did:key` (Ed25519 multibase `base58btc`).
+- **Cryptography:** Ed25519, Ristretto255, HKDF-SHA256, Argon2id, and AES-256-GCM in operational use today; hybrid Ed25519 + ML-DSA (FIPS 204) primitives exist in `crypto-suite-registry`, with operational post-quantum signing and hardware-backed custody on the roadmap.
+- **Agent transport:** Model Context Protocol (MCP).
 
 ---
 
