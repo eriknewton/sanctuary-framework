@@ -57,6 +57,7 @@ import {
 } from "../audit/checkpoint-identity.js";
 import type { PluginContribution } from "../substrate/attribution.js";
 import { operatorChange, filesystemOperator, isPrivilegedFilesystemParent } from "../storage/operator-fs.js";
+import { CheckpointVerificationCache, computeCheckpointTrustBasisKey, readCheckpointBodies } from "./checkpoint-verify-cache.js";
 
 // Shared runaway ceiling for namespace repair and absent-root authority walks.
 // Sixteen hops exceed the deepest known three-level audit namespace.
@@ -2642,6 +2643,7 @@ export class AuditLog {
   /** Lazily-loaded prior-epoch audit keys (master rotations); null = not yet loaded. */
   private epochKeysCache: Uint8Array[] | null = null;
   private verificationCache = new Map<string, VerifiedEntrySummary>();
+  private readonly checkpointCache: CheckpointVerificationCache;
   private readonly verifyCacheMaxEntries: number;
   private readonly eagerBytePassIntervalMs: number;
   private verifiedUncachedLastPass = 0;
@@ -2908,6 +2910,7 @@ export class AuditLog {
       throw new Error("AuditLogConfig.processExitFence.firstLoadDeadlineMs must be a positive finite number");
     }
     this.verifyCacheMaxEntries = config?.verifyCacheMaxEntries ?? AUDIT_VERIFY_CACHE_MAX_ENTRIES;
+    this.checkpointCache = new CheckpointVerificationCache(this.verifyCacheMaxEntries);
     this.eagerBytePassIntervalMs = config?.eagerBytePassIntervalMs ?? AUDIT_EAGER_SENTINEL_INTERVAL_MS;
     // Test overrides may tighten bounds, never silently enlarge them.
     if (!Number.isInteger(this.verifyCacheMaxEntries) || this.verifyCacheMaxEntries <= 0 || this.verifyCacheMaxEntries > AUDIT_VERIFY_CACHE_MAX_ENTRIES) {
@@ -6872,7 +6875,8 @@ export class AuditLog {
         legacyAnchorHash,
         chainedEntries.map((item) => item.envelope),
         splitBoundary,
-        findings
+        findings,
+        !consumer
       );
 
       // Serve the bounded recent-entry window built during the streaming decrypt
@@ -6977,6 +6981,7 @@ export class AuditLog {
       this.bytesProvenance = "unknown";
       // An incomplete storage pass cannot establish the cache's clean-entry subset.
       this.verificationCache.clear();
+      this.checkpointCache.clear();
       this.verifiedUncachedLastPass = 0;
       // A consumer that rejected a (successfully decrypted, hash-checked) entry
       // is NOT a storage failure: propagate its original error verbatim rather
@@ -8020,44 +8025,22 @@ export class AuditLog {
     // Must match loadPersistedEntries: a cache hit carries encrypted_payload_bytes: ""; no verifier may recompute a hash from chainedEntries.
     entries: PersistedAuditEnvelopeV2[],
     splitBoundary: AuditStoreSplitBoundaryLoadResult,
-    findings: AuditIntegrityFinding[]
+    findings: AuditIntegrityFinding[],
+    useCache = false
   ): Promise<void> {
-    // F2 Option A: a checkpoint entirely within the SEALED legacy region (see
-    // the module doc comment near AUDIT_SPLIT_BOUNDARY_DIRNAME) can never be
-    // root-recomputed from the current in-memory entry set, since this
-    // instance never even attempted to read those entries. Every checkpoint
-    // that predates the split has `checkpoint_sequence <= sealedTipSequence`
-    // by construction (the migration captures the CURRENT tip, so nothing
-    // sealed can reference a not-yet-written future entry). Resolve it BEFORE
-    // the read so `readCheckpoints` can also SKIP a sealed-region checkpoint
-    // file that is unreadable at this privilege (a root-owned legacy file on an
-    // armed box) instead of failing the whole load closed.
-    const sealedTipSequence =
-      splitBoundary.status === "valid" ? splitBoundary.boundary.sealed_tip_sequence : 0;
+    // F2 Option A: a checkpoint entirely within the SEALED legacy region can never be root-recomputed from the current
+    // in-memory entry set, since this instance never attempted to read those entries (`checkpoint_sequence <= sealedTipSequence`).
+    // Resolve it BEFORE the read so `readCheckpoints` can also SKIP a sealed-region checkpoint file unreadable at this privilege.
+    const sealedTipSequence = splitBoundary.status === "valid" ? splitBoundary.boundary.sealed_tip_sequence : 0;
     const { records: checkpoints, complete: enumerationComplete } =
-      await this.readCheckpointsWithCompleteness(
-        "audit-checkpoint",
-        findings,
-        sealedTipSequence
-      );
+      await this.readCheckpointsWithCompleteness("audit-checkpoint", findings, sealedTipSequence, useCache);
     const entryBySequence = new Map(entries.map((entry) => [entry.sequence, entry]));
     let highestCheckpoint = 0;
-    // IC-05-DG: audit-checkpoint sequences whose Ed25519 signature verified
-    // against this instance's configured trust basis (the authenticated
-    // resolver; embedded keys only under the explicit self-check opt-in —
-    // see verifyCheckpointRecordSignature's doc comment). This is the set
-    // every coverage predicate consumes: on a fortress, a planted record
-    // cannot enter it and so cannot witness anything.
+    // IC-05-DG: audit-checkpoint sequences whose Ed25519 signature verified against this instance's configured trust basis.
     const resolverVerifiedSequences = new Set<number>();
-
-    // F3: the lowest surviving chained sequence. Entries below this floor (but
-    // above the legacy region) were legitimately pruned by rotation. A checkpoint
-    // written before that rotation still references those now-gone sequences; its
-    // root cannot be re-derived from entries that no longer exist. (When legacy
-    // entries survive, no chained rotation has occurred — legacy keys prune first
-    // — so the floor is legacyCount+1 and nothing is skipped.)
-    const rotationFloor =
-      entries[0]?.sequence ?? Math.max(sealedTipSequence, legacyCount) + 1;
+    const passSignerCache = new Map<string, Promise<AuditCheckpointKeyResolution>>();
+    // F3: the lowest surviving chained sequence; checkpoints below it span rotated-out or sealed entries.
+    const rotationFloor = entries[0]?.sequence ?? Math.max(sealedTipSequence, legacyCount) + 1;
 
     for (const checkpoint of checkpoints) {
       if (checkpoint.checkpoint_sequence > highestCheckpoint) {
@@ -8128,7 +8111,9 @@ export class AuditLog {
 
       const resolverVerified = await this.verifyCheckpointRecordSignature(
         checkpoint,
-        findings
+        findings,
+        passSignerCache,
+        useCache
       );
       if (resolverVerified && checkpoint.checkpoint_kind === "audit-checkpoint") {
         resolverVerifiedSequences.add(checkpoint.checkpoint_sequence);
@@ -8164,7 +8149,9 @@ export class AuditLog {
    */
   private async verifyCheckpointRecordSignature(
     checkpoint: AuditCheckpointRecord,
-    findings: AuditIntegrityFinding[]
+    findings: AuditIntegrityFinding[],
+    passSignerCache?: Map<string, Promise<AuditCheckpointKeyResolution>>,
+    useCache = false
   ): Promise<boolean> {
     if (checkpoint.unsigned) return false;
     if (!checkpoint.signer_kid || !checkpoint.signature) {
@@ -8178,11 +8165,14 @@ export class AuditLog {
 
     let resolution: AuditCheckpointKeyResolution;
     try {
-      resolution = await this.checkpointPublicKeyResolver(checkpoint.signer_kid);
+      let pending = passSignerCache?.get(checkpoint.signer_kid);
+      if (!pending) {
+        pending = Promise.resolve(this.checkpointPublicKeyResolver(checkpoint.signer_kid));
+        passSignerCache?.set(checkpoint.signer_kid, pending);
+      }
+      resolution = await pending;
     } catch {
-      // A resolver failure reads as "signer unknown" and surfaces as a
-      // finding below; it must never read as verified, and must never crash
-      // the load pass that the rest of the chain verification rides on.
+      // A resolver failure reads as "signer unknown" and surfaces as a finding below; never verified.
       resolution = undefined;
     }
     const resolvedPublicKeys = (
@@ -8216,15 +8206,11 @@ export class AuditLog {
         });
         return false;
       }
-      // Embedded-key self-check path (explicit opt-in only; see the doc
-      // comment for what "verified" means to the coverage predicates here).
       resolvedPublicKeys.push(embeddedPublicKey);
+      const basisKey = computeCheckpointTrustBasisKey(resolvedPublicKeys, true);
+      if (useCache && this.checkpointCache.isSignatureVerified(checkpoint, basisKey)) return true;
       const selfConsistent = resolvedPublicKeys.some((publicKey) =>
-        verifyCheckpointSignature(
-          checkpointPayload(checkpoint),
-          checkpoint.signature!,
-          publicKey
-        )
+        verifyCheckpointSignature(checkpointPayload(checkpoint), checkpoint.signature!, publicKey)
       );
       if (!selfConsistent) {
         findings.push({
@@ -8232,16 +8218,16 @@ export class AuditLog {
           sequence: checkpoint.checkpoint_sequence,
           message: `checkpoint signature mismatch at sequence ${checkpoint.checkpoint_sequence}`,
         });
+      } else if (useCache) {
+        this.checkpointCache.markSignatureVerified(checkpoint, basisKey);
       }
       return selfConsistent;
     }
 
+    const basisKey = computeCheckpointTrustBasisKey(resolvedPublicKeys, false);
+    if (useCache && this.checkpointCache.isSignatureVerified(checkpoint, basisKey)) return true;
     const valid = resolvedPublicKeys.some((publicKey) =>
-      verifyCheckpointSignature(
-        checkpointPayload(checkpoint),
-        checkpoint.signature!,
-        publicKey
-      )
+      verifyCheckpointSignature(checkpointPayload(checkpoint), checkpoint.signature!, publicKey)
     );
     if (!valid) {
       findings.push({
@@ -8251,6 +8237,7 @@ export class AuditLog {
       });
       return false;
     }
+    if (useCache) this.checkpointCache.markSignatureVerified(checkpoint, basisKey);
     return true;
   }
 
@@ -8307,7 +8294,8 @@ export class AuditLog {
   private async readCheckpointsWithCompleteness(
     kind: "audit-checkpoint" | "legacy-anchor",
     findings: AuditIntegrityFinding[],
-    sealedTipSequence = 0
+    sealedTipSequence = 0,
+    useCache = false
   ): Promise<{ records: AuditCheckpointRecord[]; complete: boolean }> {
     const records: AuditCheckpointRecord[] = [];
     let complete = true;
@@ -8322,22 +8310,21 @@ export class AuditLog {
       return { records, complete: false };
     }
 
-    for (const meta of metas) {
+    for await (const { meta, outcome } of readCheckpointBodies(
+      this.storage,
+      AUDIT_CHECKPOINT_NAMESPACE,
+      metas,
+      AUDIT_ENTRY_READ_CONCURRENCY
+    )) {
       const keySeq = parseCheckpointKeySequence(meta.key);
       const inSealedRegion =
         sealedTipSequence > 0 && keySeq !== null && keySeq <= sealedTipSequence;
       let raw: Uint8Array | null;
       try {
-        raw = await this.storage.read(AUDIT_CHECKPOINT_NAMESPACE, meta.key);
+        if (outcome.state === "faulted") throw outcome.error;
+        raw = outcome.raw;
       } catch (err) {
-        // F2: a sealed-region checkpoint the operator uid cannot open on an
-        // armed box (root-owned legacy file). The boundary MAC covers the
-        // sealed region — that MAC is the exemption's soundness argument —
-        // so skip it silently WITHOUT flipping completeness: the same
-        // argument that lets the routine load skip unreadable sealed
-        // entries. Anything else (a non-permission error, or an unreadable
-        // checkpoint ABOVE the sealed tip) is a real problem and fails
-        // closed, and makes this enumeration PARTIAL.
+        // F2: skip root-owned sealed-region checkpoints unreadable at operator uid without flipping completeness.
         if (inSealedRegion && isPermissionError(err)) {
           continue;
         }
@@ -8357,6 +8344,14 @@ export class AuditLog {
           message: `audit checkpoint ${meta.key} disappeared during load`,
         });
         continue;
+      }
+      const byteHash = useCache ? sha256Hex(raw) : undefined;
+      if (useCache && byteHash) {
+        const cachedRecord = this.checkpointCache.getParsed(meta.key, kind, byteHash);
+        if (cachedRecord) {
+          records.push(cachedRecord);
+          continue;
+        }
       }
       let parsed: unknown;
       try {
@@ -8401,13 +8396,11 @@ export class AuditLog {
         });
         continue;
       }
-      records.push(record);
+      records.push(useCache && byteHash ? this.checkpointCache.putParsed(meta.key, kind, byteHash, record) : record);
     }
 
     return {
-      records: records.sort(
-        (a, b) => a.checkpoint_sequence - b.checkpoint_sequence
-      ),
+      records: records.sort((a, b) => a.checkpoint_sequence - b.checkpoint_sequence),
       complete,
     };
   }

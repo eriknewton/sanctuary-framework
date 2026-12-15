@@ -298,6 +298,12 @@ document.addEventListener("click", function (ev) {
     state.mfp.findingId = action === "mfp-finding" ? tgt.getAttribute("data-finding-id") : null;
     rerender(); return;
   }
+  if (action === "toggle-block-inspect") {
+    const dest = tgt.getAttribute("data-dest") || "";
+    state.posture.inspectedBlockDest = state.posture.inspectedBlockDest === dest ? null : dest;
+    renderMain();
+    return;
+  }
   const itemId = tgt.getAttribute("data-item-id");
   const agentId = tgt.getAttribute("data-agent-id");
   const ruleId = tgt.getAttribute("data-rule-id");
@@ -353,6 +359,7 @@ document.addEventListener("click", function (ev) {
     const id = tgt.getAttribute("data-agent-id") || "";
     state.agentScope.selectedAgentId = id || null;
     state.approvals.filters.agent = "";
+    state.posture.inspectedBlockDest = null;
     resetApprovalConsent();
     state.agentScope.switcherOpen = false;
     // Scope the queue + ambient posture to the chosen agent and repaint

@@ -103,6 +103,7 @@ import type { CastleWallEventType } from "../castle-wall/audit/events.js";
 import { parseCastleWallSignedCanonicalBody } from "../castle-wall/audit-attribution.js";
 import { isMonitoringOriginDrop } from "../castle-wall/liveness/monitoring-origin.js";
 import { destinationHostOf, destinationIpOf, destinationPortOf, CONTROL_CHARS } from "../castle-wall/export/map.js";
+import { extractBlockedHourRowContext, type BlockedHourRowContext } from "./blocked-row-details.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -1081,7 +1082,7 @@ export interface BlockedActivity {
   unavailable_reason: string | null;
   today: number | null;
   hour: number | null;
-  hour_rows: Array<{ destination: string | null; captured_at: string }>;
+  hour_rows: Array<{ destination: string | null; captured_at: string } & BlockedHourRowContext>;
   hour_left_out: number | null;
   repeats_today: number | null;
   repeats_hour: number | null;
@@ -1406,7 +1407,7 @@ export async function buildAuditDigest(
   let todayBlocks = 0, hourBlocks = 0, repeatsToday = 0, repeatsHour = 0, hourSummaries = 0;
   let olderRepeatReports = 0;
   const oldestReadMs = observation.oldest === null ? NaN : parseIsoInstantWithOffset(observation.oldest) ?? NaN;
-  const recent: Array<{ destination: string | null; captured_at: string; at: number; sequence: number }> = [];
+  const recent: Array<{ destination: string | null; captured_at: string; context: BlockedHourRowContext; at: number; sequence: number }> = [];
   const repeats: Array<{ destination: string | null; count: number; last_at: string; at: number; sequence: number }> = [];
   // Both duplicate sets retain at most one key per query row and are discarded after this pass.
   const seenSummaries = new Set<string>();
@@ -1566,7 +1567,8 @@ export async function buildAuditDigest(
         if (blockedAt >= now - BLOCKED_HOUR_MS) {
           hourBlocks++;
           const sequence = typeof entry.details?.seq === "number" && Number.isSafeInteger(entry.details.seq) ? entry.details.seq : 0;
-          retainNewest(recent, { destination, captured_at: new Date(blockedAt).toISOString(), at: blockedAt, sequence }, BLOCKED_HOUR_LIMIT);
+          const context = extractBlockedHourRowContext(isRecord(bodyDetails) ? bodyDetails : undefined);
+          retainNewest(recent, { destination, captured_at: new Date(blockedAt).toISOString(), context, at: blockedAt, sequence }, BLOCKED_HOUR_LIMIT);
         }
       }
       // The widened read must not extend the existing rolling-window fields.
@@ -1651,7 +1653,7 @@ export async function buildAuditDigest(
   activity.older_repeat_reports = olderRepeatReports;
   if (activity.unavailable_reason === null) {
     activity.today = todayBlocks; activity.hour = hourBlocks;
-    activity.hour_rows = recent.map(({ destination, captured_at }) => ({ destination, captured_at }));
+    activity.hour_rows = recent.map(({ destination, captured_at, context }) => ({ destination, captured_at, ...context }));
     activity.hour_left_out = hourBlocks - recent.length;
     // Overflow cannot silently turn wall-reported repeats into an approximate integer.
     if (Number.isSafeInteger(repeatsToday) && Number.isSafeInteger(repeatsHour)) {

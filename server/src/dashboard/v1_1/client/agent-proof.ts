@@ -198,8 +198,8 @@ function renderOutboundConnections(d, overview, panel) {
     : !auditChainCheckCurrent(d, panel) ? "audit check not current"
     : !servedCount(d.kernel_blocks) || !servedCount(d.kernel_allows) ? "count not served" : null;
   const notEvaluated = function (why) {
-    const age = why === "audit check not current" ? '<span class="outbound-reason muted">last verified ' + escHtml(relTimeFromIso(d.window_end)) + '</span>' : '';
-    return overviewChip("unknown", "Not evaluated") + '<span class="outbound-reason muted">' + escHtml(why) + '</span>' + age;
+    const age = why === "audit check not current" ? ' <span class="outbound-reason muted">last verified ' + escHtml(relTimeFromIso(d.window_end)) + '</span>' : '';
+    return overviewChip("unknown", "Not evaluated") + ' <span class="outbound-reason muted">' + escHtml(why) + '</span>' + age;
   };
   // Continuing paths: Blocked needs the common gate; Allowed additionally needs exactly zero overrides.
   const allowedReason = reason || (!servedCount(d.kernel_allow_overrides) ? "override count not served"
@@ -240,7 +240,13 @@ function renderOutboundConnections(d, overview, panel) {
   const foot = overview ? '' : '<div class="evidence pm-foot"><span class="pm-fresh">' +
     (Number.isFinite(parseEvidenceTimestamp(d.window_end)) ? 'window closed ' + escHtml(relTimeFromIso(d.window_end)) : 'window not stated') +
     '</span><a class="pm-ev" href="/posture/evidence">Open the Evidence view &rarr;</a></div>';
-  return '<section class="card outbound-card"><h3>Outbound connections</h3>' + counts + windowLabel + destinations + foot + '</section>';
+  const body = counts + windowLabel + destinations + foot;
+  if (overview && digestFresh && (d.chain_verdict === "verified" || d.chain_verdict === "verified_suffix_only") &&
+      (d.window_incomplete_reason === "retention" || d.window_incomplete_reason === "read_limit")) {
+    const foldOpen = typeof state !== "undefined" && state && state.posture && state.posture.openFolds && state.posture.openFolds["outbound-24h"] ? " open" : "";
+    return '<section class="card outbound-card"><details class="outbound-fold" data-fold-key="outbound-24h"' + foldOpen + '><summary><span>24-hour rolling totals</span><span class="muted">partial 24h window on rotated log · live blocks shown above</span></summary><div class="outbound-fold-body"><h3>Outbound connections</h3>' + body + '</div></details></section>';
+  }
+  return '<section class="card outbound-card"><h3>Outbound connections</h3>' + body + '</section>';
 }
 
 // Must match BLOCKED_HOUR_LIMIT and BLOCKED_REPEAT_LIMIT in principal-policy/posture.ts.
@@ -298,30 +304,101 @@ function renderBlockedToday(d, panel) {
       (olderRepeatReports(a) ? '<br>' + escHtml(olderRepeatReports(a)) : ''), "#enforcement");
 }
 
+function groupBlockedHourRows(hourRows) {
+  const groups = [];
+  const byKey = Object.create(null);
+  hourRows.forEach(function (r, idx) {
+    const label = r.destination === null ? "destination not recorded" : r.destination;
+    const ts = parseEvidenceTimestamp(r.captured_at);
+    let g = byKey[label];
+    if (!g) {
+      g = { label: label, count: 0, latestAt: r.captured_at, latestMs: ts, firstIndex: idx, ips: [], protocols: [], uids: [], pids: [], rules: [], times: [] };
+      byKey[label] = g;
+      groups.push(g);
+    } else if (Number.isFinite(ts) && (!Number.isFinite(g.latestMs) || ts > g.latestMs)) {
+      g.latestMs = ts;
+      g.latestAt = r.captured_at;
+    }
+    g.count += 1;
+    if (g.times.length < 12) g.times.push({ at: ts, text: shortTime(r.captured_at), idx: idx });
+    if (typeof r.ip === "string" && r.ip && g.ips.indexOf(r.ip) < 0) g.ips.push(r.ip);
+    if (typeof r.protocol === "string" && r.protocol && g.protocols.indexOf(r.protocol) < 0) g.protocols.push(r.protocol.toUpperCase());
+    if (typeof r.uid === "number" && g.uids.indexOf(r.uid) < 0) g.uids.push(r.uid);
+    if (typeof r.pid === "number" && g.pids.indexOf(r.pid) < 0) g.pids.push(r.pid);
+    if (typeof r.rule_id === "string" && r.rule_id && g.rules.indexOf(r.rule_id) < 0) g.rules.push(r.rule_id);
+  });
+  groups.sort(function (a, b) {
+    const am = Number.isFinite(a.latestMs) ? a.latestMs : -Infinity;
+    const bm = Number.isFinite(b.latestMs) ? b.latestMs : -Infinity;
+    return bm !== am ? bm - am : a.firstIndex - b.firstIndex;
+  });
+  groups.forEach(function (g) {
+    g.times = g.times.sort(function (a, b) {
+      const am = Number.isFinite(a.at) ? a.at : -Infinity;
+      const bm = Number.isFinite(b.at) ? b.at : -Infinity;
+      return bm !== am ? bm - am : a.idx - b.idx;
+    }).map(function (t) { return t.text; });
+  });
+  return groups;
+}
+
+function renderBlockedInspectDrawer(g) {
+  const ruleLine = g.rules.length
+    ? 'Denied by policy rule <code>' + escHtml(g.rules.join(", ")) + '</code>'
+    : 'No allow rule matched (not on the signed egress allowlist, or rule ID not recorded)';
+  const hasNonTcp = g.protocols.some(function (p) { return p !== "TCP"; });
+  const dropBasis = hasNonTcp
+    ? "0 bytes (dropped by the OS kernel socket filter before transmission)"
+    : "0 bytes (blocked in the OS kernel before TCP/TLS handshake)";
+  const originParts = [];
+  if (g.protocols.length) originParts.push('Protocol: <strong>' + escHtml(g.protocols.join(", ")) + '</strong>');
+  if (g.ips.length) originParts.push('Resolved IP: <span class="mono">' + escHtml(g.ips.slice(0, 4).join(", ")) + (g.ips.length > 4 ? " (+" + (g.ips.length - 4) + ")" : "") + '</span>');
+  if (g.uids.length) originParts.push('Origin UID: <span class="mono">' + escHtml(g.uids.join(", ")) + '</span>');
+  if (g.pids.length) originParts.push('Process PID: <span class="mono">' + escHtml(g.pids.slice(0, 4).join(", ")) + (g.pids.length > 4 ? " (+" + (g.pids.length - 4) + ")" : "") + '</span>');
+  const originHtml = originParts.length ? originParts.join(" · ") : "Kernel socket filter verdict (pre-handshake)";
+  return '<tr class="blocked-inspect-row"><td colspan="4"><div class="blocked-inspect-box">' +
+    '<div class="bi-line"><strong>Payload sent:</strong> ' + dropBasis + '</div>' +
+    '<div class="bi-line"><strong>Why blocked:</strong> ' + ruleLine + '</div>' +
+    '<div class="bi-line"><strong>Socket metadata:</strong> ' + originHtml + '</div>' +
+    '<div class="bi-line muted"><strong>Captured attempts (' + escHtml(g.count) + '):</strong> ' + escHtml(g.times.join(", ")) + (g.count > g.times.length ? " …" : "") + '</div>' +
+  '</div></td></tr>';
+}
+
 function renderBlockedActivity(d, panel) {
   const reason = blockedActivityReason(d, panel);
   const a = d && d.blocked_activity;
   const heading = '<section class="card blocked-hour"><div class="card-head-row"><h3>Blocked in the last hour</h3><a href="#enforcement">all outbound connections</a></div>';
-  const withheld = function (why) { return heading + overviewChip("unknown", "Not evaluated") + '<p>' + escHtml(why) + '</p></section>'; };
+  const withheld = function (why) { return heading + overviewChip("unknown", "Not evaluated") + ' <p>' + escHtml(why) + '</p></section>'; };
   if (reason) return withheld(reason);
-  // Served counts must reconcile with the bounded rows; an omitted left-out count is never silently discarded.
   if (!Array.isArray(a.hour_rows) || a.hour_rows.length > BLOCKED_HOUR_LIMIT || a.hour_rows.length + a.hour_left_out !== a.hour ||
       !a.hour_rows.every(function (r) { return r && (r.destination === null || typeof r.destination === "string") && Number.isFinite(parseEvidenceTimestamp(r.captured_at)); })) return withheld("served destination values disagree");
-  const rows = a.hour_rows.map(function (r) { return '<tr><td>' + escHtml(r.destination === null ? "destination not recorded" : r.destination) + '</td><td>' + escHtml(shortTime(r.captured_at)) + '</td></tr>'; }).join("");
-  let repeats = (wallRepeats(a.repeats_hour) ? '<p>' + escHtml(wallRepeats(a.repeats_hour)) + '</p>' : '') +
-    (olderRepeatReports(a) ? '<p>' + escHtml(olderRepeatReports(a)) + '</p>' : '');
+  const groups = groupBlockedHourRows(a.hour_rows);
+  const inspected = typeof state !== "undefined" && state && state.posture ? state.posture.inspectedBlockDest : null;
+  const rows = groups.map(function (g) {
+    const isOpen = inspected === g.label;
+    const countCell = g.count > 1 ? '<span class="blocked-count-pill">&times;' + escHtml(g.count) + '</span>' : '<span class="muted">1</span>';
+    return '<tr><td class="mono">' + escHtml(g.label) + '</td><td>' + countCell + '</td><td class="mono muted">' + escHtml(shortTime(g.latestAt)) + '</td>' +
+      '<td class="actions"><button type="button" class="btn btn-sm" data-action="toggle-block-inspect" data-dest="' + escHtml(g.label) + '" aria-expanded="' + (isOpen ? "true" : "false") + '">' + (isOpen ? "Hide" : "Inspect") + '</button></td></tr>' +
+      (isOpen ? renderBlockedInspectDrawer(g) : '');
+  }).join("");
+  const repeatSummaryText = wallRepeats(a.repeats_hour);
+  let repeats = (olderRepeatReports(a) ? '<p class="muted">' + escHtml(olderRepeatReports(a)) + '</p>' : '');
   if (servedCount(a.repeats_hour) && servedCount(a.repeats_left_out) && Array.isArray(a.repeat_rows) &&
       a.repeat_rows.length <= BLOCKED_REPEAT_LIMIT && a.repeat_rows.every(function (r) { return r && servedCount(r.count) && r.count > 0 &&
-        (r.destination === null || typeof r.destination === "string") && Number.isFinite(parseEvidenceTimestamp(r.last_at)); })) {
-    repeats += (a.repeat_rows.length ? '<p class="muted">The wall groups repeats by address, so a name is only the first one it saw there. A run counts by its last time.</p>' + '<table class="overview-table repeat-table"><thead><tr><th>Destination</th><th>Repeats</th><th>Last time</th></tr></thead><tbody>' +
-        a.repeat_rows.map(function (r) { return '<tr><td>' + escHtml(r.destination === null ? "destination not recorded" : r.destination) + '</td><td>' + escHtml(r.count) + '</td><td>' + escHtml(shortTime(r.last_at)) + '</td></tr>'; }).join("") + '</tbody></table>' : '') +
-      (a.repeats_left_out > 0 ? '<p>' + escHtml(a.repeats_left_out) + ' more repeat rows left out</p>' : '');
+        (r.destination === null || typeof r.destination === "string") && Number.isFinite(parseEvidenceTimestamp(r.last_at)); }) && a.repeat_rows.length) {
+    const repeatTable = '<table class="overview-table repeat-table"><thead><tr><th>Address</th><th>Repeats</th><th>Last time</th></tr></thead><tbody>' +
+      a.repeat_rows.map(function (r) { return '<tr><td class="mono">' + escHtml(r.destination === null ? "destination not recorded" : r.destination) + '</td><td>' + escHtml(r.count) + '</td><td class="mono muted">' + escHtml(shortTime(r.last_at)) + '</td></tr>'; }).join("") + '</tbody></table>' +
+      (a.repeats_left_out > 0 ? '<p class="muted">' + escHtml(a.repeats_left_out) + ' more repeat rows left out</p>' : '');
+    const repeatsOpen = typeof state !== "undefined" && state && state.posture && state.posture.openFolds && state.posture.openFolds["blocked-repeats"] ? " open" : "";
+    repeats = '<details class="blocked-repeats-fold" data-fold-key="blocked-repeats"' + repeatsOpen + '><summary>' + escHtml(repeatSummaryText || (a.repeats_hour + " coalesced repeats")) + '</summary>' + repeatTable + '</details>' + repeats;
+  } else if (repeatSummaryText) {
+    repeats = '<p class="muted">' + escHtml(repeatSummaryText) + '</p>' + repeats;
   }
-  return heading + (a.hour > 0 ? '<p>' + escHtml(a.hour) + (a.hour === 1 ? ' block' : ' blocks') +
-      (a.hour_left_out > 0 ? '; showing the newest ' + escHtml(a.hour_rows.length) + ', ' + escHtml(a.hour_left_out) + ' left out' : '') + '</p>' : '') +
-    '<p class="muted">' + escHtml(blockedActivityPeriod(a, a.hour_counted_since)) + '</p>' +
-    (rows ? '<div class="overview-table-scroll"><table class="overview-table blocked-hour-table"><thead><tr><th>Destination</th><th>Capture time</th></tr></thead><tbody>' + rows + '</tbody></table></div>' :
-      // Grouped or uncounted repeats are blocks too, so only their earned absence says there were none.
+  const summaryMeta = (a.hour > 0 ? '<strong>' + escHtml(a.hour) + (a.hour === 1 ? ' block' : ' blocks') + '</strong> across ' + escHtml(groups.length) + (groups.length === 1 ? ' destination' : ' destinations') +
+      (a.hour_left_out > 0 ? ' (newest ' + escHtml(a.hour_rows.length) + ' events grouped, ' + escHtml(a.hour_left_out) + ' left out)' : '') + ' · ' : '') +
+      escHtml(blockedActivityPeriod(a, a.hour_counted_since));
+  return heading + '<p class="muted">' + summaryMeta + '</p>' +
+    (rows ? '<div class="overview-table-scroll"><table class="overview-table blocked-hour-table"><thead><tr><th>Destination</th><th>Attempts</th><th>Latest</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>' :
       (a.repeats_hour !== 0 || a.older_repeat_reports > 0 ? '' : '<p>' + escHtml(a.hour_counted_since ? "No blocks in the records kept since " + shortTime(a.hour_counted_since) : "No blocks in the last hour") + '</p>')) + repeats + '</section>';
 }
 
@@ -418,8 +495,7 @@ function renderOverviewDecisionQueue() {
   if (!all.length) {
     // The same evidence bound as Approvals prevents a full or unrecognized page from claiming an empty queue.
     if (!evidence.earned) return '<section class="card"><div class="card-head-row"><h3>Needs your decision <span class="count-age">queue read ' + escHtml(sourceReadAge(HUB + "/inbox") || "now") + '</span></h3></div>' + evidence.emptyHtml + evidence.warning + '<a class="btn" href="#approvals">Open Approvals</a></section>';
-    return '<section class="card"><div class="card-head-row"><h3>Needs your decision <span class="count-age">0 of 0 · queue read ' + escHtml(sourceReadAge(HUB + "/inbox") || "now") + '</span></h3></div>' +
-      '<div class="overview-empty"><h3>No approvals waiting</h3><p>0 of 0 held operations are open. Queue read ' + escHtml(sourceReadAge(HUB + "/inbox") || "now") + '.</p><a class="btn" href="#activity">Open Evidence</a></div></section>';
+    return '<section class="card compact-decision-card"><div class="card-head-row"><h3>Needs your decision</h3><span class="muted">No approvals waiting · queue read ' + escHtml(sourceReadAge(HUB + "/inbox") || "now") + ' · <a href="#activity">Open Evidence</a></span></div>' + evidence.warning + '</section>';
   }
   // The card's recognized total covers only the served page, so a full page cannot present it as exact.
   return '<section class="card"><div class="card-head-row"><h3>Needs your decision <span class="count-age">showing ' + escHtml(shown.length) + ' of ' + escHtml(all.length) + (evidence.full ? '+' : '') + ' · ' + escHtml(oldestAge(all)) + '</span></h3>' +
@@ -461,7 +537,25 @@ function agentEnforcementChip(agent) { return agentVerdictChip(agentVerdictNow(a
 // The chip and its reason come from one verdict, so the word and the sentence describe the same instant.
 function agentEnforcementCell(agent) {
   const verdict = agentVerdictNow(agent);
-  return agentVerdictChip(verdict) + '<br><span class="muted">' + agentVerdictSentenceHtml(verdict) + '</span>';
+  return agentVerdictChip(verdict) + ' <div class="cell-sub muted">' + agentVerdictSentenceHtml(verdict) + '</div>';
+}
+
+function formatOwnerCellHtml(owner) {
+  if (!owner) return escHtml("No owner set");
+  if (/^[0-9a-f]{32}$/.test(owner)) {
+    return '<span class="mono" title="' + escHtml(owner) + '">' + escHtml(owner.slice(0, 8) + "…" + owner.slice(-4)) + '</span>';
+  }
+  return escHtml(owner);
+}
+
+function latestAgentActivityText(agent) {
+  const rosterMs = agent && agent.last_activity_at ? parseEvidenceTimestamp(agent.last_activity_at) : NaN;
+  const verdict = agentVerdictNow(agent);
+  const wallMs = verdict && Number.isFinite(verdict.evidenceAt) ? verdict.evidenceAt : NaN;
+  const bestMs = Number.isFinite(rosterMs) && Number.isFinite(wallMs)
+    ? Math.max(rosterMs, wallMs)
+    : Number.isFinite(wallMs) ? wallMs : rosterMs;
+  return Number.isFinite(bestMs) ? relTimeFromIso(new Date(bestMs).toISOString()) : "no activity reported";
 }
 
 function renderOverviewAgentsTable(agents, limit, offset) {
@@ -472,13 +566,12 @@ function renderOverviewAgentsTable(agents, limit, offset) {
   }
   const shown = roster.slice(offset || 0, (offset || 0) + pageLimit);
   const rows = shown.map(function (a) {
-    const owner = a.identity_id || "No owner set";
     const template = a.channel_template_id || "No template";
     const policyAge = loadedSourceReadAge(HUB + "/policies");
     return '<tr><td><a href="#agent-detail" data-action="open-agent" data-agent-id="' + escHtml(a.agent_id) + '">' + escHtml(a.agent_id) + '</a></td>' +
-      '<td>' + escHtml(owner) + '</td><td>' + escHtml(a.harness || "Unknown") + '</td><td>' + escHtml(template) + '</td>' +
-      '<td class="mono"><a href="#agent-detail" data-action="open-agent" data-agent-id="' + escHtml(a.agent_id) + '">View reach</a><br><span class="muted">' + escHtml((a.policy_id || "policy Unknown") + (policyAge ? " · policy read " + policyAge : "")) + '</span></td>' +
-      '<td>' + agentEnforcementCell(a) + '</td><td>' + agentStateChip(a) + '</td><td>' + escHtml(agentBudgetText(a)) + '</td><td class="mono muted">' + escHtml(a.last_activity_at ? relTimeFromIso(a.last_activity_at) : "no activity reported") + '</td></tr>';
+      '<td>' + formatOwnerCellHtml(a.identity_id) + '</td><td>' + escHtml(a.harness || "Unknown") + '</td><td>' + escHtml(template) + '</td>' +
+      '<td class="mono"><a href="#agent-detail" data-action="open-agent" data-agent-id="' + escHtml(a.agent_id) + '">View reach</a> <div class="cell-sub muted">' + escHtml((a.policy_id || "policy Unknown") + (policyAge ? " · policy read " + policyAge : "")) + '</div></td>' +
+      '<td>' + agentEnforcementCell(a) + '</td><td>' + agentStateChip(a) + '</td><td>' + escHtml(agentBudgetText(a)) + '</td><td class="mono muted">' + escHtml(latestAgentActivityText(a)) + '</td></tr>';
   }).join("");
   return '<section class="card"><div class="card-head-row"><h3>Agents <span class="n">showing ' + escHtml(shown.length) + ' of ' + escHtml(roster.length) + ' · <a href="#agents">all agents</a></span></h3><span class="count-age">Reach (allowed of requested)' + (loadedSourceReadAge(HUB + "/policies") ? ' · policy read ' + escHtml(loadedSourceReadAge(HUB + "/policies")) : '') + '</span></div>' +
     '<div class="overview-table-scroll"><table class="overview-table overview-table-agents"><thead><tr><th>Agent</th><th>Owner</th><th>Harness</th><th>Policy template</th><th>Reach (allowed of requested)</th><th>Enforcement</th><th>State</th><th>Budget</th><th>Last activity</th></tr></thead><tbody>' + rows + '</tbody></table></div></section>';

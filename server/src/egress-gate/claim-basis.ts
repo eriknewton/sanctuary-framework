@@ -1964,9 +1964,7 @@ export const CLAIM_SITES: Record<ClaimSiteId, ClaimSiteDeclaration> = {
  * not a count.
  */
 export const CLAIM_LITERAL_COUNTS: Readonly<Record<string, number>> = {
-  // account-name-policy.ts (2026-08-15, G6): the shared zero-dependency
-  // account-name contract (charset regex + reserved set + the WIDEN decision
-  // record). Prose and constants only; no claim-shaped booleans.
+  // account-name-policy.ts: pure charset/reserved-set policy constants; no claim-shaped booleans.
   [`${CW}/account-name-policy.ts`]: 0,
   [`${CW}/account.ts`]: 1,
   [`${CW}/agent-stop.ts`]: 0,
@@ -1974,18 +1972,14 @@ export const CLAIM_LITERAL_COUNTS: Readonly<Record<string, number>> = {
   [`${CW}/egress.ts`]: 5,
   [`${CW}/exclusive-arm.ts`]: 3,
   [`${CW}/exclusive-unprotect.ts`]: 4,
-  // fortress-custody.ts (2026-07-31): the single hit is the literal-true
-  // early return in `isSafeManifestRelPath` for the "." root path -- a pure
-  // path-shape validator, not a protection claim. The repair/normalize
-  // outcomes report COUNTS (repaired/skipped/vanished), never claim-shaped
-  // booleans.
+  // fortress-custody.ts: 1 literal-true in `isSafeManifestRelPath(".")` (path-shape check); repair reports counts only.
   [`${CW}/fortress-custody.ts`]: 1,
   [`${CW}/harness-argv.ts`]: 1,
+  // hermes-config-rehome.ts: 2 ENOENT predicates, 1 file-changed return after durable writeFileCustody, 1 JSDoc note.
+  [`${CW}/hermes-config-rehome.ts`]: 4,
   [`${CW}/index.ts`]: 0,
   [`${CW}/liveness-probe.ts`]: 0,
-  // lockfile.ts round-4 C1: `isEgressLockHolderAlive` returns a truthy
-  // pid-liveness probe result for the lock-holder description; not a
-  // protection claim.
+  // lockfile.ts round-4 C1: `isEgressLockHolderAlive` pid-liveness probe for lock-holder description.
   [`${CW}/lockfile.ts`]: 1,
   // operator-twin.ts (F-GATEWAY-TWIN): every counted literal is a launchd
   // STATUS READBACK, not a protection claim -- `known/installed/running:

@@ -127,7 +127,6 @@ function renderPostureScreen() {
       posturePanelContent(home, "digest", renderOutboundConnections(digest, true, home.panels?.digest)),
       auditVerificationNote(home),
       posturePanelContent(home, "agents_roster", renderOverviewAgentsTable()),
-      '<p class="muted">Overview values come directly from served posture, approval and roster reads.</p>',
     '</section>'
   ].join("");
 }

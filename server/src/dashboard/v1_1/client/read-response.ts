@@ -19,10 +19,10 @@ export const script = String.raw`function readResponse(url, init, deadlineMs, ge
     // A steady read keeps the original expiry timer so retained evidence cannot gain a longer lifetime.
     if (!refreshing) clearSealFreshnessTimer(url);
     source.lastReadAt = Date.now();
-    // A steady read retains loaded controls until its result arrives; timer feedback must not move decision targets.
+    // A steady read retains loaded controls until its result arrives; avoid flashing on background poll start.
     source.refreshing = refreshing === true && source.state === "state_LOADED";
-    if (!source.refreshing) source.state = "state_LOADING";
-    source.error = null; rerender();
+    source.error = null;
+    if (!source.refreshing) { source.state = "state_LOADING"; rerender(); }
   }
   const controller = new AbortController();
   const startedAt = Date.now();
