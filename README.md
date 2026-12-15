@@ -386,7 +386,7 @@ The substrate enforces rights that normally only ship to enterprises with dedica
 - **Data.** State in Sanctuary's encrypted stores is encrypted at rest. Inference providers receive content sent to them; host compromise is outside that confidentiality guarantee.
 - **Portability.** Export paths are available; complete exit portability remains partial in the Assurance Matrix.
 - **Attestation.** Signed records authenticate assertions; audit completeness and tamper evidence remain partial in the Assurance Matrix (**IC-05**).
-- **Exit.** Keys, state, reputation, and commitments are yours to move, copy, or keep offline through the shipped paths, with complete exit portability remaining partial in the Assurance Matrix.
+- **Exit.** Keys and state are yours to move, copy, or keep offline through the shipped export paths, with complete exit portability remaining partial in the Assurance Matrix.
 
 ---
 
@@ -427,7 +427,7 @@ pip install concordia-protocol
 Sanctuary builds on standard cryptographic and identity primitives:
 
 - **Identity:** W3C `did:key` (Ed25519 multibase `base58btc`).
-- **Cryptography:** Ed25519, Ristretto255, HKDF-SHA256, Argon2id, and AES-256-GCM today; hybrid Ed25519 + ML-DSA (FIPS 204) post-quantum signatures and hardware-backed custody on the roadmap.
+- **Cryptography:** Ed25519, Ristretto255, HKDF-SHA256, Argon2id, and AES-256-GCM in operational use today; hybrid Ed25519 + ML-DSA (FIPS 204) primitives exist in `crypto-suite-registry`, with operational post-quantum signing and hardware-backed custody on the roadmap.
 - **Agent transport:** Model Context Protocol (MCP).
 
 ---

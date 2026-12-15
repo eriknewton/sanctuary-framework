@@ -16,7 +16,7 @@ Capability bounds are recorded in the [Assurance Matrix](https://github.com/erik
 | **Custody.** State in Sanctuary's encrypted stores under operator-controlled credentials | **State encryption: proven by tests.** Hardware-backed key custody and host-compromise confidentiality are unproven. Inference providers receive the data sent to them. |
 | **The gate.** Operator policy loaded at startup; denial responses conceal rules, while an approved `principal_policy_view` call discloses them | **Proven by software tests.** Tests cover approval gating and fail-closed channel behavior. No installed operator-surface approval drill is recorded. |
 | **The record.** Hash-chained audit of calls routed through Sanctuary | **Partial.** Audit completeness and tamper evidence remain partial; see the Assurance Matrix (IC-05). |
-| **Exit.** Export and import of keys, state, memory and reputation | **Partial.** Complete exit portability remains partial; see the Assurance Matrix (IC-07, IC-08, IC-09). |
+| **Exit.** Export and import of keys, state, and memory | **Partial.** Complete exit portability remains partial; see the Assurance Matrix (IC-07, IC-08, IC-09). |
 
 ## Install and verify
 
@@ -103,7 +103,7 @@ Sanctuary supports host-local custody with explicit recovery:
 
 The Principal Policy is the human-controlled, agent-immutable configuration that gates operations through a three-tier approval system within the cooperative MCP layer. It sits between the MCP router and every tool handler. No tool call routed through Sanctuary can bypass it.
 
-**Tier 1: Always requires approval.** High-risk operations like `state_export`, `state_import`, `identity_rotate`, and `reputation_import` always require explicit human approval before execution.
+**Tier 1: Always requires approval.** High-risk operations like `state_export`, `state_import`, `identity_rotate`, and `sdw_export` always require explicit human approval before execution.
 
 **Tier 2: Behavioral anomaly detection.** The system tracks a behavioral baseline (namespaces accessed, counterparties seen, signing frequency, read patterns). Configured deviations can trigger approval. The detector does not establish whether an agent is compromised.
 
@@ -136,7 +136,7 @@ Once connected, your agent has access to these selected foundational tools, orga
 | Tool | Description |
 |------|-------------|
 | `sanctuary/exec_attest` | Environment attestation with sovereignty assessment |
-| `sanctuary/monitor_health` | Sanctuary Health Report (all four capability surfaces) |
+| `sanctuary/monitor_health` | Sanctuary Health Report across active capability surfaces |
 | `sanctuary/monitor_audit_log` | Query the sovereignty audit log |
 | `sanctuary/principal_policy_view` | View the current Principal Policy (read-only; Tier 1) |
 | `sanctuary/principal_baseline_view` | View the behavioral baseline profile (read-only; Tier 1) |
@@ -154,41 +154,21 @@ Once connected, your agent has access to these selected foundational tools, orga
 | `sanctuary/zk_range_prove` | Prove a value is in [min, max] without revealing it |
 | `sanctuary/zk_range_verify` | Verify a ZK range proof |
 
-### Verifiable Reputation
+### Agent-Native Memory and Introspection
 | Tool | Description |
 |------|-------------|
-| `sanctuary/reputation_record` | Record signed interaction attestation (weighted by the signer's verification tier; self-attested and unverified signers are capped) |
-| `sanctuary/reputation_query` | Query aggregated reputation data |
-| `sanctuary/reputation_query_weighted` | Query weighted reputation |
-| `sanctuary/reputation_export` | Export portable reputation bundle (Tier 1) |
-| `sanctuary/reputation_import` | Import bundle with signature verification (Tier 1) |
-| `sanctuary/bootstrap_create_escrow` | Create escrow for trust bootstrapping |
-| `sanctuary/bootstrap_provide_guarantee` | Principal signs guarantee for agent (Tier 1) |
-| `sanctuary/handshake_initiate` | Start a sovereignty handshake |
-| `sanctuary/handshake_respond` | Respond to incoming handshake |
-| `sanctuary/handshake_complete` | Complete handshake (initiator side) |
-| `sanctuary/handshake_status` | Check handshake session status |
-
-### Federation (MCP-to-MCP)
-| Tool | Description |
-|------|-------------|
-| `sanctuary/federation_peers` | List, register, or remove federation peers |
-| `sanctuary/federation_trust_evaluate` | Evaluate trust level for a federation peer |
-| `sanctuary/federation_status` | Federation subsystem status |
-
-### Concordia Bridge
-| Tool | Description |
-|------|-------------|
-| `sanctuary/bridge_commit` | Bind a Concordia negotiation outcome to a Sanctuary commitment |
-| `sanctuary/bridge_verify` | Verify a bridge commitment against a revealed outcome |
-| `sanctuary/bridge_attest` | Record a negotiation as a reputation attestation |
+| `sanctuary/sanctuary_remember` | Save a value into encrypted fortress memory under the bound session identity |
+| `sanctuary/sanctuary_recall` | Read or search encrypted fortress memory |
+| `sanctuary/sanctuary_forget` | Delete an entry from encrypted fortress memory (Tier 1) |
+| `sanctuary/sanctuary_who_am_i` | Report the session's bound identity and attribution mode |
+| `sanctuary/sanctuary_active_protections` | Report active cooperative gates and local posture bounds |
+| `sanctuary/sanctuary_help` | Recommend the appropriate Sanctuary tool for a stated intent |
+| `sanctuary/sdw_export` | Export an encrypted, signed Sovereign Data Warehouse archive (Tier 1) |
 
 ### Meta
 | Tool | Description |
 |------|-------------|
-| `sanctuary/manifest` | Sanctuary Interface Manifest (SIM); machine-readable capabilities |
-| `sanctuary/shr_generate` | Generate signed, machine-readable sovereignty health report |
-| `sanctuary/shr_verify` | Verify a counterparty's SHR |
+| `sanctuary/manifest` | Sanctuary Interface Manifest (SIM); machine-readable capabilities and bounds |
 | `sanctuary/sovereignty_audit` | Score your setup 0-100 across security, isolation, and privacy from live configuration |
 
 ## Configuration
@@ -221,11 +201,6 @@ Sanctuary's enforcement claims and their bounds are recorded in the Assurance Ma
 - Destination allowlists constrain which destinations are reachable. They do not constrain what an allowed flow carries.
 - The macOS drill showed the agent account blocked on a destination outside its allowlist: one host, one OS version, signed extension installed and armed
 
-**Sentinels observation (shipped; observation only):**
-- Process introspection via auditd-tail fallback and syscall-observation scaffolding; the eBPF probe loader is a placeholder today
-- Behavioral baselining with anomaly detection
-- Anomalies surface via OS notifications, not blocks
-
 **Charter cooperative primitives (cooperative MCP additive surface):**
 - AES-256-GCM authenticated encryption with unique 12-byte IVs (NIST SP 800-38D)
 - Ed25519 keypairs for identity and signing
@@ -236,36 +211,29 @@ Sanctuary's enforcement claims and their bounds are recorded in the Assurance Ma
 - Private keys never appear in any MCP tool response
 - Verified reads cover integrity and rollback checks; complete rollback resistance remains partial
 - Principal Policy gates every MCP call Sanctuary executes or forwards (three-tier approval)
-- Behavioral baseline flags configured deviations for operator approval
+- Behavioral baseline flags configured deviations for operator approval (it does not establish whether an agent is compromised)
 - Stderr is informational and deny-only; decision-ready Tier 1 approval requires an authenticated configured approval channel
-
-**Heralds cross-castle accountability:**
-- Concordia receipts for cross-castle commitments
-- Verascore reputation aggregating across operators
-- Portable reputation bundles for cross-platform portability
 - Hash-chained audit assurance remains partial; see the Assurance Matrix (**IC-05**)
 
 ## Architecture: the Castle
 
 Sanctuary's enforcement model is the Castle Architecture: an OS-imposed perimeter (**Castle Wall**) paired with a cooperative MCP custody, policy, and audit substrate (**Charter**).
 
-**Castle Wall: the perimeter.** OS-level egress enforcement at the operator-external boundary. Captured macOS evidence covers the installed and armed signed Network Extension: a signed operator policy with a proven per-uid allow/deny demonstration that survives attended reboot cycles, one host, one OS version. On Ubuntu 24.04 (x86-64), a fresh install of the separate Castle Wall Linux 0.1.0-1 package (a GitHub pre-release, not part of the npm package) enforces a signed operator policy per user account: blocked destinations stay blocked and allowed ones connect, through five reboots, on three fresh servers, with the evidence checked by two independent reviewers. Fault-injection witnesses, a real-agent harness, and every other distribution or architecture remain unproven. Windows is roadmapped. Within the proven scope, the drill showed the agent account blocked on a destination outside its allowlist and reaching the destination on it, while the operator account was unaffected. Traffic to an allowed destination is not inspected.
+**Castle Wall: the perimeter.** OS-level egress enforcement at the operator-external boundary. Captured macOS evidence covers the installed and armed signed Network Extension: a signed operator policy with a proven per-uid allow/deny demonstration that survives attended reboot cycles, one host, one OS version (not an audited per-rule, per-flow trail). On Ubuntu 24.04 (x86-64), a fresh install of the separate Castle Wall Linux 0.1.0-1 package (a GitHub pre-release, not part of the npm package) enforces a signed operator policy per user account: blocked destinations stay blocked and allowed ones connect, through five reboots, on three fresh servers, with the evidence checked by two independent reviewers. Fault-injection witnesses, a real-agent harness, and every other distribution or architecture remain unproven. Windows is roadmapped. Within the proven scope, the drill showed the agent account blocked on a destination outside its allowlist and reaching the destination on it, while the operator account was unaffected. Traffic to an allowed destination is not inspected.
 
-**Charter: the cooperative substrate.** The additive cooperative MCP surface for compliant agents: encrypted state at rest, hash-chained audit with signed checkpoint bounds, three-tier Principal Policy approval gates, behavioral baseline tracking, selective disclosure commitments, and optional Concordia receipt and Verascore reputation hooks (both off by default; neither repository imports the other). Compliant agents that route through Sanctuary's MCP get the full cooperative surface; non-compliant agents still meet the Castle Wall where it is installed and armed.
+**Charter: the cooperative substrate.** The additive cooperative MCP surface for compliant agents: encrypted state and signed memory at rest, hash-chained audit with signed checkpoint bounds (`partial` in the Assurance Matrix, **IC-05**), three-tier Principal Policy approval gates, behavioral baseline tracking, and selective disclosure commitments. Compliant agents that route through Sanctuary's MCP get the cooperative surface; non-compliant agents still meet the Castle Wall where it is installed and armed. External protocols such as Concordia Protocol (commitment receipts) and Verascore (portable reputation) live in separate repositories; neither is required by Sanctuary and neither repository imports Sanctuary.
 
 The castle must be both real and usable: enforcement at the wall, approval requests when policy requires them, default-deny outbound with operator-set allow rules, and a cooperative MCP path that stays additive. The runtime sees a normal operating environment with constrained egress; nothing internal is sandboxed.
 
 ## Capability surfaces
 
-Within the cooperative MCP layer (Charter), Sanctuary exposes four capability surfaces. These are the tool-level primitives compliant agents call.
+Within the cooperative MCP layer (Charter), Sanctuary exposes three core capability surfaces plus agent-native convenience and memory tools:
 
-**Cognitive Sovereignty.** State written into Sanctuary's encrypted stores is encrypted at rest with AES-256-GCM. Harness files, policy/configuration, backups, and explicit plaintext exports have separate handling. Keys are participant-held. Identity is Ed25519-based with DID support. Verified reads cover integrity and rollback checks; complete rollback resistance remains partial.
+**Cognitive Sovereignty.** State written into Sanctuary's encrypted stores is encrypted at rest with AES-256-GCM. Harness files, policy/configuration, backups, and explicit plaintext exports have separate handling. Keys are participant-held. Identity is Ed25519-based with `did:key` support. Verified reads cover integrity and rollback checks; complete rollback resistance remains partial.
 
-**Operational Isolation.** Environment attestation, encrypted audit log, and Principal Policy: a human-controlled, agent-immutable approval system that gates high-risk operations alongside behavioral-baselining signals.
+**Operational Isolation.** Environment attestation, encrypted audit log (`partial`, **IC-05**), and Principal Policy: a human-controlled, agent-immutable approval system that gates high-risk operations alongside behavioral-baselining signals (configured deviation triggers for human review; behavioral baselining does not establish whether an agent is compromised, and kernel/eBPF syscall enforcement is not claimed).
 
 **Selective Disclosure.** SHA-256 commitments, Pedersen commitments on Ristretto255, zero-knowledge proofs of knowledge (Schnorr/Fiat-Shamir), and ZK range proofs (bit-decomposition with CDS OR-proofs). Disclosure policies define what information flows where.
-
-**Verifiable Reputation.** Signed attestations (EAS-compatible) with sovereignty-gated tiers. Stored scoring uses authenticated signer attribution, capped at self-attested or unverified weights. Counterparty posture does not establish the signer's weight. Export/import for cross-platform portability.
 
 ## Operator experience
 
