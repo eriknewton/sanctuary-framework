@@ -51,7 +51,7 @@ The passphrase stays in the platform credential store. Do not put a passphrase o
 
 ## Platform bounds
 
-On macOS, the Castle Wall enforces a signed operator policy with a clean per-uid allow/deny demonstration that survives attended reboot cycles, captured on one host and one OS version with a Dev-ID-signed and notarized binary; it is not an audited per-rule, per-flow trail. On Ubuntu 24.04 (x86-64), a fresh install of the separate Castle Wall Linux 0.1.0-1 package (a GitHub pre-release, not part of the npm package) enforces a signed operator policy per user account: blocked destinations stay blocked and allowed ones connect, through five reboots, on three fresh servers, with the evidence checked by two independent reviewers. Fault-injection witnesses, a real-agent harness, and every other distribution or architecture remain unproven. Windows is roadmapped. This npm package installs the cooperative surface (keys, state, gates, record, dashboard) on every platform it supports; the wall is armed separately, through the signed macOS app and extension or the Linux package the matrix row cites.
+On macOS, the Castle Wall enforces a signed operator policy with a clean per-uid allow/deny demonstration that survives attended reboot cycles, captured on one host and one OS version with a Dev-ID-signed and notarized binary; it is not an audited per-rule, per-flow trail. On Ubuntu 24.04 (x86-64), a fresh install of the separate Castle Wall Linux 0.1.0-1 package (a GitHub pre-release, not part of the npm package) enforces a signed operator policy per user account: blocked destinations stay blocked and allowed ones connect, through five reboots, on three fresh servers, with the evidence checked by two independent reviewers. Fault-injection witnesses, a real-agent harness, and every other distribution or architecture remain unproven. On Windows, OS egress enforcement is roadmapped; read-only custody may open an already-enveloped fortress with an available credential, while custody creation, migration, rekey, reset, `restore-attest`, and install readiness fail closed until a crash-recoverable cross-process lock is implemented. This npm package installs the cooperative surface (keys, state, gates, record, dashboard) on macOS and Linux (with the Windows read-only custody bound above); the wall is armed separately, through the signed macOS app and extension or the Linux package the matrix row cites.
 
 ## Evidence
 
@@ -158,7 +158,7 @@ Once connected, your agent has access to these selected foundational tools, orga
 | Tool | Description |
 |------|-------------|
 | `sanctuary/sanctuary_remember` | Save a value into encrypted fortress memory under the bound session identity |
-| `sanctuary/sanctuary_recall` | Read or search encrypted fortress memory |
+| `sanctuary/sanctuary_recall` | Read an entry from encrypted fortress memory |
 | `sanctuary/sanctuary_forget` | Delete an entry from encrypted fortress memory (Tier 1) |
 | `sanctuary/sanctuary_who_am_i` | Report the session's bound identity and attribution mode |
 | `sanctuary/sanctuary_active_protections` | Report active cooperative gates and local posture bounds |
