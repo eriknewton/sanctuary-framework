@@ -15,8 +15,12 @@ import {
   buildValidatedMicrovmLaunchPlan,
   type VirtioFsMountInput,
 } from "../castle-wall/microvm/index.js";
-import { describeUntrusted } from "../errors/index.js";
-import { FORTRESS_FLAG_USAGE_EXIT_CODE, consumeFlagValue } from "./argv.js";
+import {
+  FORTRESS_FLAG_USAGE_EXIT_CODE,
+  argvTokenForDisplay,
+  consumeFlagValue,
+  consumeFlagValues,
+} from "./argv.js";
 
 export interface CastleWallMicrovmCliOptions {
   argv: string[];
@@ -60,36 +64,18 @@ function collectRepeatedShares(
   flag: "--ro-share" | "--rw-share",
   readOnly: boolean,
 ): { argv: string[]; mounts: VirtioFsMountInput[]; error?: string } {
-  const remaining: string[] = [];
+  const consumed = consumeFlagValues(argv, flag);
+  if (consumed.error) {
+    return { argv, mounts: [], error: consumed.error };
+  }
   const mounts: VirtioFsMountInput[] = [];
-  const eqPrefix = `${flag}=`;
-
-  for (let i = 0; i < argv.length; i++) {
-    const token = argv[i]!;
-    let rawSpec: string | undefined;
-    if (token === flag) {
-      const next = argv[i + 1];
-      if (!next || next.startsWith("-")) {
-        return { argv, mounts: [], error: `${flag} requires a <tag:/abs/path> value` };
-      }
-      rawSpec = next;
-      i += 1;
-    } else if (token.startsWith(eqPrefix)) {
-      rawSpec = token.slice(eqPrefix.length);
-      if (rawSpec.length === 0) {
-        return { argv, mounts: [], error: `${flag} requires a <tag:/abs/path> value` };
-      }
-    } else {
-      remaining.push(token);
-      continue;
-    }
-
+  for (const rawSpec of consumed.values) {
     const parsedShare = /^([^:]+):(.+)$/.exec(rawSpec);
     if (!parsedShare) {
       return {
         argv,
         mounts: [],
-        error: `${flag} value must have shape <tag:/abs/path> (got ${describeUntrusted(rawSpec)})`,
+        error: `${flag} value must have shape <tag:/abs/path>`,
       };
     }
     mounts.push({
@@ -98,7 +84,7 @@ function collectRepeatedShares(
       readOnly,
     });
   }
-  return { argv: remaining, mounts };
+  return { argv: consumed.argv, mounts };
 }
 
 function printMicrovmUsage(write: (line: string) => void): void {
@@ -134,7 +120,7 @@ async function runStatusSubcommand(
   }
   if (socketFlag.argv.length > 0) {
     opts.writeStderr(
-      `castle-wall microvm status: unexpected argument ${describeUntrusted(socketFlag.argv[0])}`,
+      `castle-wall microvm status: unexpected argument ${argvTokenForDisplay(socketFlag.argv[0])}`,
     );
     return FORTRESS_FLAG_USAGE_EXIT_CODE;
   }
@@ -242,7 +228,7 @@ async function runPlanSubcommand(
   }
 
   if (rest.length > 0) {
-    opts.writeStderr(`castle-wall microvm plan: unknown option ${describeUntrusted(rest[0])}`);
+    opts.writeStderr(`castle-wall microvm plan: unknown option ${argvTokenForDisplay(rest[0])}`);
     return FORTRESS_FLAG_USAGE_EXIT_CODE;
   }
   for (const req of requiredNames) {
@@ -322,7 +308,7 @@ export async function runCastleWallMicrovmCommand(
     });
   }
 
-  writeStderr(`castle-wall microvm: unknown subcommand ${describeUntrusted(sub)}`);
+  writeStderr(`castle-wall microvm: unknown subcommand ${argvTokenForDisplay(sub)}`);
   printMicrovmUsage(writeStderr);
   return FORTRESS_FLAG_USAGE_EXIT_CODE;
 }
