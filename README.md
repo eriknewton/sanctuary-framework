@@ -173,7 +173,7 @@ Current capability summary:
 | Concordia composition (commitment receipts) and Verascore composition (external reputation) | Optional external protocols; zero required runtime coupling |
 | Castle Wall (OS-level egress enforcement): Linux | Proven only for the narrowed Ubuntu 24.04 (x86-64) claim: a fresh install of the separate Castle Wall Linux 0.1.0-1 package (a GitHub pre-release, not part of the npm package) enforces a signed operator policy per user account, blocked destinations stay blocked and allowed ones connect, through five reboots, on three fresh servers, with evidence checked by two independent reviewers. Fault-injection witnesses, a real-agent harness, and every other distribution or architecture remain unproven |
 | Castle Wall macOS: signed sysext, host app, content-filter provider, retail UX | Shipped; enforces a signed operator policy with a clean per-uid allow/deny demonstration that survives attended reboot cycles (N=5, drill 2026-06-22, one host / one OS version, Dev-ID-signed and notarized). Not an audited per-rule-per-flow trail |
-| Castle Wall Windows | Roadmapped |
+| Castle Wall Windows | Roadmapped; Windows can open an already-enveloped fortress for authenticated custody read with an available credential, while custody creation, migration, rekey, reset, and `restore-attest` remain unavailable until a crash-recoverable cross-process lock is implemented; install readiness stays fail-closed |
 
 Trust and security claims are tracked in the [Sanctuary Assurance Matrix](ASSURANCE_MATRIX.md). Public-facing claims trace to `proven`, `proven (tests)` or `partial` rows in that matrix; the platform, gap, and next-proof limits named on each row are preserved.
 
@@ -331,7 +331,7 @@ shortcut.
 | macOS | Shipped | Proven: a signed operator policy with a clean per-uid allow/deny demonstration that survives attended reboot cycles; one host and one OS version; not an audited per-rule, per-flow trail |
 | Ubuntu 24.04 (x86-64) | Shipped; generated custody needs an unlocked Secret Service and fails closed without it | Proven for exactly this claim: a fresh install of the separate Castle Wall Linux 0.1.0-1 package (a GitHub pre-release, not part of the npm package) enforces a signed operator policy per user account, blocked destinations stay blocked and allowed ones connect, through five reboots, on three fresh servers, with the evidence checked by two independent reviewers |
 | Other Linux distributions or architectures | Shipped, with the same Secret Service bound | Unproven |
-| Windows | Read-only custody may open an already-enveloped fortress; custody creation, migration, rekey, reset, and install readiness fail closed | Roadmapped |
+| Windows | Windows can open an already-enveloped fortress for authenticated custody read with an available credential, while custody creation, migration, rekey, reset, and `restore-attest` remain unavailable until a crash-recoverable cross-process lock is implemented; install readiness stays fail-closed | Roadmapped |
 
 The memory-movement verbs that require a local-human approval dialog (`memory_emit`, `memory_transcode`, `memory_transcode_restore`, memory and archive export and import) have that dialog on macOS only; Linux and Windows fail closed on those verbs.
 

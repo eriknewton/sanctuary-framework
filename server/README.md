@@ -17,6 +17,8 @@ Capability bounds are recorded in the [Assurance Matrix](https://github.com/erik
 | **The gate.** Operator policy loaded at startup; denial responses conceal rules, while an approved `principal_policy_view` call discloses them | **Proven by software tests.** Tests cover approval gating and fail-closed channel behavior. No installed operator-surface approval drill is recorded. |
 | **The record.** Hash-chained audit of calls routed through Sanctuary | **Partial.** Audit completeness and tamper evidence remain partial; see the Assurance Matrix (IC-05). |
 
+Encrypted state (`state_export`), audit chains (`sanctuary audit-chain export`), and SDW archives (`sdw_export`) can be exported through shipped paths; the unified exit-bundle capability is retired (`not_implemented` in the Assurance Matrix).
+
 ## Install and verify
 
 Install, then verify. Substitute `--openclaw`, `--hermes`, `--cursor`, `--cline`, `--mastra`, or `--wrap <path-to-config>` for the harness you run.
