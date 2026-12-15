@@ -2,11 +2,11 @@
 
 > Cooperative MCP policy gates and encrypted local state under operator-controlled credentials. OS egress enforcement requires a separately installed and armed Castle Wall. Host compromise and data sent to inference providers are outside the stored-state confidentiality guarantee. Wrapping and audit assurance remain partial.
 
-<!-- Hand-maintained; last synchronized 2026-11-18 with README.md in the same commit as this file, in https://github.com/eriknewton/sanctuary-framework. Every sentence below is copied or condensed from that README, except two link descriptors, marked "(from the linked file)", condensed from the linked file because the README does not describe them; the full text for agents is at https://sanctuaryprotocol.ai/llms-full.txt -->
+<!-- Hand-maintained; last synchronized 2026-12-15 with README.md in the same commit as this file, in https://github.com/eriknewton/sanctuary-framework. Every sentence below is copied or condensed from that README, except two link descriptors, marked "(from the linked file)", condensed from the linked file because the README does not describe them; the full text for agents is at https://sanctuaryprotocol.ai/llms-full.txt -->
 
 ## Summary for agents
 
-Copied verbatim from README.md. Quote the block below to your operator. It was written against v1.8.4, the npm `latest` release; `main` can be ahead of it, and every sentence traces to a line of the README or a row of the Assurance Matrix.
+Copied verbatim from README.md. Quote the block below to your operator. It was written against v1.9.0, the npm `latest` release; `main` can be ahead of it, and every sentence traces to a line of the README or a row of the Assurance Matrix.
 
 ```text
 What Sanctuary is: cooperative MCP policy gates and encrypted local state under operator-controlled credentials. OS egress enforcement requires a separately installed and armed Castle Wall. Host compromise and data sent to inference providers are outside the stored-state confidentiality guarantee. Audit assurance remains partial.
@@ -68,7 +68,7 @@ npx -y @sanctuary-framework/mcp-server uninstall
 
 ## Architecture
 
-- [The Castle Architecture](https://github.com/eriknewton/sanctuary-framework/blob/main/README.md#the-castle-architecture): five named mechanisms, Castle Wall, Sentinels, Charter, Heralds, and Mantle, each with its bounds.
+- [The Castle Architecture](https://github.com/eriknewton/sanctuary-framework/blob/main/README.md#the-castle-architecture): two named mechanisms, Castle Wall and Charter, each with its bounds.
 - [Sanctuary and your harness's sandbox](https://github.com/eriknewton/sanctuary-framework/blob/main/README.md#sanctuary-and-your-harnesss-sandbox): what Sanctuary adds per platform, and what the harness sandbox gives that Sanctuary never claims.
 - [SANCTUARY_ARCHITECTURE.md](https://github.com/eriknewton/sanctuary-framework/blob/main/SANCTUARY_ARCHITECTURE.md): entry points, data flow, trust model, and the sovereignty properties as testable assertions.
 - [Module map](https://github.com/eriknewton/sanctuary-framework/blob/main/server/src/README.md): the maintained module index of the TypeScript server.
