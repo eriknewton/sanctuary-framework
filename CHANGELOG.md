@@ -14,7 +14,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - `@sanctuary-framework/quickstart` 0.2.0: publishing is opt-in. In a terminal it shows the destination and the exact request body and asks `[y/N]` (default No); `--publish` publishes without asking, `--no-publish` never publishes, and a run without a terminal does not publish unless `--publish` is given. The local identity exists before the publish decision in every case. A saved identity in `~/.sanctuary/quickstart-identity.json` is reused and never rewritten; `--new-identity` mints a fresh one after copying the old file to a backup.
 
-## [1.9.0-rc.6] - unreleased
+## [1.9.0] - 2026-12-14
+
+Stable release on npm's `latest` channel (`@sanctuary-framework/mcp-server@1.9.0`), promoting the 1.9.0 release-candidate line (`rc.1` through `rc.6`) together with post-`rc.6` macOS custody, liveness-canary, Hermes re-homing, and operator-console stabilization. No claim goes beyond the bounded rows of the [Assurance Matrix](ASSURANCE_MATRIX.md).
+
+### Stabilization since 1.9.0-rc.6
+
+- **macOS active-config symlink custody and automatic liveness canary provisioning.** Resolved Darwin `/tmp` to `/private/tmp` system-symlink handling in `O_NOFOLLOW` active-config custody, added automatic macOS Castle Wall liveness-canary provisioning during `sanctuary protect` when root custody is available, and updated Dashboard liveness badges to distinguish `Canary: Not provisioned` from enforcement degradation.
+- **Re-homed Hermes configuration path rewriting.** `sanctuary protect --hermes` now rewrites moved operator-home credential paths inside `.hermes/config.yaml` (and reverses them on rollback, preserving conflict copies and rollback error accounting) under descriptor-verified directory and file custody.
+- **Calm operator console Overview and blocked-connection Inspector.** Added 16-way concurrent reads, per-pass signer-key memoization, and byte-hash signature verification caching for audit checkpoints so 10,000+ checkpoint stores complete within the posture digest budget without 10-second Overview flashing; patched ticking relative timestamps in place without scroll resets; grouped duplicate blocked destinations with attempt counts and an **Inspect** drawer showing `0 bytes` kernel pre-handshake drop basis, matched rule ID, protocol, resolved IP, origin UID, and process PID; folded secondary repeat and partial-24h rotated-log tables into accordions; and added an explicit **Refresh protection check** action in the posture seal popover.
+
+## [1.9.0-rc.6] - 2026-12-13
 
 Pre-release on npm's `next` channel; the stable `latest` channel stays at 1.8.4 until 1.9.0 ships. Consolidates the operator console onto one unified surface, adds a read-only Hermes memory save and recall activity view on the Evidence page, keeps the standalone macOS dashboard running as a login service with durable approval history, shows each enrolled agent as confirmed protected or with a specific reason why confirmation is unavailable, simplifies the runtime and custody lock implementation while dropping 19 external runtime dependencies and upgrading `tar` to 8.1.7, and carries privilege-boundary, approval-handling, and macOS wall transport hardening. No signed macOS app is attached to this preview yet; the v1.8.4 app does not pair with it. CI and test-only changes carry no notes line. Everything else in the rc.5, rc.4, rc.3, rc.2 and rc.1 notes below still applies.
 
