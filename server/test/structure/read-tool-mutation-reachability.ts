@@ -262,6 +262,7 @@ const SRC_DIR = join(SERVER_DIR, "src");
 const INDEX_FILE = join(SRC_DIR, "index.ts");
 const STORAGE_DIR = join(SRC_DIR, "storage");
 const AUDIT_LOG_FILE = join(SRC_DIR, "operational", "audit-log.ts");
+const AUDIT_LOG_DIR = join(SRC_DIR, "operational", "audit");
 
 /**
  * Declarations under `src/storage/**` that read, compute, or verify and never
@@ -1489,7 +1490,7 @@ export function createCalleeResolver(
       return { kind: "sink", primitive: `storage.${memberName}`, sinkKind: "mutation" };
     }
 
-    if (file === AUDIT_LOG_FILE) {
+    if (file === AUDIT_LOG_FILE || isUnder(file, AUDIT_LOG_DIR)) {
       // The `AuditLog` class itself (`new AuditLog(...)`) is not a primitive.
       if (!isFunctionLike(decl)) return { kind: "opaque" };
       if (AUDIT_APPENDERS.has(memberName)) {

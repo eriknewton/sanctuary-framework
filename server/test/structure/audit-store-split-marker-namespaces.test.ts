@@ -27,10 +27,13 @@ describe("F2 audit-store-split marker namespaces stay in lockstep", () => {
     expect(AUDIT_DAEMON_META_NAMESPACE).toBe("_audit-daemon_meta");
   });
 
-  it("audit-log.ts's private marker list matches the exported daemon namespaces", () => {
-    const src = readFileSync(join(SRC, "operational", "audit-log.ts"), "utf8");
+  it("audit/epoch-and-split-records.ts's marker list matches the exported daemon namespaces", () => {
+    const src = readFileSync(join(SRC, "operational", "audit", "epoch-and-split-records.ts"), "utf8");
     const match = /AUDIT_DAEMON_MIGRATION_MARKER_NAMESPACES\s*=\s*\[([^\]]*)\]/s.exec(src);
-    expect(match, "AUDIT_DAEMON_MIGRATION_MARKER_NAMESPACES array not found in audit-log.ts").toBeTruthy();
+    expect(
+      match,
+      "AUDIT_DAEMON_MIGRATION_MARKER_NAMESPACES array not found in operational/audit/epoch-and-split-records.ts",
+    ).toBeTruthy();
     const listed = [...match![1]!.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
     expect(new Set(listed)).toEqual(
       new Set([
@@ -47,13 +50,13 @@ describe("F2 audit-store-split marker namespaces stay in lockstep", () => {
   });
 
   // BLOCKER-R2: the `_meta` migration-established marker key is ALSO duplicated
-  // across audit-log.ts (write/read), master-rotation.ts (refusal), and
+  // across operational/audit/epoch-and-split-records.ts (write/read), master-rotation.ts (refusal), and
   // audit-chain-export.ts (presence probe). It cannot drift, or the boundary-loss
   // fail-closed / rotation refusal / export refusal silently break.
-  it("the F2 _meta established-marker key literal is in lockstep across all four files", () => {
+  it("the F2 _meta established-marker key literal is in lockstep across all three files", () => {
     const KEY = "audit-store-split-established-v1";
     for (const rel of [
-      ["operational", "audit-log.ts"],
+      ["operational", "audit", "epoch-and-split-records.ts"],
       ["core", "master-rotation.ts"],
       ["cli", "audit-chain-export.ts"],
     ] as const) {
