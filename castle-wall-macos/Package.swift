@@ -73,6 +73,14 @@ let package = Package(
             name: "SanctuaryLauncher",
             targets: ["SanctuaryLauncher"]
         ),
+        .library(
+            name: "CastleWallMicroVM",
+            targets: ["CastleWallMicroVM"]
+        ),
+        .executable(
+            name: "CastleWallMicroVMLauncher",
+            targets: ["CastleWallMicroVMLauncher"]
+        ),
     ],
     targets: [
         .target(name: "MemoryGrantPeer", path: "Sources/MemoryGrantPeer"),
@@ -166,6 +174,29 @@ let package = Package(
         .executableTarget(
             name: "SanctuaryLauncher",
             path: "Sources/SanctuaryLauncher"
+        ),
+        .target(
+            name: "CastleWallMicroVM",
+            path: "Sources/CastleWallMicroVM",
+            linkerSettings: [
+                .linkedFramework("Virtualization"),
+            ]
+        ),
+        .executableTarget(
+            name: "CastleWallMicroVMLauncher",
+            dependencies: ["CastleWallMicroVM"],
+            path: "Sources/CastleWallMicroVMLauncher",
+            exclude: [
+                "CastleWallMicroVMLauncher.entitlements",
+            ],
+            linkerSettings: [
+                .linkedFramework("Virtualization"),
+            ]
+        ),
+        .testTarget(
+            name: "CastleWallMicroVMTests",
+            dependencies: ["CastleWallMicroVM"],
+            path: "Tests/CastleWallMicroVMTests"
         ),
         .testTarget(
             name: "CastleWallSignerTests",
