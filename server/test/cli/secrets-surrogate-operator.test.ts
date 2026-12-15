@@ -640,7 +640,7 @@ describe("surrogate unlock establishes the no-core rule before anything else", (
     // Must match the verification the child performs (`ulimit -H -c`) and the
     // string in `surrogate-helper-daemon.ts`'s plist reasoning: hard THEN soft,
     // then exec, so the limits are in force for the process that holds a value.
-    expect(SURROGATE_NO_CORE_SHELL_SCRIPT).toBe('ulimit -H -c 0 && ulimit -S -c 0 && exec "$@"');
+    expect(SURROGATE_NO_CORE_SHELL_SCRIPT).toBe('ulimit -S -c 0 && ulimit -H -c 0 && exec "$@"');
   });
 });
 
@@ -673,7 +673,7 @@ describe("the no-core re-exec validates what it hands the shell", () => {
       {
         file: "/bin/sh",
         args: [
-          "-c",
+          "-ec",
           SURROGATE_NO_CORE_SHELL_SCRIPT,
           "sh",
           process.execPath,
@@ -685,6 +685,26 @@ describe("the no-core re-exec validates what it hands the shell", () => {
         ],
       },
     ]);
+  });
+
+  it("drops hard and soft core limits to 0 via POSIX /bin/sh -ec without expanding shell metacharacters in argv", async () => {
+    const outPath = join(storagePath, "reexec-probe.json");
+    const scriptPath = join(storagePath, "reexec-probe.cjs");
+    await writeFile(
+      scriptPath,
+      'const fs = require("node:fs"); const cp = require("node:child_process");\n' +
+        'const lim = cp.spawnSync("/bin/sh", ["-c", "ulimit -H -c"], { encoding: "utf8" }).stdout.trim();\n' +
+        "fs.writeFileSync(process.argv[2], JSON.stringify({ lim, tail: process.argv.slice(3) }));\n",
+      "utf8",
+    );
+    const ops = createSurrogateNoCoreOps({
+      execPath: process.execPath,
+      argv: [process.execPath, scriptPath, outPath, "k; echo x", "$HOME", "two words"],
+    });
+    expect(await ops.reexecWithoutCore()).toBe(0);
+    const recorded = JSON.parse(await readFile(outPath, "utf8")) as { lim: string; tail: string[] };
+    expect(recorded.lim).toBe("0");
+    expect(recorded.tail).toEqual(["k; echo x", "$HOME", "two words"]);
   });
 
   it("refuses, with exit 1 and no spawn, an argv element carrying a newline", async () => {

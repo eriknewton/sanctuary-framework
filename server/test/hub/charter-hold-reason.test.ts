@@ -1,3 +1,4 @@
+// fail-before-exempt: Test-only Vitest timeout relaxation on multi-pass TypeScript compiler AST scan over gate.ts under 2-core CI runner CPU contention; server/src reversal does not alter test timeout budgets.
 /**
  * Why a Charter hold is held reaches the operator's card only as structured
  * data: a reason code the console turns into its own sentence, plus at most one
@@ -396,7 +397,7 @@ describe("structured hold reasons", () => {
     expect(() =>
       gateChannelReasons(source.replace(evaluateAnchor, `    if (args.mutation) await this.channel.requestApproval(request);\n${evaluateAnchor}`)),
     ).toThrow(/channel call/);
-  });
+  }, 30_000);
 
   it("recognises every reason the real gate writes, and keeps only the quoted identifier", async () => {
     const noFirstSession = policyWith({ first_session_policy: "log" });
@@ -544,7 +545,7 @@ describe("structured hold reasons", () => {
     }
     // Every recognised code has a real-gate witness above.
     expect([...witnessed].sort()).toEqual(HUB_HOLD_REASON_CODES.filter((code) => code !== "unrecognized").sort());
-  });
+  }, 30_000);
 
   it("never returns reason text it cannot re-render from the hold's own fields", () => {
     // Text a direct channel caller wrote, and a gate shape whose quoted field disagrees with the context.

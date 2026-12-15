@@ -1381,7 +1381,7 @@ export const SURROGATE_NO_CORE_MARKER_ENV = "SANCTUARY_SURROGATE_NO_CORE";
  * Must match the string pinned in `test/cli/secrets-surrogate-operator.test.ts`
  * ("pins the no-core shell script both sides of the re-exec agree on"). */
 export const SURROGATE_NO_CORE_SHELL_SCRIPT =
-  'ulimit -H -c 0 && ulimit -S -c 0 && exec "$@"';
+  'ulimit -S -c 0 && ulimit -H -c 0 && exec "$@"';
 
 /** Seam for the two things the unlock verb does to its own process. Tests
  * inject; production uses {@link createSurrogateNoCoreOps}. */
@@ -1433,11 +1433,8 @@ export function createSurrogateNoCoreOps(
       return (r.stdout ?? "").trim();
     },
     reexecWithoutCore: async () => {
-      // ARGV REACH THE CHILD ONLY AS POSITIONAL PARAMETERS OF A FIXED SCRIPT;
-      // THEY ARE NEVER PART OF THE COMMAND STRING. `exec "$@"` expands them as
-      // separate words and never re-parses them. The validator below is the
-      // second layer: anything that is not an absolute path to a real file, or
-      // an argv element carrying a NUL or newline, refuses before any spawn.
+      // POSIX `-ec`: SURROGATE_NO_CORE_SHELL_SCRIPT is the fixed command_string;
+      // "sh" is $0 and [execPath, ...childArgv] are positional $1..$N (never parsed).
       const childArgv = proc.argv.slice(1);
       const refusal = surrogateReexecRefusal(proc.execPath, childArgv);
       if (refusal !== null) {
@@ -1451,7 +1448,7 @@ export function createSurrogateNoCoreOps(
       return await new Promise<number>((resolve) => {
         const child = spawn(
           "/bin/sh",
-          ["-c", SURROGATE_NO_CORE_SHELL_SCRIPT, "sh", proc.execPath, ...childArgv],
+          ["-ec", SURROGATE_NO_CORE_SHELL_SCRIPT, "sh", proc.execPath, ...childArgv],
           {
             stdio: "inherit",
             env: { ...process.env, [SURROGATE_NO_CORE_MARKER_ENV]: "1" },
