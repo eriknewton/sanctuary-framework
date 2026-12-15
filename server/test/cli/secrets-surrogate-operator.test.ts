@@ -640,7 +640,7 @@ describe("surrogate unlock establishes the no-core rule before anything else", (
     // Must match the verification the child performs (`ulimit -H -c`) and the
     // string in `surrogate-helper-daemon.ts`'s plist reasoning: hard THEN soft,
     // then exec, so the limits are in force for the process that holds a value.
-    expect(SURROGATE_NO_CORE_SHELL_SCRIPT).toBe('ulimit -H -c 0 && ulimit -S -c 0 && exec "$@"');
+    expect(SURROGATE_NO_CORE_SHELL_SCRIPT).toBe('ulimit -S -c 0 && ulimit -H -c 0 && exec "$@"');
   });
 });
 

@@ -1381,7 +1381,7 @@ export const SURROGATE_NO_CORE_MARKER_ENV = "SANCTUARY_SURROGATE_NO_CORE";
  * Must match the string pinned in `test/cli/secrets-surrogate-operator.test.ts`
  * ("pins the no-core shell script both sides of the re-exec agree on"). */
 export const SURROGATE_NO_CORE_SHELL_SCRIPT =
-  'ulimit -H -c 0 && ulimit -S -c 0 && exec "$@"';
+  'ulimit -S -c 0 && ulimit -H -c 0 && exec "$@"';
 
 /** Seam for the two things the unlock verb does to its own process. Tests
  * inject; production uses {@link createSurrogateNoCoreOps}. */
