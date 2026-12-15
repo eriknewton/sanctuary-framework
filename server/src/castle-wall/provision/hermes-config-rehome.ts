@@ -161,15 +161,14 @@ export async function rewriteRestoredHermesConfigStep(options: {
   operatorUid: number;
   operatorGid: number;
   adapter: AgentRehomeAdapter;
-}): Promise<{ ok: true } | { ok: false; failedPath: string; wasRestoredStep: boolean; error: string }> {
+}): Promise<null | { failedPath: string; wasRestoredStep: boolean; error: string }> {
   const step = options.steps.find((s) => s.entry.destRelativePath === ".hermes/config.yaml");
   if (!step || (step.status !== "restored" && step.status !== "conflict")) {
-    return { ok: true };
+    return null;
   }
   const targetPath = step.status === "conflict" ? step.conflictPath : step.sourcePath;
   if (!targetPath) {
     return {
-      ok: false,
       failedPath: step.sourcePath,
       wasRestoredStep: step.status === "restored",
       error: "restored Hermes config conflict step omitted conflictPath",
@@ -185,10 +184,9 @@ export async function rewriteRestoredHermesConfigStep(options: {
       expectedGid: options.operatorGid,
       adapter: options.adapter,
     });
-    return { ok: true };
+    return null;
   } catch (err) {
     return {
-      ok: false,
       failedPath: targetPath,
       wasRestoredStep: step.status === "restored",
       error: (err as Error).message,

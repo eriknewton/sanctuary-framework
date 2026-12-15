@@ -148,7 +148,7 @@ describe("Hermes config.yaml path rewriting during account re-home", () => {
       operatorGid: gid,
       adapter: hermesRehomeAdapter,
     });
-    expect(conflictReverse).toEqual({ ok: true });
+    expect(conflictReverse).toBeNull();
     expect(await readFile(recreatedCfg, "utf8")).toBe("recreated: keep-untouched\n");
     expect(await readFile(conflictCfg, "utf8")).toContain(`WORKSPACE_MCP_CREDENTIALS_DIR: ${opHome}/.hermes/google-mcp-creds`);
   });
