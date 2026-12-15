@@ -297,6 +297,11 @@ async function main(): Promise<void> {
   }
 
   if (args[0] === "castle-wall") {
+    if (args[1] === "microvm") {
+      const { runCastleWallMicrovmCommand } = await import("./cli/castle-wall-microvm.js");
+      const code = await runCastleWallMicrovmCommand({ argv: args.slice(2) });
+      return drainAndExit(code);
+    }
     const code = await runCastleWallCommand(args.slice(1));
     return drainAndExit(code);
   }
