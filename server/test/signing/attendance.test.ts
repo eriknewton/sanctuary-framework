@@ -1,4 +1,4 @@
-// fail-before-exempt: Linux native witnesses exercise rebuilt Rust binaries and widen test-only CI CPU-contention scheduling margins while remaining strictly inside the cooperative one-second grace bound; server/src reversal cannot fail these native scheduling tolerances.
+// fail-before-exempt: Linux native witnesses exercise rebuilt Rust binaries and widen two test-only CI CPU-contention scheduling margins (a 6,000 ms bad-factor PTY ceremony window and a 40-tick launcher startup wait that stays inside the cooperative one-second grace bound); server/src reversal cannot fail these native scheduling tolerances.
 import { describe,it as test,expect } from "vitest";
 // Linux native witnesses require kernel credentials and built harness artifacts.
 const it = process.platform === "linux" ? test : test.skip;

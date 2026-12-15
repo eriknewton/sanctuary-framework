@@ -330,6 +330,7 @@ jobs:
             auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
             git -c "http.https://github.com/.extraheader=${auth_header}" fetch --no-tags --depth=1 origin "$GITHUB_WORKFLOW_SHA"
           fi
+          unset GITHUB_TOKEN auth_header
           python3 castle-wall-daemon/packaging/ubuntu/record-install-ci.py "$RUNNER_TEMP/install-ci.json" --require-package-jobs
       - if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

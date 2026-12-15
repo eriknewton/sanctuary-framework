@@ -689,13 +689,17 @@ describe("the no-core re-exec validates what it hands the shell", () => {
 
   it("drops hard and soft core limits to 0 via POSIX /bin/sh -ec without expanding shell metacharacters in argv", async () => {
     const outPath = join(storagePath, "reexec-probe.json");
-    const probeScript =
-      'const fs = require("node:fs"); const cp = require("node:child_process"); ' +
-      'const lim = cp.spawnSync("/bin/sh", ["-c", "ulimit -H -c"], { encoding: "utf8" }).stdout.trim(); ' +
-      "fs.writeFileSync(process.argv[1], JSON.stringify({ lim, tail: process.argv.slice(2) }));";
+    const scriptPath = join(storagePath, "reexec-probe.cjs");
+    await writeFile(
+      scriptPath,
+      'const fs = require("node:fs"); const cp = require("node:child_process");\n' +
+        'const lim = cp.spawnSync("/bin/sh", ["-c", "ulimit -H -c"], { encoding: "utf8" }).stdout.trim();\n' +
+        "fs.writeFileSync(process.argv[2], JSON.stringify({ lim, tail: process.argv.slice(3) }));\n",
+      "utf8",
+    );
     const ops = createSurrogateNoCoreOps({
       execPath: process.execPath,
-      argv: [process.execPath, "-e", probeScript, outPath, "k; echo x", "$HOME", "two words"],
+      argv: [process.execPath, scriptPath, outPath, "k; echo x", "$HOME", "two words"],
     });
     expect(await ops.reexecWithoutCore()).toBe(0);
     const recorded = JSON.parse(await readFile(outPath, "utf8")) as { lim: string; tail: string[] };
