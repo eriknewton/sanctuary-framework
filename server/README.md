@@ -16,7 +16,6 @@ Capability bounds are recorded in the [Assurance Matrix](https://github.com/erik
 | **Custody.** State in Sanctuary's encrypted stores under operator-controlled credentials | **State encryption: proven by tests.** Hardware-backed key custody and host-compromise confidentiality are unproven. Inference providers receive the data sent to them. |
 | **The gate.** Operator policy loaded at startup; denial responses conceal rules, while an approved `principal_policy_view` call discloses them | **Proven by software tests.** Tests cover approval gating and fail-closed channel behavior. No installed operator-surface approval drill is recorded. |
 | **The record.** Hash-chained audit of calls routed through Sanctuary | **Partial.** Audit completeness and tamper evidence remain partial; see the Assurance Matrix (IC-05). |
-| **Exit.** Export and import of keys, state, and memory | **Partial.** Complete exit portability remains partial; see the Assurance Matrix (IC-07, IC-08, IC-09). |
 
 ## Install and verify
 
@@ -51,7 +50,7 @@ The passphrase stays in the platform credential store. Do not put a passphrase o
 
 ## Platform bounds
 
-On macOS, the Castle Wall enforces a signed operator policy with a clean per-uid allow/deny demonstration that survives attended reboot cycles, captured on one host and one OS version with a Dev-ID-signed and notarized binary; it is not an audited per-rule, per-flow trail. On Ubuntu 24.04 (x86-64), a fresh install of the separate Castle Wall Linux 0.1.0-1 package (a GitHub pre-release, not part of the npm package) enforces a signed operator policy per user account: blocked destinations stay blocked and allowed ones connect, through five reboots, on three fresh servers, with the evidence checked by two independent reviewers. Fault-injection witnesses, a real-agent harness, and every other distribution or architecture remain unproven. On Windows, OS egress enforcement is roadmapped; read-only custody may open an already-enveloped fortress with an available credential, while custody creation, migration, rekey, reset, `restore-attest`, and install readiness fail closed until a crash-recoverable cross-process lock is implemented. This npm package installs the cooperative surface (keys, state, gates, record, dashboard) on macOS and Linux (with the Windows read-only custody bound above); the wall is armed separately, through the signed macOS app and extension or the Linux package the matrix row cites.
+On macOS, the Castle Wall enforces a signed operator policy with a clean per-uid allow/deny demonstration that survives attended reboot cycles, captured on one host and one OS version with a Dev-ID-signed and notarized binary; it is not an audited per-rule, per-flow trail. On Ubuntu 24.04 (x86-64), a fresh install of the separate Castle Wall Linux 0.1.0-1 package (a GitHub pre-release, not part of the npm package) enforces a signed operator policy per user account: blocked destinations stay blocked and allowed ones connect, through five reboots, on three fresh servers, with the evidence checked by two independent reviewers. Fault-injection witnesses, a real-agent harness, and every other distribution or architecture remain unproven. On Windows, OS egress enforcement is roadmapped; Windows can open an already-enveloped fortress for authenticated custody read with an available credential, while custody creation, migration, rekey, reset, and `restore-attest` remain unavailable until a crash-recoverable cross-process lock is implemented; install readiness stays fail-closed. This npm package installs the cooperative surface (keys, state, gates, record, dashboard) on macOS and Linux (with the Windows read-only custody bound above); the wall is armed separately, through the signed macOS app and extension or the Linux package the matrix row cites.
 
 ## Evidence
 
@@ -237,7 +236,7 @@ Within the cooperative MCP layer (Charter), Sanctuary exposes three core capabil
 
 ## Operator experience
 
-The local operator console (`sanctuary dashboard` or persistent `sanctuary dashboard install-service` on `127.0.0.1:3501`) provides posture visibility, blocked-connection inspection, policy review, Hermes memory activity timelines, audit chain verification, and authenticated operator approvals. When a wrapped agent triggers a Tier 1 or Tier 2 operation, you receive an approval request and allow or deny it directly from the console or configured webhook.
+The local operator console (`sanctuary dashboard`, or the macOS non-root user-session service `sanctuary dashboard install-service` on `127.0.0.1:3501`) provides posture visibility, blocked-connection inspection, policy review, Hermes memory activity timelines, audit chain verification, and authenticated operator approvals. When a wrapped agent triggers a Tier 1 or Tier 2 operation, you receive an approval request and allow or deny it directly from the console or configured webhook.
 
 ## Development
 

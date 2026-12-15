@@ -384,9 +384,8 @@ The substrate enforces rights that normally only ship to enterprises with dedica
 
 - **Identity.** Your agent uses an operator-controlled signing identity. Host compromise is outside the custody guarantee.
 - **Data.** State in Sanctuary's encrypted stores is encrypted at rest. Inference providers receive content sent to them; host compromise is outside that confidentiality guarantee.
-- **Portability.** Export paths are available; complete exit portability remains partial in the Assurance Matrix.
+- **Portability.** Encrypted state (`state_export`), audit chains (`sanctuary audit-chain export`), and SDW archives (`sdw_export`) can be exported through shipped paths; the unified exit-bundle capability is retired (`not_implemented` in the Assurance Matrix).
 - **Attestation.** Signed records authenticate assertions; audit completeness and tamper evidence remain partial in the Assurance Matrix (**IC-05**).
-- **Exit.** Keys and state are yours to move, copy, or keep offline through the shipped export paths, with complete exit portability remaining partial in the Assurance Matrix.
 
 ---
 
