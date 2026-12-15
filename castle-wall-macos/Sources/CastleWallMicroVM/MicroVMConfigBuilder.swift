@@ -125,10 +125,28 @@ public final class PreparedMicroVMRuntime {
 public enum MicroVMConfigBuilder {
     public static let reservedRuntimeVirtioFsTag = "sanctuary_runtime"
 
-    private static let forbiddenTopHomeEntries: Set<String> = [
-        "Library",
+    private static let forbiddenTopHomeEntriesLower: Set<String> = [
+        "library",
         "sanctuary-fortress-key-backups",
     ]
+
+    private static let forbiddenHomeRoots: Set<String> = [
+        "/", "/Users", "/Users/Shared", "/home", "/System", "/Library",
+        "/Applications", "/Volumes", "/Network", "/bin", "/sbin", "/usr",
+        "/etc", "/private", "/private/etc", "/private/var", "/private/tmp",
+        "/var", "/tmp", "/dev", "/cores",
+    ]
+
+    private static let forbiddenSystemSubtrees: [String] = [
+        "/System", "/Library", "/Applications", "/bin", "/sbin", "/usr",
+        "/etc", "/private/etc", "/private/var/db", "/private/var/root",
+        "/dev", "/cores",
+    ]
+
+    private static func isSameOrWithin(_ candidate: String, root: String) -> Bool {
+        if root == "/" { return true }
+        return candidate == root || candidate.hasPrefix(root + "/")
+    }
 
     private static func isValidTag(_ tag: String) -> Bool {
         guard tag.count >= 2 && tag.count <= 36 else { return false }
@@ -183,6 +201,15 @@ public enum MicroVMConfigBuilder {
         let resolvedHome = try realpathString(operatorHome)
         let resolvedMount = try realpathString(hostPath)
 
+        if forbiddenHomeRoots.contains(resolvedHome) ||
+           forbiddenSystemSubtrees.contains(where: { isSameOrWithin(resolvedHome, root: $0) }) {
+            throw MicroVMConfigError.forbiddenMount("refusing system root as operatorHome")
+        }
+        if forbiddenSystemSubtrees.contains(where: {
+            isSameOrWithin(resolvedMount, root: $0) || isSameOrWithin($0, root: resolvedMount)
+        }) {
+            throw MicroVMConfigError.forbiddenMount("refusing protected system path")
+        }
         guard resolvedHome != "/", resolvedMount != resolvedHome else {
             throw MicroVMConfigError.forbiddenMount("refusing operator home root or filesystem root")
         }
@@ -196,11 +223,31 @@ public enum MicroVMConfigBuilder {
         guard let firstSeg = segments.first, !segments.isEmpty else {
             throw MicroVMConfigError.forbiddenMount("refusing operator home root")
         }
-        if forbiddenTopHomeEntries.contains(firstSeg) {
+        // Case-insensitive match blocks `~/library` on default macOS case-insensitive APFS.
+        if forbiddenTopHomeEntriesLower.contains(firstSeg.lowercased()) {
             throw MicroVMConfigError.forbiddenMount("refusing protected operator path ~/\(firstSeg)")
         }
         for seg in segments where seg.hasPrefix(".") {
             throw MicroVMConfigError.forbiddenMount("refusing hidden/dot directory component '\(seg)'")
+        }
+
+        let uid = Darwin.getuid()
+        var cur = resolvedMount
+        while true {
+            var ast = Darwin.stat()
+            guard Darwin.lstat(cur, &ast) == 0, (ast.st_mode & S_IFMT) == S_IFDIR else {
+                throw MicroVMConfigError.forbiddenMount("ancestor \(cur) must be a real directory")
+            }
+            guard ast.st_uid == uid else {
+                throw MicroVMConfigError.forbiddenMount("directory \(cur) uid \(ast.st_uid) != operator uid \(uid)")
+            }
+            guard (ast.st_mode & 0o022) == 0 else {
+                throw MicroVMConfigError.forbiddenMount("directory \(cur) must not be group/world-writable")
+            }
+            if cur == resolvedHome { break }
+            let parent = (cur as NSString).deletingLastPathComponent
+            if parent == cur || parent.isEmpty { break }
+            cur = parent
         }
 
         return MicroVMShareMount(
@@ -263,7 +310,10 @@ public enum MicroVMConfigBuilder {
             }
         }
 
-        let operatorHome = values["--operator-home"] ?? defaultOperatorHome
+        if values["--operator-home"] != nil {
+            throw MicroVMConfigError.invalidArguments("--operator-home CLI override is forbidden")
+        }
+        let operatorHome = defaultOperatorHome
         let mounts = try rawShares.map { item in
             try validateShareMount(
                 tag: item.tag,
@@ -435,12 +485,16 @@ public enum MicroVMConfigBuilder {
         guard dirFd >= 0 else {
             throw MicroVMConfigError.forbiddenMount("failed to open mount '\(mount.tag)' O_DIRECTORY|O_NOFOLLOW")
         }
+        var closeOnExit = true
+        defer {
+            if closeOnExit { _ = Darwin.close(dirFd) }
+        }
+
         var fst = Darwin.stat()
         guard Darwin.fstat(dirFd, &fst) == 0,
               (fst.st_mode & S_IFMT) == S_IFDIR,
               fst.st_dev == mount.expectedDev,
               fst.st_ino == mount.expectedIno else {
-            _ = Darwin.close(dirFd)
             throw MicroVMConfigError.forbiddenMount("directory identity changed before attach for '\(mount.tag)'")
         }
 
@@ -450,26 +504,20 @@ public enum MicroVMConfigBuilder {
             return Darwin.fcntl(dirFd, F_GETPATH, base)
         }
         guard rc == 0 else {
-            _ = Darwin.close(dirFd)
             throw MicroVMConfigError.forbiddenMount("F_GETPATH failed for '\(mount.tag)'")
         }
         let kernelPath = String(cString: pathBuf)
-        do {
-            let rechecked = try validateShareMount(
-                tag: mount.tag,
-                hostPath: kernelPath,
-                readOnly: mount.readOnly,
-                operatorHome: operatorHome
-            )
-            guard rechecked.expectedDev == mount.expectedDev && rechecked.expectedIno == mount.expectedIno else {
-                _ = Darwin.close(dirFd)
-                throw MicroVMConfigError.forbiddenMount("recheck inode drift for '\(mount.tag)'")
-            }
-            return (fd: dirFd, verifiedPath: rechecked.resolvedHostPath)
-        } catch {
-            _ = Darwin.close(dirFd)
-            throw error
+        let rechecked = try validateShareMount(
+            tag: mount.tag,
+            hostPath: kernelPath,
+            readOnly: mount.readOnly,
+            operatorHome: operatorHome
+        )
+        guard rechecked.expectedDev == mount.expectedDev && rechecked.expectedIno == mount.expectedIno else {
+            throw MicroVMConfigError.forbiddenMount("recheck inode drift for '\(mount.tag)'")
         }
+        closeOnExit = false
+        return (fd: dirFd, verifiedPath: rechecked.resolvedHostPath)
     }
 
     public static func prepareStagedRuntime(_ options: MicroVMLaunchOptions) throws -> PreparedMicroVMRuntime {

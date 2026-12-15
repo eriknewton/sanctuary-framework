@@ -51,13 +51,13 @@ final class CastleWallMicroVMTests: XCTestCase {
                 "--rootfs", rootfs.path, "--rootfs-sha256", rootfs.sha256,
                 "--jail-bin", jail.path, "--jail-sha256", jail.sha256,
                 "--host-socket", sock,
-                "--operator-home", fakeHome.path,
                 "--vsock-port", "7305",
                 "--cpus", "2",
                 "--memory-mib", "512",
                 "--ro-share", "workspace:\(workspace.path)",
                 "--", "/usr/bin/node", "/workspace/agent.js",
-            ]
+            ],
+            defaultOperatorHome: fakeHome.path
         )
 
         let prepared = try MicroVMConfigBuilder.prepareStagedRuntime(opts)
@@ -96,8 +96,9 @@ final class CastleWallMicroVMTests: XCTestCase {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
 
-        // System paths (/private, /private/var, /tmp) and other users' directories are refused
-        for badPath in ["/private", "/private/var", "/tmp", fakeHome.path, otherHome.path, sshDir.path, hiddenDir.path, libraryDir.path] {
+        let libraryLowercaseAlias = fakeHome.appendingPathComponent("library/Keychains")
+        // System paths (/private, /private/var, /tmp), case-folded ~/library, and other users' directories are refused
+        for badPath in ["/private", "/private/var", "/tmp", fakeHome.path, otherHome.path, sshDir.path, hiddenDir.path, libraryDir.path, libraryLowercaseAlias.path] {
             XCTAssertThrowsError(
                 try MicroVMConfigBuilder.validateShareMount(
                     tag: "bad",

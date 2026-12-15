@@ -160,15 +160,18 @@ public final class VsockUnixRelay: NSObject, VZVirtioSocketListenerDelegate {
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
             Self.pumpAllBytes(from: guestFd, to: hostFd)
-            _ = Darwin.shutdown(hostFd, SHUT_WR)
+            stateLock.lock()
+            if !closedBoth {
+                _ = Darwin.shutdown(hostFd, SHUT_WR)
+            }
+            stateLock.unlock()
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + grace) {
                 stateLock.lock()
-                let alreadyClosed = closedBoth
-                stateLock.unlock()
-                if !alreadyClosed {
+                if !closedBoth {
                     _ = Darwin.shutdown(hostFd, SHUT_RDWR)
                     _ = Darwin.shutdown(guestFd, SHUT_RDWR)
                 }
+                stateLock.unlock()
             }
             group.leave()
         }
@@ -176,19 +179,22 @@ public final class VsockUnixRelay: NSObject, VZVirtioSocketListenerDelegate {
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
             Self.pumpAllBytes(from: hostFd, to: guestFd)
-            // Once the host gate closes its stream, no further guest request bytes can be served;
-            // wake up any blocked guest->host read immediately so silent guests cannot pin slots.
-            _ = Darwin.shutdown(guestFd, SHUT_RDWR)
-            _ = Darwin.shutdown(hostFd, SHUT_RDWR)
+            // Serialize shutdown under stateLock so close/recycle can never race with shutdown.
+            stateLock.lock()
+            if !closedBoth {
+                _ = Darwin.shutdown(guestFd, SHUT_RDWR)
+                _ = Darwin.shutdown(hostFd, SHUT_RDWR)
+            }
+            stateLock.unlock()
             group.leave()
         }
 
         group.notify(queue: DispatchQueue.global(qos: .utility)) { [weak self] in
             stateLock.lock()
             closedBoth = true
-            stateLock.unlock()
             _ = Darwin.close(guestFd)
             _ = Darwin.close(hostFd)
+            stateLock.unlock()
             self?.releaseSlot()
         }
         return true

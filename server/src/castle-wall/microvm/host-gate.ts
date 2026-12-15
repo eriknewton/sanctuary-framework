@@ -11,13 +11,12 @@
  *      group/world-writable unless sticky (`01000`).
  *   2. Critical `auditSink` is mandatory; configured role tokens must be
  *      `16..512` UTF-8 bytes and pairwise distinct.
- *   3. Per-socket in-flight request count (`maxInFlightPerConnection`),
- *      per-request execution timeout (`requestTimeoutMs`), and outbound write
- *      buffer (`maxOutboundBufferedBytes` + stream `drain` backpressure) are
- *      strictly bounded.
- *   4. `"check_egress"` routes through Sanctuary's canonical
- *      `decideEgressProxyConnect` (`allowlist` + DNS + `isPublicRoutableIp`
- *      SSRF guard) and fails closed if critical audit emission fails.
+ *   3. Per-socket and server-wide in-flight handler slots are retained until
+ *      the underlying handler promise actually settles (even across timeouts or
+ *      client disconnects), `drain` only resumes sockets below the in-flight
+ *      cap, and outbound write buffers are strictly bounded.
+ *   4. Both `"check_egress"` and custom syscalls emit critical audit entries
+ *      and fail closed (`ERR_AUDIT_FAILED`) if audit persistence fails.
  */
 
 import { chmod, lstat, realpath, unlink } from "node:fs/promises";
@@ -152,7 +151,6 @@ export async function assertSecureSocketPathAncestors(socketPath: string): Promi
     );
   }
 
-  // Verify canonical ancestor chain up to `/` cannot be replaced by an unprivileged peer.
   let cur = dirname(await realpath(parentDir));
   while (true) {
     const anc = await lstat(cur);
@@ -199,6 +197,7 @@ export class MicrovmHostGateServer {
   private server: net.Server | null = null;
   private readonly activeSockets = new Set<net.Socket>();
   private boundSocketPath: string | null = null;
+  private totalSettlingHandlers = 0;
 
   constructor(options: MicrovmHostGateOptions) {
     if (!options.auditSink || typeof options.auditSink.appendCritical !== "function") {
@@ -236,7 +235,7 @@ export class MicrovmHostGateServer {
       socket.setTimeout(idleTimeoutMs, () => socket.destroy());
       socket.on("close", () => this.activeSockets.delete(socket));
       socket.on("error", () => socket.destroy());
-      this.attachConnectionHandler(socket, maxFrameBytes);
+      this.attachConnectionHandler(socket, maxFrameBytes, maxConnections);
     });
 
     await new Promise<void>((resolveListen, rejectListen) => {
@@ -281,43 +280,95 @@ export class MicrovmHostGateServer {
     }
   }
 
-  private attachConnectionHandler(socket: net.Socket, maxFrameBytes: number): void {
+  private attachConnectionHandler(
+    socket: net.Socket,
+    maxFrameBytes: number,
+    maxConnections: number,
+  ): void {
     const accumulator = new MicrovmFrameAccumulator(maxFrameBytes);
     const maxInFlight =
-      this.options.maxInFlightPerConnection ?? DEFAULT_MAX_MAX_IN_FLIGHT(DEFAULT_MAX_IN_FLIGHT_PER_CONNECTION);
+      this.options.maxInFlightPerConnection ?? DEFAULT_MAX_IN_FLIGHT_PER_CONNECTION;
+    const maxTotalInFlight = maxConnections * maxInFlight;
     const requestTimeoutMs = this.options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     const maxOutboundBufferedBytes = maxFrameBytes * 2;
     let inFlight = 0;
+    let drainPending = false;
     let queue: Promise<void> = Promise.resolve();
+
+    const maybeResumeSocket = () => {
+      if (!socket.destroyed && !drainPending && inFlight < maxInFlight && socket.writableLength <= maxFrameBytes) {
+        socket.resume();
+      }
+    };
+
+    const writeResponse = (response: MicrovmIpcResponse) => {
+      if (socket.destroyed || !socket.writable) return;
+      try {
+        const encoded = encodeMicrovmFrame(response, maxFrameBytes);
+        if (socket.writableLength + encoded.length > maxOutboundBufferedBytes) {
+          socket.destroy();
+          return;
+        }
+        const flushed = socket.write(encoded);
+        if (!flushed && !socket.destroyed) {
+          socket.pause();
+          if (!drainPending) {
+            drainPending = true;
+            socket.once("drain", () => {
+              drainPending = false;
+              maybeResumeSocket();
+            });
+          }
+        }
+      } catch {
+        socket.destroy();
+      }
+    };
 
     socket.on("data", (chunk: Buffer) => {
       const fed = accumulator.feed(chunk);
       if (!fed.ok) {
-        this.tryWriteResponse(socket, buildMicrovmErrorResponse("invalid", fed.code), maxFrameBytes, maxOutboundBufferedBytes);
+        writeResponse(buildMicrovmErrorResponse("invalid", fed.code));
         socket.end();
         return;
       }
-      if (inFlight + fed.frames.length > maxInFlight) {
-        this.tryWriteResponse(
-          socket,
-          buildMicrovmErrorResponse("invalid", "ERR_TOO_MANY_IN_FLIGHT"),
-          maxFrameBytes,
-          maxOutboundBufferedBytes,
-        );
+      if (
+        inFlight + fed.frames.length > maxInFlight ||
+        this.totalSettlingHandlers + fed.frames.length > maxTotalInFlight
+      ) {
+        writeResponse(buildMicrovmErrorResponse("invalid", "ERR_TOO_MANY_IN_FLIGHT"));
         socket.destroy();
         return;
       }
       inFlight += fed.frames.length;
+      this.totalSettlingHandlers += fed.frames.length;
       if (inFlight >= maxInFlight) {
         socket.pause();
       }
+
       for (const rawFrame of fed.frames) {
         queue = queue
           .then(async () => {
-            if (socket.destroyed) return;
+            if (socket.destroyed) {
+              inFlight = Math.max(0, inFlight - 1);
+              this.totalSettlingHandlers = Math.max(0, this.totalSettlingHandlers - 1);
+              return;
+            }
+            let settled = false;
+            const releaseSlotOnSettlement = () => {
+              if (settled) return;
+              settled = true;
+              inFlight = Math.max(0, inFlight - 1);
+              this.totalSettlingHandlers = Math.max(0, this.totalSettlingHandlers - 1);
+              maybeResumeSocket();
+            };
+
+            const underlyingWork = this.handleRawFrame(rawFrame);
+            void underlyingWork.finally(releaseSlotOnSettlement);
+
             let resp: MicrovmIpcResponse;
             try {
-              resp = await withDeadline(this.handleRawFrame(rawFrame), requestTimeoutMs);
+              resp = await withDeadline(underlyingWork, requestTimeoutMs);
             } catch (err) {
               const code =
                 err instanceof Error && err.message === "ERR_REQUEST_TIMEOUT"
@@ -325,44 +376,13 @@ export class MicrovmHostGateServer {
                   : "ERR_SYSCALL_FAILED";
               resp = buildMicrovmErrorResponse("invalid", code);
             }
-            this.tryWriteResponse(socket, resp, maxFrameBytes, maxOutboundBufferedBytes);
-          })
-          .finally(() => {
-            inFlight = Math.max(0, inFlight - 1);
-            if (!socket.destroyed && inFlight < maxInFlight && socket.writableLength <= maxFrameBytes) {
-              socket.resume();
-            }
+            writeResponse(resp);
           })
           .catch(() => {
             socket.destroy();
           });
       }
     });
-  }
-
-  private tryWriteResponse(
-    socket: net.Socket,
-    response: MicrovmIpcResponse,
-    maxFrameBytes: number,
-    maxOutboundBufferedBytes: number,
-  ): void {
-    if (socket.destroyed || !socket.writable) return;
-    try {
-      const encoded = encodeMicrovmFrame(response, maxFrameBytes);
-      if (socket.writableLength + encoded.length > maxOutboundBufferedBytes) {
-        socket.destroy();
-        return;
-      }
-      const flushed = socket.write(encoded);
-      if (!flushed && !socket.destroyed) {
-        socket.pause();
-        socket.once("drain", () => {
-          if (!socket.destroyed) socket.resume();
-        });
-      }
-    } catch {
-      socket.destroy();
-    }
   }
 
   private async handleRawFrame(rawFrame: string): Promise<MicrovmIpcResponse> {
@@ -394,11 +414,29 @@ export class MicrovmHostGateServer {
     }
 
     if (this.options.onCustomSyscall) {
+      let resp: MicrovmIpcResponse;
       try {
-        return await this.options.onCustomSyscall(request, role);
+        resp = await this.options.onCustomSyscall(request, role);
       } catch {
-        return buildMicrovmErrorResponse(request.id, "ERR_SYSCALL_FAILED");
+        resp = buildMicrovmErrorResponse(request.id, "ERR_SYSCALL_FAILED");
       }
+      try {
+        await this.options.auditSink.appendCritical({
+          layer: "l2",
+          operation: `microvm_gate_syscall_${request.syscall}`,
+          result: resp.ok ? "success" : "failure",
+          identity_id: this.options.auditIdentityId ?? "microvm-host-gate",
+          details: {
+            caller_role: role,
+            syscall: request.syscall,
+            ok: resp.ok,
+            error_code: resp.error_code,
+          },
+        });
+      } catch {
+        return buildMicrovmErrorResponse(request.id, "ERR_AUDIT_FAILED");
+      }
+      return resp;
     }
 
     return buildMicrovmErrorResponse(request.id, "ERR_UNKNOWN_SYSCALL");
@@ -447,8 +485,4 @@ export class MicrovmHostGateServer {
       resolved_address: decision.address,
     });
   }
-}
-
-function DEFAULT_MAX_MAX_IN_FLIGHT(fallback: number): number {
-  return fallback;
 }

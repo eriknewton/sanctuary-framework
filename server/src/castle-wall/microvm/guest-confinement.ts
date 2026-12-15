@@ -10,25 +10,24 @@
  *      symlinks and FIFOs fail immediately without blocking) and verified
  *      against an operator-pinned SHA-256 digest; all four SHA-256 pins and the
  *      jailed guest command are passed to `CastleWallMicroVMLauncher`, which
- *      re-verifies SHA-256 while staging immutable `0400` copies in a private
- *      `0700` staging directory prior to VM attachment.
- *   3. VirtioFS shares use an allowlist-under-operator-home containment rule:
- *      the canonical `realpath` of every share must lie strictly inside
- *      `realpath(operatorHomeDir)` (rejecting `/`, `/private/*`, `/tmp`,
- *      `/var/*`, `/Users/other/*`, and `operatorHomeDir` itself), and must not
- *      traverse any dot-directory (`~/.<anything>`, `.git`, `.env`),
- *      `~/Library`, or `~/sanctuary-fortress-key-backups`.
- *   4. `CastleWallMicroVMLauncher` delivers the verified `sanctuary-jail`
- *      binary and `guest-launch.json` via the reserved read-only VirtioFS share
- *      `sanctuary_runtime` (`init=/sbin/sanctuary-init`); inner guest execution
- *      of `sanctuary-jail --profile plugin-v1` (`seccomp-deny-AF_VSOCK`) relies
- *      on the SHA-256-pinned guest image honoring `/sbin/sanctuary-init`.
+ *      re-verifies SHA-256 while staging `0400`/`0555` copies in a `0700`
+ *      staging directory.
+ *   3. VirtioFS shares require `realpath(hostPath)` to lie strictly inside a
+ *      valid `realpath(operatorHomeDir)` (rejecting system roots for
+ *      `operatorHomeDir` itself), case-fold top-level home segments so
+ *      `~/library` and `~/Sanctuary-Fortress-Key-Backups` are blocked on
+ *      case-insensitive APFS, reject all dot-prefixed segments, and verify
+ *      every intermediate directory up to `operatorHomeDir` is owned by the
+ *      operator UID and not group/world-writable (`(mode & 0o022) === 0`).
+ *   4. `CastleWallMicroVMLauncher` delivers `sanctuary-jail` and
+ *      `guest-launch.json` via the reserved read-only VirtioFS share
+ *      `sanctuary_runtime` (`init=/sbin/sanctuary-init`).
  */
 
 import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
-import { isAbsolute, relative, sep } from "node:path";
+import { dirname, isAbsolute, relative, sep } from "node:path";
 
 export const DEFAULT_MICROVM_VSOCK_PORT = 7301;
 export const APPLE_VZ_HOST_CID = 2;
@@ -40,10 +39,49 @@ export const GUEST_STATIC_JAIL_PATH = "/mnt/sanctuary-runtime/sanctuary-jail";
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const VIRTIO_FS_TAG_RE = /^[a-z][a-z0-9_-]{1,35}$/;
 
-const FORBIDDEN_TOP_HOME_ENTRIES: ReadonlySet<string> = new Set([
-  "Library",
+const FORBIDDEN_TOP_HOME_ENTRIES_LOWER: ReadonlySet<string> = new Set([
+  "library",
   "sanctuary-fortress-key-backups",
 ]);
+
+const FORBIDDEN_HOME_ROOTS: ReadonlySet<string> = new Set([
+  "/",
+  "/Users",
+  "/Users/Shared",
+  "/home",
+  "/System",
+  "/Library",
+  "/Applications",
+  "/Volumes",
+  "/Network",
+  "/bin",
+  "/sbin",
+  "/usr",
+  "/etc",
+  "/private",
+  "/private/etc",
+  "/private/var",
+  "/private/tmp",
+  "/var",
+  "/tmp",
+  "/dev",
+  "/cores",
+]);
+
+const FORBIDDEN_SYSTEM_SUBTREES: ReadonlyArray<string> = [
+  "/System",
+  "/Library",
+  "/Applications",
+  "/bin",
+  "/sbin",
+  "/usr",
+  "/etc",
+  "/private/etc",
+  "/private/var/db",
+  "/private/var/root",
+  "/dev",
+  "/cores",
+];
 
 export interface PinnedMicrovmArtifact {
   path: string;
@@ -108,12 +146,11 @@ export interface ValidatedMicrovmLaunchPlan {
   launcherArgv: string[];
 }
 
-/**
- * Opens `artifact.path` with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`, verifies it
- * is a non-empty regular file (failing closed immediately on symlinks or FIFOs),
- * streams its SHA-256 digest from the opened descriptor, and fails closed if
- * the digest does not match `artifact.expectedSha256`.
- */
+function isSameOrWithin(candidate: string, root: string): boolean {
+  if (root === "/") return true;
+  return candidate === root || candidate.startsWith(`${root}${sep}`);
+}
+
 export async function verifyPinnedArtifactFile(
   label: string,
   artifact: PinnedMicrovmArtifact,
@@ -157,16 +194,6 @@ export async function verifyPinnedArtifactFile(
   }
 }
 
-/**
- * Validates one VirtioFS directory mount using strict containment underneath
- * `realpath(operatorHomeDir)`:
- *   - Rejects symlinks, non-directories, and the reserved `sanctuary_runtime` tag.
- *   - Requires `resolvedMount` to be a strict descendant of `resolvedHome`
- *     (rejecting `/`, `/private/*`, `/var/*`, `/tmp/*`, `/Users/other/*`, and
- *     `resolvedHome` itself).
- *   - Rejects `~/Library`, `~/sanctuary-fortress-key-backups`, and any relative
- *     path segment beginning with `.` (`~/.ssh`, `~/.sanctuary`, `.git`, `.env`).
- */
 export async function validateVirtioFsSharePath(
   mount: VirtioFsMountInput,
   operatorHomeDir: string,
@@ -195,10 +222,21 @@ export async function validateVirtioFsSharePath(
   const resolvedHome = await realpath(operatorHomeDir);
   const resolvedMount = await realpath(mount.hostPath);
 
-  if (resolvedHome === "/" || resolvedMount === resolvedHome) {
-    throw new Error(
-      `VirtioFS mount '${mount.tag}' refuses operator home root or filesystem root (${resolvedMount})`,
-    );
+  if (
+    FORBIDDEN_HOME_ROOTS.has(resolvedHome) ||
+    FORBIDDEN_SYSTEM_SUBTREES.some((sys) => isSameOrWithin(resolvedHome, sys))
+  ) {
+    throw new Error(`VirtioFS mount '${mount.tag}' refuses system root as operatorHomeDir (${resolvedHome})`);
+  }
+  if (
+    FORBIDDEN_SYSTEM_SUBTREES.some(
+      (sys) => isSameOrWithin(resolvedMount, sys) || isSameOrWithin(sys, resolvedMount),
+    )
+  ) {
+    throw new Error(`VirtioFS mount '${mount.tag}' refuses protected system path (${resolvedMount})`);
+  }
+  if (resolvedMount === resolvedHome) {
+    throw new Error(`VirtioFS mount '${mount.tag}' refuses operator home root (${resolvedMount})`);
   }
   if (!resolvedMount.startsWith(`${resolvedHome}${sep}`)) {
     throw new Error(
@@ -211,7 +249,8 @@ export async function validateVirtioFsSharePath(
   if (segments.length === 0) {
     throw new Error(`VirtioFS mount '${mount.tag}' refuses operator home root`);
   }
-  if (FORBIDDEN_TOP_HOME_ENTRIES.has(segments[0]!)) {
+  // Case-insensitive match blocks `~/library` on default macOS case-insensitive APFS.
+  if (FORBIDDEN_TOP_HOME_ENTRIES_LOWER.has(segments[0]!.toLowerCase())) {
     throw new Error(`VirtioFS mount '${mount.tag}' refuses protected operator path (~/${segments[0]})`);
   }
   for (const seg of segments) {
@@ -222,6 +261,26 @@ export async function validateVirtioFsSharePath(
     }
   }
 
+  // Verify every directory from resolvedMount up to resolvedHome is owned by current uid and not group/world-writable.
+  const currentUid = typeof process.getuid === "function" ? process.getuid() : -1;
+  let cur = resolvedMount;
+  while (true) {
+    const st = await lstat(cur);
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new Error(`VirtioFS mount '${mount.tag}' ancestor must be a real directory (${cur})`);
+    }
+    if (currentUid >= 0 && st.uid !== currentUid) {
+      throw new Error(`VirtioFS mount '${mount.tag}' directory ${cur} uid ${st.uid} != operator uid ${currentUid}`);
+    }
+    if ((st.mode & 0o022) !== 0) {
+      throw new Error(`VirtioFS mount '${mount.tag}' directory ${cur} must not be group/world-writable`);
+    }
+    if (cur === resolvedHome) break;
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+
   return {
     tag: mount.tag,
     resolvedHostPath: resolvedMount,
@@ -229,7 +288,6 @@ export async function validateVirtioFsSharePath(
   };
 }
 
-/** Builds the inner-guest `sanctuary-jail --profile plugin-v1` command line (`seccomp-deny-AF_VSOCK`). */
 export function buildGuestConfinementSpec(
   vsockPort: number,
   guestAgentArgv: readonly string[],
@@ -259,7 +317,6 @@ export function buildGuestConfinementSpec(
   };
 }
 
-/** Validates all pinned artifacts, VirtioFS shares, and guest jail parameters into a Path B launch plan. */
 export async function buildValidatedMicrovmLaunchPlan(
   input: MicrovmLaunchPlanInput,
 ): Promise<ValidatedMicrovmLaunchPlan> {
@@ -318,8 +375,6 @@ export async function buildValidatedMicrovmLaunchPlan(
     jailBinary.expectedSha256,
     "--host-socket",
     input.hostGateSocketPath,
-    "--operator-home",
-    input.operatorHomeDir,
     "--vsock-port",
     String(vsockPort),
     "--cpus",

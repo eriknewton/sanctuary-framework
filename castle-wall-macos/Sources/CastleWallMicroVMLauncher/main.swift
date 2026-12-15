@@ -22,7 +22,7 @@ enum LauncherBootstrap {
               --initramfs <initrd> --initramfs-sha256 <hex> \\
               --rootfs <rootfs.img> --rootfs-sha256 <hex> \\
               --jail-bin <sanctuary-jail> --jail-sha256 <hex> \\
-              --host-socket </path/to/gate.sock> [--operator-home </Users/op>] \\
+              --host-socket </path/to/gate.sock> \\
               [--vsock-port <1024..65535>] [--cpus <1..16>] [--memory-mib <256..32768>] \\
               [--ro-share <tag:/abs/dir>] [--rw-share <tag:/abs/dir>] -- <guest-agent-cmd...>
             """

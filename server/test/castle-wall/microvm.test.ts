@@ -203,8 +203,11 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
       for (const outsidePath of outsideDirs) {
         await expect(
           validateVirtioFsSharePath({ tag: "outside", hostPath: outsidePath }, fakeHome),
-        ).rejects.toThrow(/strictly inside operator home/);
+        ).rejects.toThrow(/strictly inside operator home|refuses protected system path/);
       }
+      await expect(
+        validateVirtioFsSharePath({ tag: "sys-root-home", hostPath: safeProject }, "/"),
+      ).rejects.toThrow(/refuses system root as operatorHomeDir/);
       await expect(
         validateVirtioFsSharePath({ tag: "tmp-root", hostPath: "/tmp" }, fakeHome),
       ).rejects.toThrow(/symlinks are refused|strictly inside operator home/);
@@ -229,6 +232,12 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
       ).rejects.toThrow(/hidden\/dot directory/);
       await expect(
         validateVirtioFsSharePath({ tag: "kc", hostPath: libraryKeychains }, fakeHome),
+      ).rejects.toThrow(/protected operator path/);
+      // Case-folded ~/library/Keychains (default case-insensitive APFS) must also be rejected
+      const lowerLibraryDir = join(fakeHome, "library", "Keychains");
+      await mkdir(lowerLibraryDir, { recursive: true });
+      await expect(
+        validateVirtioFsSharePath({ tag: "kclower", hostPath: lowerLibraryDir }, fakeHome),
       ).rejects.toThrow(/protected operator path/);
 
       const symlinkMount = join(fakeHome, "Code", "project-link");
@@ -447,7 +456,7 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
         expect(ssrf.error_code).toBe("ERR_EGRESS_DENIED_NON_PUBLIC_RESOLVED_ADDRESS");
         expect(auditEvents).toHaveLength(3);
 
-        // Slow custom syscall times out cleanly via requestTimeoutMs
+        // Slow custom syscall times out cleanly via requestTimeoutMs, and still holds its admission slot until settled
         const timedOut = await sendIpcRequest(socketPath, {
           id: "6",
           syscall: "invoke_model",
@@ -456,6 +465,7 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
         });
         expect(timedOut.ok).toBe(false);
         expect(timedOut.error_code).toBe("ERR_REQUEST_TIMEOUT");
+        await new Promise((r) => setTimeout(r, 180));
 
         // Pipelining 3 frames in one chunk when maxInFlightPerConnection=2 rejects with ERR_TOO_MANY_IN_FLIGHT
         const floodResp = await new Promise<MicrovmIpcResponse>((resolveFlood, rejectFlood) => {

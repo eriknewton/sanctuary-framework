@@ -8,11 +8,10 @@
  *
  * Security invariants:
  *   1. Length bounds are checked on the 4-byte header BEFORE allocating or
- *      buffering `N` body bytes, so an adversarial guest sending `0xFFFFFFFF`
- *      is rejected immediately after 4 bytes.
- *   2. Bearer tokens compare in constant time over SHA-256 digests of
- *      length-prefixed byte buffers (`u32be(len) || utf8`) without branching on
- *      secret token length.
+ *      buffering `N` body bytes, using an O(N) chunk queue so 1-byte fragments
+ *      never cause quadratic copying.
+ *   2. Bearer tokens compare in constant time over fixed-size (`4 + 512` byte)
+ *      length-prefixed padded buffers hashed with SHA-256 before `timingSafeEqual`.
  *   3. Per-caller roles (`owner`, `connector_write_only`, `harness`) fail
  *      closed on unknown or unauthorized syscalls.
  */
@@ -79,16 +78,17 @@ export function roleAllowsMicrovmSyscall(role: MicrovmCallerRole, syscall: strin
   }
 }
 
-function lengthPrefixedSha256(buf: Buffer): Buffer {
-  const lenHdr = Buffer.allocUnsafe(4);
-  lenHdr.writeUInt32BE(buf.length, 0);
-  return createHash("sha256").update(lenHdr).update(buf).digest();
+function fixedPaddedSha256(raw: Buffer): Buffer {
+  const block = Buffer.alloc(HEADER_BYTES + MAX_MICROVM_AUTH_TOKEN_BYTES, 0);
+  const clampedLen = Math.min(raw.length, MAX_MICROVM_AUTH_TOKEN_BYTES);
+  block.writeUInt32BE(raw.length, 0);
+  raw.copy(block, HEADER_BYTES, 0, clampedLen);
+  return createHash("sha256").update(block).digest();
 }
 
 /**
- * Length-hiding constant-time token comparison. Hashes `u32be(len) || bytes`
- * on both inputs before `timingSafeEqual` so differing lengths do not leak
- * `expected.length` via short-circuit branching.
+ * Fixed-work, length-hiding constant-time token comparison. Pads both inputs to
+ * `4 + 512` bytes before SHA-256 and `timingSafeEqual`.
  */
 export function constantTimeTokenEquals(candidate: string, expected: string): boolean {
   const candidateBuf = Buffer.from(candidate, "utf8");
@@ -97,17 +97,8 @@ export function constantTimeTokenEquals(candidate: string, expected: string): bo
     candidateBuf.length > 0 && candidateBuf.length <= MAX_MICROVM_AUTH_TOKEN_BYTES;
   const expectedLenValid =
     expectedBuf.length > 0 && expectedBuf.length <= MAX_MICROVM_AUTH_TOKEN_BYTES;
-  const boundedCandidate =
-    candidateBuf.length <= MAX_MICROVM_AUTH_TOKEN_BYTES
-      ? candidateBuf
-      : candidateBuf.subarray(0, MAX_MICROVM_AUTH_TOKEN_BYTES);
-  const boundedExpected =
-    expectedBuf.length <= MAX_MICROVM_AUTH_TOKEN_BYTES
-      ? expectedBuf
-      : expectedBuf.subarray(0, MAX_MICROVM_AUTH_TOKEN_BYTES);
-
-  const digestA = lengthPrefixedSha256(boundedCandidate);
-  const digestB = lengthPrefixedSha256(boundedExpected);
+  const digestA = fixedPaddedSha256(candidateBuf);
+  const digestB = fixedPaddedSha256(expectedBuf);
   const digestsEqual = timingSafeEqual(digestA, digestB);
   return candidateLenValid && expectedLenValid && digestsEqual;
 }
@@ -194,11 +185,15 @@ export type AccumulatorFeedOutcome =
   | { ok: false; code: MicrovmFrameErrorCode };
 
 /**
- * Streaming u32be frame accumulator that rejects oversized length headers as
- * soon as 4 header bytes arrive, before buffering body bytes.
+ * O(N) streaming u32be frame accumulator. Stores incoming fragments without
+ * concatenating on partial reads, peeks the 4-byte header across chunks to
+ * reject `0` or `> maxFrameBytes` immediately, and materializes a contiguous
+ * buffer only when a complete frame has arrived.
  */
 export class MicrovmFrameAccumulator {
-  private buf: Buffer = Buffer.alloc(0);
+  private chunks: Buffer[] = [];
+  private headOffset = 0;
+  private totalBytes = 0;
   private readonly maxFrameBytes: number;
   private readonly maxBufferedBytes: number;
 
@@ -207,35 +202,87 @@ export class MicrovmFrameAccumulator {
     this.maxBufferedBytes = maxFrameBytes + HEADER_BYTES;
   }
 
+  private reset(): void {
+    this.chunks = [];
+    this.headOffset = 0;
+    this.totalBytes = 0;
+  }
+
+  private peekUInt32BE(): number {
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    let b3 = 0;
+    let copied = 0;
+    let chunkIdx = 0;
+    let pos = this.headOffset;
+    while (copied < 4) {
+      const c = this.chunks[chunkIdx]!;
+      while (pos < c.length && copied < 4) {
+        const byte = c[pos]!;
+        if (copied === 0) b0 = byte;
+        else if (copied === 1) b1 = byte;
+        else if (copied === 2) b2 = byte;
+        else b3 = byte;
+        pos += 1;
+        copied += 1;
+      }
+      chunkIdx += 1;
+      pos = 0;
+    }
+    return ((b0 << 24) | (b1 << 16) | (b2 << 8) | b3) >>> 0;
+  }
+
+  private consumeBytes(count: number): Buffer {
+    const out = Buffer.allocUnsafe(count);
+    let written = 0;
+    while (written < count) {
+      const head = this.chunks[0]!;
+      const avail = head.length - this.headOffset;
+      const take = Math.min(avail, count - written);
+      head.copy(out, written, this.headOffset, this.headOffset + take);
+      written += take;
+      this.headOffset += take;
+      this.totalBytes -= take;
+      if (this.headOffset >= head.length) {
+        this.chunks.shift();
+        this.headOffset = 0;
+      }
+    }
+    return out;
+  }
+
   feed(chunk: Buffer | Uint8Array): AccumulatorFeedOutcome {
     if (chunk.length === 0) return { ok: true, frames: [] };
-    if (this.buf.length + chunk.length > this.maxBufferedBytes * 2) {
-      this.buf = Buffer.alloc(0);
+    if (this.totalBytes + chunk.length > this.maxBufferedBytes * 2) {
+      this.reset();
       return { ok: false, code: "ERR_BUFFER_OVERFLOW" };
     }
-    this.buf = this.buf.length === 0 ? Buffer.from(chunk) : Buffer.concat([this.buf, Buffer.from(chunk)]);
+    // Copy slice so caller mutating a shared buffer never corrupts queued bytes.
+    this.chunks.push(Buffer.from(chunk));
+    this.totalBytes += chunk.length;
 
     const frames: string[] = [];
-    while (this.buf.length >= HEADER_BYTES) {
-      const declaredLen = this.buf.readUInt32BE(0);
+    while (this.totalBytes >= HEADER_BYTES) {
+      const declaredLen = this.peekUInt32BE();
       if (declaredLen === 0) {
-        this.buf = Buffer.alloc(0);
+        this.reset();
         return { ok: false, code: "ERR_EMPTY_FRAME" };
       }
       if (declaredLen > this.maxFrameBytes) {
-        this.buf = Buffer.alloc(0);
+        this.reset();
         return { ok: false, code: "ERR_FRAME_TOO_LARGE" };
       }
-      if (this.buf.length < HEADER_BYTES + declaredLen) {
+      if (this.totalBytes < HEADER_BYTES + declaredLen) {
         break;
       }
-      const frameText = this.buf.subarray(HEADER_BYTES, HEADER_BYTES + declaredLen).toString("utf8");
-      frames.push(frameText);
-      this.buf = this.buf.subarray(HEADER_BYTES + declaredLen);
+      this.consumeBytes(HEADER_BYTES);
+      const bodyBuf = this.consumeBytes(declaredLen);
+      frames.push(bodyBuf.toString("utf8"));
     }
 
-    if (this.buf.length > this.maxBufferedBytes) {
-      this.buf = Buffer.alloc(0);
+    if (this.totalBytes > this.maxBufferedBytes) {
+      this.reset();
       return { ok: false, code: "ERR_BUFFER_OVERFLOW" };
     }
     return { ok: true, frames };
