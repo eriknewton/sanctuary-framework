@@ -77,7 +77,7 @@
     "hub/api-router.ts": 985,
     "hub/hub-service.ts": 2478,
     "index.ts": 3027,
-    "operational/audit-log.ts": 9371,
+    "operational/audit-log.ts": 7210,
     "operational/audit-store-split.ts": 836,
     "operational/context-gate-tools.ts": 867,
     "operational/privacy-core.ts": 897,

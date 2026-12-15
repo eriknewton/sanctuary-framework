@@ -9,13 +9,11 @@
  * can inspect what their agent has done.
  */
 
-import { MEMORY_SAVE_AUDIT_OPERATIONS } from "../principal-policy/types.js";
 import { lstat, mkdir, open, readFile, readdir, rm, link, stat, unlink, rename } from "node:fs/promises";
 import { constants, readFileSync, type Stats } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
-import { uptime as osUptime } from "node:os";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type {
   FilesystemStorageCapabilities,
@@ -33,12 +31,10 @@ import {
   AUDIT_CHAIN_GENESIS,
   AUDIT_CHAIN_SCHEMA_VERSION,
   AUDIT_CHECKPOINT_SCHEMA_VERSION,
-  AUDIT_EPOCH_KEYS_KEY,
   AUDIT_HEAD_ANCHOR_KEY,
   AUDIT_SIGNING_LATCH_V2_KEY,
   AUDIT_SIGNING_HEAD_KEY,
   AUDIT_ROTATION_ANCHOR_MARKER,
-  isAuditRotationAnchorEnvelope,
   type AuditCheckpointRecord,
   type AuditCheckpointSignature,
   type AuditCheckpointSigningPayload,
@@ -55,207 +51,263 @@ import {
   isStructuralNamespaceRefusal,
   type CheckpointSignerFailureReasonClass,
 } from "../audit/checkpoint-identity.js";
-import type { PluginContribution } from "../substrate/attribution.js";
 import { operatorChange, filesystemOperator, isPrivilegedFilesystemParent } from "../storage/operator-fs.js";
 import { CheckpointVerificationCache, computeCheckpointTrustBasisKey, readCheckpointBodies } from "./checkpoint-verify-cache.js";
+import {
+  MAX_NAMESPACE_ANCESTOR_WALK,
+  DEFAULT_MAX_TOTAL_SIZE_BYTES,
+  DEFAULT_MAX_ENTRIES,
+  AUDIT_ROTATION_MARGIN_FRACTION,
+  AUDIT_ROTATION_HYSTERESIS,
+  AUDIT_RECOUNT_DIAGNOSTIC_PREFIX,
+  AUDIT_CHECKPOINT_RANGE_DIAGNOSTIC_PREFIX,
+  compareAuditKeys,
+  DEFAULT_CHECKPOINT_INTERVAL,
+  AUDIT_TAIL_CHECKPOINT_MAX_AGE_MS,
+  MIN_IN_MEMORY_ENTRY_FLOOR,
+  AUDIT_NAMESPACE,
+  AUDIT_CHECKPOINT_NAMESPACE,
+  AUDIT_META_NAMESPACE,
+  AUDIT_ROTATION_ANCHOR_KEY,
+  AUDIT_HEAD_ANCHOR_ESTABLISHED_KEY,
+  AUDIT_POST_SPLIT_SUFFIX_ESTABLISHED_KEY,
+  AUDIT_HEAD_ANCHOR_MARKER,
+  AUDIT_HEAD_ANCHOR_MAC_DOMAIN,
+  AUDIT_INTEGRITY_ALERT_NAMESPACE,
+  AUDIT_INTEGRITY_ALERT_KEY,
+  AUDIT_RAW_NAME_GRAMMARS,
+  AUDIT_WRITE_LOCK_FILE,
+  AUDIT_WRITE_LOCK_TIMEOUT_MS,
+  AUDIT_WRITE_LOCK_RETRY_MS,
+  DEFAULT_AUDIT_WRITE_LOCK_HOLD_DEADLINE_MS,
+  AUDIT_PRUNE_EPISODE_BUDGET_MS,
+  AUDIT_LOCK_MONO_UPTIME_TOLERANCE_MS,
+  AUDIT_LOCK_ACQUIRE_TEMP_INFIX,
+  AUDIT_LOCK_ACQUIRE_TEMP_SUFFIX,
+  AUDIT_READ_CONSISTENCY_MAX_MS,
+  AUDIT_READ_CONSISTENCY_RETRY_MS,
+  AUDIT_EAGER_SENTINEL_INTERVAL_MS,
+  AUDIT_VERIFY_CACHE_MAX_ENTRIES,
+  BoundedVerificationEntries,
+  BROKER_OPS,
+  AUDIT_ENTRY_KEY_PREFIX,
+  AUDIT_CHECKPOINT_KEY_PREFIXES,
+  parseEntryKeySequence,
+  parseCheckpointKeySequence,
+  isPermissionError,
+  constantTimeEqual,
+  sleep,
+  asFilesystemCapabilities,
+  isRecord,
+  isPersistedAuditEnvelopeV2,
+  checkpointPayload,
+  isHardIntegrityFinding,
+  type AuditEntry,
+  type VerifiedChainItem,
+  type VerifiedChainConsumer,
+  type AuditEntryInput,
+  type PersistedAuditEnvelopeV2,
+  type AuditIntegrityFindingKind,
+  type AuditIntegrityFinding,
+  type AuditCreateOwner,
+  type AuditLockFileHandle,
+  type AuditCheckpointKeyResolution,
+  type AuditProcessExitFenceEvent,
+  type AuditProcessExitFence,
+  type AuditIntegrityAnomalyEvent,
+  type AuditIntegrityAnomalySubscriber,
+  type AuditWriteLockRecoveryReason,
+  type AuditWriteLockRecoveryEvent,
+  type AuditWriteLockRecoveryListener,
+  type AuditWriteLockAbortSignal,
+  type HeadAnchorReadResult,
+  type AuditDiscoveryOutcome,
+  type AuditMarkerReadResult,
+  type AuditEstablishmentEvidence,
+  type VerifiedEntrySummary,
+  type BrokerOp,
+} from "./audit/types.js";
+import {
+  MARKER_FAILURE_COUNT_MAX,
+  AuditPersistenceError,
+  AuditChainStateUnknownError,
+  AuditWriterAuthorityError,
+  AuditLockContentionError,
+  AuditLockRecoveryUnavailableError,
+  AuditLockHoldDeadlineError,
+  AuditLogPersistenceError,
+  AuditIntegrityError,
+  ConsumerRejectedEntryError,
+  failureMessage,
+  toAuditPersistenceError,
+  resolveIdlessStaleLockMs,
+  resolveWriteLockHoldDeadlineMs,
+  resolveSelfHeldStaleLockMs,
+  resolveEagerReverifyIntervalMs,
+  probePidLiveness,
+  auditBootIdentityKind,
+  auditGuardExpectedDirOwnerUid,
+  currentBootTimeMs,
+  currentUptimeMs,
+  currentProcessStartMs,
+  type AuditPersistenceFailureClassification,
+  type AuditStaleLockDecision,
+} from "./audit/errors-and-config.js";
+import {
+  AUDIT_CHECKPOINT_READ_CONCURRENCY,
+  AUDIT_ENTRY_READ_CONCURRENCY,
+  AUDIT_ENTRY_READ_WINDOW_BYTES,
+  OrderedAuditBodyReads,
+  streamPersistedEntryBodies,
+  type AuditBodyReadOutcome,
+  type PersistedEntryHashCollection,
+} from "./audit/read-scheduler.js";
+import {
+  AUDIT_EPOCH_KEYS_KEY,
+  AUDIT_SPLIT_BOUNDARY_DIRNAME,
+  AUDIT_SPLIT_BOUNDARY_FILENAME,
+  AUDIT_DAEMON_MIGRATION_MARKER_NAMESPACES,
+  AUDIT_STORE_SPLIT_ESTABLISHED_META_KEY,
+  readAuditEpochKeys,
+  readCustodyEpochCount,
+  readAuditEpochEntries,
+  writeAuditEpochRecord,
+  deriveAuditEpochKeys,
+  auditStoreSplitBoundaryPath,
+  deriveAuditStoreSplitBoundaryMacKey,
+  buildAuditStoreSplitBoundaryEnvelope,
+  validateAuditStoreSplitBoundaryBytes,
+  writeAuditStoreSplitEstablishedMarker,
+  readAuditStoreSplitEstablishedMarker,
+  checkSealedPrefixCompleteness,
+  computeRotationAnchorMac,
+  loadRotationAnchorRecord,
+  computeHeadAnchorMac,
+  loadHeadAnchorRecord,
+  type AuditEpochEntry,
+  type AuditStoreSplitBoundary,
+  type AuditStoreSplitBoundaryLoadResult,
+} from "./audit/epoch-and-split-records.js";
+import {
+  CALL_OUTCOME_SUCCESS_OPERATION,
+  CALL_REF_BYTES,
+  ReservedAuditOperationError,
+  visibleCallRefs,
+  isAgentVisibleEntry,
+  agentVisibleEntries,
+  filterAndPageAuditEntries,
+  type CallScopeState,
+  type CallScopeOutcome,
+  type CallScopeNote,
+  type CursorKey,
+  type CallScopeHandle,
+} from "./audit/query-and-anchors.js";
+import {
+  SIGNING_HEAD_RECENT_RING_MAX,
+  SIGNING_HEAD_LATCHED_RING_MAX,
+  SIGNING_HEAD_MARKER_DETAIL_MAX_CHARS,
+  SIGNING_HEAD_MAX_SERIALIZED_BYTES,
+  trimInMemoryRetentionWindow,
+  normalizeAuditEntry,
+  verifyPersistedAuditBytes,
+  computeRotationDeleteCount,
+  isAboveSealedFloor,
+  computeRetentionSignature,
+  parseSigningHeadData,
+  type SigningHeadIncident,
+  type SigningHeadLatchedMarker,
+  type SigningHeadData,
+  type SigningControlRead,
+} from "./audit/retention-helpers.js";
 
-// Shared runaway ceiling for namespace repair and absent-root authority walks.
-// Sixteen hops exceed the deepest known three-level audit namespace.
-const MAX_NAMESPACE_ANCESTOR_WALK = 16;
-
-export interface AuditEntry {
-  timestamp: string;
-  layer: "l1" | "l2" | "l3" | "l4";
-  operation: string;
-  identity_id: string;
-  result: "success" | "failure";
-  details?: Record<string, unknown>;
-  contributors?: PluginContribution[];
-  /** The call this row was appended in (16 lowercase hex characters); set only by the call scope, never by a caller. */
-  call_ref?: string;
-}
-
-/** One chained, decrypted, verified entry handed to a streaming consumer. */
-export interface VerifiedChainItem {
-  sequence: number;
-  entry_hash: string;
-  entry: AuditEntry;
-}
-
-/**
- * Streaming consumer of the verified hash chain (the daemon-OOM-on-a-large-log
- * bound). The full decrypted chain is NEVER simultaneously resident: each
- * chained entry is decrypted + hash-checked, handed to `onEntry`, and then
- * released. The contiguous chain walk + anchor/checkpoint verification complete
- * AFTER the stream, before `streamVerifiedChain` resolves; in strict mode it
- * throws on any failure, so a consumer that commits its fold only after the
- * await returns clean never commits over an unverified chain (see
- * {@link AuditLog.streamVerifiedChain}). Consumers fold their result
- * incrementally (Merkle leaves, per-rule counters, workload replay) instead of
- * materializing the whole `AuditEntry[]`.
- *
- * `reset` is the read-consistency contract: the verified pass runs under a
- * torn-read retry loop, so a pass that observed a transient mid-mutation state
- * is discarded and re-run. `reset()` fires before such a re-run so the consumer
- * drops everything it accumulated from the abandoned pass and starts clean; the
- * entries delivered between the LAST `reset()` (or the start) and a clean return
- * are exactly the entries of the single accepted verified pass. A consumer that
- * does not implement `reset` MUST be commutative-and-idempotent over re-delivery
- * (none of the three production consumers are, so they all implement it).
- */
-export interface VerifiedChainConsumer {
-  onEntry: (item: VerifiedChainItem) => void;
-  reset?: () => void;
-}
-
-export type AuditEntryInput = Omit<AuditEntry, "timestamp" | "call_ref"> & {
-  timestamp?: string;
+export {
+  AUDIT_ROTATION_MARGIN_FRACTION,
+  AUDIT_ROTATION_HYSTERESIS,
+  AUDIT_RECOUNT_DIAGNOSTIC_PREFIX,
+  AUDIT_CHECKPOINT_RANGE_DIAGNOSTIC_PREFIX,
+  AUDIT_CHECKPOINT_READ_CONCURRENCY,
+  AUDIT_ENTRY_READ_CONCURRENCY,
+  AUDIT_ENTRY_READ_WINDOW_BYTES,
+  AUDIT_TAIL_CHECKPOINT_MAX_AGE_MS,
+  AUDIT_NAMESPACE,
+  AUDIT_CHECKPOINT_NAMESPACE,
+  AUDIT_META_NAMESPACE,
+  AUDIT_ROTATION_ANCHOR_KEY,
+  AUDIT_HEAD_ANCHOR_ESTABLISHED_KEY,
+  AUDIT_POST_SPLIT_SUFFIX_ESTABLISHED_KEY,
+  AUDIT_INTEGRITY_ALERT_NAMESPACE,
+  AUDIT_RAW_NAME_GRAMMARS,
+  AUDIT_WRITE_LOCK_FILE,
+  AUDIT_WRITE_LOCK_TIMEOUT_MS,
+  DEFAULT_AUDIT_WRITE_LOCK_HOLD_DEADLINE_MS,
+  AUDIT_PRUNE_EPISODE_BUDGET_MS,
+  AUDIT_EAGER_SENTINEL_INTERVAL_MS,
+  AUDIT_VERIFY_CACHE_MAX_ENTRIES,
+  BoundedVerificationEntries,
+  BROKER_OPS,
+  AUDIT_ENTRY_KEY_PREFIX,
+  AUDIT_CHECKPOINT_KEY_PREFIXES,
+  parseEntryKeySequence,
+  parseCheckpointKeySequence,
+  isPersistedAuditEnvelopeV2,
+  isHardIntegrityFinding,
+  AuditPersistenceError,
+  AuditChainStateUnknownError,
+  AuditWriterAuthorityError,
+  AuditLockContentionError,
+  AuditLockRecoveryUnavailableError,
+  AuditLockHoldDeadlineError,
+  AuditLogPersistenceError,
+  AuditIntegrityError,
+  probePidLiveness,
+  auditGuardExpectedDirOwnerUid,
+  AUDIT_EPOCH_KEYS_KEY,
+  AUDIT_SPLIT_BOUNDARY_DIRNAME,
+  AUDIT_SPLIT_BOUNDARY_FILENAME,
+  AUDIT_STORE_SPLIT_ESTABLISHED_META_KEY,
+  readAuditEpochKeys,
+  readCustodyEpochCount,
+  readAuditEpochEntries,
+  writeAuditEpochRecord,
+  deriveAuditEpochKeys,
+  auditStoreSplitBoundaryPath,
+  deriveAuditStoreSplitBoundaryMacKey,
+  validateAuditStoreSplitBoundaryBytes,
+  writeAuditStoreSplitEstablishedMarker,
+  readAuditStoreSplitEstablishedMarker,
+  CALL_OUTCOME_SUCCESS_OPERATION,
+  CALL_REF_BYTES,
+  ReservedAuditOperationError,
+  visibleCallRefs,
+  isAgentVisibleEntry,
+  agentVisibleEntries,
+  type AuditEntry,
+  type VerifiedChainItem,
+  type VerifiedChainConsumer,
+  type AuditEntryInput,
+  type PersistedAuditEnvelopeV2,
+  type AuditIntegrityFindingKind,
+  type AuditIntegrityFinding,
+  type AuditCreateOwner,
+  type AuditCheckpointKeyResolution,
+  type AuditProcessExitFenceEvent,
+  type AuditProcessExitFence,
+  type AuditIntegrityAnomalyEvent,
+  type AuditIntegrityAnomalySubscriber,
+  type AuditWriteLockRecoveryReason,
+  type AuditWriteLockRecoveryEvent,
+  type AuditWriteLockRecoveryListener,
+  type BrokerOp,
+  type AuditPersistenceFailureClassification,
+  type AuditEpochEntry,
+  type AuditStoreSplitBoundary,
+  type AuditStoreSplitBoundaryLoadResult,
+  type CallScopeState,
+  type CallScopeOutcome,
+  type CallScopeNote,
+  type CursorKey,
+  type CallScopeHandle,
 };
-
-export interface PersistedAuditEnvelopeV2 {
-  schema_version: typeof AUDIT_CHAIN_SCHEMA_VERSION;
-  sequence: number;
-  prev_hash: string;
-  entry_hash: string;
-  timestamp: string;
-  encrypted_payload_bytes: string;
-}
-
-export type AuditIntegrityFindingKind =
-  | "storage_unavailable"
-  | "entry_unreadable"
-  | "entry_malformed"
-  | "entry_hash_mismatch"
-  | "entry_decrypt_failed"
-  | "sequence_gap_or_reorder"
-  | "prev_hash_mismatch"
-  | "legacy_anchor_missing"
-  | "legacy_anchor_mismatch"
-  | "rotation_anchor_missing"
-  | "rotation_anchor_invalid"
-  | "tail_anchor_missing"
-  | "tail_anchor_invalid"
-  | "checkpoint_malformed"
-  | "checkpoint_root_mismatch"
-  | "checkpoint_signature_mismatch"
-  | "checkpoint_signature_unverifiable"
-  | "checkpoint_signature_embedded_key_untrusted"
-  // F2 Option A (writer-split) boundary findings. See the module doc comment
-  // near AUDIT_SPLIT_BOUNDARY_DIRNAME.
-  //  - split_boundary_invalid: a boundary record is PRESENT but fails MAC
-  //    authentication (tampered/forged/wrong-key). Fail closed: the load does
-  //    NOT filter the sealed region and does NOT let a truncated suffix be
-  //    TOFU-blessed as a rotation cut.
-  //  - split_boundary_missing: no boundary record, but a durable migration
-  //    marker (a `_audit-daemon*` namespace) proves the split migration ran.
-  //    An absent boundary in that state is a deletion, not a never-migrated
-  //    fortress, so it is a finding (fail closed), not a silent full walk.
-  //  - sealed_prefix_incomplete: with a VALID boundary, the sealed legacy
-  //    region's V2 entry files (seq <= sealed_tip) are not a gap-free run
-  //    ending exactly at sealed_tip. Detected from the directory LISTING
-  //    (no decrypt), so it catches deletion of sealed entries even when their
-  //    contents are unreadable at operator privilege (the F2 cross-uid case).
-  | "split_boundary_invalid"
-  | "split_boundary_missing"
-  | "sealed_prefix_incomplete"
-  // ── IC-05-DG: silent-downgrade detection for checkpoint signing ──
-  // checkpoint_signing_downgrade: this fortress provably committed to signing
-  // its audit checkpoints (the MAC'd v2 latch's forward commitment, the
-  // signing head's committed tip/floor witnesses, or a verified signed
-  // checkpoint still in the store), yet the store contradicts that
-  // commitment. `unsigned`/`unsigned_reason` are attacker-writable plaintext,
-  // so without these master-key-authenticated memories a stripped signature
-  // or a deleted signed checkpoint is indistinguishable from an honest
-  // pre-bootstrap store (MUST-NEVER #5, silent degrade). `variant` carries
-  // the concrete shape: latch-tamper / head-tamper / strip /
-  // deleted-predecessor / deleted-tail / rolled-floor / latched.
-  | "checkpoint_signing_downgrade"
-  // checkpoint_signing_error: a checkpoint was written unsigned because the
-  // SIGNER FAILED (identity material exists but is unreadable or corrupt, or
-  // the signing operation itself failed), which is a different state from
-  // the honest "this fortress holds no identity yet". The finding fires from
-  // the signing head's MAC'd incident ring (ring MEMBERSHIP, never the
-  // plaintext reason string, which carries zero trust weight).
-  | "checkpoint_signing_error"
-  // checkpoint_signing_state_indeterminate: downgrade detection could not
-  // run this pass (unreadable control record, or a partial checkpoint
-  // enumeration). "Read nothing" and "nothing exists" are different verdicts
-  // and only the second is evidence, so this surfaces loudly and strict mode
-  // fails closed on it rather than passing on the visible subset.
-  | "checkpoint_signing_state_indeterminate"
-  // checkpoint_signing_head_recovered / checkpoint_signing_floor_recovered:
-  // a control record was absent over surviving signing evidence and was
-  // re-established. Recovery-class findings: hard (fail strict-closed) on
-  // the pass where the recovery occurs, re-emitted at warn grade (strict-
-  // visible, non-fatal) on every later load from the latched marker — the
-  // functional state may heal; the record of recovery never heals to silence.
-  | "checkpoint_signing_head_recovered"
-  | "checkpoint_signing_floor_recovered";
-
-export interface AuditIntegrityFinding {
-  kind: AuditIntegrityFindingKind;
-  message: string;
-  key?: string;
-  sequence?: number;
-  expected?: string | number;
-  actual?: string | number;
-  /**
-   * IC-05-DG severity grade. Absent means "hard": strict-mode loads fail
-   * closed on the finding, exactly as every pre-existing finding kind always
-   * has. "warn" exists for exactly one class — the re-emission of a LATCHED
-   * recovery-only marker on loads AFTER the pass where the recovery occurred
-   * — and means strict-VISIBLE but non-fatal: an honest fortress that lost a
-   * control record to a disk fault carries a permanent warn and an
-   * investigation, never a permanent brick. No mode drops, demotes, or ages
-   * out a finding (the §h Q6 pinned semantics); latched DOWNGRADE evidence
-   * re-emits hard forever.
-   */
-  severity?: "warn";
-  /** IC-05-DG downgrade/malformed variant detail (e.g. "rolled-floor",
-   * "deleted-tail", "bound-identity"). Diagnostic; never consumed by any
-   * detection decision. */
-  variant?: string;
-}
-
-/** True iff strict mode must fail closed on this finding: everything except
- * the IC-05-DG warn-grade latched-recovery re-emission. The filter exists at
- * the strict gates (not at finding creation) so a warn finding stays VISIBLE
- * in every surface — query results, doctor, subscribers — and only the
- * throw-vs-surface decision changes. */
-export function isHardIntegrityFinding(finding: AuditIntegrityFinding): boolean {
-  return finding.severity !== "warn";
-}
-
-export interface AuditCreateOwner {
-  uid: number;
-  gid: number;
-}
-
-type AuditLockFileHandle = Awaited<ReturnType<typeof open>>;
-
-/**
- * What a checkpoint public-key resolver may hand back for one `signer_kid`:
- * a single key, the signer's full authenticated key set (current key plus
- * verified rotation-chain predecessors, so pre-rotation checkpoints keep
- * verifying after a rotation), or `undefined`/an empty set for "this signer
- * is unknown", which the verify path reports as an integrity finding.
- */
-export type AuditCheckpointKeyResolution =
-  | string
-  | Uint8Array
-  | ReadonlyArray<string | Uint8Array>
-  | undefined;
-
-/** A daemon fence identifies the exact unsettled lifecycle state. */
-export type AuditProcessExitFenceEvent =
-  | { fence: "fence_HOLD_DEADLINE_LAPSED"; lockPath: string; deadlineMs: number }
-  | { fence: "fence_FIRST_LOAD_UNSETTLED"; deadlineMs: number };
-
-/** Supply only when the composition root can terminate the entire writer synchronously. */
-export interface AuditProcessExitFence {
-  firstLoadDeadlineMs: number;
-  exit(event: AuditProcessExitFenceEvent): void;
-}
 
 export interface AuditLogConfig {
   /** Maximum total size of stored audit entries in bytes. Default: 100 MB. */
@@ -451,313 +503,8 @@ export interface AuditLogConfig {
   selfHeldStaleLockMs?: number;
 }
 
-export interface AuditIntegrityAnomalyEvent {
-  type: "audit_integrity_finding";
-  severity: "P1";
-  finding_count: number;
-  findings: AuditIntegrityFinding[];
-  observed_at: string;
-}
-
-export type AuditIntegrityAnomalySubscriber = (
-  event: AuditIntegrityAnomalyEvent
-) => void | Promise<void>;
-
-export type AuditWriteLockRecoveryReason =
-  | "write_lock_hold_deadline_exceeded"
-  | "self_held_stale_forced_release";
-
-export interface AuditWriteLockRecoveryEvent {
-  reason: AuditWriteLockRecoveryReason;
-  lockPath: string;
-}
-
-export type AuditWriteLockRecoveryListener = (
-  event: AuditWriteLockRecoveryEvent
-) => void;
-
-interface AuditWriteLockAbortSignal {
-  aborted: boolean;
-  checkpointReadAbort: AbortSignal;
-}
-
-const DEFAULT_MAX_TOTAL_SIZE_BYTES = 100 * 1024 * 1024; // 100 MB
-const DEFAULT_MAX_ENTRIES = 100_000;
-// One percent amortizes the sized listing; the count margin is 1,000 at the
-// default cap and scales with configured retention, with a one-entry floor.
-export const AUDIT_ROTATION_MARGIN_FRACTION = 1 / 100;
-export const AUDIT_ROTATION_HYSTERESIS = Math.max(1, Math.floor(DEFAULT_MAX_ENTRIES * AUDIT_ROTATION_MARGIN_FRACTION));
-
-// Raw stderr must remain usable when the audit store itself cannot be reconciled.
-export const AUDIT_RECOUNT_DIAGNOSTIC_PREFIX = "[audit-log] AUDIT-RECOUNT";
-export const AUDIT_CHECKPOINT_RANGE_DIAGNOSTIC_PREFIX = "[audit-log] AUDIT-CHECKPOINT-RANGE";
-
-// The base preserved backend listing order among collation ties. Noncanonical
-// names can tie, so code-unit order is the only backend-independent tie break.
-// Must match the oracle support in audit-log-checkpoint-read-schedule.test.ts.
-function compareAuditKeys(a: string, b: string): number {
-  return a.localeCompare(b) || (a < b ? -1 : a > b ? 1 : 0);
-}
-
-/** Maximum concurrent checkpoint body reads across AuditLog instances. */
-// 3 is empirical: it stays below the default libuv pool size of 4 so this
-// prefetch never holds every pool worker. Measured overlap was 0.51 of
-// sequential read time at 2 in flight and 0.41 at 4.
-// Must match P in audit-log-checkpoint-read-schedule.test.ts.
-export const AUDIT_CHECKPOINT_READ_CONCURRENCY = 3;
-
-/** Maximum record bodies in flight or awaiting consumption in one verification pass. */
-// 16 is empirical, from scripts/measure-audit-reads.ts over 26,000 records of
-// about 4 KiB. On an Apple laptop a repeat pass took about 2.6 s one read at a
-// time, 1.4 s at 8 and 1.3 s at 16, against a 1.6 s panel budget; on a small
-// Linux server it fell from about 10 s to 6 s and no window met the budget.
-// It exceeds the default libuv pool of 4 on purpose: each read is several short
-// pool operations, so other pool work still interleaves with the queue.
-// Must match P in test/operational/audit-log-entry-read-schedule.test.ts.
-export const AUDIT_ENTRY_READ_CONCURRENCY = 16;
-
-/** Listed bytes one pass may hold in its read window before it stops reading ahead. */
-// 64 KiB a slot is sixteen times a typical 4 KiB record, so ordinary logs never reach it.
-export const AUDIT_ENTRY_READ_WINDOW_BYTES = AUDIT_ENTRY_READ_CONCURRENCY * 64 * 1024;
-
-// Reads ahead of the record being verified, across every AuditLog in the process.
-// The module owns the count so parallel queries cannot multiply the window.
-let auditEntryReadsAhead = 0;
-
-type AuditBodyReadOutcome =
-  | { state: "read"; raw: Uint8Array | null }
-  | { state: "faulted"; error: unknown };
-type AuditReadPermit = () => void;
-interface AuditReadWaiter {
-  state: "state_WAITING" | "state_GRANTED" | "state_ABORTED";
-  grant: () => void;
-}
-
-class AuditCheckpointReadPermits {
-  private active = 0;
-  private readonly waiters = new Set<AuditReadWaiter>();
-
-  acquire(signal: AbortSignal): Promise<AuditReadPermit> {
-    return new Promise((resolve, reject) => {
-      const abort = () => {
-        if (waiter.state !== "state_WAITING") return;
-        waiter.state = "state_ABORTED";
-        // Retired holds must leave the FIFO before a later release can admit them.
-        this.waiters.delete(waiter);
-        signal.removeEventListener("abort", abort);
-        reject(signal.reason);
-      };
-      const waiter: AuditReadWaiter = {
-        state: "state_WAITING",
-        grant: () => {
-          if (waiter.state !== "state_WAITING") return;
-          waiter.state = "state_GRANTED";
-          signal.removeEventListener("abort", abort);
-          this.active++;
-          let released = false;
-          resolve(() => {
-            if (released) return;
-            released = true;
-            this.active--;
-            const next = this.waiters.values().next().value;
-            if (next) {
-              this.waiters.delete(next);
-              next.grant();
-            }
-          });
-        },
-      };
-      signal.addEventListener("abort", abort, { once: true });
-      if (signal.aborted) { abort(); return; }
-      // The module owns the budget so separate logs and later holds share it.
-      if (this.active < AUDIT_CHECKPOINT_READ_CONCURRENCY && this.waiters.size === 0) waiter.grant();
-      else this.waiters.add(waiter);
-    });
-  }
-}
-const auditCheckpointReadPermits = new AuditCheckpointReadPermits();
-
-type OrderedAuditBodyRead =
-  | { phase: "state_EXHAUSTED" }
-  | { phase: "state_ABORTED" }
-  | { phase: "state_DECIDING"; key: string; outcome: AuditBodyReadOutcome };
-
-class OrderedAuditBodyReads {
-  private readonly slots: Array<Promise<AuditBodyReadOutcome> | undefined> =
-    new Array(AUDIT_CHECKPOINT_READ_CONCURRENCY);
-  private issued = 0;
-  private consumed = 0;
-  private readonly stopped = new AbortController();
-  private readonly admission: AbortSignal;
-
-  constructor(
-    private readonly storage: StorageBackend,
-    private readonly namespace: string,
-    private readonly keys: readonly string[],
-    private readonly signal?: AuditWriteLockAbortSignal,
-  ) {
-    // Must match withAuditWriteLock's checkpointReadAbort: queued permits observe hold retirement.
-    this.admission = signal?.checkpointReadAbort
-      ? AbortSignal.any([signal.checkpointReadAbort, this.stopped.signal])
-      : this.stopped.signal;
-  }
-
-  private async capture(key: string): Promise<AuditBodyReadOutcome> {
-    // Never rejects: each prefetched read needs a handler before a later decision.
-    try {
-      const release = await auditCheckpointReadPermits.acquire(this.admission);
-      try {
-        // A hold may end between permit delivery and this continuation.
-        if (this.signal?.aborted || this.admission.aborted) throw this.admission.reason;
-        return { state: "read", raw: await Promise.resolve(this.storage.read(this.namespace, key)) };
-      } finally {
-        // Storage owns its permit until settlement, independently of consumption.
-        release();
-      }
-    } catch (error) {
-      return { state: "faulted", error };
-    }
-  }
-
-  private fill(): void {
-    // Issue only while issued minus consumed is below the cap and the hold is live:
-    // the ring bounds retained outcomes and prevents admission after lock loss.
-    while (this.issued < this.keys.length && this.issued - this.consumed < AUDIT_CHECKPOINT_READ_CONCURRENCY) {
-      if (this.signal?.aborted || this.admission.aborted) return;
-      this.slots[this.issued % AUDIT_CHECKPOINT_READ_CONCURRENCY] = this.capture(this.keys[this.issued]!);
-      this.issued++;
-    }
-  }
-
-  async next(): Promise<OrderedAuditBodyRead> {
-    // Refill only on the next request: the caller must first continue its fold.
-    this.fill();
-    if (this.signal?.aborted || this.admission.aborted) return { phase: "state_ABORTED" };
-    if (this.consumed === this.keys.length) return { phase: "state_EXHAUSTED" };
-    const slot = this.consumed % AUDIT_CHECKPOINT_READ_CONCURRENCY;
-    // Outcomes are decided strictly in key order; the first throwing outcome keeps
-    // its identity. Equal captured outcomes give the sequential verdict; later
-    // read-only outcomes never participate in it.
-    const outcome = await this.slots[slot]!;
-    this.slots[slot] = undefined;
-    const key = this.keys[this.consumed++]!;
-    if (this.signal?.aborted || this.admission.aborted) return { phase: "state_ABORTED" };
-    return { phase: "state_DECIDING", key, outcome };
-  }
-
-  stop(): void {
-    // A verdict retires queued admissions immediately; captured reads settle alone.
-    this.stopped.abort();
-    void this.slots.fill(undefined);
-  }
-}
-
-type PersistedEntryHashCollection =
-  | { status: "complete"; hashes: string[] }
-  | { status: "incomplete"; reason: "gap" | "duplicate"; atSequence: number };
-const DEFAULT_CHECKPOINT_INTERVAL = 100;
-/** Maximum age of an own uncheckpointed entry at a durable flush. */
-// At most six O(chain) checkpoint collections an hour, bounding the uncheckpointed-tail age at ten minutes.
-export const AUDIT_TAIL_CHECKPOINT_MAX_AGE_MS = 10 * 60_000;
-// In-memory retention bound for the decrypted recent-entry window the instance
-// holds in `this.entries` / `this.chainEntries`. On-disk rotation prunes the
-// PERSISTED log (authoritative), but the in-memory arrays were never trimmed:
-// every `append()` pushed one more decrypted entry forever, so a long-running
-// daemon's heap grew without bound (the full-mode `castle-wall daemon` OOM,
-// ~4GB after a few minutes of heartbeat appends). These arrays only ever serve
-// recent-entry reads (`query` returns `slice(-limit)`, default 50) and the
-// chained-tail view (which re-reads the full chain from disk first), so there is
-// no correctness need to hold more than the recent window in RAM. We cap the
-// in-memory window at the on-disk entry cap (so any log within its disk budget
-// is byte-for-byte unchanged) but never below a small floor (so a tiny
-// `maxEntries` test/config still keeps a usable recent window in memory while
-// still bounding growth). The disk remains the source of truth for full reads.
-const MIN_IN_MEMORY_ENTRY_FLOOR = 256;
-// Must match sourceKind in audit/split-evidence-registry.ts; source census uses the producer name.
-export const AUDIT_NAMESPACE = "_audit";
-// Must match sourceKind in audit/split-evidence-registry.ts; source census uses the producer name.
-export const AUDIT_CHECKPOINT_NAMESPACE = "_audit_checkpoints";
-// Must match sourceKind in audit/split-evidence-registry.ts; source census uses the producer name.
-export const AUDIT_META_NAMESPACE = "_meta";
-// F3: reserved storage key for the single MAC-authenticated rotation checkpoint.
-// Stored alongside the (optionally-signed) checkpoint records but addressed by a
-// fixed key that does NOT match the `audit-checkpoint-`/`legacy-anchor-` prefixes
-// the checkpoint readers list on, so it never collides with those scans.
-// Must match sourceKind in audit/split-evidence-registry.ts; source census uses the producer name.
-export const AUDIT_ROTATION_ANCHOR_KEY = "__rotation_anchor";
-// AUDIT_HEAD_ANCHOR_KEY ("__head_anchor") is imported from the pure shared
-// `audit/checkpoint-shape.ts` (G1/G5) so this runtime and the raw CLI
-// exporter's control-key allowlist cannot drift.
-// Must match sourceKind in audit/split-evidence-registry.ts; source census uses the producer name.
-export const AUDIT_HEAD_ANCHOR_ESTABLISHED_KEY = "audit-head-anchor-established-v1";
-// F2 Option A (Finding 1, adversarial gate 2026-07-15): an OPERATOR-provenance
-// marker that records "the operator has written at least one POST-SPLIT suffix
-// head anchor (an entry above the sealed tip)". It is a NEW key that no pre-#929
-// daemon ever wrote, and the post-#929 daemon's `_meta` is remapped to
-// `_audit-daemon_meta`, so its presence is UNSPOOFABLY operator-established. It
-// discriminates the two states that otherwise look identical from surviving
-// disk (chain == sealed region only + an unreadable `__head_anchor`): a genuine
-// just-migrated armed box (marker ABSENT, benign, suppress) versus a fortress
-// whose post-split suffix was ERASED and whose anchor was made unreadable to
-// launder it (marker PRESENT, tamper, fail closed). Without it, the unreadable
-// legacy-anchor suppression could hide a full-suffix truncation.
-//
-// RESIDUAL (documented, irreducible at the filesystem-durability tier): a
-// directory-write attacker who ALSO deletes this operator-owned marker returns
-// `read` -> null -> "not established" -> suppression, re-opening the full-suffix
-// laundering. This is (a) strictly narrower than the pre-fix single-chmod heal
-// (the marker raises the attack from "hide the anchor" to "hide the anchor AND
-// erase the whole suffix AND delete this marker"), and (b) the SAME co-deletable-
-// witness class the module already accepts for the whole-log case
-// (`AUDIT_HEAD_ANCHOR_ESTABLISHED_KEY` + `isEstablishedAuditStore`: delete every
-// entry + that marker + all checkpoints and a truncation-to-empty likewise reads
-// as a legitimate first boot). No non-co-deletable on-disk witness of a suffix
-// can exist once the entries, checkpoints, anchor, and marker all live in the
-// operator-writable store; closing it requires boot-anchored / externally-
-// attested state (Secure Enclave / TPM / remote attestation), which is a
-// separate build and out of scope for the mint unblock.
-// Must match sourceKind in audit/split-evidence-registry.ts; source census uses the producer name.
-export const AUDIT_POST_SPLIT_SUFFIX_ESTABLISHED_KEY =
-  "audit-post-split-suffix-established-v1";
-// AUDIT_ROTATION_ANCHOR_MARKER ("__sanctuary_audit_rotation_anchor_v1") is
-// imported from the pure shared `audit/checkpoint-shape.ts` (re-gate round 3)
-// so this runtime's anchor shape and the raw CLI exporter's cannot drift.
-const AUDIT_HEAD_ANCHOR_MARKER = "__sanctuary_audit_head_anchor_v1";
-// Domain-separated MAC over the rotation-anchor record. The anchor records the
-// authenticated lowest-surviving sequence + its prev_hash after a prune, so a
-// post-cut deletion is still detectable while a legitimate rotation verifies
-// cleanly. The MAC ALWAYS authenticates (master-key derived) — unlike the
-// optional Ed25519 checkpoint signer, which may be null.
-const AUDIT_ROTATION_ANCHOR_MAC_DOMAIN = "sanctuary.audit-rotation-anchor.v1\n";
-const AUDIT_HEAD_ANCHOR_MAC_DOMAIN = "sanctuary.audit-head-anchor.v1\n";
-
 // ── IC-05-DG: silent-downgrade detection control records ───────────────────
-//
-// Two master-key-MAC'd control records — exactly two, so master-rotation
-// restamp work stays O(1) over a fixed count and the deletion surface does
-// not grow:
-//  - the SIGNING LATCH (v2): write-once forward commitment "every
-//    audit-checkpoint at or above `armed_at_sequence` is signed";
-//  - the SIGNING HEAD: mutable-monotone envelope carrying the signer-failure
-//    incident ring, the monotone-MAX committed tip, the monotone-MIN floor
-//    witness, and the append-only latched recovery/downgrade markers.
-//
-// The v2 strings are FRESH on purpose: the unmerged #1243 branch stamped
-// `__signing_latch` records (purpose "audit-signing-latch", domain
-// "sanctuary.audit-signing-latch.v1\n") with HISTORICAL semantics on drill
-// fortresses, and no artifact written under those semantics may satisfy or
-// confuse this reader, so the key, marker, purpose, and domain all differ.
-//
-// Marker, MAC purpose, and domain must match the `__signing_latch_v2` /
-// `__signing_head` entries in `MAC_ANCHORS` in `core/master-rotation.ts`
-// (`convertAuditAnchors`), which restamp these records across a master
-// rotation; the storage keys are `AUDIT_SIGNING_LATCH_V2_KEY` /
-// `AUDIT_SIGNING_HEAD_KEY` from `audit/checkpoint-shape.ts` (also mirrored
-// into `AUDIT_CHECKPOINT_NAMESPACE_CONTROL_KEYS`, the exporter skip list);
-// both purpose labels are registered in
-// `server/docs/hkdf-info-string-registry.md` and the at-rest classification
-// fixture. Full-set parity across all six sites is asserted by
-// `test/structure/signing-control-record-parity.test.ts`.
+// Full-set parity across all six sites is asserted by test/structure/signing-control-record-parity.test.ts.
 const AUDIT_SIGNING_LATCH_V2_MARKER = "__sanctuary_audit_signing_latch_v2";
 const AUDIT_SIGNING_LATCH_V2_MAC_DOMAIN = "sanctuary.audit-signing-latch.v2\n";
 const AUDIT_SIGNING_LATCH_V2_MAC_PURPOSE = "audit-signing-latch-v2";
@@ -765,398 +512,20 @@ const AUDIT_SIGNING_HEAD_MARKER = "__sanctuary_audit_signing_head_v1";
 const AUDIT_SIGNING_HEAD_MAC_DOMAIN = "sanctuary.audit-signing-head.v1\n";
 const AUDIT_SIGNING_HEAD_MAC_PURPOSE = "audit-signing-head";
 
-// The two honest reasons a persisted checkpoint may carry for being unsigned.
-// COSMETIC ONLY (IC-05-DG binding constraint 1): these strings are
-// operator-facing prose with ZERO trust weight — no load-time decision
-// consumes `unsigned_reason`, because the field is attacker-writable
-// plaintext and the #1243 round-3 gate demonstrated the rewrite (a
-// `checkpoint_signing_error` driven off this field was suppressed by editing
-// it into the honest-absence string). The authenticated failure evidence
-// lives in the signing head's incident ring instead. Both literals are
-// at-rest values on existing records; never edit them.
 const AUDIT_UNSIGNED_REASON_NO_IDENTITY =
   "no signing identity available at checkpoint time";
 const AUDIT_UNSIGNED_REASON_SIGNER_ERROR =
   "checkpoint signer failed: identity material unreadable or signing error";
 
-// Closed enum of persisted incident reason classes. Must match
-// `CheckpointSignerFailureReasonClass` in `audit/checkpoint-identity.ts`
-// (contract pin, both sides): the ring persists exactly the discriminants of
-// `CheckpointSignerUnavailableError`.
 const SIGNING_INCIDENT_REASON_CLASSES = [
   "identity_unreadable",
   "identity_undecryptable",
   "signing_failed",
 ] as const satisfies readonly CheckpointSignerFailureReasonClass[];
 
-// Ring capacities (rule 8: signer failures and recovery events are
-// attacker-inducible, so per-event records would be unbounded attacker-driven
-// state growth plus O(events) master-rotation restamp work; a fixed-size head
-// caps both). Eviction is loudness-safe in both rings: an unsigned checkpoint
-// at/above the floor whose incident evidence was evicted reads as the MORE
-// severe `checkpoint_signing_downgrade` instead of `checkpoint_signing_error`,
-// and an evicted latched marker collapses into the monotonic
-// `latched_evicted_count` summary (plus the sticky
-// `hard_downgrade_ever_latched` flag, which keeps the hard grade independent
-// of eviction — DELTA-1), so misclassification only ever escalates.
-//
-// 32 = 2^5, chosen so the head's serialized envelope stays under
-// SIGNING_HEAD_MAX_SERIALIZED_BYTES: a `recent` element serializes to at most
-// ~60 bytes ({"sequence":<=16-digit safe integer,"reason_class":<=22 chars}),
-// a `latched` element to at most ~320 bytes (marker_kind <= 18 chars + a
-// detail string clamped to SIGNING_HEAD_MARKER_DETAIL_MAX_CHARS), so
-// 32*60 + 32*320 = 12160 bytes of ring payload plus <=512 bytes of envelope
-// scalars and MAC stays below the 16 KiB ceiling.
-const SIGNING_HEAD_RECENT_RING_MAX = 32;
-const SIGNING_HEAD_LATCHED_RING_MAX = 32;
-// 256 chars: enough for a marker kind, a variant, and a sequence range;
-// clamping is what makes the byte-ceiling derivation above sound against
-// attacker-lengthened inputs (rule 8: nothing untrusted may grow the head).
-const SIGNING_HEAD_MARKER_DETAIL_MAX_CHARS = 256;
-// 16 KiB = 2^14: one filesystem block-write class on every supported backend,
-// and the adversarial-complexity test's asserted ceiling. Derived from the
-// ring bounds above, not tuned independently.
-const SIGNING_HEAD_MAX_SERIALIZED_BYTES = 16384;
-
-/** One persisted signer-failure incident (ring element). */
-interface SigningHeadIncident {
-  sequence: number;
-  reason_class: CheckpointSignerFailureReasonClass;
-}
-
-/** One latched recovery/downgrade marker (ring element). Append-only:
- * union-merged by the LD6 chokepoint, never removed by any writer; eviction
- * beyond the K2 cap only collapses detail into the monotonic summary count. */
-interface SigningHeadLatchedMarker {
-  marker_kind: "latch_recovered" | "head_recreated" | "downgrade_latched";
-  detail: string;
-}
-
-/**
- * The signing head's authenticated payload (the `data` half of the MAC'd
- * envelope). Monotone by construction: every writer path can only move
- * `incident_count` and `highest_signed_checkpoint_sequence` UP,
- * `lowest_signed_checkpoint_sequence` DOWN (null = not-yet-committed
- * sentinel; never 0, which would poison a MIN), and the `latched` ring can
- * only gain markers (or collapse them into `latched_evicted_count` +
- * `hard_downgrade_ever_latched`).
- */
-interface SigningHeadData {
-  incident_count: number;
-  first_incident_sequence: number | null;
-  last_incident_sequence: number | null;
-  recent: SigningHeadIncident[];
-  highest_signed_checkpoint_sequence: number;
-  lowest_signed_checkpoint_sequence: number | null;
-  latched: SigningHeadLatchedMarker[];
-  latched_evicted_count: number;
-  hard_downgrade_ever_latched: boolean;
-}
-
-/** Read result of one MAC'd signing control record. The four states are
- * deliberately distinct end to end (IC-05-DG absence rule, review finding 3):
- *  - "absent": a SUCCESSFUL read returned no record. The only state that may
- *    ever feed an "unarmed"/recovery decision.
- *  - "valid": authenticates under this master.
- *  - "invalid": bytes were READ and failed marker/shape/MAC authentication —
- *    tamper evidence.
- *  - "unreadable": the read THREW (EACCES, IO). Proves nothing about the
- *    bytes: never absent, never clean, and never TAMPERED either; the caller
- *    surfaces `checkpoint_signing_state_indeterminate` and strict fails
- *    closed. Treat-error-as-absent was the exploitable wrong reading (chmod
- *    000 on the latch of a stripped store would have driven state_UNARMED).
- *  - "unsupported": the read threw the STRUCTURAL namespace-refusal code
- *    (`SANCTUARY_AUDIT_NAMESPACE_UNSUPPORTED`) — this store can never hold
- *    the record by construction, which no runtime storage state can
- *    manufacture (only the daemon adapter's closed allowlist throws it; the
- *    real `FilesystemStorage` cannot). The one softness that is safe,
- *    because it is constructional, not a reachability symptom (review
- *    finding 2).
- */
-type SigningControlRead<T> =
-  | { status: "absent" }
-  | { status: "valid"; data: T }
-  | { status: "invalid" }
-  | { status: "unreadable"; detail: string }
-  | { status: "unsupported" };
-
-// ── F2 Option A: fortress audit store split by writer ──────────────────────
-//
-// On an armed box the root Castle Wall daemon and the operator CLI both wrote
-// into this SAME `_audit` store; the daemon's root-owned entries are
-// unreadable by the (non-root) operator uid, so `ensureLoaded()` threw
-// `AuditIntegrityError` on every armed box with any daemon history, and
-// file-grant mint (which requires a durable audit write) failed closed
-// (drill-verified 2026-07-14, finding F2). The fix is NOT to weaken this
-// check (that was the rejected Option C: it would blind the operator's own
-// integrity check to half of its own store); it is store separation: going
-// forward the daemon writes its own SEPARATE chain under `_audit-daemon`
-// (see operational/audit-store-split.ts) while the operator keeps writing
-// this `_audit` chain, completely untouched. (Historical note: the daemon
-// chain's files were originally root-owned; since the fortress-ownership
-// create-with-fchown work (spec 2026-07-30, #1056) a root daemon hands its
-// chain's files to the fortress owner at creation via `createOwner`, so the
-// separation is by NAMESPACE and writer, not by file ownership.)
-//
-// The one remaining problem is HISTORY: an already-armed fortress has root
-// entries interleaved THROUGHOUT its existing single hash chain (the chain
-// links sequentially across every writer: `entry_hash` covers `prev_hash`,
-// so a daemon entry cannot be surgically extracted without invalidating
-// every operator entry's hash link on either side of it). The migration
-// therefore never touches a single existing byte of `_audit`: it freezes
-// the ENTIRE existing chain as a sealed legacy segment by writing a
-// MAC-authenticated "split boundary" record (a root-run migration can read
-// the whole legacy chain, since root bypasses ordinary file-permission
-// checks) that captures the chain's tip (sequence + entry_hash) at the
-// moment of the split. From then on, THIS instance's load path:
-//
-//   (a) never attempts to read/verify any `entry-*` key at or below the
-//       sealed tip sequence, since the key's sequence is parsed from its
-//       own unencrypted filename, so no permission-denied read is ever
-//       attempted for a legacy entry, and no `entry_unreadable` finding is
-//       ever raised for one; and
-//   (b) seeds the chain walk from (tip_sequence + 1, tip_entry_hash)
-//       instead of GENESIS, so the FIRST new post-split entry must
-//       cryptographically chain from the sealed tip.
-//
-// Nothing before the boundary is deleted, repaired, or rewritten: the full
-// legacy chain remains on disk. Honest scope of what re-verifies it (M-2,
-// adversarial gate 2026-07-14): the ROUTINE operator load does NOT re-walk the
-// sealed region's content: it pins the tip POSITION + HASH (via the MAC'd
-// boundary) and, from the directory LISTING only, checks the sealed V2 files
-// form a gap-free run ending at the tip (`checkSealedPrefixCompleteness`,
-// surfaced as a `sealed_prefix_incomplete` finding). The sealed entries'
-// CONTENT is re-verified only by the shipped crypto walk
-// `verifySealedLegacyPrefix` (operational/audit-store-split.ts), which
-// `audit-store-status` / `verifyFortressAuditFullPicture` run whenever the
-// caller can READ the sealed files (root, or an operator on a fortress whose
-// sealed entries predate root ownership). So: routine loads detect DELETION of
-// sealed files; a readable crypto re-walk additionally detects in-place CONTENT
-// tampering; an unreadable sealed region is reported honestly as unverified,
-// never as "verified". Only this instance's routine load stops re-walking the
-// content. On a fortress that never had a daemon write into `_audit` (the
-// overwhelming majority of installs, meaning anything that never armed Castle
-// Wall as root against this fortress), no boundary record is ever written, so
-// the whole mechanism is a silent no-op: the boundary file simply does not
-// exist, `loadSplitBoundary()` returns "absent", and behavior is byte-for-byte
-// identical to before this PR.
-//
-// The boundary record is intentionally NOT stored via the encrypted
-// StorageBackend contract (which, when the writer is root, always produces a
-// 0600 root-owned file): it holds no secret (two integers, a hex hash, and a
-// timestamp), it MUST be readable by the operator uid so the operator's own
-// load path can consult it, and its integrity comes entirely from the MAC
-// (keyed from the master key both root and the operator possess) rather than
-// from file-permission confidentiality. It lives as a plain file under its
-// own directory, matching `FilesystemStorageCapabilities.namespacePath`'s
-// documented exception for "callers' own files ... outside the normal
-// encrypted key/value contract."
-// Must match sourceKind in audit/split-evidence-registry.ts; source census uses the producer name.
-export const AUDIT_SPLIT_BOUNDARY_DIRNAME = "_audit_migration";
-// Must match sourceKind in audit/split-evidence-registry.ts; source census uses the producer name.
-export const AUDIT_SPLIT_BOUNDARY_FILENAME = "boundary-v1.json";
-const AUDIT_SPLIT_BOUNDARY_MARKER = "__sanctuary_audit_store_split_boundary_v1";
-const AUDIT_SPLIT_BOUNDARY_MAC_DOMAIN =
-  "sanctuary.audit-store-split-boundary.v1\n";
-// BLOCKER-2 (adversarial gate 2026-07-14): the durable "the writer-split
-// migration ran" markers, used to distinguish a DELETED boundary from a
-// never-migrated fortress. These literals MUST byte-match
-// `operational/audit-store-split.ts`'s `AUDIT_DAEMON_NAMESPACE` /
-// `AUDIT_DAEMON_CHECKPOINT_NAMESPACE` / `AUDIT_DAEMON_META_NAMESPACE`; they are
-// duplicated (not imported) because audit-store-split.ts imports FROM this
-// module, so importing back would create a dependency cycle. A structural test
-// (`audit-store-split-marker-namespaces-match`) asserts they stay in lockstep.
-const AUDIT_DAEMON_MIGRATION_MARKER_NAMESPACES = [
-  "_audit-daemon",
-  "_audit-daemon_checkpoints",
-  "_audit-daemon_meta",
-] as const;
-// BLOCKER-R2 (adversarial re-gate 2026-07-14): a durable, MAC-authenticated
-// "the writer-split migration ran" marker in `_meta`, deliberately NOT
-// co-deletable with the daemon namespace set. The prior boundary-loss
-// fail-closed depended ONLY on the `_audit-daemon*` namespaces; deleting those
-// alongside the boundary restored the pre-fix absent-boundary TOFU path. This
-// marker lives beside the fortress's own custody records in `_meta`, so an
-// attacker who strips every daemon namespace + the boundary still leaves it
-// behind, and an absent boundary with this marker present fails closed
-// (`split_boundary_missing` + TOFU suppressed). MAC'd (same derived key as the
-// boundary, distinct domain) so it cannot be forged; deletion is the residual
-// the F1/F3 "single deletable file" note already documents (closing it fully
-// needs boot-anchored/externally-attested storage, out of scope).
-// Must match sourceKind in audit/split-evidence-registry.ts; source census uses the producer name.
-export const AUDIT_STORE_SPLIT_ESTABLISHED_META_KEY = "audit-store-split-established-v1";
-const AUDIT_STORE_SPLIT_ESTABLISHED_MARKER =
-  "__sanctuary_audit_store_split_established_v1";
-const AUDIT_STORE_SPLIT_ESTABLISHED_MAC_DOMAIN =
-  "sanctuary.audit-store-split-established.v1\n";
-
-// ── Master-rotation custody epochs (F7) ─────────────────────────────
-//
-// A MASTER rotation (core/master-rotation.ts) deliberately does NOT
-// re-encrypt audit entry ciphertext: every entry_hash in the tamper-evident
-// chain — and every externally anchorable checkpoint root built from those
-// hashes — covers `encrypted_payload_bytes`, so rewriting the ciphertext
-// would invalidate the entire verification history and turn rotation into an
-// undetectable history-rewrite window. Instead the rotation engine stores
-// the retiring epoch's audit purpose key, wrapped under the NEW master, in a
-// MAC-authenticated record; decryption is key-id-scoped (try the current
-// epoch key, then prior epochs), while chain verification is untouched and
-// verifies seamlessly ACROSS the rotation boundary.
-//
-// Residual (documented): pre-rotation audit payloads remain encrypted under
-// the old-master-derived audit key, so an adversary who holds BOTH the old
-// master AND the ciphertext can still read pre-rotation audit metadata
-// (operation names/results — never key material, per CLAUDE.md #6). That is
-// the price of keeping the chain externally verifiable across rotation.
-// G1/G5 (post-#969 sweep re-gate): the key literal now lives in the pure
-// shared `audit/checkpoint-shape.ts` (one definition for this runtime AND the
-// raw CLI exporter's control-key allowlist); re-exported here so existing
-// importers (master rotation, tests) are unchanged.
-export { AUDIT_EPOCH_KEYS_KEY };
-const AUDIT_EPOCH_KEYS_MARKER = "__sanctuary_audit_epoch_keys_v1";
-const AUDIT_EPOCH_MAC_DOMAIN = "sanctuary.audit-epoch-keys.v1\n";
-const AUDIT_EPOCH_WRAP_PURPOSE = "audit-epoch-wrap";
-const AUDIT_EPOCH_MAC_PURPOSE = "audit-epoch-record-mac";
-
-export interface AuditEpochEntry {
-  rotation_id: string;
-  rotated_at: string;
-  /** The retiring epoch's audit purpose key, AES-256-GCM wrapped under
-   * HKDF(current master, "audit-epoch-wrap"). Never plaintext at rest. */
-  wrapped_key: EncryptedPayload;
-}
-
-function epochRecordMacBytes(
-  macKey: Uint8Array,
-  data: { epochs: AuditEpochEntry[] }
-): Uint8Array {
-  return hmacSha256(
-    macKey,
-    stringToBytes(AUDIT_EPOCH_MAC_DOMAIN + canonicalJson(data))
-  );
-}
-
-/**
- * Read + authenticate the custody-epoch record and unwrap the prior epoch
- * audit keys. Returns [] when the record is absent. A present-but-invalid
- * record (malformed, marker stripped, MAC mismatch, unwrap failure) returns
- * [] as well: the prior-epoch entries then fail decryption and surface as
- * `entry_decrypt_failed` integrity findings — fail closed, never a silent
- * downgrade to "those entries don't exist".
- */
-export async function readAuditEpochKeys(
-  storage: StorageBackend,
-  keys: { epochWrapKey: Uint8Array; epochMacKey: Uint8Array }
-): Promise<Uint8Array[]> {
-  let raw: Uint8Array | null;
-  try {
-    raw = await storage.read(AUDIT_CHECKPOINT_NAMESPACE, AUDIT_EPOCH_KEYS_KEY);
-  } catch {
-    return [];
-  }
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(bytesToString(raw)) as Record<string, unknown>;
-    if (parsed?.[AUDIT_EPOCH_KEYS_MARKER] !== true) return [];
-    const data = parsed.data as { epochs: AuditEpochEntry[] };
-    const mac = parsed.mac;
-    if (typeof mac !== "string" || !Array.isArray(data?.epochs)) return [];
-    const provided = fromBase64url(mac);
-    if (
-      !constantTimeEqual(provided, epochRecordMacBytes(keys.epochMacKey, data))
-    ) {
-      return [];
-    }
-    const out: Uint8Array[] = [];
-    for (const epoch of data.epochs) {
-      out.push(decrypt(epoch.wrapped_key, keys.epochWrapKey));
-    }
-    return out;
-  } catch {
-    return [];
-  }
-}
-
-/**
- * Anti-rollback Stage 1 witness: how many master rotations this fortress has
- * recorded (the #501 custody-epoch count), distinguishing the three states the
- * rollback detector must treat differently:
- *  - "absent": no epoch record → 0 rotations (epoch 0). Not suspicious.
- *  - "present": record authenticates → `count` rotations have happened. The
- *    epoch floor is `count`.
- *  - "tampered": record is PRESENT but malformed / marker-stripped / MAC
- *    mismatch → fail closed toward the freeze direction (the caller treats this
- *    as suspected rollback, never as absent).
- *
- * Unlike {@link readAuditEpochKeys} (which collapses tampered→[] because the
- * downstream entry decryption surfaces the tamper as integrity findings), this
- * reader makes "tampered" explicit so the rollback detector can freeze on it.
- * It does NOT unwrap any epoch key (no key material touched).
- */
-export async function readCustodyEpochCount(
-  storage: StorageBackend,
-  keys: { epochMacKey: Uint8Array }
-): Promise<
-  | { status: "absent" }
-  | { status: "present"; count: number }
-  | { status: "tampered" }
-> {
-  let raw: Uint8Array | null;
-  try {
-    raw = await storage.read(AUDIT_CHECKPOINT_NAMESPACE, AUDIT_EPOCH_KEYS_KEY);
-  } catch {
-    // Cannot read the record → cannot prove it is absent → suspected.
-    return { status: "tampered" };
-  }
-  if (!raw) return { status: "absent" };
-  let parsed: Record<string, unknown>;
-  try {
-    parsed = JSON.parse(bytesToString(raw)) as Record<string, unknown>;
-  } catch {
-    return { status: "tampered" };
-  }
-  if (parsed?.[AUDIT_EPOCH_KEYS_MARKER] !== true) return { status: "tampered" };
-  const data = parsed.data as { epochs?: AuditEpochEntry[] } | undefined;
-  const mac = parsed.mac;
-  if (typeof mac !== "string" || !Array.isArray(data?.epochs)) {
-    return { status: "tampered" };
-  }
-  let provided: Uint8Array;
-  try {
-    provided = fromBase64url(mac);
-  } catch {
-    return { status: "tampered" };
-  }
-  if (
-    !constantTimeEqual(
-      provided,
-      epochRecordMacBytes(keys.epochMacKey, { epochs: data.epochs })
-    )
-  ) {
-    return { status: "tampered" };
-  }
-  return { status: "present", count: data.epochs.length };
-}
-
 /**
  * Anti-rollback Stage 1 SPLICE witness: probe the audit head anchor under a
- * candidate master. The head anchor is master-MAC'd over the highest chained
- * sequence; it survives a CUSTODY-FILES-ONLY rollback (an attacker who restores
- * only `_meta/custody-*` to resurrect a retired credential leaves the current
- * audit head in place). The signatures:
- *  - "absent": no head anchor AND no established marker → a genuinely brand-new
- *    or never-audited fortress. Neutral (no false positive on first boot).
- *  - "valid": authenticates under THIS master → the audit head belongs to this
- *    master; `highest_sequence` is real work this master did.
- *  - "tampered": PRESENT but does NOT authenticate under this master (the splice
- *    signature — old custody envelope grafted onto a newer audit head), OR
- *    DELETED/marker-stripped while the `audit-head-anchor-established-v1` marker
- *    in `_meta` proves the fortress once had a head anchor. Deleting the head
- *    anchor to dodge the splice check (codex r2 HIGH) now reads as tampered, not
- *    absent — the attacker would also have to delete the established marker, and
- *    that marker's own disappearance is itself the established→gone signature.
- *
- * Read-only; touches no key material beyond the head-anchor MAC key (zeroed).
+ * candidate master.
  */
 export async function probeAuditHeadAnchor(
   storage: StorageBackend,
@@ -1265,298 +634,9 @@ export async function probeAuditHeadAnchor(
   }
 }
 
-/**
- * Read the epoch record's raw entries (authenticated) for the rotation
- * engine, which must re-wrap every prior epoch key under the next master.
- */
-export async function readAuditEpochEntries(
-  storage: StorageBackend,
-  keys: { epochWrapKey: Uint8Array; epochMacKey: Uint8Array }
-): Promise<Array<{ entry: AuditEpochEntry; key: Uint8Array }>> {
-  const raw = await storage.read(
-    AUDIT_CHECKPOINT_NAMESPACE,
-    AUDIT_EPOCH_KEYS_KEY
-  );
-  if (!raw) return [];
-  const parsed = JSON.parse(bytesToString(raw)) as Record<string, unknown>;
-  if (parsed?.[AUDIT_EPOCH_KEYS_MARKER] !== true) {
-    throw new Error(
-      "Sanctuary: audit custody-epoch record is malformed (marker missing)."
-    );
-  }
-  const data = parsed.data as { epochs: AuditEpochEntry[] };
-  const mac = parsed.mac;
-  if (
-    typeof mac !== "string" ||
-    !Array.isArray(data?.epochs) ||
-    !constantTimeEqual(
-      fromBase64url(mac),
-      epochRecordMacBytes(keys.epochMacKey, data)
-    )
-  ) {
-    throw new Error(
-      "Sanctuary: audit custody-epoch record failed authentication " +
-        "(tampered, forged, or wrong key). Refusing to rotate over it."
-    );
-  }
-  return data.epochs.map((entry) => ({
-    entry,
-    key: decrypt(entry.wrapped_key, keys.epochWrapKey),
-  }));
-}
-
-/** Write the authenticated custody-epoch record (rotation engine only). */
-export async function writeAuditEpochRecord(
-  storage: StorageBackend,
-  keys: { epochWrapKey: Uint8Array; epochMacKey: Uint8Array },
-  epochs: Array<{ rotation_id: string; rotated_at: string; key: Uint8Array }>
-): Promise<void> {
-  const data = {
-    epochs: epochs.map((e) => ({
-      rotation_id: e.rotation_id,
-      rotated_at: e.rotated_at,
-      wrapped_key: encrypt(e.key, keys.epochWrapKey),
-    })),
-  };
-  const record = {
-    [AUDIT_EPOCH_KEYS_MARKER]: true,
-    data,
-    mac: toBase64url(epochRecordMacBytes(keys.epochMacKey, data)),
-  };
-  await storage.write(
-    AUDIT_CHECKPOINT_NAMESPACE,
-    AUDIT_EPOCH_KEYS_KEY,
-    stringToBytes(JSON.stringify(record))
-  );
-}
-
-/** Derive the epoch wrap + MAC keys for a given master (rotation engine). */
-export function deriveAuditEpochKeys(masterKey: Uint8Array): {
-  epochWrapKey: Uint8Array;
-  epochMacKey: Uint8Array;
-} {
-  return {
-    epochWrapKey: derivePurposeKey(masterKey, AUDIT_EPOCH_WRAP_PURPOSE),
-    epochMacKey: derivePurposeKey(masterKey, AUDIT_EPOCH_MAC_PURPOSE),
-  };
-}
-// Must match sourceKind in audit/split-evidence-registry.ts; source census uses the producer name.
-export const AUDIT_INTEGRITY_ALERT_NAMESPACE = "_audit_integrity_alert";
-const AUDIT_INTEGRITY_ALERT_KEY = "audit-integrity-alert.log";
-const AUDIT_LOCK_NONCE_BYTES = 12; // Producer nonce width; each byte encodes as two hexadecimal digits.
-// Must match excludedRawSourceName in audit/split-evidence-registry.ts.
-// Must match SOURCE_RAW_NAME_PRODUCERS in audit/split-evidence-registry.ts.
-/** Complete audit lock name grammar for inventory and residue recovery consumers. */
-export const AUDIT_RAW_NAME_GRAMMARS = {
-  auditWrite: {name:".audit-write.lock",scope:"audit",disposition:"excluded",pattern:/^\.audit-write\.lock$/},
-  auditAcquire: {scope:"audit",disposition:"excluded",infix:".acquire.",suffix:".tmp",nonceBytes:AUDIT_LOCK_NONCE_BYTES,pattern:new RegExp(String.raw`^\.audit-write\.lock\.acquire\.([1-9]\d*)\.[a-z0-9]+\.[a-f0-9]{${AUDIT_LOCK_NONCE_BYTES * 2}}\.tmp$`)},
-  auditClaim: {scope:"audit",disposition:"excluded",infix:".claim.",suffix:".tomb",nonceBytes:AUDIT_LOCK_NONCE_BYTES,pattern:new RegExp(String.raw`^\.audit-write\.lock\.claim\.([1-9]\d*)\.[a-f0-9]{${AUDIT_LOCK_NONCE_BYTES * 2}}\.tomb$`)},
-  auditEvidence: {scope:"audit",disposition:"incident",infix:".evidence.",suffix:".tomb",nonceBytes:AUDIT_LOCK_NONCE_BYTES,pattern:new RegExp(String.raw`^\.audit-write\.lock\.evidence\.([1-9]\d*)\.[a-f0-9]{${AUDIT_LOCK_NONCE_BYTES * 2}}\.tomb$`)},
-} as const;
-export const AUDIT_WRITE_LOCK_FILE = AUDIT_RAW_NAME_GRAMMARS.auditWrite.name;
-// EXPORTED (fix-round-4, MUST-FIX 1 cross-file pin): core/bounded-map.ts's
-// `ON_EVICT_AUDIT_TIMEOUT_MS` derives from this and
-// `DEFAULT_AUDIT_WRITE_LOCK_HOLD_DEADLINE_MS` below — a caller-supplied
-// `onEvict` critical audit is (almost always, see that constant's own doc)
-// a `this.appendCritical(...)` call, and its worst-case settle time is
-// bounded by these same two numbers (lock ACQUISITION timeout, then the
-// held-write's own deadline). If either of these values changes, that
-// derivation must be re-checked — see bounded-map.ts's
-// `ON_EVICT_AUDIT_TIMEOUT_MS` doc for the full reasoning.
-export const AUDIT_WRITE_LOCK_TIMEOUT_MS = 5_000;
-const AUDIT_WRITE_LOCK_RETRY_MS = 100;
-export const DEFAULT_AUDIT_WRITE_LOCK_HOLD_DEADLINE_MS = 30_000;
-/** Rotation runs in its own hold after the append unlocks. The episode budget is a third
- * of the configured hold, counted from hold entry, with an intended two-thirds reserve.
- * It is checked only between steps, so the in-lock recount and an in-flight step can
- * overrun it. It cannot be held under the 5 s acquisition timeout: at the 100,000-entry
- * cap the in-lock sized recount alone took about 5.5 s in measurement, and a smaller
- * budget ran one step per append at the cap. A contending writer can time out about
- * once per at-cap episode; at the base every at-cap hold took about 21 s. */
-export const AUDIT_PRUNE_EPISODE_BUDGET_MS = Math.floor(DEFAULT_AUDIT_WRITE_LOCK_HOLD_DEADLINE_MS / 3);
-const DEFAULT_AUDIT_SELF_HELD_STALE_LOCK_MS = 60_000;
-// Drill-found (Leg 5, MBA, 2026-07-15): a 0-byte / unparseable audit lock that
-// carries neither `pid` nor `acquired_at` cannot be proven stale by the two
-// content-based proofs in `breakStaleAuditLock`, so a torn acquire (crash
-// between file-create and stamp under the old open-then-write path) stranded a
-// permanently unbreakable lock. A lock with NO usable id content whose mtime
-// exceeds this generous age bound is provably not a live holder: a legitimate
-// holder ALWAYS writes its stamp before doing any work (and, since the
-// atomic-acquire fix below, the lock file never exists without its full stamp),
-// and no legitimate hold ever approaches this bound (holds are sub-second; the
-// contention timeout above is 5s). The bound only ever clears an id-less lock,
-// never a content-bearing one, so it cannot break a live lock a real holder
-// stamped. Ten minutes is far beyond any conceivable hold yet far below
-// "survived a reboot" (already covered by the boot-time proof).
-const AUDIT_WRITE_LOCK_IDLESS_STALE_MS = 10 * 60 * 1_000;
-// Slack (ms) absorbed when comparing a lock's monotonic `uptime_ms` stamp
-// against the current `os.uptime()`: the holder read its uptime a few syscalls
-// before the reader reads theirs, so a lock legitimately stamped "just now" can
-// carry an uptime a hair ABOVE the reader's current uptime purely from that
-// ordering. One second is far beyond that gap yet far below any interval that
-// could let a genuinely stale lock masquerade as same-boot-live.
-const AUDIT_LOCK_MONO_UPTIME_TOLERANCE_MS = 1_000;
-// Process-local monotonic counter for unique audit-lock temp-file names during
-// the atomic acquire (paired with pid + random bytes). Never
-// persisted; collision-free within a process and across concurrent processes.
 let auditLockTempCounter = 0;
-// Suffix marking an audit-lock acquire-temp: `<lockfile>.acquire.<pid>.<n>.<hex>.tmp`.
-// A crash / kill -9 between `link()` and the `finally` unlink in
-// `atomicAcquireAuditLock` strands one of these; the startup sweep removes only
-// strict-named files whose pid is proven dead, within the process attempt quota.
-const AUDIT_LOCK_ACQUIRE_TEMP_INFIX = AUDIT_RAW_NAME_GRAMMARS.auditAcquire.infix;
-const AUDIT_LOCK_ACQUIRE_TEMP_SUFFIX = AUDIT_RAW_NAME_GRAMMARS.auditAcquire.suffix;
-
-/** Parse the id-less-stale-lock age bound from config /
- * env, defaulting to {@link AUDIT_WRITE_LOCK_IDLESS_STALE_MS}. A positive finite
- * override wins (config first, then env); anything else falls back to the
- * default. Mirrors {@link resolveEagerReverifyIntervalMs}. */
-function resolveIdlessStaleLockMs(configured?: number): number {
-  if (typeof configured === "number" && Number.isFinite(configured) && configured >= 0) {
-    return configured;
-  }
-  const env = Number(process.env.AUDIT_WRITE_LOCK_IDLESS_STALE_MS);
-  if (Number.isFinite(env) && env >= 0 && process.env.AUDIT_WRITE_LOCK_IDLESS_STALE_MS) {
-    return env;
-  }
-  return AUDIT_WRITE_LOCK_IDLESS_STALE_MS;
-}
-
-function resolveWriteLockHoldDeadlineMs(configured?: number): number {
-  const resolved =
-    configured === undefined ? DEFAULT_AUDIT_WRITE_LOCK_HOLD_DEADLINE_MS : configured;
-  if (typeof resolved !== "number" || !Number.isFinite(resolved) || resolved <= 0) {
-    throw new Error(
-      `AuditLogConfig.writeLockHoldDeadlineMs must be a positive finite number (got ${String(
-        configured,
-      )})`,
-    );
-  }
-  return resolved;
-}
-
-function resolveSelfHeldStaleLockMs(
-  configured: number | undefined,
-  writeLockHoldDeadlineMs: number,
-): number {
-  const resolved =
-    configured === undefined ? DEFAULT_AUDIT_SELF_HELD_STALE_LOCK_MS : configured;
-  if (typeof resolved !== "number" || !Number.isFinite(resolved) || resolved <= 0) {
-    throw new Error(
-      `AuditLogConfig.selfHeldStaleLockMs must be a positive finite number (got ${String(
-        configured,
-      )})`,
-    );
-  }
-  if (resolved <= writeLockHoldDeadlineMs) {
-    throw new Error(
-      `AuditLogConfig.selfHeldStaleLockMs must be strictly greater than writeLockHoldDeadlineMs ` +
-        `(got ${resolved} <= ${writeLockHoldDeadlineMs})`,
-    );
-  }
-  return resolved;
-}
-// Read-consistency backstop. A reader does NOT take the write lock (audit reads
-// must work even if a crashed writer stranded a lock, and must never be blockable
-// by a planted lock file), so it can observe a torn cut while a rotation is
-// mid-flight. We retry through such transients, but the budget is a bounded
-// wall-clock DEADLINE rather than a fixed tick count: a legitimately slow
-// rotation on a loaded CI host can outrun any small fixed ceiling (the original
-// false-fail), while an attacker who keeps the store permanently mid-update still
-// fails closed once the deadline passes.
-// `AUDIT_READ_CONSISTENCY_MAX_MS` must stay below the stall in
-// `ONE_PASS_OUTLIVES_THE_BUDGET_MS` in
-// `test/operational/audit-log-concurrent-append-anchor.test.ts`, which pins the
-// mandatory-retry behavior by making one pass spend the entire budget.
-const AUDIT_READ_CONSISTENCY_MAX_MS = 2_000;
-const AUDIT_READ_CONSISTENCY_RETRY_MS = 10;
-
-/**
- * Outcome of reading the MAC'd head anchor. `unreadable_sealed` is the
- * operator-uid-cannot-read-the-root-owned-legacy-anchor case (F2 Option A), NOT
- * a tamper verdict; see {@link AuditLog.verifyHeadAnchor} for how each status is
- * adjudicated.
- */
-type HeadAnchorReadResult =
-  | { status: "valid"; highest_sequence: number; head_hash: string }
-  | { status: "absent" }
-  | { status: "invalid"; cause?: unknown }
-  | { status: "unreadable_sealed"; cause?: unknown };
-
-// Discovery owns constant-size history; keys remain the one snapshot used by retention.
-type AuditDiscoveryOutcome = { keys: string[] } & (
-  | { status: "found"; sequence: number; hash: string; sealedFloor: number }
-  | { status: "candidates_unusable" | "baseline"; sealedFloor: number }
-  | { status: "empty_suffix"; sequence: number; hash: string; sealedFloor: number }
-  | { status: "unknown"; cause?: unknown }
-);
-type AuditMarkerReadResult =
-  | { status: "present" | "absent" }
-  | { status: "unreadable"; cause: unknown };
-type AuditEstablishmentEvidence = { established: boolean; unreadable: boolean; cause?: unknown };
-// Eager-read backstop throttle. The posture dashboard composes several full-chain
-// reads per board paint and pushes the same payload on an SSE cadence; re-reading
-// + re-decrypting + re-verifying a 10k-entry / 40MB chain from disk on EVERY such
-// read pegs the event loop (the #714 drill: 11-30s/paint, Node at 203% CPU). The
-// in-memory view is maintained eagerly on every local append, so locally
-// appended entries are visible immediately. The byte-pass
-// cadence below detects out-of-band changes independently of metadata; this
-// older backstop remains an additional trigger and can tighten that cadence.
-const DEFAULT_AUDIT_EAGER_REVERIFY_INTERVAL_MS = 30_000;
-// Must match POSTURE_PANEL_REUSE_MS in principal-policy/panel-producer.ts.
-// Every surviving entry is read on the first eager read after this interval.
-export const AUDIT_EAGER_SENTINEL_INTERVAL_MS = 2_000;
-// Default retention fits in the cache; larger chains verify the excess in full.
-export const AUDIT_VERIFY_CACHE_MAX_ENTRIES = DEFAULT_MAX_ENTRIES;
-/** Retain only the newest summaries from an ascending-sequence verification pass. */
-export class BoundedVerificationEntries<T> {
-  readonly entries = new Map<string, T>();
-  evicted = 0;
-  constructor(private readonly cap: number) {}
-  get size(): number { return this.entries.size; }
-  retain(key: string, value: T): this {
-    // loadPersistedEntries walks ascending sequence; evict before insertion so even transient size stays capped.
-    if (!this.entries.has(key) && this.size >= this.cap) {
-      this.entries.delete(this.entries.keys().next().value!);
-      this.evicted++;
-    }
-    this.entries.set(key, value);
-    return this;
-  }
-}
-type VerifiedEntrySummary = Pick<PersistedAuditEnvelopeV2,
-  "sequence" | "prev_hash" | "entry_hash" | "timestamp" | "schema_version"> & { entry: AuditEntry };
-
-/** Parse the eager-reverify backstop interval from config / env, defaulting to
- * {@link DEFAULT_AUDIT_EAGER_REVERIFY_INTERVAL_MS}. A positive finite override
- * wins (config first, then env); anything else falls back to the default. */
-function resolveEagerReverifyIntervalMs(configured?: number): number {
-  if (typeof configured === "number" && Number.isFinite(configured) && configured >= 0) {
-    return configured;
-  }
-  const env = Number(process.env.AUDIT_EAGER_REVERIFY_INTERVAL_MS);
-  if (Number.isFinite(env) && env >= 0) {
-    return env;
-  }
-  return DEFAULT_AUDIT_EAGER_REVERIFY_INTERVAL_MS;
-}
-
-/** Only ESRCH for a positive safe pid proves death; permission denial proves existence. */
-export function probePidLiveness(pid: number): "alive" | "dead" | "unknown" {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return "unknown";
-  try {
-    process.kill(pid, 0);
-    return "alive";
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException)?.code;
-    // Unknown syscall failures cannot grant destructive authority.
-    return code === "ESRCH" ? "dead" : code === "EPERM" ? "alive" : "unknown";
-  }
-}
-
 const heldAuditLockInodes = new Map<string, string>();
 const auditLockInode = (stats: Stats): string => `${stats.dev}:${stats.ino}`;
-// 64 limits unlink attempts, including failures, across every instance in this process.
 const AUDIT_LOCK_TEMP_SWEEP_MAX_ATTEMPTS = 64;
 let auditLockTempSweepAttempts = 0;
 let auditLockTempSweepCapReported = false;
@@ -1564,105 +644,6 @@ let auditLockTempSweepCapReported = false;
 export function __testResetAuditLockTempSweepBudget(): void {
   auditLockTempSweepAttempts = 0;
   auditLockTempSweepCapReported = false;
-}
-// Linux boot_id and Darwin kern.bootsessionuuid use canonical 8-4-4-4-12 hexadecimal UUID groups.
-const AUDIT_BOOT_UUID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
-// Darwin sysctl kern.boottime prints timeval sec/usec fields, optionally followed by its rendered date.
-const AUDIT_BOOT_TIME_PATTERN = /^\{ sec = \d+, usec = \d+ \}(?: [^\r\n]+)?$/;
-function auditBootIdentityKind(value: string | undefined): "uuid" | "boottime" | "unknown" {
-  if (value !== undefined && AUDIT_BOOT_UUID_PATTERN.exec(value)?.[0] === value) return "uuid";
-  if (value !== undefined && AUDIT_BOOT_TIME_PATTERN.exec(value)?.[0] === value) return "boottime";
-  return "unknown";
-}
-
-/** Root-created daemon namespaces may already have been handed to createOwner. */
-export function auditGuardExpectedDirOwnerUid(authorityUid: number, createOwner?: { uid: number }): number {
-  return authorityUid === 0 ? createOwner?.uid ?? 0 : authorityUid;
-}
-
-/**
- * Operation-name constants for the v0.10.0 Secret Broker (L3 Selective
- * Disclosure layer). Kept here as a single source of truth so the broker
- * and audit-query callers agree on string values. Additive only — the
- * AuditEntry.operation field remains a free-form string.
- */
-export const BROKER_OPS = {
-  SECRET_ADDED: "broker_secret_added",
-  SECRET_ROTATED: "broker_secret_rotated",
-  SECRET_DELETED: "broker_secret_deleted",
-  SECRET_GRANTED: "broker_secret_granted",
-  SECRET_REVOKED: "broker_secret_revoked",
-  SECRET_READ: "broker_secret_read",
-  TOKEN_ISSUED: "broker_token_issued",
-  TOKEN_DENIED: "broker_token_denied",
-  BACKEND_UNLOCKED: "broker_backend_unlocked",
-  // Credential surrogacy (design v2.1 section 3.10), additive. These are the
-  // OPERATOR-side records; per-request gate decisions are `EgressGateEvent`
-  // kinds in the gate's own log, because the gate uid holds no master key and so
-  // cannot write this chain. Details carry an agent uid, a generation, secret
-  // names and fixed failure classes, never a value, a placeholder or parser text.
-  /** An operator unlock accepted by the helper THROUGH THE CLI. `appendCritical`. */
-  SURROGATE_UNLOCKED: "broker_surrogate_unlocked",
-  /** A token issue or read refused because the secret is surrogate-bound. `appendCritical`. */
-  SURROGATE_TOKEN_REFUSED: "broker_surrogate_token_refused",
-  /** A surrogate binding added by the operator. `appendCritical`. */
-  SURROGATE_BOUND: "broker_surrogate_bound",
-  /** A surrogate binding removed by the operator. `appendCritical`. */
-  SURROGATE_REMOVED: "broker_surrogate_removed",
-  /**
-   * A policy file that was PRESENT and failed to read or parse. `append`.
-   *
-   * Never fired for ENOENT (round-2 finding B2-S6): an absent policy file is the
-   * normal no-policy case, and auditing it would write a line on every load for
-   * every fortress that has no bindings.
-   */
-  POLICY_LOAD_FAILED: "broker_policy_load_failed",
-} as const;
-
-export type BrokerOp = (typeof BROKER_OPS)[keyof typeof BROKER_OPS];
-
-export type AuditPersistenceFailureClassification =
-  | "storage_full"
-  | "disk_failure"
-  | "permission_denied"
-  | "partial_write"
-  | "unknown"
-  | "multiple";
-
-export class AuditPersistenceError extends Error {
-  readonly classification: AuditPersistenceFailureClassification;
-  override readonly cause?: unknown;
-
-  constructor(
-    message: string,
-    classification: AuditPersistenceFailureClassification = "unknown",
-    cause?: unknown
-  ) {
-    super(message);
-    this.name = "AuditPersistenceError";
-    this.classification = classification;
-    this.cause = cause;
-  }
-}
-
-/** Awaited appends refuse uncertain discovery before allocation; investigate the retained evidence before retrying. */
-export class AuditChainStateUnknownError extends AuditPersistenceError {
-  readonly code?: unknown;
-
-  constructor(cause?: unknown) {
-    super("Audit chain state is unknown. Stop appending and investigate the retained audit evidence." +
-      (cause === undefined ? "" : ` ${failureMessage(cause)}`), "unknown", cause);
-    this.name = "AuditChainStateUnknownError";
-    if (cause !== null && typeof cause === "object" && "code" in cause) this.code = cause.code;
-  }
-}
-
-/** A chain writer was refused before any namespace, anchor, checkpoint or lock mutation. */
-export class AuditWriterAuthorityError extends AuditPersistenceError {
-  constructor(role: AuditWriterRole, uid: number | undefined, ownerUid: number | undefined, reason: string) {
-    super(`audit writer role ${role}, authority uid ${uid}, required owner uid ${ownerUid}: ${reason}`, "permission_denied");
-    this.name = "AuditWriterAuthorityError";
-  }
 }
 
 type AuditWriterRole = NonNullable<AuditLogConfig["chainWriterRole"]>;
@@ -1674,187 +655,37 @@ export function __testSetAuditWriterUidForRole(role: "root_daemon" | "boot_token
   else auditWriterRoleTestUids.set(role, uid);
 }
 
-type AuditStaleLockDecision =
-  | { verdict: "absent" | "in_progress"; reason?: string }
-  | { verdict: "stale"; reason: string; proven: Stats; bytes: Buffer; heldForMs?: number; holderPid?: number };
-
-export class AuditLockContentionError extends Error {
-  constructor(readonly lockPath: string, reason?: string) {
-    super(
-      (reason ? `${reason}. ` : "") +
-      `audit write blocked: the audit write lock at '${lockPath}' was held for >5s. ` +
-        `The lock file records the holder's pid and acquired_at; inspect it to see who ` +
-        `holds it. If a Sanctuary process is genuinely running, wait for it to finish. ` +
-        `If none is, the lock is a stale/torn leftover from a crashed writer: stop all ` +
-        `Sanctuary processes for this fortress, then delete the lock file at that path ` +
-        `and retry. (This lock is not held open by a file descriptor during the write, ` +
-        `so lsof may show no holder even for a legitimately held lock; trust the ` +
-        `recorded pid + a process check, not lsof.)`
-    );
-    this.name = "AuditLockContentionError";
-  }
-}
-
-/** Recovery could not establish or finish its guarded claim; operator repair is required. */
-export class AuditLockRecoveryUnavailableError extends AuditLockContentionError {
-  override readonly cause: unknown;
-  constructor(lockPath: string, root: string, uid: number | undefined, cause: unknown) {
-    super(lockPath, `audit lock recovery unavailable at guard root '${root}': ${failureMessage(cause)}; required owner uid ${uid} and mode 0700. The owner or root must repair that path, then perform manual lock recovery`);
-    this.name = "AuditLockRecoveryUnavailableError";
-    this.cause = cause;
-  }
-}
-
-export class AuditLockHoldDeadlineError extends Error {
-  constructor(
-    readonly lockPath: string,
-    readonly deadlineMs: number
-  ) {
-    super(
-      `audit write lock at '${lockPath}' exceeded its ${deadlineMs}ms hold deadline; ` +
-        `the in-flight append was abandoned and the lock was released so later audit ` +
-        `writes can continue.`
-    );
-    this.name = "AuditLockHoldDeadlineError";
-  }
-}
-
-/** The largest success-marker failure count a drain reports: the largest count a number holds exactly; the count saturates here, so its state stays bounded. */
-const MARKER_FAILURE_COUNT_MAX = Number.MAX_SAFE_INTEGER;
-
-export class AuditLogPersistenceError extends AuditPersistenceError {
-  /**
-   * `failures` holds each failed tracked write and, when markers failed, only the first marker error;
-   * `markerFailureCount` counts every success marker that failed since the last report, up to MARKER_FAILURE_COUNT_MAX.
-   */
-  constructor(readonly failures: readonly unknown[], readonly markerFailureCount = 0) {
-    // The first marker error is in `failures`; each later counted marker adds one more failed write.
-    const failedWrites = failures.length + Math.max(0, markerFailureCount - 1);
-    const message =
-      failedWrites === 1
-        ? failureMessage(failures[0])
-        : `${failedWrites} audit persistence writes failed` +
-          (markerFailureCount > 0 ? `, ${markerFailureCount} of them success markers` : "");
-    super(message, failedWrites === 1 ? classifyFailure(failures[0]) : "multiple");
-    this.name = "AuditLogPersistenceError";
-  }
-}
-
-export class AuditIntegrityError extends Error {
-  constructor(readonly findings: readonly AuditIntegrityFinding[]) {
-    super(
-      findings.length === 1
-        ? findings[0]!.message
-        : `${findings.length} audit integrity findings detected`
-    );
-    this.name = "AuditIntegrityError";
-  }
-}
-
-/**
- * Internal marker wrapping an error thrown by a {@link VerifiedChainConsumer}'s
- * `onEntry` during a streaming reload pass. The decrypt loop runs inside
- * `loadPersistedEntries`' outer try (it iterates a live `storage.list`), so a
- * raw consumer throw would otherwise be caught there and relabeled
- * `storage_unavailable`. Tagging it lets the outer catch re-throw the consumer's
- * ORIGINAL error verbatim: a consumer rejection (e.g. a malformed workload
- * lifecycle payload) is neither a storage failure nor a decrypt failure and must
- * surface as itself, never be absorbed into the integrity findings (#504). Never
- * escapes the module: it is always unwrapped before it leaves `loadPersistedEntries`.
- */
-class ConsumerRejectedEntryError extends Error {
-  constructor(readonly cause: unknown) {
-    super("audit-chain consumer rejected a decrypted entry");
-    this.name = "ConsumerRejectedEntryError";
-  }
-}
-
 const auditIntegrityContext = new AsyncLocalStorage<{
   allowIntegrityFindings: boolean;
 }>();
 
 const auditWriteSettlementContext = new AsyncLocalStorage<Set<Promise<unknown>>>();
 
-/**
- * Keep a caller's reservation until its audit operations settle, including writes abandoned at a lock deadline.
- * Must wrap telemetry in castle-wall/runtime/macos-ipc-listener.ts and the single
- * discard write in castle-wall/runtime/macos-flow-events.ts so both retain their charges.
- */
 export async function withAuditWriteSettlement<T>(operation: () => Promise<T>): Promise<T> {
   const pending = new Set<Promise<unknown>>();
   return auditWriteSettlementContext.run(pending, async () => {
     try {
       return await operation();
     } finally {
-      // The lock deadline releases the lock, not the retained storage payload.
-      // Must match the operationPromise tracking in withAuditWriteLock below.
       while (pending.size > 0) await Promise.allSettled([...pending]);
     }
   });
 }
 
-/**
- * When set, `query` serves from the eagerly-maintained in-memory verified view
- * and throttles the OUT-OF-BAND on-disk re-verification (see {@link
- * AuditLog.queryEager}). The always-on posture surface (home board + per-panel
- * endpoints + SSE push) opens this scope via {@link AuditLog.runEagerReads} so
- * every read it composes is bounded-cost, WITHOUT touching the agent-facing
- * `query` callers (who keep per-request on-disk re-verification). The flag never
- * weakens honesty: the eager view is current for every server-written entry and
- * the strict-mode findings contract is unchanged.
- */
 const auditEagerReadContext = new AsyncLocalStorage<{ eager: boolean }>();
-
-// ── Call scope: one outcome per call, and the rows the call wrote ──────────
-//
-// Must match runBoundedCall in router.ts and the CallToolRequestSchema handler
-// in broker-mcp/broker-server.ts, the only callers of runInCallScope,
-// settleCallOutcome and writeCallOutcomeMarkers.
-
-/** Must match the default exclusion and the visible-call set in AuditLog.query. */
-export const CALL_OUTCOME_SUCCESS_OPERATION = "call_outcome_success";
-/** 8 random bytes = 16 hex characters, the router's tool-error reference width; must match TOOL_ERROR_REF_BYTES in router.ts. */
-export const CALL_REF_BYTES = 8;
-
-export type CallScopeState = "scope_OPEN" | "scope_SUCCEEDED" | "scope_REFUSED";
-export type CallScopeOutcome = "succeeded" | "refused";
-/** Must match noteRefusalCause in agent-native/denial-ledger.ts, which narrows `Cause` to DenialCause. */
-export interface CallScopeNote<Cause extends string = string> {
-  readonly cause: Cause;
-  readonly linked_ref?: string;
-}
-/** A retained row's identity that survives reload and trim: its chain sequence, or a legacy row's storage key. */
-export type CursorKey = { sequence: number } | { legacy_key: string };
-
-export interface CallScopeHandle {
-  readonly call_ref: string;
-  readonly state: CallScopeState;
-}
 
 interface CallScopeRecord {
   readonly call_ref: string;
   state: CallScopeState;
-  /** Rows each audit log stamped while the scope was open. */
   readonly stamped: Map<AuditLog, number>;
-  /** Logs whose marker was already enqueued. */
   readonly marked: Set<AuditLog>;
-  /** Logs that admitted a row of this call inside runAllowingIntegrityFindings (the router's read-tool bypass). */
   readonly admittedOverFindings: Set<AuditLog>;
   note?: CallScopeNote;
 }
 
 const callScopeContext = new AsyncLocalStorage<CallScopeRecord>();
 const callScopeRecords = new WeakMap<CallScopeHandle, CallScopeRecord>();
-/** Module-private: only writeCallOutcomeMarkers reaches the marker append. */
 const enqueueCallOutcomeMarker = Symbol("enqueueCallOutcomeMarker");
-
-/** Public append paths refuse the outcome-marker operation. */
-export class ReservedAuditOperationError extends Error {
-  constructor() {
-    super(`audit operation ${CALL_OUTCOME_SUCCESS_OPERATION} is reserved`);
-    this.name = "ReservedAuditOperationError";
-  }
-}
 
 /** Run `fn` as one call: every audit row appended inside it carries the call's reference. */
 export function runInCallScope<T>(fn: (scope: CallScopeHandle) => Promise<T>): Promise<T> {
@@ -1940,148 +771,6 @@ export function readCallScopeNote(scope: CallScopeHandle): CallScopeNote | undef
   return callScopeRecord(scope).note;
 }
 
-/**
- * The calls whose success marker is in `window`. One pass; the set never holds
- * more entries than the window has rows.
- */
-export function visibleCallRefs(window: readonly AuditEntry[]): Set<string> {
-  const visible = new Set<string>();
-  // Only reserved-operation rows can make a call visible, and only the marker writer can append one.
-  for (let i = 0; i < window.length; i++) {
-    const entry = window[i]!;
-    if (entry.operation !== CALL_OUTCOME_SUCCESS_OPERATION || entry.identity_id !== "system") continue;
-    const callRef = entry.details?.call_ref;
-    if (entry.details?.outcome === "success" && typeof callRef === "string") visible.add(callRef);
-  }
-  return visible;
-}
-
-/** An in-call row is agent-visible only when its call's success marker is in the set. */
-export function isAgentVisibleEntry(entry: AuditEntry, visible: ReadonlySet<string>): boolean {
-  return entry.call_ref === undefined || visible.has(entry.call_ref);
-}
-
-/**
- * The agent-visible rows of `window`: one pass to build the visible-call set
- * and one to filter, so the work is bounded by the window's length.
- */
-export function agentVisibleEntries(window: readonly AuditEntry[]): AuditEntry[] {
-  const visible = visibleCallRefs(window);
-  const kept: AuditEntry[] = [];
-  for (let i = 0; i < window.length; i++) {
-    const entry = window[i]!;
-    if (isAgentVisibleEntry(entry, visible)) kept.push(entry);
-  }
-  return kept;
-}
-
-// ── F2 Option A: split-boundary record (shared read/write logic) ───────────
-//
-// These are module-level (not `AuditLog` methods) because BOTH the class's
-// own load path (read-only, keyed from its own derived MAC key) and the
-// migration orchestration in `operational/audit-store-split.ts` (which
-// WRITES the record, from a different call site entirely) need the exact
-// same envelope shape and MAC computation. Keeping one definition avoids the
-// two ever drifting apart.
-
-/** The split-boundary record: where the operator's `_audit` chain was sealed
- * and the daemon namespace new writes continue in. */
-export interface AuditStoreSplitBoundary {
-  /** Highest sequence number in the sealed legacy (pre-split) `_audit` chain.
-   * 0 if the chain was empty at migration time. */
-  sealed_tip_sequence: number;
-  /** BLOCKER-R1 (adversarial re-gate 2026-07-14): the LOWEST V2 `entry-*`
-   * sequence present in the sealed region at migration time (the pre-split
-   * rotation floor, or 1 if never rotated; 0 when the chain was empty). Recorded
-   * so a reader can detect deletion of the LOWEST sealed entry (the residual
-   * the first fix round documented but did not close). Without a known base, a
-   * deleted bottom entry leaves a still-contiguous-ending-at-tip run that reads
-   * as a legitimate rotation floor; with the base pinned, lowest-present must
-   * equal it. */
-  sealed_base_sequence: number;
-  /** `entry_hash` of the sequence-`sealed_tip_sequence` entry, or
-   * {@link AUDIT_CHAIN_GENESIS} if `sealed_tip_sequence` is 0. */
-  sealed_tip_entry_hash: string;
-  /** ISO timestamp the boundary was sealed. */
-  sealed_at: string;
-  /** The namespace the root daemon's own chain continues in
-   * (`operational/audit-store-split.ts`'s `AUDIT_DAEMON_NAMESPACE`). Recorded
-   * here so a future reader never has to hardcode it a second place. */
-  daemon_namespace: string;
-}
-
-export type AuditStoreSplitBoundaryLoadResult =
-  | { status: "valid"; boundary: AuditStoreSplitBoundary }
-  | { status: "absent" }
-  | { status: "invalid" };
-
-/** Absolute path to the split-boundary record, given the fortress's `state`
- * directory (i.e. `dirname(namespacePath(AUDIT_NAMESPACE))`). */
-export function auditStoreSplitBoundaryPath(fortressStatePath: string): string {
-  return join(
-    fortressStatePath,
-    AUDIT_SPLIT_BOUNDARY_DIRNAME,
-    AUDIT_SPLIT_BOUNDARY_FILENAME
-  );
-}
-
-/** Derive the MAC key for the split-boundary record from the fortress master
- * key. A dedicated purpose string, domain-separated from every other derived
- * key in this file.
- *
- * F2 REKEY LANDMINE (adversarial gate M-1, 2026-07-14): this MAC key is derived
- * from the ROTATING master (same as the audit head-anchor). The boundary record
- * is NOT re-stamped by any master-rotation recipe today; instead rotation is
- * REFUSED by name on any fortress that ran the writer-split migration (see the
- * `_audit-daemon*` `unsupported` recipes in `core/master-rotation.ts`). If a
- * future change adds a rotation recipe to RE-ENABLE rotation for those
- * namespaces, it MUST also re-stamp this boundary record under the NEW master
- * (re-derive this key + `writeAuditStoreSplitBoundary`) inside the same
- * rotation. Otherwise the boundary reads `invalid` post-rotation, the operator
- * load stops filtering the sealed region, and F2 regresses (re-throws on the
- * unreadable root-owned entries on an armed box). Do not silently lift the
- * rotation refusal without closing this. */
-export function deriveAuditStoreSplitBoundaryMacKey(
-  masterKey: Uint8Array
-): Uint8Array {
-  return derivePurposeKey(masterKey, "audit-store-split-boundary");
-}
-
-// LOW-1 (adversarial gate 2026-07-14): `sealed_at` is inside the MAC input, so
-// a file-writer without the master key cannot falsify WHEN the split happened
-// while preserving a valid MAC. Every authenticated field the record carries is
-// covered here; nothing about the boundary record is trusted display-only.
-function auditStoreSplitBoundaryMacBytes(
-  macKey: Uint8Array,
-  data: {
-    sealed_tip_sequence: number;
-    sealed_base_sequence: number;
-    sealed_tip_entry_hash: string;
-    daemon_namespace: string;
-    sealed_at: string;
-  }
-): Uint8Array {
-  return hmacSha256(
-    macKey,
-    stringToBytes(AUDIT_SPLIT_BOUNDARY_MAC_DOMAIN + canonicalJson(data))
-  );
-}
-
-/**
- * Write the split-boundary record. Operator-readable by design (mode 0o644 /
- * parent 0o755): see the module doc comment above for why that is safe. The
- * record carries no secret, and its integrity comes from the MAC, not from
- * file-permission confidentiality. Uses the same O_EXCL-temp + fsync +
- * atomic-rename + fsync-dir discipline as every other durable write in this
- * codebase (`writeFileCustody`), so a crash mid-write leaves either the OLD
- * state (no boundary) or the fully-written NEW one, never a torn file.
- *
- * This is the COMMIT point of the store-split migration: callers must write
- * everything else (the daemon chain's genesis marker entry) BEFORE calling
- * this, so that a crash before this call is safely retryable (idempotent,
- * see `migrateFortressAuditStoreSplit`) and a crash after it never leaves the
- * daemon chain without its marker.
- */
 export async function writeAuditStoreSplitBoundary(
   fortressStatePath: string,
   macKey: Uint8Array,
@@ -2091,51 +780,18 @@ export async function writeAuditStoreSplitBoundary(
     sealed_tip_entry_hash: string;
     daemon_namespace: string;
     sealed_at?: string;
-  }
+  },
 ): Promise<void> {
-  const sealedAt = boundary.sealed_at ?? new Date().toISOString();
-  // `data` holds the structural fields; `sealed_at` lives at the envelope top
-  // level (as it always has) but is folded into the MAC input below, so it is
-  // authenticated without being duplicated into the persisted `data`.
-  const data = {
-    sealed_tip_sequence: boundary.sealed_tip_sequence,
-    sealed_base_sequence: boundary.sealed_base_sequence,
-    sealed_tip_entry_hash: boundary.sealed_tip_entry_hash,
-    daemon_namespace: boundary.daemon_namespace,
-  };
-  const envelope = {
-    [AUDIT_SPLIT_BOUNDARY_MARKER]: true,
-    data,
-    sealed_at: sealedAt,
-    mac: toBase64url(
-      auditStoreSplitBoundaryMacBytes(macKey, { ...data, sealed_at: sealedAt })
-    ),
-  };
   await writeFileCustody(
     auditStoreSplitBoundaryPath(fortressStatePath),
-    JSON.stringify(envelope),
-    { mode: 0o644, parentMode: 0o755 }
+    buildAuditStoreSplitBoundaryEnvelope(macKey, boundary),
+    { mode: 0o644, parentMode: 0o755 },
   );
 }
 
-/**
- * Read + MAC-verify the split-boundary record.
- *   - `valid`   : present, well-formed, MAC matches → authenticated boundary.
- *   - `invalid` : present but malformed / MAC mismatch → tampered or forged;
- *     the caller MUST fail closed (never silently treat as absent).
- *   - `absent`  : no record, including "not readable at this privilege",
- *     which degrades to "act as if no migration ran" (today's behavior).
- *     This is safe as a NON-fatal default because the record is a pure
- *     optimization for the class's own load path: an unreadable/absent
- *     record simply means `ensureLoaded` walks the full legacy chain again,
- *     exactly as it did before this PR (correct, if F2-affected). A caller
- *     that needs to distinguish "genuinely never migrated" from "migrated
- *     but I can't read the marker" for reporting purposes (the full-picture
- *     verifier) does its own presence probe separately.
- */
 export async function readAuditStoreSplitBoundary(
   fortressStatePath: string,
-  macKey: Uint8Array
+  macKey: Uint8Array,
 ): Promise<AuditStoreSplitBoundaryLoadResult> {
   let raw: Buffer;
   try {
@@ -2144,206 +800,6 @@ export async function readAuditStoreSplitBoundary(
     return { status: "absent" };
   }
   return validateAuditStoreSplitBoundaryBytes(raw, macKey);
-}
-
-/** Validate an already captured boundary; callers distinguish a missing file from a present unrecognized record. */
-export function validateAuditStoreSplitBoundaryBytes(raw: Uint8Array, macKey: Uint8Array): AuditStoreSplitBoundaryLoadResult {
-  // Must match validateSplitSource in evidence-pack/split-statement-gather.ts; this entry point cannot reopen a source path.
-  let parsed: unknown;
-  try {
-    // Preserve the base decoder: a leading BOM remains JSON input and must be rejected.
-    parsed = JSON.parse(Buffer.from(raw).toString("utf8"));
-  } catch {
-    return { status: "invalid" };
-  }
-  if (!isRecord(parsed) || parsed[AUDIT_SPLIT_BOUNDARY_MARKER] !== true) {
-    return { status: "absent" };
-  }
-  const data = parsed.data;
-  const mac = parsed.mac;
-  const sealedAt = parsed.sealed_at;
-  if (
-    !isRecord(data) ||
-    typeof mac !== "string" ||
-    typeof sealedAt !== "string" ||
-    typeof data.sealed_tip_sequence !== "number" ||
-    !Number.isSafeInteger(data.sealed_tip_sequence) ||
-    data.sealed_tip_sequence < 0 ||
-    typeof data.sealed_base_sequence !== "number" ||
-    !Number.isSafeInteger(data.sealed_base_sequence) ||
-    data.sealed_base_sequence < 0 ||
-    data.sealed_base_sequence > data.sealed_tip_sequence ||
-    // base is 0 iff the sealed chain was empty (tip 0); otherwise base >= 1.
-    (data.sealed_tip_sequence === 0
-      ? data.sealed_base_sequence !== 0
-      : data.sealed_base_sequence < 1) ||
-    typeof data.sealed_tip_entry_hash !== "string" ||
-    typeof data.daemon_namespace !== "string" ||
-    data.daemon_namespace.length === 0 ||
-    (data.sealed_tip_sequence === 0
-      ? data.sealed_tip_entry_hash !== AUDIT_CHAIN_GENESIS
-      : !/^[0-9a-f]{64}$/.test(data.sealed_tip_entry_hash))
-  ) {
-    return { status: "invalid" };
-  }
-  let providedMac: Uint8Array;
-  try {
-    providedMac = fromBase64url(mac);
-  } catch {
-    return { status: "invalid" };
-  }
-  const expected = auditStoreSplitBoundaryMacBytes(macKey, {
-    sealed_tip_sequence: data.sealed_tip_sequence,
-    sealed_base_sequence: data.sealed_base_sequence,
-    sealed_tip_entry_hash: data.sealed_tip_entry_hash,
-    daemon_namespace: data.daemon_namespace,
-    sealed_at: sealedAt,
-  });
-  if (!constantTimeEqual(providedMac, expected)) {
-    return { status: "invalid" };
-  }
-  return {
-    status: "valid",
-    boundary: {
-      sealed_tip_sequence: data.sealed_tip_sequence,
-      sealed_base_sequence: data.sealed_base_sequence,
-      sealed_tip_entry_hash: data.sealed_tip_entry_hash,
-      sealed_at: sealedAt,
-      daemon_namespace: data.daemon_namespace,
-    },
-  };
-}
-
-// BLOCKER-R2: MAC over the (data-less) established marker. Domain-separated
-// from the boundary MAC but reuses the same derived key. Authenticates "a
-// party with the master key wrote this marker", so a planted fake cannot force
-// a spurious split_boundary_missing DoS.
-function auditStoreSplitEstablishedMacBytes(macKey: Uint8Array): Uint8Array {
-  return hmacSha256(
-    macKey,
-    stringToBytes(AUDIT_STORE_SPLIT_ESTABLISHED_MAC_DOMAIN)
-  );
-}
-
-/**
- * BLOCKER-R2 (adversarial re-gate 2026-07-14): write the durable
- * migration-established marker to `_meta` (via the normal StorageBackend, so it
- * lands beside the fortress's custody records, NOT co-deletable with the
- * `_audit-daemon*` namespaces). Written by `migrateFortressAuditStoreSplit`
- * BEFORE the boundary commit, so a crash mid-migration still leaves the marker
- * (a retry is idempotent). Its presence + an absent boundary = boundary was
- * deleted (fail closed), regardless of whether the daemon namespaces survive.
- */
-export async function writeAuditStoreSplitEstablishedMarker(
-  storage: StorageBackend,
-  macKey: Uint8Array
-): Promise<void> {
-  const envelope = {
-    [AUDIT_STORE_SPLIT_ESTABLISHED_MARKER]: true,
-    mac: toBase64url(auditStoreSplitEstablishedMacBytes(macKey)),
-  };
-  await storage.write(
-    AUDIT_META_NAMESPACE,
-    AUDIT_STORE_SPLIT_ESTABLISHED_META_KEY,
-    stringToBytes(JSON.stringify(envelope))
-  );
-}
-
-/**
- * BLOCKER-R2 + HIGH-1 (round 3): read + MAC-verify the migration-established
- * marker, TRI-STATE so a corrupted/unreadable marker is NOT laundered into
- * "never migrated":
- *   - `present`: authentic marker → the writer-split migration ran. An absent
- *     boundary in this state is a deletion (fail closed).
- *   - `invalid_or_unreadable`: the marker RECORD exists but does not
- *     authenticate (bad JSON, missing/wrong marker key, missing/malformed/wrong
- *     MAC) OR the read threw (EACCES/IO). This is evidence of a migration whose
- *     witness was tampered/corrupted, so callers MUST treat it as migration
- *     evidence and fail closed; the round-2 fix collapsed all of these to
- *     "absent", which let an attacker CORRUPT the marker to re-open the TOFU
- *     fail-open (HIGH-1).
- *   - `absent`: NO record at all (`storage.read` returned null) → genuinely
- *     never migrated (the common case). Absence never fabricates a migration.
- */
-export async function readAuditStoreSplitEstablishedMarker(
-  storage: StorageBackend,
-  macKey: Uint8Array
-): Promise<"present" | "absent" | "invalid_or_unreadable"> {
-  let raw: Uint8Array | null;
-  try {
-    raw = await storage.read(AUDIT_META_NAMESPACE, AUDIT_STORE_SPLIT_ESTABLISHED_META_KEY);
-  } catch {
-    // A read error cannot prove absence; a present-but-unreadable marker is
-    // exactly the tamper case. Fail closed.
-    return "invalid_or_unreadable";
-  }
-  if (!raw) return "absent"; // no record: genuinely never migrated
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(bytesToString(raw));
-  } catch {
-    return "invalid_or_unreadable";
-  }
-  if (!isRecord(parsed) || parsed[AUDIT_STORE_SPLIT_ESTABLISHED_MARKER] !== true) {
-    return "invalid_or_unreadable";
-  }
-  const mac = parsed.mac;
-  if (typeof mac !== "string") return "invalid_or_unreadable";
-  let providedMac: Uint8Array;
-  try {
-    providedMac = fromBase64url(mac);
-  } catch {
-    return "invalid_or_unreadable";
-  }
-  return constantTimeEqual(providedMac, auditStoreSplitEstablishedMacBytes(macKey))
-    ? "present"
-    : "invalid_or_unreadable";
-}
-
-/** Parse the zero-padded sequence number embedded in a V2 `entry-*` storage
- * key (`entry-${20-digit-sequence}-${epochMs}-${counter}`). Returns null for
- * any key that does not match this shape (e.g. a pre-V2 legacy key), which
- * callers must treat as "not filterable by sequence", never as sequence 0. */
-// Must match the oracle support in audit-log-checkpoint-read-schedule.test.ts.
-// Must match sourceKind in audit/split-evidence-registry.ts; pre-V2 keys share this producer prefix.
-export const AUDIT_ENTRY_KEY_PREFIX = "entry-";
-export const AUDIT_CHECKPOINT_KEY_PREFIXES = {"audit-checkpoint":"audit-checkpoint-","legacy-anchor":"legacy-anchor-"} as const;
-export function parseEntryKeySequence(key: string): number | null {
-  const match = /^entry-(\d{20})-/.exec(key);
-  if (!match) return null;
-  const seq = Number(match[1]);
-  return Number.isSafeInteger(seq) ? seq : null;
-}
-
-/** Parse the zero-padded checkpoint sequence embedded in an `audit-checkpoint-`
- * / `legacy-anchor-` storage key (`${kind}-${20-digit-sequence}`, built by
- * `writeCheckpointRecord`). Returns null for any key that does not match, which
- * callers treat as "not classifiable by sequence" (never sequence 0). Lets the
- * operator decide a checkpoint sits in the sealed legacy region from the
- * UNENCRYPTED key alone, without reading the (possibly root-owned, unreadable)
- * file. */
-// Must match the oracle support in audit-log-checkpoint-read-schedule.test.ts.
-export function parseCheckpointKeySequence(key: string): number | null {
-  const match = /-(\d{20})$/.exec(key);
-  if (!match) return null;
-  const seq = Number(match[1]);
-  return Number.isSafeInteger(seq) ? seq : null;
-}
-
-/** True iff a filesystem error is a privilege denial (EACCES/EPERM), i.e. "this
- * process cannot open the file at its current privilege", as opposed to a
- * corruption / IO / not-found condition. F2: on an armed box the legacy audit
- * checkpoint/anchor files a pre-split ROOT daemon wrote are root-owned 0600, so
- * the operator uid's read throws EACCES; that is the contamination case the
- * split boundary re-routes, distinct from a genuine tamper/IO fault which must
- * still fail closed. */
-// Must match the oracle support in audit-log-checkpoint-read-schedule.test.ts.
-function isPermissionError(err: unknown): boolean {
-  const code =
-    err instanceof Error && "code" in err
-      ? String((err as NodeJS.ErrnoException).code)
-      : "";
-  return code === "EACCES" || code === "EPERM";
 }
 
 // ── F2 sealed-region verifier (chokepoint core) ────────────────────────────
@@ -3607,105 +2063,38 @@ export class AuditLog {
    * stops the heap from growing without bound on a long-running daemon.
    */
   private trimInMemoryRetention(): void {
-    const cap = this.maxInMemoryEntries;
-    const overflow = this.entries.length - cap;
-    if (overflow > 0) {
-      // Drop the oldest `overflow` entries from the front. The chained suffix
-      // shrinks by however many of those dropped entries were chained, which is
-      // exactly `overflow` once the legacy prefix has been consumed; before
-      // that, dropped entries are legacy-only and `chainEntries` is left intact.
-      const legacyCount = this.entries.length - this.chainEntries.length;
-      this.entries.splice(0, overflow);
-      this.legacyEntryKeys.splice(0, Math.min(overflow, legacyCount));
-      const chainedDropped = Math.max(0, overflow - legacyCount);
-      if (chainedDropped > 0) {
-        this.chainEntries.splice(0, chainedDropped);
-      }
-    }
-    if (this.hashesSinceCheckpoint.length > cap) {
-      this.hashesSinceCheckpoint.splice(
-        0,
-        this.hashesSinceCheckpoint.length - cap
-      );
-    }
+    trimInMemoryRetentionWindow(
+      this.maxInMemoryEntries,
+      this.entries,
+      this.chainEntries,
+      this.legacyEntryKeys,
+      this.hashesSinceCheckpoint,
+    );
   }
 
   private normalizeEntry(entry: AuditEntryInput, callRef: string | undefined): AuditEntry {
-    return {
-      timestamp: entry.timestamp ?? new Date().toISOString(),
-      layer: entry.layer,
-      operation: entry.operation,
-      identity_id: entry.identity_id,
-      result: entry.result,
-      details: entry.details,
-      ...(entry.contributors !== undefined ? { contributors: entry.contributors } : {}),
-      // The call reference comes only from the call scope; a caller-supplied value is never kept.
-      ...(callRef !== undefined ? { call_ref: callRef } : {}),
-    };
+    return normalizeAuditEntry(entry, callRef);
   }
 
-  private async verifyPersistedBytes(
-    key: string,
-    expected: Uint8Array
-  ): Promise<void> {
-    let stored: Uint8Array | null;
-    try {
-      stored = await this.storage.read(AUDIT_NAMESPACE, key);
-    } catch (err) {
-      throw new AuditPersistenceError(
-        failureMessage(err),
-        classifyFailure(err),
-        err
-      );
-    }
-    if (!stored || !bytesEqual(stored, expected)) {
-      throw new AuditPersistenceError(
-        "audit persistence write failed: persisted bytes did not round-trip",
-        "partial_write"
-      );
-    }
+  private async verifyPersistedBytes(key: string, expected: Uint8Array): Promise<void> {
+    await verifyPersistedAuditBytes(this.storage, key, expected);
   }
 
-  /** Number of oldest entries to prune to bring `metas` (key-sorted ascending)
-   * back under the count and size limits. 0 when within budget. */
-  // DEBT(AGENT-SEAT-RETENTION-PRESSURE): retention counts every stored row alike, including rows agent readers do not return.
   private rotationDeleteCount(metas: readonly { size_bytes: number }[]): number {
-    const totalSize = metas.reduce((sum, m) => sum + m.size_bytes, 0);
-    if (metas.length <= this.maxEntries && totalSize <= this.maxTotalSizeBytes) return 0;
-    const byteMargin = Math.max(1, Math.floor(this.maxTotalSizeBytes * AUDIT_ROTATION_MARGIN_FRACTION));
-    // A due prune targets the configured count minus its one-percent margin,
-    // and the byte cap minus the same proportion, subject to one survivor.
-    // This deliberate retention change amortizes recounts; it must match the
-    // retention contract in server/docs/audit-log-architecture.md.
-    const targetCount = Math.max(1, this.maxEntries - this.rotationHysteresis);
-    const targetBytes = this.maxTotalSizeBytes - byteMargin;
-    let toDelete = Math.max(0, metas.length - targetCount);
-    let runningSize = totalSize;
-    for (let i = 0; i < toDelete; i++) runningSize -= metas[i]!.size_bytes;
-    while (toDelete < metas.length && runningSize > targetBytes) {
-      runningSize -= metas[toDelete++]!.size_bytes;
-    }
-    return toDelete;
+    return computeRotationDeleteCount(
+      metas,
+      this.maxEntries,
+      this.maxTotalSizeBytes,
+      this.rotationHysteresis,
+    );
   }
 
-  /** The retention population includes legacy keys only when no floor seals them. */
   private aboveSealedFloor(key: string, sealedTipSequence: number): boolean {
-    const seq = parseEntryKeySequence(key);
-    return seq === null ? sealedTipSequence <= 0 : seq > sealedTipSequence;
+    return isAboveSealedFloor(key, sealedTipSequence);
   }
 
-  /** Same count/ends shape as auditEntryListingSignature; keys use compareAuditKeys. */
   private retentionSignature(keys: readonly string[]): string {
-    if (keys.length === 0) return "0";
-    // Discovery sorts the snapshot once; only the appended own key can be out
-    // of order. Comparing it with both existing ends preserves true extrema
-    // without another sort, even when foreign non-entry keys sort after it.
-    const first = keys[0]!;
-    const last = keys[keys.length - 1]!;
-    const priorLast = keys.at(-2) ?? first; // Penultimate item is the old sorted maximum after an own append.
-    const lowest = compareAuditKeys(first, last) <= 0 ? first : last;
-    const highest = compareAuditKeys(priorLast, last) > 0 ? priorLast : last;
-    return `${keys.length}:${lowest}:${highest}`;
+    return computeRetentionSignature(keys);
   }
 
   /** Publish only an authoritative sized observation of the surviving population. */
@@ -3912,15 +2301,11 @@ export class AuditLog {
     );
   }
 
-  /** Domain-separated master-key MAC over the rotation-anchor `data` record. */
   private rotationAnchorMacBytes(data: {
     base_sequence: number;
     base_prev_hash: string;
   }): Uint8Array {
-    return hmacSha256(
-      this.rotationAnchorMacKey,
-      stringToBytes(AUDIT_ROTATION_ANCHOR_MAC_DOMAIN + canonicalJson(data))
-    );
+    return computeRotationAnchorMac(this.rotationAnchorMacKey, data);
   }
 
   /**
@@ -4073,125 +2458,19 @@ export class AuditLog {
     storedEntriesRaw: readonly { key: string }[],
     sealedTipSequence: number,
     sealedBaseSequence: number,
-    findings: AuditIntegrityFinding[]
+    findings: AuditIntegrityFinding[],
   ): void {
-    if (sealedTipSequence <= 0) return; // nothing was sealed (empty at migration)
-    const sealedSeqs: number[] = [];
-    for (const meta of storedEntriesRaw) {
-      const seq = parseEntryKeySequence(meta.key);
-      if (seq !== null && seq <= sealedTipSequence) sealedSeqs.push(seq);
-    }
-    sealedSeqs.sort((a, b) => a - b);
-    const highest = sealedSeqs.length > 0 ? sealedSeqs[sealedSeqs.length - 1]! : 0;
-    const lowest = sealedSeqs.length > 0 ? sealedSeqs[0]! : 0;
-    let contiguous = true;
-    for (let i = 1; i < sealedSeqs.length; i++) {
-      if (sealedSeqs[i]! !== sealedSeqs[i - 1]! + 1) {
-        contiguous = false;
-        break;
-      }
-    }
-    const baseOk = sealedBaseSequence <= 0 || lowest === sealedBaseSequence;
-    if (
-      sealedSeqs.length === 0 ||
-      highest !== sealedTipSequence ||
-      !baseOk ||
-      !contiguous
-    ) {
-      findings.push({
-        kind: "sealed_prefix_incomplete",
-        sequence: sealedTipSequence,
-        expected: sealedTipSequence,
-        actual: highest,
-        message:
-          sealedSeqs.length === 0
-            ? `the entire sealed legacy audit prefix (sequences <= ${sealedTipSequence}) is missing from disk (deletion or corruption)`
-            : highest !== sealedTipSequence
-              ? `the sealed legacy audit prefix's top entry (sequence ${sealedTipSequence}) is missing; highest surviving sealed sequence is ${highest} (truncation)`
-              : !baseOk
-                ? `the sealed legacy audit prefix's bottom entry (sequence ${sealedBaseSequence}) is missing; lowest surviving sealed sequence is ${lowest} (a sealed entry was deleted)`
-                : `the sealed legacy audit prefix has a gap below sequence ${sealedTipSequence} (a sealed entry was deleted)`,
-      });
-    }
+    checkSealedPrefixCompleteness(storedEntriesRaw, sealedTipSequence, sealedBaseSequence, findings);
   }
 
-  /**
-   * F3: load + MAC-verify the rotation anchor.
-   *   - `valid`   : marker present, well-formed, MAC matches → authenticated cut.
-   *   - `invalid` : marker present but malformed / MAC mismatch / unreadable →
-   *     tampered or forged; the caller fails closed with a finding.
-   *   - `absent`  : no record, or a bare/marker-stripped record (untrusted, like
-   *     F1) → the caller's trust-on-first-use migration path applies.
-   */
   private async loadRotationAnchor(
-    findings: AuditIntegrityFinding[]
+    findings: AuditIntegrityFinding[],
   ): Promise<
     | { status: "valid"; base_sequence: number; base_prev_hash: string }
     | { status: "absent" }
     | { status: "invalid" }
   > {
-    let raw: Uint8Array | null;
-    try {
-      raw = await this.storage.read(
-        AUDIT_CHECKPOINT_NAMESPACE,
-        AUDIT_ROTATION_ANCHOR_KEY
-      );
-    } catch (err) {
-      findings.push({
-        kind: "storage_unavailable",
-        message: `audit rotation anchor could not be read: ${failureMessage(err)}`,
-      });
-      // Cannot read it → cannot prove the cut → fail closed (not "absent").
-      return { status: "invalid" };
-    }
-    if (!raw) return { status: "absent" };
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(bytesToString(raw));
-    } catch {
-      return { status: "invalid" };
-    }
-    if (!isRecord(parsed) || parsed[AUDIT_ROTATION_ANCHOR_MARKER] !== true) {
-      // Bare / marker-stripped / legacy: untrusted, treated as no anchor. An
-      // absent anchor is NOT self-healed: for a genesis-rooted chain the default
-      // seed applies, and for an above-genesis suffix `resolveChainSeed` fails
-      // closed (`rotation_anchor_missing`). Only a legitimate future rotation
-      // re-establishes an authenticated anchor (via `maybeRotate`).
-      return { status: "absent" };
-    }
-
-    // Re-gate round 3: the structural arm is the SHARED shape predicate
-    // (marker + data + canonical 43-char base64url mac), so this runtime and the raw
-    // CLI exporter cannot drift apart on what a rotation anchor looks like.
-    // The MAC VERIFICATION below stays here: only this runtime holds the
-    // custody-derived MAC key.
-    if (!isAuditRotationAnchorEnvelope(parsed)) {
-      return { status: "invalid" };
-    }
-    const data = parsed.data;
-    let providedMac: Uint8Array;
-    try {
-      providedMac = fromBase64url(parsed.mac);
-    } catch {
-      return { status: "invalid" };
-    }
-    if (
-      !constantTimeEqual(
-        providedMac,
-        this.rotationAnchorMacBytes({
-          base_sequence: data.base_sequence,
-          base_prev_hash: data.base_prev_hash,
-        })
-      )
-    ) {
-      return { status: "invalid" };
-    }
-    return {
-      status: "valid",
-      base_sequence: data.base_sequence,
-      base_prev_hash: data.base_prev_hash,
-    };
+    return loadRotationAnchorRecord(this.storage, this.rotationAnchorMacKey, findings);
   }
 
   private async writeHeadAnchor(
@@ -4229,96 +2508,14 @@ export class AuditLog {
     highest_sequence: number;
     head_hash: string;
   }): Uint8Array {
-    return hmacSha256(
-      this.headAnchorMacKey,
-      stringToBytes(AUDIT_HEAD_ANCHOR_MAC_DOMAIN + canonicalJson(data))
-    );
+    return computeHeadAnchorMac(this.headAnchorMacKey, data);
   }
 
-  /**
-   * Outcome of one head-anchor read. Named so the load path can sample the
-   * anchor early (before the entry listing) and hand the SAME result to
-   * {@link verifyHeadAnchor} later in the pass; see the ordering invariant in
-   * {@link loadPersistedEntries}.
-   */
   private async loadHeadAnchor(
     findings: AuditIntegrityFinding[],
-    // F2 Option A: whether a VALID split boundary seals a legacy region. On an
-    // armed box the legacy `__head_anchor` was written by a pre-split ROOT
-    // daemon and is root-owned 0600, so the operator uid's read throws EACCES.
-    // With a valid boundary that legacy anchor only ever recorded the sealed
-    // region's head (<= sealed tip; the migration captured the tip), so it is
-    // superseded by the boundary. Reporting `unreadable_sealed` lets the caller
-    // treat it as "no usable anchor for the post-split suffix" and re-establish
-    // the operator's OWN anchor, instead of failing the whole load closed.
-    boundaryIsValid = false
+    boundaryIsValid = false,
   ): Promise<HeadAnchorReadResult> {
-    let raw: Uint8Array | null;
-    try {
-      raw = await this.storage.read(
-        AUDIT_CHECKPOINT_NAMESPACE,
-        AUDIT_HEAD_ANCHOR_KEY
-      );
-    } catch (err) {
-      if (boundaryIsValid && isPermissionError(err)) {
-        // Root-owned legacy anchor, unreadable at the operator uid, superseded
-        // by the MAC'd boundary. Not a finding; the caller re-establishes the
-        // suffix anchor. A non-permission fault still fails closed below.
-        return { status: "unreadable_sealed", cause: err };
-      }
-      findings.push({
-        kind: "storage_unavailable",
-        message: `audit head anchor could not be read: ${failureMessage(err)}`,
-      });
-      return { status: "invalid", cause: err };
-    }
-    if (!raw) return { status: "absent" };
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(bytesToString(raw));
-    } catch {
-      return { status: "invalid" };
-    }
-    if (!isRecord(parsed) || parsed[AUDIT_HEAD_ANCHOR_MARKER] !== true) {
-      return { status: "absent" };
-    }
-
-    const data = parsed.data;
-    const mac = parsed.mac;
-    if (
-      !isRecord(data) ||
-      typeof mac !== "string" ||
-      typeof data.highest_sequence !== "number" ||
-      !Number.isSafeInteger(data.highest_sequence) ||
-      data.highest_sequence <= 0 ||
-      typeof data.head_hash !== "string" ||
-      !/^[0-9a-f]{64}$/.test(data.head_hash)
-    ) {
-      return { status: "invalid" };
-    }
-    let providedMac: Uint8Array;
-    try {
-      providedMac = fromBase64url(mac);
-    } catch {
-      return { status: "invalid" };
-    }
-    if (
-      !constantTimeEqual(
-        providedMac,
-        this.headAnchorMacBytes({
-          highest_sequence: data.highest_sequence,
-          head_hash: data.head_hash,
-        })
-      )
-    ) {
-      return { status: "invalid" };
-    }
-    return {
-      status: "valid",
-      highest_sequence: data.highest_sequence,
-      head_hash: data.head_hash,
-    };
+    return loadHeadAnchorRecord(this.storage, this.headAnchorMacKey, findings, boundaryIsValid);
   }
 
   /**
@@ -4848,78 +3045,16 @@ export class AuditLog {
       await this.reloadPersistedEntries();
     }
 
-    // Order: field filters, marker exclusion, identity, evidence_agent, then agent visibility; `total` and the slice
-    // come last, so callers' text search, offsets and counts all run on the visible rows. The visible-call set is
-    // built from the whole retained window before any filter; with the filter that is two passes over at most
-    // maxInMemoryEntries rows.
-    const retained = this.entries;
-    let filtered = retained;
-
-    if (options.since) {
-      const sinceDate = new Date(options.since);
-      filtered = filtered.filter(
-        (e) => new Date(e.timestamp) >= sinceDate
-      );
-    }
-    if (options.layer) {
-      filtered = filtered.filter((e) => e.layer === options.layer);
-    }
-    if (options.operation_type) {
-      filtered = filtered.filter(
-        (e) => e.operation === options.operation_type
-      );
-    }
-    // Outcome markers are bookkeeping, not activity; a reader sees them only by asking.
-    if (options.include_outcome_markers !== true) {
-      filtered = filtered.filter((e) => e.operation !== CALL_OUTCOME_SUCCESS_OPERATION);
-    }
-    // Identity filter BEFORE the limit slice (own-identity-read paging fix): the
-    // limit must bound the caller's OWN entries, not a global page.
-    if (options.identity_id !== undefined) {
-      filtered = filtered.filter((e) => e.identity_id === options.identity_id);
-    }
-
-    if (options.evidence_agent !== undefined) {
-      // Display attribution must match MEMORY_SAVE_AUDIT_OPERATIONS in principal-policy/types.ts and evidenceAgent in dashboard/v1_1/client.ts.
-      // Filter before pagination; identity_id above remains a separate session-based access constraint.
-      filtered = filtered.filter(e => e.identity_id === options.evidence_agent ||
-        (MEMORY_SAVE_AUDIT_OPERATIONS.includes(e.operation) && e.details?.agent_id === options.evidence_agent));
-    }
-
-    if (options.agent_visible === true) {
-      // An in-call row is agent-visible only when its call's marker is in the same retained window, so a lost marker
-      // hides rows and never exposes them.
-      const visible = visibleCallRefs(retained);
-      filtered = filtered.filter((e) => isAgentVisibleEntry(e, visible));
-    }
-
-    // Every number this query returns is taken after the visibility rule, so a hidden row moves no count.
-    const total = filtered.length;
-    const limit = options.limit ?? 50;
-    // Must match renderActivityScreen in server/src/dashboard/v1_1/client.ts, which lists this oldest-first page newest first.
-    const entries = filtered.slice(-limit); // Most recent entries
-
-    if (options.with_sequences === true) {
-      // `entries` is [legacy..., chained...]: the legacy prefix aligns with legacyEntryKeys, the chained suffix with chainEntries.
-      const legacyCount = retained.length - this.chainEntries.length;
-      const keys = new Map<AuditEntry, CursorKey>();
-      for (let i = 0; i < retained.length; i++) {
-        const legacyKey = i < legacyCount ? this.legacyEntryKeys[i] : undefined;
-        const chained = i >= legacyCount ? this.chainEntries[i - legacyCount] : undefined;
-        if (chained) keys.set(retained[i]!, { sequence: chained.sequence });
-        else if (legacyKey !== undefined) keys.set(retained[i]!, { legacy_key: legacyKey });
-      }
-      // A row with no key cannot be named again after a reload, so it is left out of a keyed read.
-      const keyed = entries.filter((entry) => keys.has(entry));
-      return {
-        entries: keyed,
-        total,
-        integrity_findings: [...this.integrityFindings],
-        sequences: keyed.map((entry) => keys.get(entry)!),
-      };
-    }
-
-    return { entries, total, integrity_findings: [...this.integrityFindings] };
+    const paged = filterAndPageAuditEntries(
+      this.entries,
+      this.chainEntries,
+      this.legacyEntryKeys,
+      options,
+    );
+    return {
+      ...paged,
+      integrity_findings: [...this.integrityFindings],
+    };
   }
 
   /**
@@ -6495,47 +4630,10 @@ export class AuditLog {
     }
   }
 
-  private async *readPersistedEntryBodies(metas: readonly StorageEntryMeta[]): AsyncGenerator<{
-    meta: StorageEntryMeta; outcome: AuditBodyReadOutcome;
-  }> {
-    const slots: Array<Promise<AuditBodyReadOutcome> | undefined> = new Array(AUDIT_ENTRY_READ_CONCURRENCY);
-    let issued = 0;
-    let consumed = 0;
-    let windowBytes = 0;
-    const capture = async (key: string, ahead: boolean): Promise<AuditBodyReadOutcome> => {
-      if (ahead) auditEntryReadsAhead++;
-      // Capture rejection immediately so a consumer throw cannot orphan an in-flight failure.
-      try { return { state: "read", raw: await this.storage.read(AUDIT_NAMESPACE, key) }; }
-      catch (error) { return { state: "faulted", error }; }
-      // The count follows the read itself, so an abandoned pass keeps its share until its reads settle.
-      finally { if (ahead) auditEntryReadsAhead--; }
-    };
-    const mayReadAhead = (): boolean =>
-      issued - consumed < AUDIT_ENTRY_READ_CONCURRENCY &&
-      auditEntryReadsAhead < AUDIT_ENTRY_READ_CONCURRENCY &&
-      windowBytes + metas[issued]!.size_bytes <= AUDIT_ENTRY_READ_WINDOW_BYTES;
-    try {
-      while (consumed < metas.length) {
-        // Bound pending and ready bodies to one window: reads may be one window early because this pass verifies captured bytes and the next pass rereads them.
-        // The record due next is always read: a full shared budget or one huge record slows a pass to one at a time and never stops it.
-        while (issued < metas.length && (issued === consumed || mayReadAhead())) {
-          windowBytes += metas[issued]!.size_bytes;
-          slots[issued % AUDIT_ENTRY_READ_CONCURRENCY] = capture(metas[issued]!.key, issued !== consumed);
-          issued++;
-        }
-        const slot = consumed % AUDIT_ENTRY_READ_CONCURRENCY;
-        const outcome = await slots[slot]!;
-        slots[slot] = undefined; // Evict consumed bytes before admitting a replacement to keep the fixed window bound.
-        yield { meta: metas[consumed]!, outcome };
-        // Refill only after the caller finishes its fold; a throwing consumer never resumes this generator.
-        windowBytes -= metas[consumed]!.size_bytes;
-        consumed++;
-      }
-    } finally {
-      // No read is admitted during teardown and no body reaches a later pass. After a consumer throw, reads already
-      // issued may still settle; they write only to their own dropped promise, so the pass does not wait for a hung one.
-      slots.length = 0;
-    }
+  private readPersistedEntryBodies(
+    metas: readonly StorageEntryMeta[],
+  ): AsyncGenerator<{ meta: StorageEntryMeta; outcome: AuditBodyReadOutcome }> {
+    return streamPersistedEntryBodies(this.storage, AUDIT_NAMESPACE, metas);
   }
 
   /**
@@ -7217,7 +5315,7 @@ export class AuditLog {
     ) {
       return { status: "invalid" };
     }
-    const data = parseSigningHeadData(record.data);
+    const data = parseSigningHeadData(record.data, SIGNING_INCIDENT_REASON_CLASSES);
     if (data === null) return { status: "invalid" };
     let providedMac: Uint8Array;
     try {
@@ -8943,110 +7041,10 @@ export class AuditLog {
   }
 }
 
-function failureMessage(failure: unknown): string {
-  if (failure instanceof Error && failure.message.length > 0) {
-    return `audit persistence write failed: ${failure.message}`;
-  }
-  return `audit persistence write failed: ${String(failure)}`;
-}
-
-function toAuditPersistenceError(err: unknown): AuditPersistenceError {
-  if (err instanceof AuditPersistenceError) return err;
-  return new AuditPersistenceError(failureMessage(err), classifyFailure(err), err);
-}
-
-function classifyFailure(err: unknown): AuditPersistenceFailureClassification {
-  if (err instanceof AuditPersistenceError) return err.classification;
-  const code =
-    err instanceof Error && "code" in err
-      ? String((err as NodeJS.ErrnoException).code)
-      : "";
-  if (code === "ENOSPC" || code === "EDQUOT") return "storage_full";
-  if (code === "EACCES" || code === "EPERM") return "permission_denied";
-  if (code === "EIO" || code === "EROFS" || code === "ENODEV") {
-    return "disk_failure";
-  }
-  return "unknown";
-}
-
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.byteLength !== b.byteLength) return false;
-  for (let i = 0; i < a.byteLength; i++) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
-/** Constant-time byte comparison for MAC verification (avoids timing leaks). */
-function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) {
-    diff |= a[i]! ^ b[i]!;
-  }
-  return diff === 0;
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function currentBootTimeMs(): number | undefined {
-  try {
-    return Date.now() - osUptime() * 1000;
-  } catch {
-    // Some sandboxed child processes cannot call uv_uptime. In that case the
-    // lock is not proven stale by boot time; PID liveness (and the
-    // process-start proof below) can still prove it.
-    return undefined;
-  }
-}
-
-/**
- * System uptime in ms (`os.uptime()`), or undefined if the syscall is
- * unavailable (the same confined-uid sandbox that can block {@link
- * currentBootTimeMs}). Unlike a wall-clock-derived boot/start time, this is a
- * MONOTONIC signal: it advances at real-time rate and is unaffected by a wall-
- * clock step, so it is the trustworthy basis for deciding whether an audit-write
- * lock stamped `uptime_ms` belongs to the current boot / a live holder even when
- * the wall clock has jumped forward (VM resume, NTP correction).
- */
-function currentUptimeMs(): number | undefined {
-  try {
-    return osUptime() * 1000;
-  } catch {
-    return undefined;
-  }
-}
-
 // Cache for {@link currentBootId}: `undefined` = not yet read, `null` = read but
-// no source available. The boot-identity token is constant for the life of a
-// boot, so one read suffices and keeps the sysctl exec / /proc read off the
-// per-acquire hot path.
+// no source available.
 let cachedBootId: string | null | undefined;
 
-/**
- * A per-boot IDENTITY token that is STABLE within a boot, DIFFERENT across
- * reboots, and (unlike a boot TIME) INVARIANT to a wall-clock step:
- *   - Linux: `/proc/sys/kernel/random/boot_id`, a random UUID minted each boot.
- *   - macOS: `kern.bootsessionuuid`, a random UUID minted each boot; falls back
- *     to the `kern.boottime` string on the rare build without it.
- * Returns `undefined` when no source is available (an unknown platform, or a
- * confined sandbox that blocks both the /proc read and the sysctl exec).
- *
- * This is the trustworthy answer to "was this lock stamped during the CURRENT
- * boot?". A boot TIME derived from `Date.now() - uptime` shifts under an NTP /
- * VM-resume clock step, and a raw `uptime` MAGNITUDE ALIASES across reboots (a
- * previous boot's uptime falls in the same numeric range as this boot's), so
- * neither can distinguish a live same-boot lock from a reboot orphan whose pid
- * was reused by a live process. A per-boot UUID cannot be confused between two
- * boots, so {@link AuditLog.breakStaleAuditLock} uses it to protect a genuine
- * live same-boot lock WITHOUT shadowing the reboot-orphan proof.
- *
- * Result is cached (see {@link cachedBootId}). A read failure caches "no source"
- * so a broken/blocked source is not retried on every acquire; this fails safe:
- * with no identity the caller falls back to the wall-clock reboot proofs.
- */
 function currentBootId(): string | undefined {
   if (cachedBootId !== undefined) return cachedBootId ?? undefined;
   cachedBootId = readBootIdUncached() ?? null;
@@ -9074,9 +7072,6 @@ function readBootIdUncached(): string | undefined {
       };
       const sessionUuid = readSysctl("kern.bootsessionuuid");
       if (sessionUuid.length > 0) return sessionUuid;
-      // Last-resort fallback for a macOS build without kern.bootsessionuuid: the
-      // boot TIME string. Equal same-kind bytes prove the same boot; a mismatch
-      // stays unknown because a wall-clock step can change this fallback.
       // Only differing session UUIDs prove reboot in decideStaleAuditLock.
       const boottime = readSysctl("kern.boottime");
       return boottime.length > 0 ? boottime : undefined;
@@ -9085,170 +7080,6 @@ function readBootIdUncached(): string | undefined {
   } catch {
     return undefined;
   }
-}
-
-/**
- * Wall-clock time this Node PROCESS started, in ms. Unlike
- * {@link currentBootTimeMs}, `process.uptime()` is process-local and needs no
- * `uv_uptime` syscall, so it survives the confined-uid sandbox that can block
- * `os.uptime()`. Used ONLY as the reused-self-pid discriminator: a lock whose
- * recorded pid equals ours but whose `acquired_at` predates our own start
- * cannot be a lock this process holds (we had not started when it was stamped),
- * so it is a reused-pid orphan and must be breakable even when boot time is
- * unavailable (drill-follow-up, Opus re-gate NEW-1, 2026-07-15).
- */
-function currentProcessStartMs(): number | undefined {
-  try {
-    return Date.now() - process.uptime() * 1000;
-  } catch {
-    return undefined;
-  }
-}
-
-function asFilesystemCapabilities(
-  storage: StorageBackend
-): FilesystemStorageCapabilities | undefined {
-  const candidate = storage as Partial<FilesystemStorageCapabilities>;
-  if (
-    typeof candidate.namespacePath === "function" &&
-    typeof candidate.writeDurable === "function"
-  ) {
-    return candidate as FilesystemStorageCapabilities;
-  }
-  return undefined;
-}
-
-// Must match the oracle support in audit-log-checkpoint-read-schedule.test.ts.
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
-// Must match the oracle support in audit-log-checkpoint-read-schedule.test.ts.
-export function isPersistedAuditEnvelopeV2(
-  value: unknown
-): value is PersistedAuditEnvelopeV2 {
-  return (
-    isRecord(value) &&
-    value.schema_version === AUDIT_CHAIN_SCHEMA_VERSION &&
-    typeof value.sequence === "number" &&
-    Number.isSafeInteger(value.sequence) &&
-    value.sequence > 0 &&
-    typeof value.prev_hash === "string" &&
-    typeof value.entry_hash === "string" &&
-    /^[0-9a-f]{64}$/.test(value.entry_hash) &&
-    typeof value.timestamp === "string" &&
-    typeof value.encrypted_payload_bytes === "string"
-  );
-}
-
-// isAuditCheckpointRecord moved to the pure shared `audit/checkpoint-shape.ts`
-// (G1, post-#969 sweep re-gate) and is imported above: the raw CLI exporter's
-// hand-duplicated copy had drifted WEAKER than this runtime's (no
-// schema_version / signature_algorithm / payload_encoding / root_hash-hex
-// checks), so a malformed checkpoint could export uncounted. One shared
-// definition makes that drift structurally impossible.
-
-function checkpointPayload(
-  checkpoint: AuditCheckpointRecord
-): AuditCheckpointSigningPayload {
-  return {
-    checkpoint_kind: checkpoint.checkpoint_kind,
-    checkpoint_sequence: checkpoint.checkpoint_sequence,
-    from_sequence: checkpoint.from_sequence,
-    root_hash: checkpoint.root_hash,
-    previous_checkpoint_sequence: checkpoint.previous_checkpoint_sequence,
-    signed_at: checkpoint.signed_at,
-  };
-}
-
-// ── IC-05-DG module-scope helpers (pure; unit of state is SigningHeadData) ──
-
-function isSigningIncidentReasonClass(
-  value: unknown
-): value is CheckpointSignerFailureReasonClass {
-  return (SIGNING_INCIDENT_REASON_CLASSES as readonly string[]).includes(
-    value as string
-  );
-}
-
-function isSigningHeadMarkerKind(
-  value: unknown
-): value is SigningHeadLatchedMarker["marker_kind"] {
-  return (
-    value === "latch_recovered" ||
-    value === "head_recreated" ||
-    value === "downgrade_latched"
-  );
-}
-
-/** Strict shape parse of the signing head's `data` half. Returns null on any
- * deviation — the caller reports "invalid" (tamper-shaped), never a partial
- * acceptance: a field an attacker can malform must not survive into a
- * detection decision half-parsed. */
-function parseSigningHeadData(value: unknown): SigningHeadData | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const v = value as Record<string, unknown>;
-  const nonNegativeInt = (x: unknown): x is number =>
-    typeof x === "number" && Number.isSafeInteger(x) && x >= 0;
-  const seqOrNull = (x: unknown): x is number | null =>
-    x === null || (typeof x === "number" && Number.isSafeInteger(x) && x > 0);
-  if (!nonNegativeInt(v.incident_count)) return null;
-  if (!seqOrNull(v.first_incident_sequence)) return null;
-  if (!seqOrNull(v.last_incident_sequence)) return null;
-  if (!seqOrNull(v.lowest_signed_checkpoint_sequence)) return null;
-  if (!nonNegativeInt(v.highest_signed_checkpoint_sequence)) return null;
-  if (!nonNegativeInt(v.latched_evicted_count)) return null;
-  if (typeof v.hard_downgrade_ever_latched !== "boolean") return null;
-  if (!Array.isArray(v.recent) || v.recent.length > SIGNING_HEAD_RECENT_RING_MAX) {
-    return null;
-  }
-  const recent: SigningHeadIncident[] = [];
-  for (const item of v.recent) {
-    const incident = item as Record<string, unknown>;
-    if (
-      !incident ||
-      typeof incident !== "object" ||
-      !nonNegativeInt(incident.sequence) ||
-      !isSigningIncidentReasonClass(incident.reason_class)
-    ) {
-      return null;
-    }
-    recent.push({
-      sequence: incident.sequence,
-      reason_class: incident.reason_class,
-    });
-  }
-  if (
-    !Array.isArray(v.latched) ||
-    v.latched.length > SIGNING_HEAD_LATCHED_RING_MAX
-  ) {
-    return null;
-  }
-  const latched: SigningHeadLatchedMarker[] = [];
-  for (const item of v.latched) {
-    const marker = item as Record<string, unknown>;
-    if (
-      !marker ||
-      typeof marker !== "object" ||
-      !isSigningHeadMarkerKind(marker.marker_kind) ||
-      typeof marker.detail !== "string" ||
-      marker.detail.length > SIGNING_HEAD_MARKER_DETAIL_MAX_CHARS
-    ) {
-      return null;
-    }
-    latched.push({ marker_kind: marker.marker_kind, detail: marker.detail });
-  }
-  return {
-    incident_count: v.incident_count,
-    first_incident_sequence: v.first_incident_sequence,
-    last_incident_sequence: v.last_incident_sequence,
-    recent,
-    highest_signed_checkpoint_sequence: v.highest_signed_checkpoint_sequence,
-    lowest_signed_checkpoint_sequence: v.lowest_signed_checkpoint_sequence,
-    latched,
-    latched_evicted_count: v.latched_evicted_count,
-    hard_downgrade_ever_latched: v.hard_downgrade_ever_latched,
-  };
 }
 
 /**
