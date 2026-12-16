@@ -3,14 +3,17 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm } from "node:fs/
 import { join } from "node:path";
 import { createContext, runInContext } from "node:vm";
 import { expect } from "vitest";
+import { IdentityManager } from "../../src/cognitive/tools.js";
+import { createIdentity } from "../../src/core/identity.js";
+import { derivePurposeKey } from "../../src/core/key-derivation.js";
 import { establishMaster } from "../../src/core/master-custody.js";
 import { AuditLog } from "../../src/operational/audit-log.js";
 import { FilesystemStorage } from "../../src/storage/filesystem.js";
 import { HermesBridgeCore, type HermesTimerHandle } from "../../src/hermes-memory-bridge/bridge-core.js";
+import { composeHermesMemoryAdapterOptions } from "../../src/hermes-memory-bridge/memory-adapter-composition.js";
 import { AuditForwarder } from "../../src/hermes-memory-bridge/process-shell.js";
 import { parsePublicFrame, type NodeToRelayInput } from "../../src/hermes-memory-bridge/envelopes.js";
 import { SdwMemoryBackendAdapter } from "../../src/sdw/adapters/sdw-memory-backend.js";
-import { testMemoryProvenanceDependencies } from "../sdw/test-memory-backend.js";
 import { DashboardApprovalChannel } from "../../src/principal-policy/dashboard.js";
 import { buildV11Bindings } from "../../src/dashboard/v1_1/wiring.js";
 import { ConstructionWork } from "../../src/dashboard/construction-work.js";
@@ -60,10 +63,19 @@ export async function memoryFixture(input: { home?: string; fortressId?: string 
     adapter: { insertPassage: (input, taint) => adapter.insertPassage(input, taint), getPassage: id => adapter.getPassage(id),
       searchPassages: query => adapter.searchPassages(query), recallPassages: budget => adapter.recallPassages(budget) },
   });
-  const deps = testMemoryProvenanceDependencies(custody.masterKey);
-  adapter = new SdwMemoryBackendAdapter({ mode: "hermes-bridge", storage, masterKey: custody.masterKey,
-    fortressId, ownerRef: AGENT, ...deps, resolveMemoryIntegrityState: async () => "state_PRE_MIGRATION",
-    badSignerAuthority: { async isMarked() { return false; } }, commitCheck: core.commitCheck });
+  const identities = new IdentityManager(storage, custody.masterKey);
+  await identities.load();
+  const { storedIdentity } = createIdentity("hermes memory fixture", derivePurposeKey(custody.masterKey, "identity-encryption"), "passphrase");
+  await identities.save(storedIdentity);
+  const composed = await composeHermesMemoryAdapterOptions({
+    storage,
+    masterKey: custody.masterKey,
+    fortressId,
+    ownerRef: AGENT,
+    identityManager: identities,
+    scanForeignDependencies: async (did, fingerprint) => adapter.scanForeignSignerDependencies(did, fingerprint),
+  });
+  adapter = new SdwMemoryBackendAdapter({ mode: "hermes-bridge", ...composed.options, commitCheck: core.commitCheck });
   core.relayFrame({ kind: "accepted", connectionId: "c1" });
   let request = 0;
   async function call(name: string, args: Record<string, unknown>) {

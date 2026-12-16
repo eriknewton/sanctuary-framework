@@ -297,6 +297,48 @@ describe("reverifyEntryProducerSignature", () => {
     expect(result.basis).toBe("producer_signed_verified");
     expect(result.signedIdentityId).toBe("fortress:test/uid-504");
   });
+
+  it("memoizes default Ed25519 re-verification across 20k repeat reads in <150ms while rejecting any field mutation", () => {
+    const canonical = JSON.stringify({
+      layer: "l1",
+      operation: "egress_allowed",
+      identity_id: "fortress:test/uid-502",
+      details: { dest_host: "api.openai.com" },
+    });
+    const details = signedDetails(canonical);
+    // Warm one verification, then measure 20,000 repeat reads (un-memoized pure-JS Ed25519 takes ~2,000ms).
+    expect(reverifyEntryProducerSignature(details, pubB64, undefined, "fortress:test").basis).toBe("producer_signed_verified");
+    const started = performance.now();
+    for (let i = 0; i < 20_000; i++) {
+      const r = reverifyEntryProducerSignature(details, pubB64, undefined, "fortress:test");
+      if (r.basis !== "producer_signed_verified") throw new Error("unexpected rejection");
+    }
+    expect(performance.now() - started).toBeLessThan(150);
+
+    // Any 1-field tamper misses the cache and fails closed.
+    const tampered = { ...details, seq: Number(details.seq) + 1 };
+    expect(reverifyEntryProducerSignature(tampered, pubB64, undefined, "fortress:test").basis).toBe("producer_signed_rejected");
+
+    // Oversized malformed signature fields fail closed without entering the cache.
+    const oversizedSig = { ...details, [CASTLE_WALL_PRODUCER_SIG_DETAIL_KEY]: "x".repeat(100_000) };
+    expect(reverifyEntryProducerSignature(oversizedSig, pubB64, undefined, "fortress:test").basis).toBe("producer_signed_rejected");
+
+    // Numeric boundary shifts (seq=12, ts=3 vs seq=1, ts=23) never collide in the cache key.
+    const sig12_3 = toBase64url(ed25519.sign(producerSigningBytes(canonical, 3, 12), priv));
+    const entry12_3 = {
+      ...details,
+      seq: 12,
+      [CASTLE_WALL_PRODUCER_CAPTURED_AT_MS_DETAIL_KEY]: 3,
+      [CASTLE_WALL_PRODUCER_SIG_DETAIL_KEY]: sig12_3,
+    };
+    expect(reverifyEntryProducerSignature(entry12_3, pubB64, undefined, "fortress:test").basis).toBe("producer_signed_verified");
+    const shifted1_23 = {
+      ...entry12_3,
+      seq: 1,
+      [CASTLE_WALL_PRODUCER_CAPTURED_AT_MS_DETAIL_KEY]: 23,
+    };
+    expect(reverifyEntryProducerSignature(shifted1_23, pubB64, undefined, "fortress:test").basis).toBe("producer_signed_rejected");
+  });
 });
 
 describe("enforcementEntryCounts", () => {

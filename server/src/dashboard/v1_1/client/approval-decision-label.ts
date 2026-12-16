@@ -376,13 +376,89 @@ function renderApprovalsScreen() {
   ].join("");
 }
 
+function activeEnforcementLines() {
+  const seal = deriveSeal();
+  var wallV;
+  if (seal.arm === "armed" && seal.freshness.current) wallV = "enforcing";
+  else if (seal.arm === "armed") wallV = "evidence not current";
+  else if (seal.arm === "coarse_only") wallV = "coarse-only (exclusive egress not live)";
+  else if (seal.arm === "degraded") wallV = "degraded";
+  else if (seal.arm === "locked_down") wallV = "locked down";
+  else if (seal.arm) wallV = "not enforcing";
+  else wallV = "Unknown";
+  const wallWarn = !(seal.arm === "armed" && seal.freshness.current);
+  const home = sourceLoaded("/api/posture/home") ? state.posture.home : null;
+  const inventory = home && Array.isArray(home.protection_layers) ? home.protection_layers : [];
+  const vaultRow = inventory.find(function (r) { return r.id === "encrypted_vault"; });
+  const vaultStatus = !home || !vaultRow ? "Unknown" : vaultRow.status === "on" ? "active" : vaultRow.status === "off" ? "off" : "Unknown";
+  const memView = sourceLoaded("/api/posture/hermes-memory") && state.evidence && state.evidence.hermesMemory ? state.evidence.hermesMemory.view : null;
+  const memStatus = memView && memView.status === "available"
+    ? (memView.chain_verdict === "verified" && memView.integrity_findings_count === 0 ? "verified" : "degraded")
+    : (memView && memView.reason === "no_memory_vault" ? "not configured" : (vaultStatus === "active" ? "vault ready" : "Unknown"));
+  const digest = home && home.digest;
+  const digestCheck = home ? auditChainCheckCurrent(digest, home.panels && home.panels.digest) : false;
+  const auditStatus = !home || !digest ? "Unknown"
+    : digest.chain_verdict === "findings" ? "findings detected"
+    : digestCheck && digest.chain_verdict === "verified" ? "verified"
+    : digestCheck && digest.chain_verdict === "verified_suffix_only" ? "verified (suffix)"
+    : "Unknown";
+  const pending = heldApprovalItems(null).length;
+  const approvalsEvidence = approvalQueueEvidence();
+  const approvalsValue = !sourceLoaded(HUB + "/inbox") || state.inboxRedacted ? "Unknown" : approvalsEvidence.earned ? "clear" :
+    pending + (approvalsEvidence.full ? "+" : "") + " waiting" + (approvalsEvidence.unknown ? "; " + approvalsEvidence.unknownLine : "");
+  return [
+    {
+      id: "enf-wall",
+      k: "Castle Wall (OS network boundary)",
+      v: wallV,
+      warn: wallWarn,
+      unknown: wallV === "Unknown",
+      help: "Kernel-level macOS Network Extension (or NIC-less microVM gate) that drops all outbound agent connections not on your signed allowlist."
+    },
+    {
+      id: "enf-memory",
+      k: "Agent Memory governance",
+      v: memStatus,
+      warn: memStatus === "degraded",
+      off: memStatus === "not configured",
+      unknown: memStatus === "Unknown",
+      help: "Isolates durable agent memory writes and recalls inside an encrypted vault with Ed25519 provenance verification and secret-floor screening."
+    },
+    {
+      id: "enf-vault",
+      k: "Encrypted vault (AES-256-GCM)",
+      v: vaultStatus,
+      warn: vaultStatus !== "active",
+      off: vaultStatus === "off",
+      unknown: vaultStatus === "Unknown",
+      help: "Encrypts keys, policies, and fortress state at rest using AES-256-GCM unlocked via local macOS Keychain or passphrase custody."
+    },
+    {
+      id: "enf-audit",
+      k: "Signed audit chain (Ed25519)",
+      v: auditStatus,
+      warn: auditStatus !== "verified",
+      unknown: auditStatus === "Unknown",
+      help: "Tamper-evident hash chain and Ed25519 producer signatures over network verdicts, vault unlocks, and policy decisions."
+    },
+    {
+      id: "enf-charter",
+      k: "Charter approvals",
+      v: approvalsValue,
+      warn: approvalsValue !== "clear",
+      unknown: approvalsValue === "Unknown",
+      help: "Holds sensitive Tier 1 and Tier 2 operations in the approval queue until you explicitly allow or deny them."
+    }
+  ];
+}
+
 function renderEnforcementScreen() {
   const home = state.posture.home;
   const head =
     '<div class="page-head"><div>' +
       '<p class="eyebrow">Enforcement</p>' +
       '<h1>What is enforced on this machine.</h1>' +
-      '<p class="sub">Castle Wall reads enforcing only on a fresh enforcement check. Outbound counts come from the kernel for the stated window.</p>' +
+      '<p class="sub">Active protections verified on this host. Click any question mark to see what each protection enforces.</p>' +
     '</div></div>';
   if (!sourceLoaded("/api/posture/home") || !home) {
     const why = state.posture.homeError
@@ -402,24 +478,25 @@ function renderEnforcementScreen() {
   const vaultNotice = vaultProvision === "not_yet_walled"
     ? '<p class="muted">This vault is not on ${LOCAL_CASTLE_WALL_SUBJECT_PLACEHOLDER}\'s Castle Wall yet, so the wall state above is the machine\'s, not this vault\'s.</p>'
     : "";
-  const layers = postureLayerLines().map(function (l) {
+  const layers = activeEnforcementLines().map(function (l) {
     const dotCls = layerDotClass(l);
     return '<div class="pp-line"><span class="' + dotCls + '"></span>' +
-      '<span class="pp-k">' + escHtml(l.k) + '</span>' +
+      '<span class="pp-k">' + escHtml(l.k) + renderHelpTipButton(l.id, l.k) + renderHelpTipBox(l.id, l.help) + '</span>' +
       '<span class="pp-v">' + escHtml(l.v) + '</span></div>';
   }).join("");
   return [
     '<section class="concierge-wrap">',
       head,
       '<section class="card">',
-        '<div class="card-head-row"><h3>Castle Wall</h3><span class="' + wall.cls + '">' + escHtml(wall.text) + '</span></div>',
-        '<div class="evidence pm-foot">' + wallAgeHtml + '<a class="pm-ev" href="/posture/evidence">Open the Evidence view &rarr;</a></div>',
+        '<div class="card-head-row"><h3>Active protections</h3><span class="' + wall.cls + '">' + escHtml(wall.text) + '</span></div>',
+        '<div class="evidence pm-foot">' + wallAgeHtml + '<a class="pm-ev" href="#activity">Open Evidence &rarr;</a></div>',
         '<div id="castle-wall-liveness" aria-label="Castle Wall liveness"></div>',
         vaultNotice,
         '<div class="enforcement-layers">' + layers + '</div>',
         renderSourceRead("/api/sovereignty"),
       '</section>',
-      posturePanelContent(home, "digest", renderOutboundConnections(home.digest, false, home.panels?.digest)),
+      renderBlockedActivity(home.digest, home.panels?.digest),
+      posturePanelContent(home, "digest", renderAuditBlockedDestinations(home.digest, home.panels?.digest)),
       auditVerificationNote(home),
       '<section class="card">',
         // A roster miss is Unknown even in the heading outside the panel wrapper.

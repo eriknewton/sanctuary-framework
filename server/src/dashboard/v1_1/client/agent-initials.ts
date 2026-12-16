@@ -103,7 +103,7 @@ function durationLabelFromMs(ms) {
 // Inventory pages hold one screenful; detail lists hold twenty rows to keep review bounded.
 const AGENTS_PAGE_SIZE = 25;
 const AGENT_DETAIL_LIST_LIMIT = 20;
-const AGENT_STATE_FILTERS = [["", "All states"], ["active", "Protected"], ["unknown", "Not confirmed"], ["paused", "Paused"], ["locked_down", "Locked down"], ["error", "Error"], ["ownerless", "Ownerless"]];
+const AGENT_STATE_FILTERS = [["", "All states"], ["active", "Protected"], ["unknown", "Not confirmed"], ["paused", "Paused"], ["locked_down", "Locked down"], ["error", "Error"]];
 // Protected and Not confirmed split the roster on the same verdict the chips show, so each agent is in exactly one of
 // them, and an agent the wall reports as not protected is listed under Not confirmed instead of under no filter.
 function agentMatchesStateFilter(agent, filter) {
@@ -127,10 +127,12 @@ function renderAgentsList() {
   const denominator = detected ? total + detected.length : null;
   const count = function (n, d) { return n === null || d === null ? overviewChip("unknown", "UNKNOWN") : escHtml(n + " of " + d); };
   const rosterAge = "roster read " + (age || "Unknown");
-  const tiles = overviewTile("Total", count(total, denominator), escHtml("Loaded registered of detected in this read · " + rosterAge + "; detection read " + (loadedSourceReadAge("/api/posture/home") || "Unknown")), "#agents") +
-    overviewTile("Protected of detected", count(protectedCount, denominator), escHtml("Current per-agent enforcement evidence required · posture read " + (loadedSourceReadAge("/api/posture/home") || "Unknown")), "#agents?state=active") +
-    overviewTile("Ownerless", count(loaded ? state.agents.filter(function (a) { return !a.identity_id; }).length : null, total), escHtml("Of loaded registered agents; detected-only ownership Unknown · " + rosterAge), "#agents?state=ownerless") +
-    overviewTile("At risk", overviewChip("unknown", "Not evaluated"), escHtml("Risk evaluation not served for " + (total === null ? "Unknown" : total) + " registered agents · " + rosterAge), "#agents");
+  const tiles = overviewTile("Enrolled", count(total, denominator), escHtml("Enrolled in Sanctuary of total detected harnesses · " + rosterAge + "; scan read " + (loadedSourceReadAge("/api/posture/home") || "Unknown")), "#agents",
+      "agents-tile-enrolled", "Agents registered under Sanctuary out of all agent harness configurations detected on this machine's disk.") +
+    overviewTile("Protected of detected", count(protectedCount, denominator), escHtml("Active Castle Wall enforcement proof · posture read " + (loadedSourceReadAge("/api/posture/home") || "Unknown")), "#agents?state=active",
+      "agents-tile-protected", "Detected agents with verified live Castle Wall network confinement and signed audit integrity.") +
+    overviewTile("Unprotected on disk", !Array.isArray(detected) ? overviewChip("unknown", "UNKNOWN") : escHtml(String(detected.length)), escHtml("Detected harness configs not yet enrolled · scan read " + (loadedSourceReadAge("/api/posture/home") || "Unknown")), "#agents?state=unknown",
+      "agents-tile-unprotected", "Agent configurations found on disk (such as ~/.claude.json) that are not yet enrolled with sanctuary protect.");
   if (!loaded) return '<h1>Agents</h1><div class="agents-tiles">' + posturePanelContent(home, "unwrapped", tiles) + '</div>' + renderOverviewAgentsTable();
   const filters = state.agentInventory;
   const rows = state.agents.filter(function (a) {
@@ -140,17 +142,25 @@ function renderAgentsList() {
     const order = String(a.agent_id).localeCompare(String(b.agent_id));
     return filters.sort === "name-desc" ? -order : order;
   });
-  filters.page = Math.min(filters.page, Math.max(0, Math.ceil(rows.length / AGENTS_PAGE_SIZE) - 1));
+  const matchingDetectedCount = Array.isArray(detected) ? detected.filter(function (u) {
+    if (filters.status && filters.status !== "unknown") return false;
+    if (filters.harness && u.harness !== filters.harness) return false;
+    return true;
+  }).length : 0;
+  const combinedRowsCount = rows.length + matchingDetectedCount;
+  const pageCount = Math.max(1, Math.ceil(combinedRowsCount / AGENTS_PAGE_SIZE));
+  filters.page = Math.min(filters.page, pageCount - 1);
   const select = function (label, action, values, selected) {
     return '<label>' + label + '<select data-action="' + action + '">' + values.map(function (v) { return '<option value="' + escHtml(v[0]) + '"' + (v[0] === selected ? ' selected' : '') + '>' + escHtml(v[1]) + '</option>'; }).join("") + '</select></label>';
   };
-  const harnesses = Array.from(new Set(state.agents.map(function (a) { return a.harness; }))).sort();
+  const detectedHarnesses = Array.isArray(detected) ? detected.map(function (u) { return u.harness; }).filter(Boolean) : [];
+  const harnesses = Array.from(new Set(state.agents.map(function (a) { return a.harness; }).concat(detectedHarnesses))).sort();
   const controls = select("State", "agents-state", AGENT_STATE_FILTERS, filters.status) +
     select("Harness", "agents-harness", [["", "All harnesses"]].concat(harnesses.map(function (h) { return [h, h]; })), filters.harness) +
     select("Sort", "agents-sort", [["name", "Agent A to Z"], ["name-desc", "Agent Z to A"], ["activity", "Last activity"]], filters.sort);
-  const page = '<div class="agent-pagination"><span>Page ' + (filters.page + 1) + ' of ' + Math.max(1, Math.ceil(rows.length / AGENTS_PAGE_SIZE)) + ' · ' + escHtml(rosterAge) + '</span>' +
+  const page = '<div class="agent-pagination"><span>Page ' + (filters.page + 1) + ' of ' + pageCount + ' · ' + escHtml(rosterAge) + '</span>' +
     '<button class="btn" data-action="agents-page" data-page="' + (filters.page - 1) + '"' + (filters.page === 0 ? ' disabled' : '') + '>Previous</button>' +
-    '<button class="btn" data-action="agents-page" data-page="' + (filters.page + 1) + '"' + ((filters.page + 1) * AGENTS_PAGE_SIZE >= rows.length ? ' disabled' : '') + '>Next</button></div>';
+    '<button class="btn" data-action="agents-page" data-page="' + (filters.page + 1) + '"' + ((filters.page + 1) * AGENTS_PAGE_SIZE >= combinedRowsCount ? ' disabled' : '') + '>Next</button></div>';
   return '<h1>Agents</h1><div class="agents-tiles">' + posturePanelContent(home, "unwrapped", tiles) + '</div><div class="agent-filters">' + controls + '</div>' +
     renderOverviewAgentsTable(rows, AGENTS_PAGE_SIZE, filters.page * AGENTS_PAGE_SIZE) + page +
     '<p class="muted">Inventory covers the served roster. Detection uses harness configuration presence; counts are not a process census.</p>';
@@ -245,9 +255,9 @@ async function loadAgentReach(agentId) {
       agentReachInFlight--;
       const next = agentReachPendingId;
       agentReachPendingId = null;
-      // setRoute clears this slot whenever the detail route closes, so a subject still pending here belongs to an open
-      // or opening detail page: an open from another route queues the read before its hashchange lands.
-      if (next && next === state.selectedAgentId) void loadAgentReach(next);
+      // setRoute clears this slot whenever the detail or policy route closes, so a subject still pending here belongs
+      // to an open detail page or active policy allowlist selection.
+      if (next && (next === state.selectedAgentId || (state.route === "policy" && next === state.agentReach.agentId))) void loadAgentReach(next);
     }
   })();
   try {

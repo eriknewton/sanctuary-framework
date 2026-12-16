@@ -135,22 +135,18 @@ describe("S3 evidence spine: the v1.1 dashboard", () => {
     expect(client).toContain('getElementById("sidebar-pills")');
   });
 
-  it("renders unwired sidebar status chips as unavailable rather than fixed status", () => {
+  it("renders only the clean version badge in sidebar-pills without dead deployment or mode chips", () => {
     const pillsMatch = html.match(/<div class="pills" id="sidebar-pills">[\s\S]*?<\/div>/);
     expect(pillsMatch).toBeTruthy();
     const serverPills = pillsMatch![0];
 
-    expect(serverPills).toContain("deployment: unavailable");
-    expect(serverPills).toContain("mode: unavailable");
+    expect(serverPills).toContain('data-pill="version"');
+    expect(serverPills).not.toContain("deployment:");
+    expect(serverPills).not.toContain("mode:");
     expect(serverPills).not.toContain("attestation:");
-    expect(serverPills).not.toContain("deployment: local");
-    expect(serverPills).not.toContain("mode: solo");
     expect(serverPills).not.toContain("att-global pending");
-    expect(client).toContain(
-      'topbarPills: { deployment: "unavailable", mode: "unavailable" }',
-    );
-    expect(client).toContain('data-pill="deployment">deployment: ');
-    expect(client).toContain('data-pill="mode">mode: ');
+    expect(client).not.toContain('data-pill="deployment">deployment: ');
+    expect(client).not.toContain('data-pill="mode">mode: ');
     expect(client).not.toContain(
       'topbarPills: { deployment: "local", mode: "solo", attestation: "pending" }',
     );

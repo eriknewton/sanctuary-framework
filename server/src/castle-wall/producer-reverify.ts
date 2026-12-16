@@ -202,6 +202,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+const PRODUCER_REVERIFY_CACHE_CAP = 65_536;
+const PRODUCER_REVERIFY_MAX_CANONICAL_LEN = 8_192;
+const PRODUCER_REVERIFY_MAX_KEY_LEN = 128;
+const PRODUCER_REVERIFY_MAX_SIG_LEN = 256;
+const producerVerifyCache = new Map<string, boolean>();
+
 /**
  * Re-verify one Castle Wall enforcement-evidence audit entry's producer
  * signature at READ time.
@@ -287,8 +293,32 @@ export function reverifyEntryProducerSignature(
     signatureB64url,
     keyId,
   };
-  const verdict = verify(input, pinnedProducerKeyB64url);
-  if (!verdict.ok) {
+  let verifiedOk: boolean;
+  if (
+    verify === verifyProducerSignature &&
+    pinnedProducerKeyB64url.length <= PRODUCER_REVERIFY_MAX_KEY_LEN &&
+    keyId.length <= PRODUCER_REVERIFY_MAX_KEY_LEN &&
+    signatureB64url.length <= PRODUCER_REVERIFY_MAX_SIG_LEN &&
+    eventCanonicalJson.length <= PRODUCER_REVERIFY_MAX_CANONICAL_LEN
+  ) {
+    const seqStr = String(seq);
+    const capStr = String(capturedAtUnixMs);
+    const cacheKey = `${pinnedProducerKeyB64url.length}:${pinnedProducerKeyB64url}|${keyId.length}:${keyId}|${seqStr.length}:${seqStr}|${capStr.length}:${capStr}|${signatureB64url.length}:${signatureB64url}|${eventCanonicalJson.length}:${eventCanonicalJson}`;
+    const cached = producerVerifyCache.get(cacheKey);
+    if (cached !== undefined) {
+      verifiedOk = cached;
+    } else {
+      verifiedOk = verify(input, pinnedProducerKeyB64url).ok;
+      if (producerVerifyCache.size >= PRODUCER_REVERIFY_CACHE_CAP) {
+        const oldestKey = producerVerifyCache.keys().next().value;
+        if (oldestKey !== undefined) producerVerifyCache.delete(oldestKey);
+      }
+      producerVerifyCache.set(cacheKey, verifiedOk);
+    }
+  } else {
+    verifiedOk = verify(input, pinnedProducerKeyB64url).ok;
+  }
+  if (!verifiedOk) {
     return {
       basis: "producer_signed_rejected",
       signedCapturedAtMs: null,

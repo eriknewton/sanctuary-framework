@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: structural constructor-site pin updated from 3 to 4 for read-only dashboard passage inspection
 import { describe, expect, it } from "vitest";
 import { readFile, readdir } from "node:fs/promises";
 import { join, relative } from "node:path";
@@ -455,7 +455,7 @@ describe("Memory Integrity C2 encrypted attachment", () => {
       };
       visit(sourceFile);
     }
-    expect(constructors).toHaveLength(3);
+    expect(constructors).toHaveLength(4);
     for (const constructor of constructors) {
       const options = constructor.arguments?.[0];
       expect(options !== undefined && ts.isObjectLiteralExpression(options)).toBe(true);

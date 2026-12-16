@@ -221,24 +221,38 @@ async function fetchSovereignty(deadlineAt, refreshing) {
 // load" state, never fabricated data.
 function postureHomeExpiryAt(home) {
   if (!home) return null;
-  const expiries = [home.castle_wall, auditChainCheckCurrent(home.digest, home.panels?.digest) ? auditChainEvidence(home.digest) : null].filter(evidenceCurrent).map(function (evidence) {
-    return parseEvidenceTimestamp(evidence.last_enforcement_evidence_at) + Math.min(Number(evidence.freshness_window_ms), SEAL_FRESHNESS_MAX_MS) + SEAL_FRESHNESS_BOUNDARY_OFFSET_MS;
-  }).concat((home.agents || []).filter(function (row) { return agentProofCurrent(row); }).map(function (row) {
-    // Each agent expires on its own proof; a machine timestamp cannot extend an agent badge. The deadline is on the server's
-    // clock, so only the time remaining is carried onto this browser's clock. Rounding up never fires before the deadline,
-    // and the ten-minute maximum keeps a malformed far-future time inside what a browser timer can hold.
-    return Date.now() + Math.ceil(Math.min(agentProofEndsAt(row) - agentServerNow(), SEAL_FRESHNESS_MAX_MS));
-  }));
+  const expiries = [home.castle_wall, auditChainCheckCurrent(home.digest, home.panels?.digest) ? auditChainEvidence(home.digest) : null]
+    .filter(evidenceCurrent)
+    .map(function (evidence) {
+      const timestamp = parseEvidenceTimestamp(evidence.last_enforcement_evidence_at);
+      const windowMs = Number(evidence.freshness_window_ms);
+      if (Number.isFinite(timestamp) && Number.isFinite(windowMs) && windowMs > 0 && Date.now() >= timestamp && Date.now() - timestamp <= Math.min(windowMs, SEAL_FRESHNESS_MAX_MS)) {
+        return timestamp + Math.min(windowMs, SEAL_FRESHNESS_MAX_MS) + SEAL_FRESHNESS_BOUNDARY_OFFSET_MS;
+      }
+      const avail = evidence.enforcement_availability;
+      const availAt = avail && avail.status === "live" && typeof avail.signed_captured_at === "string" ? parseEvidenceTimestamp(avail.signed_captured_at) : NaN;
+      const availWin = avail ? Number(avail.freshness_window_ms) : NaN;
+      return Number.isFinite(availAt) && Number.isFinite(availWin) && availWin > 0
+        ? availAt + Math.min(availWin, SEAL_FRESHNESS_MAX_MS) + SEAL_FRESHNESS_BOUNDARY_OFFSET_MS
+        : null;
+    })
+    .concat((home.agents || []).map(function (row) {
+      // Each agent expires on its own proof or idle-wall report on the server's clock, so only the time remaining is
+      // carried onto this browser's clock. Rounding up never fires before the deadline.
+      const endsAt = agentProofCurrent(row) ? agentProofEndsAt(row) : (agentVerdictNow(row).green ? agentIdleWallEndsAt(home, row) : NaN);
+      return Number.isFinite(endsAt) ? Date.now() + Math.max(SEAL_FRESHNESS_BOUNDARY_OFFSET_MS, Math.ceil(Math.min(endsAt - agentServerNow(), SEAL_FRESHNESS_MAX_MS))) : null;
+    }))
+    .filter(function (at) { return typeof at === "number" && Number.isFinite(at); });
   return expiries.length ? Math.min.apply(null, expiries) : null;
 }
-function currentAgentProofs() { return ((state.posture.home && state.posture.home.agents) || []).filter(function (row) { return agentProofCurrent(row); }).length; }
+function currentAgentProofs() { return ((state.posture.home && state.posture.home.agents) || []).filter(function (row) { return agentVerdictNow(row).green; }).length; }
 function scheduleHomeFreshness() {
   clearTimeout(homeFreshnessTimer);
   const refreshAt = postureHomeExpiryAt(state.posture.home);
   homeFreshnessAt = refreshAt;
   homeProofsDrawn = currentAgentProofs();
   // Invariant: expired evidence removes protection claims immediately; only the following LOADED read may restore them.
-  if (refreshAt !== null) homeFreshnessTimer = setTimeout(function () { rerender(); scheduleHomeFreshness(); }, refreshAt - Date.now());
+  if (refreshAt !== null) homeFreshnessTimer = setTimeout(function () { rerender(); scheduleHomeFreshness(); }, Math.max(SEAL_FRESHNESS_BOUNDARY_OFFSET_MS, refreshAt - Date.now()));
 }
 // Timers pause while the machine sleeps, so every wake signal rechecks whether a claim on screen ended in the meantime.
 // It redraws only when one did: a redraw on every window focus could replace a button between press and release.
@@ -354,8 +368,29 @@ function deriveSealFreshness(live, now) {
       what: what
     };
   }
+  const avail = live && live.enforcement_availability && typeof live.enforcement_availability === "object" ? live.enforcement_availability : null;
+  const availAt = avail && avail.status === "live" && typeof avail.signed_captured_at === "string" ? parseEvidenceTimestamp(avail.signed_captured_at) : NaN;
+  const availWin = avail ? Number(avail.freshness_window_ms) : NaN;
+  const availCurrent = live && live.castle_wall_arm_state === "armed" && live.audit_integrity_ok === true &&
+    live.castle_wall_provision !== "not_yet_walled" &&
+    live.agent_evidence_signed === true &&
+    Number.isFinite(availAt) && Number.isFinite(availWin) && availWin > 0 &&
+    checkedAt >= availAt && (checkedAt - availAt) <= Math.min(availWin, SEAL_FRESHNESS_MAX_MS);
   const raw = live && live.last_enforcement_evidence_at;
   if (typeof raw !== "string" || raw.trim() === "") {
+    if (availCurrent) {
+      const availAge = durationLabelFromMs(checkedAt - availAt);
+      return {
+        state: "fresh",
+        current: true,
+        inline: "wall live · agent idle",
+        detail: "wall report " + availAge + " ago (no agent traffic yet)",
+        windowLabel: windowLabel,
+        windowKnown: true,
+        refreshAt: availAt + Math.min(availWin, SEAL_FRESHNESS_MAX_MS) + SEAL_FRESHNESS_BOUNDARY_OFFSET_MS,
+        what: what
+      };
+    }
     return {
       state: "absent",
       current: false,
@@ -397,6 +432,19 @@ function deriveSealFreshness(live, now) {
   const ageLabel = durationLabelFromMs(ageMs);
   const inline = "last evidenced " + ageLabel + " ago";
   const current = ageMs <= windowMs;
+  if (!current && availCurrent) {
+    const availAge = durationLabelFromMs(checkedAt - availAt);
+    return {
+      state: "fresh",
+      current: true,
+      inline: "wall live · last traffic " + ageLabel + " ago",
+      detail: "wall report " + availAge + " ago; last agent traffic " + shortTime(iso),
+      windowLabel: windowLabel,
+      windowKnown: true,
+      refreshAt: availAt + Math.min(availWin, SEAL_FRESHNESS_MAX_MS) + SEAL_FRESHNESS_BOUNDARY_OFFSET_MS,
+      what: what
+    };
+  }
   return {
     state: current ? "fresh" : "stale",
     current: current,

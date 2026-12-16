@@ -349,23 +349,16 @@ describe("v1.1 dashboard shell HTML", () => {
     const pillsMatch = html.match(/<div class="pills" id="sidebar-pills">[\s\S]*?<\/div>/);
     expect(pillsMatch).toBeTruthy();
     expect(pillsMatch![0]).toContain('data-pill="version"');
-    expect(pillsMatch![0]).toContain('data-pill="deployment"');
+    expect(pillsMatch![0]).not.toContain('data-pill="deployment"');
+    expect(pillsMatch![0]).not.toContain('data-pill="mode"');
   });
 
-  it("the Machines nav item opens the fleet inside the shell, and /fleet stays linked (C1 Finding 4; S2 reorder)", () => {
+  it("removes Machines from the primary sidebar rail while keeping #machines and /fleet reachable on direct bookmarks", () => {
     const html = renderDashboardV11Html({});
-    // S2: the Fleet Switcher moved from a top-bar link to the "Machines" item
-    // in the sidebar nav spine. The /fleet route stays reachable, unremoved.
-    // Retargeted (slice 2 shell): the nav now carries aria-label="Primary".
-    // Retargeted (slice 2b): Machines is a shell screen (hash route
-    // "machines") over the Fleet Switcher's reads, so the rail item and the
-    // scope menu's fleet link open it; the /fleet page stays served and the
-    // Machines screen links to it for adding and removing machines.
     const navMatch = html.match(/<nav id="sidebar-nav"[^>]*>[\s\S]*?<\/nav>/);
     expect(navMatch).toBeTruthy();
-    expect(navMatch![0]).toMatch(/<a href="#machines" data-route="machines"[^>]*>[\s\S]*?Machines/);
-    expect(html).toContain('<a class="scope-fleet" href="#machines" data-action="set-route" data-route="machines"');
-    expect(html).toContain("Fleet: machines saved in this browser");
+    expect(navMatch![0]).not.toMatch(/<a href="#machines" data-route="machines"/);
+    expect(html).not.toContain("Fleet: machines saved in this browser");
     const client = getClientScript();
     const screen = client.match(/function renderMachinesScreen\(\)[\s\S]*?\n\}\n/);
     expect(screen, "renderMachinesScreen").toBeTruthy();

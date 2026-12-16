@@ -158,22 +158,18 @@ function renderEvidenceQueryBar() {
     const label = value ? sentenceCase(value) : "Any";
     return '<option value="' + escHtml(value) + '"' + (f.result === value ? ' selected' : '') + '>' + escHtml(label) + '</option>';
   }).join("");
-  const chips = [
-    "Layer: " + (f.layer ? evidenceLayerName(f.layer) : "Any"),
-    "Agent: " + (f.agent || "Any"),
-    "Event: " + (f.event || "Any"),
-    "Result: " + (f.result ? sentenceCase(f.result) : "Any"),
-    "From: " + (f.from || "Any"),
-    "Time range: " + TIME_RANGE_LABEL[state.timeRange]
-  ].map(function (chip) { return '<span class="evidence-chip">' + escHtml(chip) + '</span>'; }).join("");
+  const rangeOptions = [["all", "All time"], ["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"]].map(function (pair) {
+    return '<option value="' + pair[0] + '"' + (state.timeRange === pair[0] ? ' selected' : '') + '>' + pair[1] + '</option>';
+  }).join("");
   return '<section class="card evidence-query"><div class="filter-bar" role="group" aria-label="Filter evidence entries">' +
-    '<label class="field evidence-query-field"><span class="field-label">Query</span><input class="input" data-action="evidence-filter-query" placeholder="agent: layer: result: event: or text" value="' + escHtml(f.query) + '"></label>' +
+    '<label class="field"><span class="field-label">Time range</span><select class="input" id="time-range" data-action="time-range">' + rangeOptions + '</select></label>' +
+    '<label class="field evidence-query-field"><span class="field-label">Query</span><input class="input" data-action="evidence-filter-query" placeholder="Search loaded entries" value="' + escHtml(f.query) + '"></label>' +
     '<label class="field"><span class="field-label">Layer</span><select class="input" data-action="evidence-filter-layer">' + layerOptions + '</select></label>' +
     '<label class="field"><span class="field-label">Agent</span><input class="input" data-action="evidence-filter-agent" value="' + escHtml(f.agent) + '"></label>' +
     '<label class="field"><span class="field-label">Event</span><input class="input" data-action="evidence-filter-event" value="' + escHtml(f.event) + '"></label>' +
     '<label class="field"><span class="field-label">Result</span><select class="input" data-action="evidence-filter-result">' + resultOptions + '</select></label>' +
     '<label class="field"><span class="field-label">From</span><input class="input" data-action="evidence-filter-from" type="date" value="' + escHtml(f.from) + '"></label>' +
-    '</div><div class="evidence-chips">' + chips + '<span class="evidence-chip">Query searches only the entries loaded on this page</span></div></section>';
+    '</div></section>';
 }
 
 function renderEvidenceRow(entry, index) {
@@ -279,16 +275,15 @@ function renderActivityScreen() {
       '<div class="page-head"><div>',
         '<p class="eyebrow">Evidence</p>',
         '<h1>Evidence</h1>',
-        // The subtitle names the source and makes no completeness or tamper claim: not every decision is
-        // recorded here (inbox decisions stay in the inbox), and integrity is the strip's to state.
-        '<p class="sub">The audit log this fortress keeps. Integrity is shown only from the server verification read.</p>',
+        '<p class="sub">Cryptographic proof of agent memory activity and the signed system audit log recorded on this machine.</p>',
       '</div></div>',
       renderHermesMemoryEvidenceSection(),
+      '<section class="card"><div class="card-head-row"><h2>Signed System Audit Log</h2><button class="btn btn-sm" data-action="evidence-export-json">JSON: latest ' + EVIDENCE_JSON_EXPORT_LIMIT + ' audit entries</button></div><p class="muted">Hash-chained, Ed25519-authenticated log of OS network blocks and allows, vault custody unlocks, and operator policy decisions.</p>',
       renderEvidenceIntegrity(view),
+      '</section>',
       renderEvidenceQueryBar(),
       renderSourceRead("/api/posture/evidence"),
       '<div class="evidence-layout">' + table + renderEvidenceDrawer(selected) + '</div>',
-      renderEvidenceExports(),
       operations,
     '</section>'
   ].join("");
@@ -402,30 +397,37 @@ function renderEvidenceOperationsSection() {
   // every open item, so a narrowed list never reads as the whole inbox.
   const inboxCount = sourceLoaded(HUB + "/inbox") ? visibleInbox.length + " of " + total : "Unknown";
   if (!sourceLoaded(HUB + "/inbox")) inboxRows = renderSourceRead(HUB + "/inbox");
+  const historyFoldOpen = state.posture && state.posture.openFolds && state.posture.openFolds["evidence-inbox-history"] ? " open" : "";
   return [
     '<section class="evidence-ops">',
-      '<section class="card">',
-        '<h3>This fortress</h3>',
-        (config.tenantName ? '<p><strong>' + escHtml(config.tenantName) + '</strong></p>' : ''),
-        '<p class="muted mono">' + escHtml(config.fortressId || "(local)") + '</p>',
-        '<p class="muted">Operator: ' + escHtml(config.identityId || "(unknown)") + '</p>',
-      '</section>',
-      '<section class="card"><h3>Inbox (' + inboxCount + ')' + (state.timeRange !== "all" ? ' <span class="count-age">' + escHtml(TIME_RANGE_LABEL[state.timeRange]) + '</span>' : '') + '</h3>' + renderSourceRead(INBOX_PREFS) + filterPanel + (sourceLoaded(HUB + "/inbox") ? batchToolbar : '') + renderDecisionBatchInline() + inboxRows + snoozeDialog + '</section>',
-      renderEvidenceDecidedApprovals(),
-      '<section class="card"><h3>Agents (' + (sourceLoaded(HUB + "/agents") ? state.agents.length : "Unknown") + ')</h3>' + renderFortressAgentsCard() + '</section>',
+      '<details class="card" data-fold-key="evidence-inbox-history"' + historyFoldOpen + '>',
+        '<summary><strong>System Notifications &amp; Decided Approvals</strong> <span class="muted">(' + escHtml(String(inboxCount)) + ' open)</span></summary>',
+        '<div style="margin-top:12px;display:grid;gap:12px;">',
+          '<section class="card"><h3>Inbox (' + inboxCount + ')' + (state.timeRange !== "all" ? ' <span class="count-age">' + escHtml(TIME_RANGE_LABEL[state.timeRange]) + '</span>' : '') + '</h3>' + renderSourceRead(INBOX_PREFS) + filterPanel + (sourceLoaded(HUB + "/inbox") ? batchToolbar : '') + renderDecisionBatchInline() + inboxRows + snoozeDialog + '</section>',
+          renderEvidenceDecidedApprovals(),
+        '</div>',
+      '</details>',
     '</section>'
   ].join("");
 }
 
-// ── Posture screen (Overview, 2026-10-14) ────────────────────────────────
-// The default surface is the security-console Overview. It reuses served
-// posture, roster, inbox and Sentinel data, then renders honest tiles, the
-// decision queue, findings, and the agents table. Named layers only (no
-// L-numbers); no em-dashes in user-visible copy.
 function evidenceCurrent(evidence) {
   if (evidence && evidence.panel_state && evidence.panel_state !== "fresh") return false;
   // Protection requires one unambiguous, valid instant; invalid or offset-less evidence fails closed.
-  const timestamp = evidence && parseEvidenceTimestamp(evidence.last_enforcement_evidence_at);
+  const raw = evidence && evidence.last_enforcement_evidence_at;
+  const timestamp = evidence && parseEvidenceTimestamp(raw);
   const windowMs = evidence && Number(evidence.freshness_window_ms);
-  return Number.isFinite(timestamp) && Number.isFinite(windowMs) && windowMs > 0 && Date.now() >= timestamp && Date.now() - timestamp <= Math.min(windowMs, SEAL_FRESHNESS_MAX_MS);
+  const flowCurrent = Number.isFinite(timestamp) && Number.isFinite(windowMs) && windowMs > 0 && Date.now() >= timestamp && Date.now() - timestamp <= Math.min(windowMs, SEAL_FRESHNESS_MAX_MS);
+  if (flowCurrent) return true;
+  if (raw != null && String(raw).trim() !== "" && (!Number.isFinite(timestamp) || Date.now() < timestamp)) return false;
+  const avail = evidence && evidence.enforcement_availability;
+  const availAt = avail && avail.status === "live" && typeof avail.signed_captured_at === "string" ? parseEvidenceTimestamp(avail.signed_captured_at) : NaN;
+  const availWin = avail ? Number(avail.freshness_window_ms) : NaN;
+  const hasSignedAgentEvidence = !!((evidence && evidence.agent_evidence && evidence.agent_evidence.signed === true) ||
+    (evidence && evidence.agent_evidence_signed === true));
+  return !!(evidence && evidence.arm_state === "armed" && evidence.audit_integrity_ok === true &&
+    evidence.castle_wall_provision !== "not_yet_walled" && hasSignedAgentEvidence &&
+    Number.isFinite(windowMs) && windowMs > 0 &&
+    Number.isFinite(availAt) && Number.isFinite(availWin) && availWin > 0 &&
+    Date.now() >= availAt && (Date.now() - availAt) <= Math.min(availWin, SEAL_FRESHNESS_MAX_MS));
 }`;

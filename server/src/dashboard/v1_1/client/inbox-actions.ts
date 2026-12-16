@@ -38,7 +38,7 @@ const ROUTE_RAIL_PARENT = {
   "approvals": "approvals",
   "agents": "agents",
   "agent-detail": "agents",
-  "machines": "machines",
+  "machines": "posture",
   "enforcement": "enforcement",
   "activity": "activity",
   "exit-drill": "activity",
@@ -69,9 +69,9 @@ function setRoute(route) {
   if (route === "evidence") route = "activity";
   if (!Object.prototype.hasOwnProperty.call(ROUTE_RAIL_PARENT, route)) route = "posture";
   if (state.route !== route) clearExitRekey();
-  // A queued reach read belongs to the open detail route, never to a remembered selection; a cleared subject was
-  // never read, so its loading placeholder returns to unread rather than claiming a read in progress.
-  if (route !== "agent-detail") {
+  // A queued reach read belongs to the open detail or policy route, never to a remembered selection; a cleared subject
+  // was never read, so its loading placeholder returns to unread rather than claiming a read in progress.
+  if (route !== "agent-detail" && route !== "policy") {
     if (agentReachPendingId && state.agentReach.agentId === agentReachPendingId && state.agentReach.state === "state_LOADING") state.agentReach = { state: "state_UNREAD", agentId: null, data: null, readAt: 0 };
     agentReachPendingId = null;
   }
@@ -96,7 +96,7 @@ function setRoute(route) {
   // Tunability UX: entering the Policy surface loads the LIVE plain-English
   // policy from the operator-bearer-gated GET /api/policy/current. Fired
   // fire-and-forget; loadPolicyView rerenders when the view arrives.
-  if (route === "policy" || route === "approvals") void loadPolicyView();
+  if (route === "approvals" || route === "policy") void loadPolicyView();
   // Machines probes on every entry, as the Fleet Switcher does on load, and
   // keeps its check age current while it shows.
   // After the new body is written, so the browser cannot re-clamp the old offset onto it.
@@ -193,11 +193,7 @@ function renderTopbar() {
   const versionPill = SANCTUARY_VERSION
     ? '<span class="pill" data-pill="version">v' + escHtml(SANCTUARY_VERSION) + '</span>'
     : '';
-  pillEl.innerHTML = [
-    versionPill,
-    '<span class="pill" data-pill="deployment">deployment: ' + escHtml(state.topbarPills.deployment) + '</span>',
-    '<span class="pill" data-pill="mode">mode: ' + escHtml(state.topbarPills.mode) + '</span>',
-  ].join("");
+  pillEl.innerHTML = versionPill;
   // Lock down button reflects the approved handler's reported outcome.
   const btn = document.getElementById("btn-lockdown");
   if (!btn) return;
@@ -331,16 +327,14 @@ function renderPostureSeal() {
     head = "Protection evidence is unavailable.";
     sub = "Current enforcement is Unknown. Retry the protection evidence read.";
   }
-  const lines = postureLayerLines().map(function (l) {
+  const lines = activeEnforcementLines().map(function (l) {
     const dotCls = layerDotClass(l);
     return '<div class="pp-line"><span class="' + dotCls + '"></span>' +
       '<span class="pp-k">' + escHtml(l.k) + '</span>' +
       '<span class="pp-v">' + escHtml(l.v) + '</span></div>';
   }).join("");
   const sourceHtml = renderSourceRead("/api/sovereignty");
-  const refreshBtn = !sourceHtml
-    ? '<div class="pp-actions"><button type="button" class="btn btn-sm" data-action="retry-panel" data-read="/api/sovereignty">Refresh protection check</button></div>'
-    : "";
+  const refreshBtn = '<div class="pp-actions"><button type="button" class="btn btn-sm" data-action="retry-panel" data-read="/api/sovereignty">Check now</button></div>';
   const more = '<a class="pp-more" href="#posture" data-action="posture-detail-open">See full posture detail</a>';
   popEl.innerHTML = '<h4>' + escHtml(head) + '</h4><p class="pp-sub">' + escHtml(sub) + '</p>' + lines + sourceHtml + refreshBtn + more;
 }
@@ -516,7 +510,7 @@ function renderMain() {
     // still renders the ladder on its own.
     case "policy": nextHtml = renderPolicyCenter(); break;
 
-    case "settings": nextHtml = settingsTabStrip("health") + renderHealthPage(); break;
+    case "settings": nextHtml = renderSettingsScreen(); break;
     case "privacy": nextHtml = settingsTabStrip("privacy") + renderPrivacyPage(); break;
     case "health": nextHtml = settingsTabStrip("health") + renderHealthPage(); break;
     case "exit-drill": nextHtml = renderExitDrill(); break;

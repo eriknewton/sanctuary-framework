@@ -79,9 +79,19 @@ describe("Hermes memory Evidence wired consumer", () => {
     expect(evidencePage).toContain("Hermes memory");
     const browser = browserFixture(shell);
     const rendered = browser.render(body);
-    for (const label of ["Hermes memory", "Saved by Hermes", "Recalled by Hermes", "Hermes", PASSAGE_ID, "CHAIN VERIFIED"]) expect(rendered).toContain(label);
+    for (const label of ["Agent Memory", "Saved by Hermes", "Recalled by Hermes", "Hermes", "Inspect", "CHAIN VERIFIED"]) expect(rendered).toContain(label);
     noWords(body); noWords(rendered);
     expect(Object.keys(body.rows[0]!).sort()).toEqual(["timestamp", "action", "settlement", "agent_id", "agent_label", "passage_ids", "entry_id", "fortress_id"].sort());
+    // Single-passage inspection is strictly operator-bearer-gated and on-demand: anonymous, ?session=, and cookie-only requests fail 401 before touching custody.
+    const passageUrl = `${dashboard.base}${PATH}/passage?fortress_id=${encodeURIComponent(body.rows[0]!.fortress_id)}&agent_id=${encodeURIComponent(body.rows[0]!.agent_id)}&passage_id=${encodeURIComponent(PASSAGE_ID)}`;
+    expect((await fetch(passageUrl)).status).toBe(401);
+    expect((await fetch(`${passageUrl}&session=${encodeURIComponent(session.session_id)}`)).status).toBe(401);
+    expect((await fetch(passageUrl, { headers: { Cookie: `sanctuary_session=${encodeURIComponent(session.session_id)}` } })).status).toBe(401);
+    const passageRes = await fetch(passageUrl, { headers: dashboard.headers });
+    expect(passageRes.status).toBe(200);
+    const passageBody = await passageRes.json() as { status: string; text?: string; passage_id: string };
+    expect(passageBody).toMatchObject({ status: "present", passage_id: PASSAGE_ID, text: PASSAGE });
+    expect(await treeHash(memory.fortress)).toBe(before);
   }, 45_000);
 
   it("never labels an unpersisted, unfinished, refused, latched, or owner-deleted save as Saved by Hermes", async () => {

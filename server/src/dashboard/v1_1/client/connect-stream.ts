@@ -304,6 +304,44 @@ document.addEventListener("click", function (ev) {
     renderMain();
     return;
   }
+  if (action === "toggle-help-tip") {
+    const tipKey = tgt.getAttribute("data-tip") || "";
+    if (tipKey) {
+      state.posture.openHelpTips[tipKey] = !state.posture.openHelpTips[tipKey];
+      renderMain();
+    }
+    return;
+  }
+  if (action === "toggle-memory-inspect") {
+    const rowKey = tgt.getAttribute("data-row-key") || "";
+    if (!rowKey) return;
+    if (state.evidence.hermesMemory.openRowKey === rowKey) {
+      state.evidence.hermesMemory.openRowKey = null;
+      renderMain();
+      return;
+    }
+    state.evidence.hermesMemory.openRowKey = rowKey;
+    const fortressId = tgt.getAttribute("data-fortress-id") || "";
+    const agentId = tgt.getAttribute("data-agent-id") || "";
+    const passageList = (tgt.getAttribute("data-passage-ids") || "").split(",").filter(Boolean);
+    renderMain();
+    passageList.forEach(function (pid) {
+      void fetchHermesMemoryPassage(fortressId, agentId, pid);
+    });
+    return;
+  }
+  if (action === "policy-load-reach") {
+    const targetAgent = tgt.getAttribute("data-agent-id") || "";
+    if (targetAgent) void loadAgentReach(targetAgent);
+    return;
+  }
+  if (action === "operator-token-clear") {
+    TOKEN = "";
+    try { sessionStorage.removeItem("authToken"); } catch (_e) { /* ignore */ }
+    toast("Operator token cleared for this browser tab.", "info");
+    renderMain();
+    return;
+  }
   const itemId = tgt.getAttribute("data-item-id");
   const agentId = tgt.getAttribute("data-agent-id");
   const ruleId = tgt.getAttribute("data-rule-id");
@@ -320,6 +358,7 @@ document.addEventListener("click", function (ev) {
     const next = isDark ? "light" : "dark";
     sessionStorage.setItem(THEME_KEY, next);
     applyTheme(next);
+    if (state.route === "settings") renderMain();
     return;
   }
   // S2 (2026-07-18): copy the full machine id to the clipboard. The top bar

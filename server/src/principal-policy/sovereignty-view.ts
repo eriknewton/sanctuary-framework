@@ -34,6 +34,13 @@ export function buildSovereigntyView(wall: CastleWallPosture, configLoaded: bool
       last_enforcement_evidence_at: wall.last_enforcement_evidence_at,
       freshness_window_ms: wall.freshness_window_ms,
       audit_integrity_ok: wall.audit_integrity_ok,
+      ...(wall.enforcement_availability?.status === "live"
+        ? {
+            enforcement_availability: wall.enforcement_availability,
+            ...(wall.agent_evidence?.signed === true ? { agent_evidence_signed: true } : {}),
+            ...(wall.castle_wall_provision !== undefined ? { castle_wall_provision: wall.castle_wall_provision } : {}),
+          }
+        : {}),
     },
     degradations: [],
     capabilities: { shr_supported: false, reputation_portable: false },

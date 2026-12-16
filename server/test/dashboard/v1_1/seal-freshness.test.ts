@@ -397,5 +397,48 @@ describe("v1.1 dashboard seal freshness", () => {
     expect(client).toContain(
       "Protected means Castle Wall enforcement was observed within the freshness window",
     );
+    expect(client).toContain("Check now");
+  });
+
+  it("keeps the seal Protected with idle traffic age only when signed agent evidence, audit integrity, and live availability all hold", () => {
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const harness = liftSealHarness();
+    const baseLive = {
+      castle_wall_arm_state: "armed",
+      evidence_basis: "fresh_enforcement_evidence",
+      last_enforcement_evidence_at: new Date(now - 32 * 60 * 1000).toISOString(),
+      freshness_window_ms: 600_000,
+      audit_integrity_ok: true,
+      agent_evidence_signed: true,
+      enforcement_availability: {
+        status: "live",
+        reason: "ok",
+        observed_at: new Date(now - 2_000).toISOString(),
+        signed_captured_at: new Date(now - 2_000).toISOString(),
+        freshness_window_ms: 30_000,
+        active_connection_count: 0,
+      },
+    };
+    harness.state.posture.data = { live_enforcement: baseLive };
+
+    const seal = harness.deriveSeal();
+    expect(seal.word).toBe("Protected");
+    expect(seal.tone).toBe("protected");
+    expect(seal.freshness.current).toBe(true);
+    expect(seal.freshness.inline).toBe("wall live · last traffic 32m ago");
+    expect(seal.freshness.refreshAt).toBeGreaterThan(now);
+
+    // Without signed agent evidence or explicit audit_integrity_ok: true, idle availability never turns the seal Protected.
+    harness.state.posture.data = { live_enforcement: { ...baseLive, agent_evidence_signed: false } };
+    expect(harness.deriveSeal().word).toBe("Attention");
+
+    const withoutIntegrity: Record<string, unknown> = { ...baseLive };
+    delete withoutIntegrity.audit_integrity_ok;
+    harness.state.posture.data = { live_enforcement: withoutIntegrity };
+    expect(harness.deriveSeal().word).toBe("Attention");
+
+    // not_yet_walled provision claim never renders the seal Protected on idle availability.
+    harness.state.posture.data = { live_enforcement: { ...baseLive, castle_wall_provision: "not_yet_walled" } };
+    expect(harness.deriveSeal().word).toBe("Attention");
   });
 });
