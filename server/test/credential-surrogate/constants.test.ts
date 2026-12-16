@@ -16,10 +16,13 @@ import {
   MAX_SURROGATE_BINDINGS_PER_HOST,
   MAX_SURROGATE_DESTINATIONS_PER_BINDING,
   MAX_SURROGATE_ECHO_SCAN_BYTES,
+  MAX_SURROGATE_OUTBOUND_SCAN_BYTES,
   MAX_SURROGATE_UNLOCK_SECONDS,
   MAX_SURROGATE_VALUE_BYTES,
   SURROGATE_HELPER_MAX_CONCURRENT_QUERIES,
+  SURROGATE_OUTBOUND_BODY_DEADLINE_MS,
   SURROGATE_QUERY_TIMEOUT_MS,
+  SURROGATE_UPSTREAM_CONNECT_DEADLINE_MS,
   SURROGATE_WIRE_ENVELOPE_BYTES,
   SURROGATE_WIRE_MAX_FRAME_BYTES,
 } from "../../src/credential-surrogate/constants.js";
@@ -62,6 +65,14 @@ describe("surrogate bounds that are derived arithmetically", () => {
 
   it("echo scan ceiling is 256 times the longest value", () => {
     expect(MAX_SURROGATE_ECHO_SCAN_BYTES).toBe(256 * MAX_SURROGATE_VALUE_BYTES);
+  });
+
+  it("outbound secret-floor scan ceiling is 16 times the echo scan ceiling", () => {
+    expect(MAX_SURROGATE_OUTBOUND_SCAN_BYTES).toBe(16 * MAX_SURROGATE_ECHO_SCAN_BYTES);
+  });
+
+  it("outbound body read deadline is twice the upstream connect deadline", () => {
+    expect(SURROGATE_OUTBOUND_BODY_DEADLINE_MS).toBe(2 * SURROGATE_UPSTREAM_CONNECT_DEADLINE_MS);
   });
 
   it("a value at the cap still fits one frame after worst-case JSON escaping", () => {

@@ -167,3 +167,26 @@ export const MAX_SURROGATE_ECHO_SCAN_BYTES = 256 * MAX_SURROGATE_VALUE_BYTES;
 /** TCP plus TLS gets twice the local helper round-trip budget, with an explicit
  * wall-clock bound independent of Node defaults. Enforced before header writes. */
 export const SURROGATE_UPSTREAM_CONNECT_DEADLINE_MS = 2 * SURROGATE_QUERY_TIMEOUT_MS;
+
+/**
+ * Outbound request-body bytes the secret-floor tripwire buffers and scans before
+ * dialing upstream TLS.
+ *
+ * Derivation: 16 times `MAX_SURROGATE_ECHO_SCAN_BYTES` (16 MiB). Multi-turn
+ * frontier LLM context payloads with code diffs stay below 16 MiB while keeping
+ * pre-dial memory bounded per forward request.
+ *
+ * Enforced at: the gate forward handler before helper queries or upstream dial.
+ */
+export const MAX_SURROGATE_OUTBOUND_SCAN_BYTES = 16 * MAX_SURROGATE_ECHO_SCAN_BYTES;
+
+/**
+ * Wall-clock deadline for reading a non-empty outbound request body over local
+ * loopback before failing closed with `body_length_mismatch`.
+ *
+ * Derivation: twice `SURROGATE_UPSTREAM_CONNECT_DEADLINE_MS` (8000 ms), enough
+ * for a 16 MiB local loopback write while preventing stalled body descriptors.
+ *
+ * Enforced at: `readSurrogateBoundedBody` in `egress-gate/`.
+ */
+export const SURROGATE_OUTBOUND_BODY_DEADLINE_MS = 2 * SURROGATE_UPSTREAM_CONNECT_DEADLINE_MS;
