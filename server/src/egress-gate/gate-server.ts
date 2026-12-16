@@ -712,7 +712,7 @@ export function createExclusiveEgressGate(options: ExclusiveEgressGateOptions): 
           clearBufferedBody();
           return;
         }
-        if (!collected.ok) return refuse(collected.refusal);
+        if (collected.tag === "refusal") return refuse(collected.refusal);
         if (scanSurrogateOutboundSecrets(collected.body, secretFloorGazetteer)) {
           collected.body.fill(0);
           return refuse("secret_floor_blocked");

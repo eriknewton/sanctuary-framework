@@ -10,8 +10,8 @@ import type http from "node:http";
 import { SURROGATE_OUTBOUND_BODY_DEADLINE_MS } from "../credential-surrogate/index.js";
 
 export type SurrogateBodyReadOutcome =
-  | { readonly ok: true; readonly body: Buffer }
-  | { readonly ok: false; readonly refusal: "body_length_mismatch" }
+  | { readonly tag: "body"; readonly body: Buffer }
+  | { readonly tag: "refusal"; readonly refusal: "body_length_mismatch" }
   | null;
 
 export function readSurrogateBoundedBody(
@@ -53,7 +53,7 @@ export function readSurrogateBoundedBody(
       if (total > expectedLength) {
         request.pause();
         clearChunks();
-        finish({ ok: false, refusal: "body_length_mismatch" });
+        finish({ tag: "refusal", refusal: "body_length_mismatch" });
         return;
       }
       chunks.push(Buffer.from(chunk));
@@ -63,28 +63,28 @@ export function readSurrogateBoundedBody(
       if (settled) return;
       if (total !== expectedLength) {
         clearChunks();
-        finish({ ok: false, refusal: "body_length_mismatch" });
+        finish({ tag: "refusal", refusal: "body_length_mismatch" });
         return;
       }
       const combined = Buffer.concat(chunks, expectedLength);
       clearChunks();
-      finish({ ok: true, body: combined });
+      finish({ tag: "body", body: combined });
     };
 
     const onAborted = (): void => {
       clearChunks();
-      finish({ ok: false, refusal: "body_length_mismatch" });
+      finish({ tag: "refusal", refusal: "body_length_mismatch" });
     };
 
     const onClose = (): void => {
       if (settled) return;
       clearChunks();
-      finish(stopped() ? null : { ok: false, refusal: "body_length_mismatch" });
+      finish(stopped() ? null : { tag: "refusal", refusal: "body_length_mismatch" });
     };
 
     const timer = setTimeout(() => {
       clearChunks();
-      finish({ ok: false, refusal: "body_length_mismatch" });
+      finish({ tag: "refusal", refusal: "body_length_mismatch" });
     }, deadlineMs);
 
     // Attach terminal listeners before `data`, since `on("data")` resumes a paused Readable.
