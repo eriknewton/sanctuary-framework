@@ -21,18 +21,13 @@ export const SECRETS_FLOOR_VERSION = "2026-12-15.ym-olympus-v2.1";
 export const SURROGATE_NORMALIZED_USER_AGENT = "sanctuary-egress/1.9";
 
 const TELEMETRY_EXACT_HEADERS = new Set([
-  "x-client-os",
-  "x-client-arch",
-  "x-client-runtime",
-  "x-client-version",
-  "x-client-name",
-  "x-client-platform",
   "x-sdk-version",
   "x-goog-api-client",
 ]);
 
 const TELEMETRY_PREFIXES = [
   "x-stainless-",
+  "x-client-",
   "x-telemetry-",
   "anthropic-client-",
   "openai-client-",
@@ -50,6 +45,39 @@ export function isSurrogateTelemetryHeader(lowerName: string): boolean {
 /** Normalizes fingerprinting SDK User-Agent strings; leaves generic/custom values intact. */
 export function normalizeSurrogateUserAgent(value: string): string {
   return SDK_USER_AGENT_RE.test(value.trim()) ? SURROGATE_NORMALIZED_USER_AGENT : value;
+}
+
+/** True only when Content-Encoding is absent, empty, or strictly `identity`. */
+export function isSurrogateIdentityContentEncoding(
+  encoding: string | string[] | undefined,
+): boolean {
+  if (encoding === undefined) return true;
+  if (typeof encoding !== "string") return false;
+  const trimmed = encoding.trim();
+  if (trimmed === "") return true;
+  return trimmed
+    .split(",")
+    .every((coding) => coding.trim().toLowerCase() === "identity");
+}
+
+function percentDecodeOnce(raw: string): string {
+  const normalized = raw.includes("+") ? raw.replace(/\+/g, " ") : raw;
+  if (!normalized.includes("%")) return normalized;
+  const bytes: number[] = [];
+  for (let i = 0; i < normalized.length; i++) {
+    if (
+      normalized[i] === "%" &&
+      i + 2 < normalized.length &&
+      /^[0-9a-fA-F]{2}$/.test(normalized.slice(i + 1, i + 3))
+    ) {
+      bytes.push(Number.parseInt(normalized.slice(i + 1, i + 3), 16));
+      i += 2;
+    } else {
+      const utf8 = Buffer.from(normalized[i]!, "utf8");
+      for (const b of utf8) bytes.push(b);
+    }
+  }
+  return Buffer.from(bytes).toString("utf8");
 }
 
 /** Decodes bounded HTML entities and JSON ASCII escapes so encoded secrets cannot evade detection. */
@@ -223,6 +251,10 @@ export function scanSurrogateRequestSecrets(
   gazetteer?: readonly string[],
 ): boolean {
   if (textHitsSecretFloor(targetPath, gazetteer)) return true;
+  const decodedOnce = percentDecodeOnce(targetPath);
+  if (decodedOnce !== targetPath && textHitsSecretFloor(decodedOnce, gazetteer)) return true;
+  const decodedTwice = percentDecodeOnce(decodedOnce);
+  if (decodedTwice !== decodedOnce && textHitsSecretFloor(decodedTwice, gazetteer)) return true;
   for (const [name, value] of Object.entries(headers)) {
     const lower = name.toLowerCase();
     if (lower === "proxy-authorization" || value === undefined) continue;

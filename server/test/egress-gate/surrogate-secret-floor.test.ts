@@ -2,6 +2,8 @@
  * Wired egress-gate forward tests for SDK telemetry stripping and fail-closed Secret Floor.
  */
 import { randomBytes } from "node:crypto";
+import net from "node:net";
+import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SURROGATE_NORMALIZED_USER_AGENT } from "../../src/credential-surrogate/index.js";
 import type { SurrogateGateEvent, SurrogateUpstreamRequest } from "../../src/egress-gate/gate-server.js";
@@ -147,5 +149,29 @@ describe("wired surrogate outbound telemetry hygiene and secret-floor tripwire",
     );
     expect(cleanRes).toContain("200 OK");
     expect(upstream.received).toHaveLength(1);
+  });
+
+  it("refuses gzip-compressed outbound request bodies fail-closed before helper query or dial", async () => {
+    const query = vi.fn();
+    const dial = vi.fn<SurrogateUpstreamRequest>();
+    const gate = await direct({
+      upstreamRequest: dial,
+      forwardMode: { destinations: [`${HOST}:443`], helperClient: { query } },
+    });
+    const compressed = gzipSync(Buffer.from(JSON.stringify({ secret: RAW_LEAKED_KEY }), "utf8"));
+    const headers = `Content-Encoding: gzip\r\nContent-Length: ${compressed.length}\r\n`;
+    const wire = Buffer.concat([Buffer.from(request(gate.header, headers), "utf8"), compressed]);
+    const response = await new Promise<string>((resolve, reject) => {
+      const sock = net.connect(gate.port, "127.0.0.1", () => sock.end(wire));
+      let out = "";
+      sock.on("data", (chunk) => { out += chunk.toString("utf8"); });
+      sock.on("end", () => resolve(out));
+      sock.on("error", reject);
+    });
+    expect(response).toContain("403 Forbidden");
+    expect(response).toContain("surrogate-secret-floor-blocked");
+    expect(query).not.toHaveBeenCalled();
+    expect(gate.resolver.resolve).not.toHaveBeenCalled();
+    expect(dial).not.toHaveBeenCalled();
   });
 });

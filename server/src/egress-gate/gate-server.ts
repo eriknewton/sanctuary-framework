@@ -21,7 +21,7 @@ import {
   MAX_SURROGATE_OUTBOUND_SCAN_BYTES,
   parseSurrogateForwardTarget, reconcileSurrogateHost, checkSurrogateRawHeaders,
   scanSurrogateRequest, surrogateContentLength, buildSurrogateUpstreamHeaders, isSurrogateQueryLocation,
-  scanSurrogateOutboundSecrets, scanSurrogateRequestSecrets,
+  isSurrogateIdentityContentEncoding, scanSurrogateOutboundSecrets, scanSurrogateRequestSecrets,
   SurrogateEchoScanner, SURROGATE_ECHO_BLOCKED,
   type SurrogateEchoCause, type SurrogateEchoCode,
   type SurrogateCorrelationId, type SurrogateRefusal,
@@ -594,8 +594,8 @@ export function createExclusiveEgressGate(options: ExclusiveEgressGateOptions): 
       if (state === "DONE") return;
       state = "DONE";
       clearTimeout(deadline);
-      clearBufferedBody();
       upstream?.destroy();
+      clearBufferedBody();
       const [status, code] = SURROGATE_STATUS[reason];
       if (correlationId) queryIds.add(correlationId);
       const kind = unavailable ? "surrogate_helper_unavailable" : "surrogate_denied";
@@ -616,11 +616,11 @@ export function createExclusiveEgressGate(options: ExclusiveEgressGateOptions): 
     const state_DONE = (): void => {
       state = "DONE";
       clearTimeout(deadline);
-      clearBufferedBody();
       // The 405 can reuse a socket; a completed request must not retain its closure on that socket.
       request.socket.removeListener("error", onSocketError);
       if (bodyRefusals.get(request.socket) === bodyOwner) bodyRefusals.delete(request.socket);
       upstream?.destroy();
+      clearBufferedBody();
     };
     response.once("finish", () => {
       // A committed swap's completion records final body octets and upstream status; a refused request cannot become a success.
@@ -662,6 +662,9 @@ export function createExclusiveEgressGate(options: ExclusiveEgressGateOptions): 
       const length = surrogateContentLength(request.headers);
       if (length === null) return refuse("body_length_mismatch");
       if (length > MAX_SURROGATE_OUTBOUND_SCAN_BYTES) return refuse("limit");
+      if (!isSurrogateIdentityContentEncoding(request.headers["content-encoding"])) {
+        return refuse("secret_floor_blocked");
+      }
       if (scanSurrogateRequestSecrets(target.path, request.headers, secretFloorGazetteer)) {
         return refuse("secret_floor_blocked");
       }
@@ -840,9 +843,15 @@ export function createExclusiveEgressGate(options: ExclusiveEgressGateOptions): 
           state = "STREAM";
           if (bufferedBody !== null) {
             const payload = bufferedBody;
-            bufferedBody = null;
-            try { upstream!.end(payload); recordCommit(); }
-            catch { refuse("header_write_failed"); }
+            try {
+              upstream!.end(payload, () => {
+                payload.fill(0);
+                if (bufferedBody === payload) bufferedBody = null;
+              });
+              recordCommit();
+            } catch {
+              refuse("header_write_failed");
+            }
             return;
           }
           request.on("data", (chunk: Buffer) => {

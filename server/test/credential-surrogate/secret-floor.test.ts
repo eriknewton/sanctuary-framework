@@ -59,6 +59,8 @@ describe("SDK telemetry-header hygiene", () => {
         "x-stainless-runtime-version": "v22.14.0",
         "x-client-os": "darwin",
         "x-client-version": "1.2.3",
+        "x-client-session-id": "sess-999",
+        "x-client-hostname": "macbook-air.local",
         "x-telemetry-id": "host-uuid",
         "x-goog-api-client": "gl-node/22.14.0",
         "anthropic-client-platform": "darwin-arm64",
@@ -161,6 +163,20 @@ describe("fail-closed outbound Secret Floor", () => {
 
     expect(
       scanSurrogateRequestSecrets(`/v1/messages?key=${FAKE_GH_PAT}`, {
+        "proxy-authorization": "Bearer local-gate-token",
+      }),
+    ).toBe(true);
+
+    // Percent-encoded and double-percent-encoded query secrets also trip fail-closed.
+    const percentEncodedKey = `%73%6b-ant-api03-${FAKE_ANTHROPIC.slice("sk-ant-api03-".length)}`;
+    expect(
+      scanSurrogateRequestSecrets(`/v1/messages?key=${percentEncodedKey}`, {
+        "proxy-authorization": "Bearer local-gate-token",
+      }),
+    ).toBe(true);
+    const doublePercentEncodedKey = `%2573%256b-ant-api03-${FAKE_ANTHROPIC.slice("sk-ant-api03-".length)}`;
+    expect(
+      scanSurrogateRequestSecrets(`/v1/messages?key=${doublePercentEncodedKey}`, {
         "proxy-authorization": "Bearer local-gate-token",
       }),
     ).toBe(true);

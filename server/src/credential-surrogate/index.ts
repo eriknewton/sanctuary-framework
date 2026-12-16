@@ -138,6 +138,7 @@ export {
   SECRETS_FLOOR_VERSION,
   SURROGATE_NORMALIZED_USER_AGENT,
   canonicalizeOutboundSecretText,
+  isSurrogateIdentityContentEncoding,
   isSurrogateTelemetryHeader,
   normalizeSurrogateUserAgent,
   scanSurrogateOutboundSecrets,
