@@ -102,7 +102,8 @@ describe("v1.1 dashboard honesty", () => {
     expect(html).toContain("agent-alpha");
     expect(html).toContain("request-approve-act");
     expect(html).toContain("$7.5/day");
-    expect(html.match(/Not available yet/g)?.length).toBe(4);
+    expect(html).not.toContain("ALLOW / BLOCK");
+    expect(html).not.toContain("Not available yet");
     expect(html).not.toContain('class="allow-count">12</span>');
     expect(html).not.toContain('class="block-count">3</span>');
     expect(html).not.toContain("<td>30 d</td>");

@@ -1,20 +1,37 @@
 import { readdir, realpath } from "node:fs/promises";
 import { basename, delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { IdentityManager } from "../cognitive/tools.js";
 import { unlockExistingMasterReadOnly } from "../core/master-custody.js";
 import type { AuditLog } from "../operational/audit-log.js";
 import { createOwnerAuditReader } from "../operational/owner-audit-reader.js";
-import { HERMES_INSERT_INTENT_KEY, HERMES_INSERT_INTENT_NAMESPACE } from "../sdw/adapters/sdw-memory-backend.js";
+import {
+  HERMES_INSERT_INTENT_KEY,
+  HERMES_INSERT_INTENT_NAMESPACE,
+  SdwMemoryBackendAdapter,
+} from "../sdw/adapters/sdw-memory-backend.js";
+import { isSdwIdentifier } from "../sdw/grammar.js";
 import { SDW_DOCUMENT_CORPUS_NAMESPACE } from "../sdw/records.js";
+import { hasInterruptedExitImport } from "../storage/exit-import-journal.js";
 import { FilesystemStorage } from "../storage/filesystem.js";
 import { ReadOnlyStorageGuard } from "../storage/read-only-guard.js";
 import { resolveHostLocalBootCredential, type HostLocalBootCredentialOptions } from "../wrap/custody-credential.js";
 import { readKeychainCustodyKeyStatus } from "../wrap/keychain-custody.js";
 import { readStoredPassphrase } from "../wrap/passphrase.js";
 import { canonicalHermesFortressPath, ID_GRAMMAR } from "./fortress-path.js";
-import { HERMES_MEMORY_ROW_LIMIT, type HermesMemoryActivityResponse, type HermesMemoryDashboardReader } from "./dashboard-activity-contract.js";
+import { composeHermesMemoryAdapterOptions } from "./memory-adapter-composition.js";
+import {
+  HERMES_MEMORY_ROW_LIMIT,
+  type HermesMemoryActivityResponse,
+  type HermesMemoryDashboardReader,
+  type HermesMemoryPassageInspectionResponse,
+} from "./dashboard-activity-contract.js";
 import { settleHermesMemoryActivity } from "./dashboard-activity-settlement.js";
-export { POSTURE_HERMES_MEMORY_PATH } from "./dashboard-activity-contract.js";
-export type { HermesMemoryActivityResponse, HermesMemoryDashboardReader } from "./dashboard-activity-contract.js";
+export { POSTURE_HERMES_MEMORY_PASSAGE_PATH, POSTURE_HERMES_MEMORY_PATH } from "./dashboard-activity-contract.js";
+export type {
+  HermesMemoryActivityResponse,
+  HermesMemoryDashboardReader,
+  HermesMemoryPassageInspectionResponse,
+} from "./dashboard-activity-contract.js";
 
 /** Explicit paths override the environment and discovery; credential seams keep tests off operator stores. */
 export interface HermesMemoryDashboardOptions {
@@ -155,19 +172,125 @@ export function createHermesMemoryDashboardReader(options: HermesMemoryDashboard
     }
     return result;
   }
+  async function inspectOnePassage(opts: {
+    fortressId: string;
+    agentId: string;
+    passageId: string;
+  }): Promise<HermesMemoryPassageInspectionResponse> {
+    const { fortressId, agentId, passageId } = opts;
+    const ownerRef = agentId.startsWith("agent:") ? agentId.slice("agent:".length) : agentId;
+    if (!home || !isAbsolute(home) || !ID_GRAMMAR.test(fortressId) || !isSdwIdentifier(passageId) || !isSdwIdentifier(ownerRef)) {
+      return { status: "unavailable", fortress_id: fortressId, passage_id: passageId, reason: "invalid_parameters" };
+    }
+    let candidates: string[];
+    try {
+      const env = process.env.SANCTUARY_HERMES_MEMORY_FORTRESS_DIRS;
+      if (options.hermesFortressDirs !== undefined) candidates = [...options.hermesFortressDirs];
+      else if (env?.trim()) candidates = env.split(delimiter).filter(Boolean);
+      else {
+        const parent = join(home, "Library/Application Support/Sanctuary/Fortresses");
+        candidates = [join(parent, fortressId)];
+      }
+    } catch {
+      return { status: "unavailable", fortress_id: fortressId, passage_id: passageId, reason: "vault_read_failed" };
+    }
+    const matchedCandidate = candidates.map(p => resolve(p)).find(p => basename(p) === fortressId);
+    if (!matchedCandidate) {
+      return { status: "unavailable", fortress_id: fortressId, passage_id: passageId, reason: "no_memory_vault" };
+    }
+    const operatorPath = typeof options.operatorStoragePath === "function" ? options.operatorStoragePath() : options.operatorStoragePath;
+    let masterKey: Uint8Array | undefined;
+    let keychainKey: Uint8Array | undefined;
+    let path: string | undefined;
+    let phase = "invalid_vault_path";
+    try {
+      path = await canonicalHermesFortressPath({ home, fortressDir: matchedCandidate, uid: options.uid ?? process.getuid!() });
+      for (const excluded of [join(home, ".sanctuary"), operatorPath]) {
+        if (!excluded) continue;
+        const canonical = await canonicalExistingPrefix(resolve(excluded));
+        if (inside(path, canonical) || inside(canonical, path)) throw new Error("overlapping vault");
+      }
+      phase = "custody_unavailable";
+      if (negative.has(path)) throw new Error("custody latched");
+      const readonlyStorage = new ReadOnlyStorageGuard(new FilesystemStorage(join(path, "state")));
+      if (await hasInterruptedExitImport(readonlyStorage)) {
+        return { status: "indeterminate", fortress_id: fortressId, passage_id: passageId, reason: "interrupted_exit_import" };
+      }
+      const credential = await resolveHostLocalBootCredential({
+        storage: readonlyStorage,
+        storagePath: path,
+        home,
+        readStored: options.readStored ?? readStoredPassphrase,
+        readCustodyKey: options.readCustodyKey ?? readKeychainCustodyKeyStatus,
+      });
+      if (credential.kind === "keychain-key") keychainKey = credential.key;
+      if (credential.kind === "fail-closed" || credential.kind === "virgin") throw new Error("custody unavailable");
+      masterKey = await unlockExistingMasterReadOnly(readonlyStorage, {
+        storagePathHint: path,
+        ...(credential.kind === "keychain-key" ? { keychainKey } : { passphrase: credential.value }),
+      });
+      phase = "vault_read_failed";
+      const identities = new IdentityManager(readonlyStorage, masterKey);
+      const loaded = await identities.load();
+      if (loaded.failed > 0 || loaded.loaded < 1) {
+        return { status: "indeterminate", fortress_id: fortressId, passage_id: passageId, reason: "identity_unavailable" };
+      }
+      const adapterHolder: { current?: SdwMemoryBackendAdapter } = {};
+      const composed = await composeHermesMemoryAdapterOptions({
+        storage: readonlyStorage,
+        masterKey,
+        fortressId,
+        ownerRef,
+        identityManager: identities,
+        scanForeignDependencies: async (did, fingerprint) => {
+          if (!adapterHolder.current) throw new Error("owner adapter is not bound");
+          return adapterHolder.current.scanForeignSignerDependencies(did, fingerprint);
+        },
+      });
+      const adapter = new SdwMemoryBackendAdapter({ mode: "standard", ...composed.options });
+      adapterHolder.current = adapter;
+      const inspection = await adapter.inspectPassageReadOnly(passageId);
+      if (inspection.state === "absent") {
+        return { status: "absent", fortress_id: fortressId, passage_id: passageId };
+      }
+      if (inspection.state === "indeterminate") {
+        return { status: "indeterminate", fortress_id: fortressId, passage_id: passageId, reason: inspection.reason };
+      }
+      return {
+        status: "present",
+        fortress_id: fortressId,
+        passage_id: passageId,
+        text: inspection.text,
+        tags: inspection.metadata.tags,
+        created_at: inspection.metadata.created_at,
+        byte_length: inspection.metadata.byte_length,
+      };
+    } catch {
+      if (phase === "custody_unavailable" && path) negative.set(path, phase);
+      return { status: "unavailable", fortress_id: fortressId, passage_id: passageId, reason: phase };
+    } finally {
+      masterKey?.fill(0);
+      keychainKey?.fill(0);
+    }
+  }
   function start(manualRetry: boolean): Promise<HermesMemoryActivityResponse> {
     const current = snapshot(manualRetry);
     flight = current;
     void current.finally(() => { if (flight === current) flight = undefined; });
     return current;
   }
-  return { read(opts) {
-    if (!opts?.manualRetry) return retryFlight ?? flight ?? start(false);
-    // Retry waves serialize behind the current read; simultaneous retries share one new unwrap.
-    if (!retryFlight) {
-      retryFlight = (flight ?? Promise.resolve()).then(() => start(true));
-      void retryFlight.finally(() => { retryFlight = undefined; });
-    }
-    return retryFlight;
-  } };
+  return {
+    read(opts) {
+      if (!opts?.manualRetry) return retryFlight ?? flight ?? start(false);
+      // Retry waves serialize behind the current read; simultaneous retries share one new unwrap.
+      if (!retryFlight) {
+        retryFlight = (flight ?? Promise.resolve()).then(() => start(true));
+        void retryFlight.finally(() => { retryFlight = undefined; });
+      }
+      return retryFlight;
+    },
+    inspectPassage(opts) {
+      return inspectOnePassage(opts);
+    },
+  };
 }

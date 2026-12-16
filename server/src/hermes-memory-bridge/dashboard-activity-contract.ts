@@ -1,5 +1,7 @@
 /** Operator-only metadata route shared by both dashboard transports. */
 export const POSTURE_HERMES_MEMORY_PATH = "/api/posture/hermes-memory";
+/** Operator-only single-passage inspection route loaded strictly on operator click. */
+export const POSTURE_HERMES_MEMORY_PASSAGE_PATH = "/api/posture/hermes-memory/passage";
 /** Fifty newest events bound browser and response work, after full-chain settlement. */
 export const HERMES_MEMORY_ROW_LIMIT = 50;
 /** Closed metadata projection: passage words, digests and arbitrary audit details never leave the reader. */
@@ -24,11 +26,23 @@ export interface HermesMemoryActivityResponse {
   vaults: Array<{ fortress_id: string; status: "available" | "unavailable"; reason?: string; chain_verdict: string | null }>;
   rows: HermesMemoryActivityRow[];
 }
+export interface HermesMemoryPassageInspectionResponse {
+  status: "present" | "absent" | "indeterminate" | "unavailable";
+  fortress_id: string;
+  passage_id: string;
+  reason?: string;
+  text?: string;
+  tags?: readonly string[];
+  created_at?: string;
+  byte_length?: number | null;
+}
 /** Persistent reader state contains only a negative custody latch and an in-flight promise. */
 export interface HermesMemoryDashboardReader {
   read(opts?: { manualRetry?: boolean }): Promise<HermesMemoryActivityResponse>;
+  inspectPassage?(opts: { fortressId: string; agentId: string; passageId: string }): Promise<HermesMemoryPassageInspectionResponse>;
 }
 /** Only exact GET/HEAD reads are admitted by the operator credential gate. */
 export function isHermesMemoryPostureReadRoute(method: string, path: string): boolean {
+  if (method === "GET" && path === POSTURE_HERMES_MEMORY_PASSAGE_PATH) return true;
   return (method === "GET" || method === "HEAD") && path === POSTURE_HERMES_MEMORY_PATH;
 }

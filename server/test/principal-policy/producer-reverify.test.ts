@@ -297,6 +297,28 @@ describe("reverifyEntryProducerSignature", () => {
     expect(result.basis).toBe("producer_signed_verified");
     expect(result.signedIdentityId).toBe("fortress:test/uid-504");
   });
+
+  it("memoizes default Ed25519 re-verification across 20k repeat reads in <150ms while rejecting any field mutation", () => {
+    const canonical = JSON.stringify({
+      layer: "l1",
+      operation: "egress_allowed",
+      identity_id: "fortress:test/uid-502",
+      details: { dest_host: "api.openai.com" },
+    });
+    const details = signedDetails(canonical);
+    // Warm one verification, then measure 20,000 repeat reads (un-memoized pure-JS Ed25519 takes ~2,000ms).
+    expect(reverifyEntryProducerSignature(details, pubB64, undefined, "fortress:test").basis).toBe("producer_signed_verified");
+    const started = performance.now();
+    for (let i = 0; i < 20_000; i++) {
+      const r = reverifyEntryProducerSignature(details, pubB64, undefined, "fortress:test");
+      if (r.basis !== "producer_signed_verified") throw new Error("unexpected rejection");
+    }
+    expect(performance.now() - started).toBeLessThan(150);
+
+    // Any 1-field tamper misses the cache and fails closed.
+    const tampered = { ...details, seq: Number(details.seq) + 1 };
+    expect(reverifyEntryProducerSignature(tampered, pubB64, undefined, "fortress:test").basis).toBe("producer_signed_rejected");
+  });
 });
 
 describe("enforcementEntryCounts", () => {

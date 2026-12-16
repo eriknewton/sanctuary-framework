@@ -2,6 +2,7 @@ import { script as hermesMemoryEvidence } from "./client/hermes-memory-evidence.
 import { castleWallLocalPlatformSubject } from "../../castle-wall/provision-state.js";
 import { script as section3 } from "./client/agent-initials.js";
 import { script as section7 } from "./client/agent-proof.js";
+import { script as overviewRoster } from "./client/overview-roster.js";
 import { script as section9 } from "./client/approval-decision-label.js";
 import { script as section0 } from "./client/bootstrap.js";
 import { script as section14 } from "./client/connect-stream.js";
@@ -31,6 +32,7 @@ export function getClientScript(platform: NodeJS.Platform = process.platform): s
     hermesMemoryEvidence,
     section6,
     section7,
+    overviewRoster,
     section8,
     section9,
     section10,

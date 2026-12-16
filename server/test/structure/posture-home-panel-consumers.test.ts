@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 3 unified console refactor and TS diagnostic burn-down
+// fail-before-exempt: dashboard 1.9.1 cleanup updates stubbed renderEnforcementScreen helpers
 import { POSTURE_AUDIT_TIMESTAMP_PARSER_SOURCE } from "../../src/principal-policy/posture-home-types.js";
 /** All posture-home consumers carry panel freshness and unknown detection explicitly. */
 import { describe, expect, it, vi } from "vitest";
@@ -188,7 +188,8 @@ it("gates the enforcement screen's complete roster heading", () => {
   const render = functionSource(script, "renderEnforcementScreen");
   // Execute the production screen with independent presentation helpers stubbed.
   const helpers = { sourceLoaded: () => true, postureWallLabel: () => ({ cls: "", text: "Unknown" }),
-    postureLayerLines: () => [], renderSourceRead: () => "", renderOutboundConnections: () => "",
+    postureLayerLines: () => [], activeEnforcementLines: () => [], renderSourceRead: () => "",
+    renderOutboundConnections: () => "", renderBlockedActivity: () => "", renderAuditBlockedDestinations: () => "", renderHelpTipButton: () => "", renderHelpTipBox: () => "",
     auditVerificationNote: () => "", renderPostureAgentRows: () => "rows", escHtml: String,
     durationLabelFromIso: () => "", durationLabelFromMs: () => "12s", renderPageHeader: () => "", layerDotClass: () => "" };
   for (const state of ["unavailable", "stale", "fresh"]) {

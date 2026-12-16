@@ -103,7 +103,7 @@ function durationLabelFromMs(ms) {
 // Inventory pages hold one screenful; detail lists hold twenty rows to keep review bounded.
 const AGENTS_PAGE_SIZE = 25;
 const AGENT_DETAIL_LIST_LIMIT = 20;
-const AGENT_STATE_FILTERS = [["", "All states"], ["active", "Protected"], ["unknown", "Not confirmed"], ["paused", "Paused"], ["locked_down", "Locked down"], ["error", "Error"], ["ownerless", "Ownerless"]];
+const AGENT_STATE_FILTERS = [["", "All states"], ["active", "Protected"], ["unknown", "Not confirmed"], ["paused", "Paused"], ["locked_down", "Locked down"], ["error", "Error"]];
 // Protected and Not confirmed split the roster on the same verdict the chips show, so each agent is in exactly one of
 // them, and an agent the wall reports as not protected is listed under Not confirmed instead of under no filter.
 function agentMatchesStateFilter(agent, filter) {
@@ -127,10 +127,12 @@ function renderAgentsList() {
   const denominator = detected ? total + detected.length : null;
   const count = function (n, d) { return n === null || d === null ? overviewChip("unknown", "UNKNOWN") : escHtml(n + " of " + d); };
   const rosterAge = "roster read " + (age || "Unknown");
-  const tiles = overviewTile("Total", count(total, denominator), escHtml("Loaded registered of detected in this read · " + rosterAge + "; detection read " + (loadedSourceReadAge("/api/posture/home") || "Unknown")), "#agents") +
-    overviewTile("Protected of detected", count(protectedCount, denominator), escHtml("Current per-agent enforcement evidence required · posture read " + (loadedSourceReadAge("/api/posture/home") || "Unknown")), "#agents?state=active") +
-    overviewTile("Ownerless", count(loaded ? state.agents.filter(function (a) { return !a.identity_id; }).length : null, total), escHtml("Of loaded registered agents; detected-only ownership Unknown · " + rosterAge), "#agents?state=ownerless") +
-    overviewTile("At risk", overviewChip("unknown", "Not evaluated"), escHtml("Risk evaluation not served for " + (total === null ? "Unknown" : total) + " registered agents · " + rosterAge), "#agents");
+  const tiles = overviewTile("Enrolled", count(total, denominator), escHtml("Enrolled in Sanctuary of total detected harnesses · " + rosterAge + "; scan read " + (loadedSourceReadAge("/api/posture/home") || "Unknown")), "#agents",
+      "agents-tile-enrolled", "Agents registered under Sanctuary out of all agent harness configurations detected on this machine's disk.") +
+    overviewTile("Protected of detected", count(protectedCount, denominator), escHtml("Active Castle Wall enforcement proof · posture read " + (loadedSourceReadAge("/api/posture/home") || "Unknown")), "#agents?state=active",
+      "agents-tile-protected", "Detected agents with verified live Castle Wall network confinement and signed audit integrity.") +
+    overviewTile("Unprotected on disk", !Array.isArray(detected) ? overviewChip("unknown", "UNKNOWN") : escHtml(String(detected.length)), escHtml("Detected harness configs not yet enrolled · scan read " + (loadedSourceReadAge("/api/posture/home") || "Unknown")), "#agents?state=unknown",
+      "agents-tile-unprotected", "Agent configurations found on disk (such as ~/.claude.json) that are not yet enrolled with sanctuary protect.");
   if (!loaded) return '<h1>Agents</h1><div class="agents-tiles">' + posturePanelContent(home, "unwrapped", tiles) + '</div>' + renderOverviewAgentsTable();
   const filters = state.agentInventory;
   const rows = state.agents.filter(function (a) {

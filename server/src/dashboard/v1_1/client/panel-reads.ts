@@ -354,8 +354,27 @@ function deriveSealFreshness(live, now) {
       what: what
     };
   }
+  const avail = live && live.enforcement_availability && typeof live.enforcement_availability === "object" ? live.enforcement_availability : null;
+  const availAt = avail && avail.status === "live" && typeof avail.signed_captured_at === "string" ? parseEvidenceTimestamp(avail.signed_captured_at) : NaN;
+  const availWin = avail ? Number(avail.freshness_window_ms) : NaN;
+  const availCurrent = live && live.castle_wall_arm_state === "armed" && live.audit_integrity_ok !== false &&
+    Number.isFinite(availAt) && Number.isFinite(availWin) && availWin > 0 &&
+    checkedAt >= availAt && (checkedAt - availAt) <= Math.min(availWin, SEAL_FRESHNESS_MAX_MS);
   const raw = live && live.last_enforcement_evidence_at;
   if (typeof raw !== "string" || raw.trim() === "") {
+    if (availCurrent) {
+      const availAge = durationLabelFromMs(checkedAt - availAt);
+      return {
+        state: "fresh",
+        current: true,
+        inline: "wall live · agent idle",
+        detail: "wall report " + availAge + " ago (no agent traffic yet)",
+        windowLabel: windowLabel,
+        windowKnown: true,
+        refreshAt: availAt + Math.min(availWin, SEAL_FRESHNESS_MAX_MS) + SEAL_FRESHNESS_BOUNDARY_OFFSET_MS,
+        what: what
+      };
+    }
     return {
       state: "absent",
       current: false,
@@ -397,6 +416,19 @@ function deriveSealFreshness(live, now) {
   const ageLabel = durationLabelFromMs(ageMs);
   const inline = "last evidenced " + ageLabel + " ago";
   const current = ageMs <= windowMs;
+  if (!current && availCurrent) {
+    const availAge = durationLabelFromMs(checkedAt - availAt);
+    return {
+      state: "fresh",
+      current: true,
+      inline: "wall live · last traffic " + ageLabel + " ago",
+      detail: "wall report " + availAge + " ago; last agent traffic " + shortTime(iso),
+      windowLabel: windowLabel,
+      windowKnown: true,
+      refreshAt: availAt + Math.min(availWin, SEAL_FRESHNESS_MAX_MS) + SEAL_FRESHNESS_BOUNDARY_OFFSET_MS,
+      what: what
+    };
+  }
   return {
     state: current ? "fresh" : "stale",
     current: current,

@@ -397,5 +397,34 @@ describe("v1.1 dashboard seal freshness", () => {
     expect(client).toContain(
       "Protected means Castle Wall enforcement was observed within the freshness window",
     );
+    expect(client).toContain("Check now");
+  });
+
+  it("keeps the seal Protected with idle traffic age while signed Castle Wall availability is live", () => {
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const harness = liftSealHarness();
+    harness.state.posture.data = {
+      live_enforcement: {
+        castle_wall_arm_state: "armed",
+        evidence_basis: "fresh_enforcement_evidence",
+        last_enforcement_evidence_at: new Date(now - 32 * 60 * 1000).toISOString(),
+        freshness_window_ms: 600_000,
+        audit_integrity_ok: true,
+        enforcement_availability: {
+          status: "live",
+          reason: "ok",
+          observed_at: new Date(now - 2_000).toISOString(),
+          signed_captured_at: new Date(now - 2_000).toISOString(),
+          freshness_window_ms: 30_000,
+          active_connection_count: 0,
+        },
+      },
+    };
+
+    const seal = harness.deriveSeal();
+    expect(seal.word).toBe("Protected");
+    expect(seal.tone).toBe("protected");
+    expect(seal.freshness.current).toBe(true);
+    expect(seal.freshness.inline).toBe("wall live · last traffic 32m ago");
   });
 });

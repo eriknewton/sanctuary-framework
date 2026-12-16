@@ -1376,6 +1376,15 @@ describe("liveness badges", () => {
     expect(unprovisioned).toContain('class="pill neutral tone-unknown"');
     expect(textOutsideTags(unprovisioned)).toBe("Canary: Not provisioned");
 
+    const liveUncommissionedMac = renderLivenessBadges({
+      wall: { state: "wall_DOWN", alarm: true, reasons: ["observation_invalid", "canary_unprovisioned", "canary_failed", "commissioning_unproven"], cause: null },
+      agent: { state: "agent_UNMONITORED", alarm: true, reasons: ["commissioning_unproven", "agent_unmonitored"], cause: null },
+      coverage: { state: "coverage_UNAVAILABLE", alarm: true, reasons: ["canary_unprovisioned", "commissioning_unproven"], cause: null },
+      exit_code: 1,
+    } as any);
+    expect(liveUncommissionedMac).toContain('class="pill neutral tone-unknown"');
+    expect(textOutsideTags(liveUncommissionedMac)).toBe("Canary: Not provisioned");
+
     const linux = renderLivenessBadges({
       wall: { state: "wall_DOWN", alarm: true, reasons: ["unsupported_adapter"], cause: null },
       agent: { state: "agent_UNMONITORED", alarm: true, reasons: ["unsupported_adapter"], cause: null },

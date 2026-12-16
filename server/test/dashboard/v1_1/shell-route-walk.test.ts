@@ -5,13 +5,12 @@ import { createContext, runInContext } from "node:vm";
 import { getClientScript } from "../../../src/dashboard/v1_1/client.js";
 import { renderDashboardV11Html } from "../../../src/dashboard/v1_1/html.js";
 
-// The thirteen route ids that shipped before the slice 2 rail.
+// The retained route ids reachable on direct bookmarks (including retired Machines).
 const RETAINED_ROUTE_IDS = [
-  "posture", "agents", "policy", "activity", "health", "privacy", "exit-drill",
+  "posture", "agents", "policy", "activity", "health", "privacy", "exit-drill", "machines",
 ];
-// The hash ids the slice 2 rail adds, and Machines (slice 2b), which moved
-// from the /fleet page link to a shell screen.
-const RAIL_ROUTE_IDS = ["approvals", "machines", "enforcement", "settings"];
+// The hash ids rendered directly in the 1.9.1 primary/configure rail.
+const RAIL_ROUTE_IDS = ["approvals", "enforcement", "settings"];
 // Reached by clicking an agent, never from the rail; walked so it cannot rot.
 const INTERNAL_ROUTE_IDS = ["agent-detail"];
 
@@ -28,7 +27,7 @@ function clientInMinimalDom() {
     document: {
       getElementById: (id: string) => (id === "main" ? main : id === "fortress" ? fortress : id === "app" ? app : id === "dashboard-config" ? { textContent: "{}" } : null),
       addEventListener() {}, querySelectorAll: () => [],
-      documentElement: { setAttribute() {}, removeAttribute() {} },
+      documentElement: { setAttribute() {}, removeAttribute() {}, getAttribute: () => "dark" },
     },
     window: { addEventListener() {} }, location: { hash: "", search: "", origin: "http://fixture" },
     sessionStorage: { getItem: () => null }, URLSearchParams, URL, AbortController, Date,
@@ -64,10 +63,9 @@ describe("slice 2 shell route walk", () => {
     },
   );
 
-  // Retargeted (slice 2b): six new ids, Machines among them.
   it("walks every retained route exactly once", () => {
-    expect(RETAINED_ROUTE_IDS).toHaveLength(7);
-    expect(RAIL_ROUTE_IDS).toHaveLength(4);
+    expect(RETAINED_ROUTE_IDS).toHaveLength(8);
+    expect(RAIL_ROUTE_IDS).toHaveLength(3);
     expect(new Set([...RETAINED_ROUTE_IDS, ...RAIL_ROUTE_IDS]).size).toBe(11);
   });
 
@@ -84,7 +82,7 @@ describe("slice 2 shell route walk", () => {
     }
   });
 
-  it("the rail contains the retained destinations and Settings under Configure", () => {
+  it("the rail contains the 6 active primary destinations and Settings under Configure", () => {
     const html = renderDashboardV11Html({ embedClient: false });
     const nav = html.match(/<nav id="sidebar-nav"[^>]*>([\s\S]*?)<\/nav>/)![1]!;
     const entries = [...nav.matchAll(/<a href="([^"]+)"[^>]*>[\s\S]*?<span class="rail-label">([^<]+)<\/span>|<div class="nav-group-label">([^<]+)<\/div>/g)]
@@ -93,15 +91,13 @@ describe("slice 2 shell route walk", () => {
       "Overview #posture",
       "Approvals #approvals",
       "Agents #agents",
-      // Retargeted (slice 2b): Machines is a shell screen, not the /fleet link.
-      "Machines #machines",
       "Enforcement #enforcement",
       "Evidence #activity",
       "Policies #policy",
       "group:Configure",
       "Settings #settings",
     ]);
-    // Nothing else is a rail destination: every link in the nav is one of the eight.
-    expect([...nav.matchAll(/<a /g)]).toHaveLength(8);
+    // Nothing else is a rail destination: every link in the nav is one of the seven.
+    expect([...nav.matchAll(/<a /g)]).toHaveLength(7);
   });
 });

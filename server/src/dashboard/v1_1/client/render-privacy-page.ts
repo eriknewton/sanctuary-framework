@@ -139,6 +139,8 @@ const POLICY_SECTION_TITLES = {
 const POLICY_SECTION_ORDER = ["approval", "auto_allow", "anomaly", "channel"];
 function renderPolicyPlainEnglishPanel() {
   const path = POLICY + "/current";
+  const read = sourceRead(path);
+  if (sourceNotServed(path) || (read && read.status === 404)) return "";
   const view = sourceLoaded(path) && state.policyView.view;
   if (!view || !Array.isArray(view.lines)) return '<section class="policy-panel"><h2>Policy Unknown</h2>' + overviewChip("unknown", "UNKNOWN") +
     '<p>' + escHtml(state.policyView.loadError || "The current policy did not answer with a rule list.") + '</p>' + (sourceLoaded(path) ? '<button class="btn" data-action="retry-panel" data-read="/api/policy/current">Retry</button>' : renderSourceRead(path)) + '</section>';
@@ -166,6 +168,98 @@ function renderPolicyPlainEnglishPanel() {
       mfpEmpty("No policy lines returned", "The current policy returned 0 of 0 lines; this is not a claim that every action is allowed.", path)) + '</section>';
 }
 
+function renderCastleWallPolicyPanel() {
+  const home = sourceLoaded("/api/posture/home") && state.posture ? state.posture.home : null;
+  const wall = postureWallLabel(home && home.castle_wall && home.castle_wall.arm_state);
+  if (!sourceLoaded(HUB + "/agents")) {
+    return '<section class="policy-panel"><div class="card-head-row"><h2>Allowed network destinations (Castle Wall)</h2><span class="' + wall.cls + '">' + escHtml(wall.text) + '</span></div>' + renderSourceRead(HUB + "/agents") + '</section>';
+  }
+  if (!state.agents.length) {
+    return '<section class="policy-panel"><div class="card-head-row"><h2>Allowed network destinations (Castle Wall)</h2><span class="' + wall.cls + '">' + escHtml(wall.text) + '</span></div><p class="muted">No enrolled agents yet. Enroll an agent with <code>sanctuary protect</code> to inspect its network egress allowlist.</p></section>';
+  }
+  const reach = state.agentReach || { state: "state_UNREAD", agentId: null, data: null };
+  const activeAgent = state.agents.find(function (a) { return a.agent_id === reach.agentId; }) || state.agents[0];
+  const read = reach;
+  const loadedForActive = read && read.agentId === activeAgent.agent_id && read.state === "state_LOADED" && read.data;
+  const loadingForActive = read && read.agentId === activeAgent.agent_id && read.state === "state_LOADING";
+  const agentButtons = state.agents.map(function (a) {
+    const isCurrent = activeAgent && a.agent_id === activeAgent.agent_id && loadedForActive;
+    return '<button type="button" class="btn' + (isCurrent ? ' btn-primary' : '') + '" data-action="policy-load-reach" data-agent-id="' + escHtml(a.agent_id) + '">' +
+      (loadingForActive && a.agent_id === activeAgent.agent_id ? "Loading " + escHtml(a.agent_id) + "..." : "Inspect allowlist: " + escHtml(a.agent_id)) + '</button>';
+  }).join(" ");
+  let reachBody = '<p class="muted">Click above to inspect the live signed outbound destination rules enforced for an agent. All other outbound destinations are blocked by default.</p>';
+  if (loadedForActive) {
+    const dests = read.data.destinations || [];
+    if (!read.data.has_wall_policy) {
+      reachBody = '<p class="muted">No Castle Wall egress allowlist is provisioned for ' + escHtml(activeAgent.agent_id) + ' yet.</p>';
+    } else if (!dests.length) {
+      reachBody = '<p class="muted">Default-deny policy active: 0 external destinations allowed for ' + escHtml(activeAgent.agent_id) + '.</p>';
+    } else {
+      reachBody = '<div class="overview-table-scroll"><table class="overview-table"><thead><tr><th>Destination</th><th>Disposition</th><th>Enforced by</th><th>Rule ID</th></tr></thead><tbody>' +
+        dests.map(function (d) {
+          const tone = d.disposition === "allow" ? "neutral" : d.disposition === "deny" ? "bad" : "warn";
+          return '<tr><td class="mono">' + escHtml(d.destination) + '</td><td>' + overviewChip(tone, d.disposition.toUpperCase()) + '</td><td>' + escHtml(d.enforcing_layer === "castle_wall" ? "Castle Wall (OS kernel)" : "Operator policy") + '</td><td class="mono muted">' + escHtml(d.rule_id) + '</td></tr>';
+        }).join("") + '</tbody></table></div>';
+    }
+  } else if (read && read.agentId === activeAgent.agent_id && read.state === "state_FAILED") {
+    reachBody = '<p class="muted">Could not load destination rules for ' + escHtml(activeAgent.agent_id) + '. Click Inspect allowlist to retry.</p>';
+  }
+  return '<section class="policy-panel"><div class="card-head-row"><h2>Allowed network destinations (Castle Wall)</h2><span class="' + wall.cls + '">' + escHtml(wall.text) + '</span></div>' +
+    '<p class="muted">Default-deny OS egress boundary. Only explicitly listed destinations can receive outbound connections from a confined agent.</p>' +
+    '<div class="toolbar" style="margin:10px 0;">' + agentButtons + '</div>' +
+    reachBody + '</section>';
+}
+
+function renderSettingsScreen() {
+  const isDark = typeof document !== "undefined" && document.documentElement && typeof document.documentElement.getAttribute === "function"
+    ? document.documentElement.getAttribute("data-theme") === "dark"
+    : true;
+  const hasStoredToken = !!TOKEN;
+  const home = sourceLoaded("/api/posture/home") && state.posture ? state.posture.home : null;
+  const wall = postureWallLabel(home && home.castle_wall && home.castle_wall.arm_state);
+  const machineLabel = config.tenantName || "This machine";
+  const fortressId = config.fortressId || "local";
+  let canaryText = "Unknown";
+  if (home && home.castle_wall_liveness) {
+    const badges = buildLivenessBadges(home.castle_wall_liveness);
+    const wallBadge = badges.find(function (b) { return b.component === "wall"; });
+    if (wallBadge) canaryText = wallBadge.text;
+  }
+  return '<section class="concierge-wrap">' +
+    '<div class="page-head"><div>' +
+      '<p class="eyebrow">Settings</p>' +
+      '<h1>System &amp; session settings</h1>' +
+      '<p class="sub">Local operator session, machine identity, background service status, and theme preference.</p>' +
+    '</div></div>' +
+    '<section class="card" style="margin-bottom:14px;">' +
+      '<h3>Operator token</h3>' +
+      '<p class="muted">Your operator token authorizes reading protected evidence and approving or denying held actions. It is stored only in this browser tab (<code>sessionStorage</code>), never in persistent browser storage.</p>' +
+      '<dl class="kv" style="margin:10px 0;">' +
+        '<dt>Session token</dt><dd>' + (hasStoredToken ? overviewChip("good", "SAVED IN THIS TAB") : overviewChip("neutral", "NOT SET (LOOPBACK AUTO-AUTH)")) + '</dd>' +
+      '</dl>' +
+      '<div class="toolbar">' +
+        '<button type="button" class="btn btn-primary" data-action="operator-token-open">' + (hasStoredToken ? "Replace operator token" : "Paste operator token") + '</button>' +
+        (hasStoredToken ? '<button type="button" class="btn" data-action="operator-token-clear">Clear token</button>' : '') +
+      '</div>' +
+    '</section>' +
+    '<section class="card" style="margin-bottom:14px;">' +
+      '<h3>Machine &amp; local services</h3>' +
+      '<dl class="kv" style="margin:10px 0;">' +
+        '<dt>Sanctuary version</dt><dd class="mono">v' + escHtml(SANCTUARY_VERSION || "unknown") + '</dd>' +
+        '<dt>Machine name</dt><dd>' + escHtml(machineLabel) + '</dd>' +
+        '<dt>Fortress ID</dt><dd><span class="mono">' + escHtml(fortressId) + '</span> <button type="button" class="btn btn-sm" data-action="copy-fortress-id" data-fortress-id="' + escHtml(fortressId) + '">Copy ID</button></dd>' +
+        '<dt>Castle Wall</dt><dd><span class="' + wall.cls + '">' + escHtml(wall.text) + '</span></dd>' +
+        '<dt>Liveness canary</dt><dd>' + escHtml(canaryText) + '</dd>' +
+      '</dl>' +
+    '</section>' +
+    '<section class="card">' +
+      '<h3>Appearance</h3>' +
+      '<p class="muted">Current theme: <strong>' + (isDark ? "Dark" : "Light") + '</strong>. Preference is remembered for this browser session.</p>' +
+      '<button type="button" class="btn" data-action="theme-toggle">Switch to ' + (isDark ? "Light" : "Dark") + ' theme</button>' +
+    '</section>' +
+  '</section>';
+}
+
 function renderPolicyCenter() {
   const tmplCards = CHANNEL_TEMPLATES.map(function (t) {
     return '<article class="template-card">' +
@@ -185,37 +279,25 @@ function renderPolicyCenter() {
           ? "$" + escHtml(a.budget_summary.daily.cap) + "/day"
           : "Not set";
         const open = state.templateBinding.agentId === a.agent_id;
-        // LocalAgentRecord carries real template and budget fields only; these
-        // cells use an honest empty state, never invented policy detail.
-        const policyDetailUnavailable = '<span class="muted">Not available yet</span>';
         return '<tr>' +
           '<td><button class="link-btn" data-action="open-agent" data-agent-id="' + escHtml(a.agent_id) + '">' + escHtml(a.agent_id) + '</button></td>' +
           '<td><button class="template-cell" data-action="template-picker-open" data-agent-id="' + escHtml(a.agent_id) + '">' + escHtml(binding) + '</button>' +
             (open ? renderTemplatePicker(a) : '') +
           '</td>' +
-          '<td>' + policyDetailUnavailable + '</td>' +
           '<td>' + budget + '</td>' +
-          '<td>' + policyDetailUnavailable + '</td>' +
-          '<td>' + policyDetailUnavailable + '</td>' +
-          '<td>' + policyDetailUnavailable + '</td>' +
         '</tr>';
       }).join("\n")
-    : '<tr><td colspan="7" class="muted">No protected agents yet.</td></tr>';
+    : '<tr><td colspan="3" class="muted">No protected agents yet.</td></tr>';
   return '<section class="policy-center">' +
-    '<p class="eyebrow">Configure</p>' +
     '<h1>Policies</h1>' +
-    // Traced to the edit path: a template change is queued as a Tier 1
-    // approval; approving it records the new template and policy binding
-    // on the agent's record, and approving or denying it appends an audit
-    // log entry. The copy claims nothing past that.
-    '<p class="policy-subtitle">Principal policy lines and agent template bindings. A template change waits for your approval; approving it records the new template on the agent, and your decision either way is written to your audit log.</p>' +
+    '<p class="policy-subtitle">Network egress rules enforced by Castle Wall and approval presets assigned to each agent. A template change waits for your approval; approving it records the new template on the agent, and your decision either way is written to your audit log.</p>' +
+    renderCastleWallPolicyPanel() +
     renderPolicyPlainEnglishPanel() +
     '<section class="policy-panel"><h2>Channel templates · ' + CHANNEL_TEMPLATES.length + ' shipped</h2><div class="template-grid">' + tmplCards + '</div></section>' +
-    // A pager describes served rows; unread sources keep their status and loaded empty agents keep their empty state.
-    '<section class="policy-panel"><h2>Per-agent rules</h2><p class="muted">Agent template bindings and daily budgets. Other rule fields are not served here.</p>' + (sourceLoaded(HUB + "/agents") && state.agents.length ? mfpPager(bindingPage, "bindings", HUB + "/agents") : "") +
+    '<section class="policy-panel"><h2>Per-agent rules</h2><p class="muted">Approval template bindings and daily spend caps per enrolled agent.</p>' + (sourceLoaded(HUB + "/agents") && state.agents.length ? mfpPager(bindingPage, "bindings", HUB + "/agents") : "") +
       '<div class="rules-scroll"><table class="rules-table">' +
-      '<thead><tr><th>AGENT</th><th>TEMPLATE</th><th>ALLOW / BLOCK</th><th>BUDGET</th><th>RETENTION</th><th>MINIMIZE</th><th>APPROVALS</th></tr></thead>' +
-      '<tbody>' + (sourceLoaded(HUB + "/agents") ? rows : '<tr><td colspan="7">' + renderSourceRead(HUB + "/agents") + '</td></tr>') + '</tbody></table></div>' +
+      '<thead><tr><th>AGENT</th><th>TEMPLATE</th><th>DAILY BUDGET</th></tr></thead>' +
+      '<tbody>' + (sourceLoaded(HUB + "/agents") ? rows : '<tr><td colspan="3">' + renderSourceRead(HUB + "/agents") + '</td></tr>') + '</tbody></table></div>' +
     '</section>' +
   '</section>';
 }

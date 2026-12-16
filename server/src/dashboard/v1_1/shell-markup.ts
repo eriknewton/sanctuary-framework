@@ -91,12 +91,10 @@ export const RAIL_PRIMARY: readonly NavItem[] = [
   // carries the waiting count with its denominator.
   { id: "approvals", label: "Approvals", count: "approvals" },
   { id: "agents", label: "Agents" },
-  // Machines: the fleet inside the shell, from the Fleet Switcher's reads.
-  { id: "machines", label: "Machines" },
   { id: "enforcement", label: "Enforcement" },
   // Evidence: the activity and audit feed (frozen id "activity").
   { id: "activity", label: "Evidence" },
-  // Policies: the policy center (frozen id "policy"), auto-trigger folded in.
+  // Policies: the policy center (frozen id "policy").
   { id: "policy", label: "Policies" },
 ];
 
@@ -127,24 +125,8 @@ const RAIL_ICON_PATHS: Record<string, string> = {
 };
 
 const RAIL_SVG_OPEN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
-// Top-bar glyphs share the rail's 24-unit geometry (TopBar preview).
 const ICON_MACHINE = RAIL_SVG_OPEN + '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8"/></svg>';
-const ICON_CARET = RAIL_SVG_OPEN + '<path d="M6 9l6 6 6-6"/></svg>';
-const ICON_SEARCH = RAIL_SVG_OPEN + '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>';
 const ICON_BELL = RAIL_SVG_OPEN + '<path d="M6 16V11a6 6 0 0112 0v5l2 2H4z"/><path d="M10 21h4"/></svg>';
-
-const SVG_OPEN = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
-
-/**
- * Theme-toggle icons. Sun for "switch to light" (visible when dark theme
- * is active), moon for "switch to dark" (visible when light theme is
- * active). CSS in STYLES toggles visibility off the [data-theme="dark"]
- * selector so the rendered button stays a single span.
- */
-const THEME_ICON_MOON = SVG_OPEN +
-  '<path d="M13 9.5A5.5 5.5 0 0 1 6.5 3 5.5 5.5 0 1 0 13 9.5z"/></svg>';
-const THEME_ICON_SUN = SVG_OPEN +
-  '<circle cx="8" cy="8" r="2.5"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.2 3.2l1.4 1.4M11.4 11.4l1.4 1.4M3.2 12.8l1.4-1.4M11.4 4.6l1.4-1.4"/></svg>';
 
 function escHtml(value: unknown): string {
   if (value == null) return "";
@@ -154,13 +136,6 @@ function escHtml(value: unknown): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#039;");
-}
-
-/** Two initials for the operator avatar: the first two letters or digits of
- *  the identity label, uppercased; the full label rides in the title. */
-function operatorInitials(identityId: string): string {
-  const cleaned = identityId.replace(/[^a-zA-Z0-9]/g, "");
-  return (cleaned.slice(0, 2) || "OP").toUpperCase();
 }
 
 export function renderDashboardV11Html(
@@ -240,39 +215,9 @@ export function renderDashboardV11Html(
   <div class="app route-full" id="app" data-route="posture">
     <header class="topbar">
       <div class="brand"><span class="mark" aria-hidden="true"></span><span class="brand-word">Sanctuary</span></div>
-      <!--
-        Scope switcher: this machine or the fleet. The old .machine block (the
-        human alias plus the copyable id chip) and the agent switcher fold
-        into this one control. The menu carries the full id with its copy
-        control, the protected agents that scope the approvals queue, and the
-        Machines screen link.
-      -->
-      <div class="scope-switcher" id="agent-switcher" data-switcher>
-        <button type="button" class="scope" id="agent-switcher-trigger" data-action="agent-switcher-toggle" aria-haspopup="true" aria-expanded="false" title="Scope: ${escHtml(machineName)}, fortress ${escHtml(fortressId)}. Choose which protected agent you are steering, or switch machines.">
-          ${ICON_MACHINE}<span class="machine-name">${escHtml(machineName)}</span><span class="id mono">${escHtml(fortressId)}</span><span class="scope-sep" aria-hidden="true"></span><span class="sw-agent" id="agent-switcher-label">All agents</span>${ICON_CARET}
-        </button>
-        <div class="agent-switcher-menu" id="agent-switcher-menu" role="menu" hidden>
-          <div class="scope-menu-head">
-            <span class="lead">This machine: ${escHtml(machineName)}</span>
-            <span class="mono">${escHtml(fortressId)}</span>
-            <button type="button" class="btn btn-sm" data-action="copy-fortress-id" data-fortress-id="${escHtml(fortressId)}" title="Copy machine id">Copy id</button>
-          </div>
-          <div id="agent-switcher-options"></div>
-          <a class="scope-fleet" href="#machines" data-action="set-route" data-route="machines" title="Every machine saved in this browser, each with its health check">Fleet: machines saved in this browser</a>
-        </div>
+      <div class="topbar-machine" title="Machine: ${escHtml(machineName)} (${escHtml(fortressId)})">
+        ${ICON_MACHINE}<span class="machine-name">${escHtml(machineName)}</span><button type="button" class="id mono" data-action="copy-fortress-id" data-fortress-id="${escHtml(fortressId)}" title="Copy machine id">${escHtml(fortressId)}</button>
       </div>
-      <div class="search-wrap" data-search>
-        <label class="search">${ICON_SEARCH}<input id="global-search" type="search" placeholder="Search" autocomplete="off" spellcheck="false" data-action="global-search" aria-label="Search the agents, waiting approvals and recent evidence this page has loaded" title="Searches what this page has loaded: agents, waiting approvals and recent evidence rows" aria-controls="search-results" aria-expanded="false"><kbd>Ctrl K</kbd></label>
-        <div class="search-results" id="search-results" role="region" aria-label="Search results" hidden></div>
-      </div>
-      <label class="sr-only" for="time-range">Time range</label>
-      <select class="range" id="time-range" data-action="time-range" title="Time range applies to the Evidence list">
-        <option value="all">All time</option>
-        <option value="24h">24 hours</option>
-        <option value="7d">7 days</option>
-        <option value="30d">30 days</option>
-      </select>
-      <button type="button" class="btn btn-lockdown" id="btn-lockdown" data-action="lockdown" title="Revoke network access for every confined agent. Requires your approval before it takes effect.">Lock down</button>
       <div class="posture-seal-wrap" id="posture-seal-wrap" data-seal>
         <button type="button" class="posture-seal" id="posture-seal" data-action="posture-seal-toggle" aria-haspopup="true" aria-expanded="false" title="Current protection evidence">
           <span class="seal-glyph" aria-hidden="true"></span>
@@ -282,27 +227,15 @@ export function renderDashboardV11Html(
         <div class="posture-seal-pop" id="posture-seal-pop" hidden></div>
       </div>
       <button type="button" class="iconbtn" id="btn-notifications" data-action="set-route" data-route="approvals" aria-label="Approvals: held operations waiting on you are Unknown until the approval queue loads" title="Held operations waiting on you: Unknown until the approval queue loads">${ICON_BELL}<span class="wait unknown" id="notify-count"><i aria-hidden="true"></i>Unknown</span></button>
-      <span class="avatar" title="Operator: ${escHtml(identityId)}" aria-label="Operator ${escHtml(identityId)}">${escHtml(operatorInitials(identityId))}</span>
-      <button type="button" class="iconbtn btn-icon" id="btn-theme-toggle" data-action="theme-toggle" aria-label="Toggle theme" title="Toggle theme">
-        <span class="icon-moon">${THEME_ICON_MOON}</span>
-        <span class="icon-sun">${THEME_ICON_SUN}</span>
-      </button>
+      <button type="button" class="btn btn-lockdown" id="btn-lockdown" data-action="lockdown" title="Revoke network access for every confined agent. Requires your approval before it takes effect.">Lock down</button>
     </header>
     <aside class="sidebar">
       <nav id="sidebar-nav" aria-label="Primary">
         ${nav}
       </nav>
       <div class="nav-footer">
-        <!--
-          S3 nit: these chips moved from the top bar to the sidebar footer in
-          S2, so the "topbar-pills" id no longer described where they live.
-          Renamed to sidebar-pills; renderTopbar() looks the element up by this
-          id (client.ts) and was updated in the same change.
-        -->
         <div class="pills" id="sidebar-pills">
           <span class="pill" data-pill="version">v${escHtml(sanctuaryVersion)}</span>
-          <span class="pill" data-pill="deployment">deployment: unavailable</span>
-          <span class="pill" data-pill="mode">mode: unavailable</span>
         </div>
       </div>
     </aside>

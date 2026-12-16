@@ -410,15 +410,43 @@ describe("slice 2 shell wired consumers", () => {
     expect(main).not.toMatch(/of 4 observed/);
   });
 
-  it("the Enforcement egress card renders separate verified kernel counts", async () => {
+  it("the Enforcement screen renders grouped blocked activity without the broken 24h outbound-card", async () => {
     vi.useFakeTimers();
-    const h = boot({ "/api/posture/home": () => Promise.resolve(response(home({ kernel_blocks: 4, kernel_allows: 2, chain_verified: true, chain_verdict: "verified", window_complete: true, kernel_allow_overrides: 0, window_start: new Date(Date.now() - 1000).toISOString(), window_end: new Date().toISOString() }))) });
+    const nowIso = new Date().toISOString();
+    const h = boot({
+      "/api/posture/home": () => Promise.resolve(response(home({
+        chain_verified: true,
+        chain_verdict: "verified",
+        window_start: new Date(Date.now() - 1000).toISOString(),
+        window_end: nowIso,
+        blocked_activity: {
+          today_start: new Date(Date.now() - 3600_000).toISOString(),
+          as_of: nowIso,
+          time_zone: "UTC",
+          counted_since: null,
+          hour_counted_since: null,
+          today: 4,
+          hour: 4,
+          hour_left_out: 0,
+          repeats_today: 0,
+          repeats_hour: 0,
+          repeats_left_out: 0,
+          older_repeat_reports: 0,
+          hour_rows: [
+            { destination: "pypi.org:443", captured_at: nowIso },
+            { destination: "pypi.org:443", captured_at: nowIso },
+            { destination: "pypi.org:443", captured_at: nowIso },
+            { destination: "pypi.org:443", captured_at: nowIso },
+          ],
+          repeat_rows: [],
+        },
+      }))),
+    });
     await settle();
     h.navigate("enforcement");
-    // The fixture serves the clean flag and verdict together; counts remain independent served values.
-    expect(h.el.main!.innerHTML).toContain("Blocked <strong>4</strong>");
-    expect(h.el.main!.innerHTML).toContain("Allowed <strong>2</strong>");
-    expect(h.el.main!.innerHTML).not.toContain("of 6");
+    expect(h.el.main!.innerHTML).toContain("4 blocks");
+    expect(h.el.main!.innerHTML).toContain("pypi.org:443");
+    expect(h.el.main!.innerHTML).not.toContain("outbound-card");
   });
 
   it("the Approvals and seal copy claim only what the paths do", async () => {
@@ -501,28 +529,28 @@ describe("slice 2 shell wired consumers", () => {
     vi.useFakeTimers();
     const h = boot({
       "/api/hub/inbox": never,
-      // A sovereignty read that loads but carries no Heralds layer.
       "/api/sovereignty": () => Promise.resolve(response({ live_enforcement: {}, layers: {} })),
     });
     await settle();
     h.navigate("enforcement");
     runInContext("state.posture.sealOpen = true; renderTopbar();", h.context);
     for (const [where, html] of [["enforcement", h.el.main!.innerHTML], ["popover", h.el["posture-seal-pop"]!.innerHTML]]) {
-      const lines = [...html.matchAll(/<span class="(pp-dot[^"]*)"><\/span><span class="pp-k">([^<]*)<\/span><span class="pp-v">([^<]*)<\/span>/g)];
-      expect(lines.length, where).toBeGreaterThan(0);
+      const lines = [...html.matchAll(/<span class="(pp-dot[^"]*)"><\/span><span class="pp-k">([^<]*)(?:<button[\s\S]*?<\/button>)?<\/span><span class="pp-v">([^<]*)<\/span>/g)];
+      expect(lines.length, where).toBe(5);
       const unknown = lines.filter((m) => /^unknown$/i.test(m[3]!));
-      // The Charter line (inbox unloaded) and the Heralds line (no l4) are among them.
-      expect(unknown.map((m) => m[2]), where).toEqual(expect.arrayContaining(["Charter approvals", "Heralds (reputation)"]));
+      expect(unknown.map((m) => m[2]), where).toEqual(expect.arrayContaining(["Charter approvals", "Encrypted vault (AES-256-GCM)"]));
       for (const m of unknown) expect(m[1], `${where}: ${m[2]}`).toBe("pp-dot unknown");
     }
   });
 
-  it("a Heralds layer that is configured but not signing does not wear the pass dot", async () => {
+  it("an active enforcement layer that is degraded or off does not wear the pass dot", async () => {
     vi.useFakeTimers();
-    const h = boot({ "/api/sovereignty": () => Promise.resolve(response({ live_enforcement: {}, layers: { l4: { status: "inactive" } } })) });
+    const h = boot({
+      "/api/sovereignty": () => Promise.resolve(response({ live_enforcement: { castle_wall_arm_state: "degraded" }, layers: {} })),
+    });
     await settle();
     h.navigate("enforcement");
-    const m = h.el.main!.innerHTML.match(/<span class="(pp-dot[^"]*)"><\/span><span class="pp-k">Heralds \(reputation\)<\/span><span class="pp-v">configured<\/span>/);
+    const m = h.el.main!.innerHTML.match(/<span class="(pp-dot[^"]*)"><\/span><span class="pp-k">Castle Wall \(OS network boundary\)(?:<button[\s\S]*?<\/button>)?<\/span><span class="pp-v">degraded<\/span>/);
     expect(m).toBeTruthy();
     expect(m![1]).not.toBe("pp-dot");
   });
@@ -1087,8 +1115,8 @@ describe("slice 2b shell wired consumers", () => {
       expect(p.init?.credentials, p.url).toBe("omit");
       expect(JSON.stringify(p.init?.headers ?? {}), p.url).not.toMatch(/authorization/i);
     }
-    // The rail item lights for the screen, and /fleet stays one click away.
-    expect(runInContext("ROUTE_RAIL_PARENT.machines", h.context)).toBe("machines");
+    // Direct bookmark to #machines maps cleanly to the Overview parent rail item, and /fleet stays one click away.
+    expect(runInContext("ROUTE_RAIL_PARENT.machines", h.context)).toBe("posture");
     expect(h.el.main!.innerHTML).toContain('href="/fleet"');
   });
 
@@ -1558,10 +1586,9 @@ describe("slice 2b shell wired consumers", () => {
     });
     await settle();
     h.navigate("enforcement");
-    const m = h.el.main!.innerHTML.match(/<span class="(pp-dot[^"]*)"><\/span><span class="pp-k">Sentinels<\/span><span class="pp-v">([^<]*)<\/span>/);
-    expect(m, "Sentinels line").toBeTruthy();
-    expect(m![1]).toBe("pp-dot unknown");
-    expect(m![2]).toBe("Unknown");
+    expect(h.el.main!.innerHTML).not.toContain("Sentinels");
+    expect(h.el.main!.innerHTML).not.toContain("Query privacy");
+    expect(h.el.main!.innerHTML).not.toContain("Mantle binding");
   });
 
   it("the exercised shell screens avoid retired wrap vocabulary, and the agent controls say Lock down and Remove protection", async () => {
@@ -1587,11 +1614,9 @@ describe("slice 2b shell wired consumers", () => {
       expect(textOf(html) + h.el["toast-host"]!.textContent, route).not.toMatch(retired);
       for (const a of attrsOf(html)) expect(a, route).not.toMatch(retired);
     }
-    h.navigate("activity");
-    await settle();
-    const html = h.el.main!.innerHTML;
-    expect(html).toContain('data-action="agent-unwrap" data-agent-id="a1" disabled title="Removing protection from the dashboard is not available yet; an unsupported request is refused before any approval is queued.">Remove protection</button>');
-    expect(html).toContain('data-action="agent-lockdown" data-agent-id="a1" title="Tier 1: requires inbox approval.">Lock down</button>');
+    const fortressCard = runInContext("renderFortressAgentsCard()", h.context) as string;
+    expect(fortressCard).toContain('data-action="agent-unwrap" data-agent-id="a1" disabled title="Removing protection from the dashboard is not available yet; an unsupported request is refused before any approval is queued.">Remove protection</button>');
+    expect(fortressCard).toContain('data-action="agent-lockdown" data-agent-id="a1" title="Tier 1: requires inbox approval.">Lock down</button>');
   });
 
   it("the Policies subtitle says only what the edit path does", async () => {
@@ -1681,7 +1706,7 @@ describe("slice 2b shell wired consumers", () => {
       const listHtml = h.el.main!.innerHTML;
       // Being listed means enrolled, never running. The roster read serves a quiet enrolled agent as "unknown".
       const enrolled = status === "active" || status === "unknown";
-      const stateCell = agentListRowHtml(listHtml, id).split("<td>")[6]; // The State column: the sixth plain cell; the reach column carries a class.
+      const stateCell = agentListRowHtml(listHtml, id).split("<td>")[5]; // The State column: the fifth plain cell after removing raw hex Owner; the reach column carries a class.
       expect(stateCell, status).toContain(enrolled ? "ENROLLED" : STATUS_MAPPING[status].label.toUpperCase());
       expect(stateCell, status).not.toContain("state-chip good");
       expect(listHtml, status).not.toContain("RUNNING");
@@ -1708,7 +1733,7 @@ describe("slice 2b shell wired consumers", () => {
     const labels = [...bar![1]!.matchAll(/<label class="field"><span class="field-label">([^<]+)<\/span><(input|select) class="input"/g)].map((m) => m[1]);
     // The activity route's first filter bar is now the Evidence query bar; the kept inbox bar's six labels are
     // pinned in "keeps the Activity inbox, agent and batch controls on Evidence".
-    expect(labels).toEqual(["Layer", "Agent", "Event", "Result", "From"]);
+    expect(labels).toEqual(["Time range", "Layer", "Agent", "Event", "Result", "From"]);
     expect(bar![1]).toContain("Query");
     expect(bar![1]).not.toContain("<br>");
   });
@@ -1942,17 +1967,17 @@ describe("slice 5 Evidence wired consumers", () => {
     expect(h.requests.at(-1)!.url).toBe("/api/posture/evidence?limit=50");
   });
 
-  it("the top-bar time range narrows the entries read, and the later of it and the From date starts the window", async () => {
+  it("the Evidence time range narrows the entries read, and the later of it and the From date starts the window", async () => {
     vi.useFakeTimers(); vi.setSystemTime(new Date("2026-10-14T17:00:30.000Z"));
     const h = await bootEvidence(evidencePayload());
-    expect(h.el.main!.innerHTML).toContain("Time range: all time");
+    expect(h.el.main!.innerHTML).toContain('<option value="all" selected>All time</option>');
     const range = new FakeElement({ "data-action": "time-range" }, "SELECT");
     range.value = "24h"; h.change(range);
     await settle();
     // The range start is rounded down to the minute.
     const rangeStart = "2026-10-13T17:00:00.000Z";
     expect(new URL(h.requests.at(-1)!.url, "http://fixture").searchParams.get("since")).toBe(rangeStart);
-    expect(h.el.main!.innerHTML).toContain("Time range: the last 24 hours");
+    expect(h.el.main!.innerHTML).toContain('<option value="24h" selected>24 hours</option>');
     h.input("evidence-filter-from", "2026-10-14");
     await settle();
     const later = new Date(Math.max(new Date(2026, 9, 14).getTime(), Date.parse(rangeStart))).toISOString();
@@ -1970,8 +1995,8 @@ describe("slice 5 Evidence wired consumers", () => {
       h.navigate("activity?from=" + encodeURIComponent(bad));
       await settle();
       expect(new URL(h.requests.at(-1)!.url, "http://fixture").searchParams.has("since"), bad).toBe(false);
-      expect(h.el.main!.innerHTML, bad).toContain("From: Any");
-      expect(h.el.main!.innerHTML, bad).not.toContain("From: " + bad);
+      expect(h.el.main!.innerHTML, bad).toContain('data-action="evidence-filter-from" type="date" value=""');
+      expect(h.el.main!.innerHTML, bad).not.toContain('value="' + bad + '"');
     }
   });
 
@@ -2026,10 +2051,8 @@ describe("slice 5 Evidence wired consumers", () => {
     });
     const html = h.el.main!.innerHTML;
     expect(html).toContain('data-action="evidence-export-json"');
-    expect(html).toContain("CEF export is available from the audit_export_siem tool");
-    expect(html).toContain("Compliance bundle export is Tier 1");
-    expect(html).toContain('href="#exit-drill"');
-    expect(html).toContain('href="/posture/evidence"');
+    expect(html).not.toContain("CEF unavailable from this dashboard");
+    expect(html).not.toContain("Compliance bundle unavailable from this dashboard");
     h.click({ "data-action": "evidence-export-json" });
     await settle();
     expect(h.requests.some((r) => r.url.startsWith("/api/audit-log"))).toBe(true);
@@ -2125,16 +2148,14 @@ describe("slice 5 Evidence wired consumers", () => {
       },
     });
     const html = h.el.main!.innerHTML;
-    expect(html).toContain("This fortress");
+    expect(html).toContain("System Notifications");
     expect(html).toContain("Inbox");
     expect(html).toContain("Tier 1 approvals");
     expect(html).toContain("Tier 2 approvals");
     expect(html).toContain('class="inbox-group-head">Other</h4>');
     expect(html).toContain("Inbox (3 of 3)");
-    expect(html).toContain("Agents (1)");
     const bar = html.match(/aria-label="Filter the inbox">([\s\S]*?)<\/div>/)![1]!;
     expect([...bar.matchAll(/field-label">([^<]+)/g)].map(m => m[1])).toEqual(["Search", "Source", "Severity", "Agent", "From", "To"]);
-    expect(html).toContain('data-action="agent-lockdown"');
     expect(html).not.toContain("Recognition Layer health");
     runInContext(`state.inboxOps.selected = { "privacy-1": true }; rerender();`, h.context);
     const selectedHtml = h.el.main!.innerHTML;
@@ -2333,8 +2354,8 @@ describe("slice 5 Evidence wired consumers", () => {
     const h = await bootEvidence(evidencePayload(), { "/api/hub/inbox": never });
     expect(h.el.main!.innerHTML).toContain("Inbox (Unknown)");
     expect(h.el.main!.innerHTML).not.toContain("Nothing pending.");
-    runInContext('config.tenantName = "Fixture tenant"; config.fortressId = "fixture-fortress"; config.identityId = "fixture-operator"; rerender();', h.context);
-    expect(h.el.main!.innerHTML).toContain("fixture-operator");
+    runInContext('config.tenantName = "Fixture tenant"; config.fortressId = "fixture-fortress"; config.identityId = "fixture-operator"; state.route = "settings"; rerender();', h.context);
+    expect(h.el.main!.innerHTML).toContain("fixture-fortress");
     expect(h.el.main!.innerHTML).toContain("Fixture tenant");
     const redacted = await bootEvidence(evidencePayload(), { "/api/hub/inbox": () => Promise.resolve(response({ data: { items: [], pending_approvals_redacted: true, pending_approvals_count: 3 } })) });
     expect(redacted.el.main!.innerHTML).toContain("Approvals are hidden, not empty");
@@ -2845,9 +2866,9 @@ describe("slice 6a Agents wired consumers", () => {
     const { h } = await start();
     const html = h.el.main!.innerHTML;
     expect(html).toContain('class="overview-table overview-table-agents"');
-    for (const label of ["Total", "Protected of detected", "Ownerless", "At risk", "Policy template", "Reach (allowed of requested)"]) expect(html).toContain(label);
+    for (const label of ["Enrolled", "Protected of detected", "Unprotected on disk", "Policy template", "Reach (allowed of requested)"]) expect(html).toContain(label);
+    expect(html).not.toContain("Ownerless");
     expect(html).toContain("1 of 1");
-    expect(html).toContain("Not evaluated");
     expect(html).toContain("roster read");
     const inventory = html.match(/<tbody>([\s\S]*?)<\/tbody>/)![1];
     h.navigate("posture");
@@ -2904,7 +2925,8 @@ describe("slice 6a Agents wired consumers", () => {
     runInContext('state.posture.home.agents = []; rerender()', h.context);
     expect(h.el.main!.innerHTML).toContain("Unknown · no agent policy evidence served");
     const missing = await start("unknown", { "/api/hub/agents": () => Promise.reject(new Error("offline")) });
-    expect(missing.h.el.main!.innerHTML).toContain("Total");
+    expect(missing.h.el.main!.innerHTML).toContain("Enrolled");
+    expect(missing.h.el.main!.innerHTML).not.toContain("undefined");
     expect(missing.h.el.main!.innerHTML).not.toContain("0 of 0");
     const sc = agentsScenario();
     const evidence = { ...sc.home.agents![0]!, ...confirmedProof(Date.now(), 1000) };
@@ -3375,7 +3397,10 @@ async function bootOverview3b(change?: (home: Record<string, any>) => void, scen
   await settle(); return Object.assign(h, { homeReads: () => homeReads });
 }
 function outboundHtml(h: ReturnType<typeof boot>) {
-  return h.el.main!.innerHTML.match(/<section class="card outbound-card">[\s\S]*?<\/section>/)?.[0] ?? "";
+  return runInContext(
+    'renderOutboundConnections(state.posture.home && state.posture.home.digest, state.route === "posture", state.posture.home && state.posture.home.panels && state.posture.home.panels.digest)',
+    h.context,
+  ) as string;
 }
 function auditTile(h: ReturnType<typeof boot>) {
   return h.el.main!.innerHTML.match(/<div class="overview-tile"><a[^>]*>Audit chain<\/a>[\s\S]*?<\/div>/)?.[0] ?? "";
@@ -3602,7 +3627,7 @@ describe("Overview 3b served evidence", () => {
       const h = await bootOverview3b(home => home.castle_wall.last_enforcement_evidence_at = age === null ? null : new Date(Date.now() - age).toISOString());
       expect(h.el["posture-seal-word"]!.textContent).toBe(label === "fresh" ? "Protected" : "Attention");
       expect(h.el.main!.innerHTML.includes('></i>ENFORCING')).toBe(label === "fresh");
-      expect(h.el.main!.innerHTML).toContain("showing 3 of 12");
+      expect(h.el.main!.innerHTML).toContain("<strong>16 blocks</strong> across 12 destinations");
     });
   }
   it("keeps chip heads together and separates their wrapping evidence detail", async () => {

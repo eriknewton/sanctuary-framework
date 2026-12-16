@@ -307,10 +307,9 @@ body {
    border, never a red fill (the TopBar preview's one destructive style).
    The edge is the full --rust, not --rust-line: --rust-line measures under
    2.1:1 on every fill, below the 3:1 floor a control edge must clear. */
-.btn.btn-lockdown { background: transparent; color: var(--rust); border-color: var(--rust); }
-/* Hover and focus keep text and line only: the line doubles in weight (an
-   inset second pixel, so the button does not grow), and still no fill. */
-.btn.btn-lockdown:hover:not(:disabled), .btn.btn-lockdown:focus-visible { background: transparent; border-color: var(--rust); box-shadow: inset 0 0 0 1px var(--rust); }
+.btn.btn-lockdown { background: transparent; color: var(--ink-2); border-color: var(--ink-3); }
+/* Hover and focus keep text and line only, stepping up contrast without alarm red while idle. */
+.btn.btn-lockdown:hover:not(:disabled), .btn.btn-lockdown:focus-visible { background: transparent; color: var(--ink); border-color: var(--ink-2); }
 .btn.tier1-pending { background: var(--ochre-bg); color: var(--ochre); border-color: var(--ochre); }
 .btn.tier1-partial { background: var(--ochre-bg); color: var(--ochre); border-color: var(--ochre); }
 .btn.tier1-engaged { background: var(--rust-bg); color: var(--rust); border-color: var(--rust); }
@@ -319,6 +318,34 @@ body {
    button is disabled while engaged, so full opacity keeps its text at the
    bad hue instead of the faded disabled look. */
 .btn.btn-lockdown.tier1-engaged { background: transparent; color: var(--rust); border-color: var(--rust); opacity: 1; }
+.topbar-machine {
+  display: inline-flex; align-items: center; gap: var(--space-2); height: 34px; min-width: 0;
+  margin-right: auto; padding: 0 var(--space-3); border: 1px solid var(--rule-2); border-radius: 8px;
+  background: var(--surface-2); color: var(--ink); font-weight: 600; white-space: nowrap; overflow: hidden;
+}
+.topbar-machine svg { flex: none; width: 16px; height: 16px; color: var(--ink-3); }
+.topbar-machine .machine-name { min-width: 4ch; overflow: hidden; text-overflow: ellipsis; }
+.topbar-machine .id {
+  font-family: var(--mono); font-size: var(--text-xs); color: var(--ink-3); font-weight: 400;
+  background: transparent; border: 0; padding: 0; cursor: pointer; max-width: 140px; overflow: hidden; text-overflow: ellipsis;
+}
+.topbar-machine .id:hover { color: var(--ink); text-decoration: underline; }
+.help-tip-toggle {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; margin-left: 6px; padding: 0; border-radius: 999px;
+  border: 1px solid var(--ink-3); background: var(--surface-2); color: var(--ink-2);
+  font-family: var(--mono); font-size: 11px; font-weight: 600; line-height: 1; cursor: pointer; vertical-align: middle;
+}
+.help-tip-toggle:hover { color: var(--ink); border-color: var(--ink-2); background: var(--paper-3); }
+.help-tip-box {
+  display: block; margin-top: 6px; padding: 8px 10px; border-radius: var(--rad);
+  border: 1px solid var(--rule-2); background: var(--surface-2); color: var(--ink-2);
+  font-family: var(--sans); font-size: var(--text-xs); font-weight: 400; line-height: 1.45;
+}
+.memory-inspect-row td { background: var(--surface-2); padding: 10px 12px; }
+.memory-inspect-box { display: grid; gap: 6px; font-size: var(--text-sm); }
+.memory-passage-card { padding: 8px 10px; border: 1px solid var(--rule-2); border-radius: var(--rad); background: var(--paper); }
+.memory-passage-text { margin: 6px 0 0; white-space: pre-wrap; word-break: break-word; font-family: var(--sans); color: var(--ink); }
 .btn.btn-icon {
   padding: 4px 6px;
   display: inline-flex; align-items: center; justify-content: center;

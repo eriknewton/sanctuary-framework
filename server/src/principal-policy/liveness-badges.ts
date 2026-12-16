@@ -28,11 +28,17 @@ export interface LivenessBadge {
 }
 
 function isPureUncommissionedWall(reasons: readonly string[], coverageReasons: readonly string[], agentUnconfigured: boolean): boolean {
+  const hasUnprovisionedCanary = reasons.includes("canary_unprovisioned");
+  const allowedWallReason = (r: string) =>
+    r === "commissioning_unproven" ||
+    r === "canary_unprovisioned" ||
+    r === "observer_missing" ||
+    (hasUnprovisionedCanary && (r === "canary_failed" || r === "observation_invalid"));
   return (
     agentUnconfigured &&
     reasons.includes("commissioning_unproven") &&
-    reasons.every(r => r === "commissioning_unproven" || r === "canary_unprovisioned" || r === "observer_missing") &&
-    coverageReasons.every(r => r === "commissioning_unproven" || r === "canary_unprovisioned" || r === "observer_missing" || r === "agent_unmonitored")
+    reasons.every(allowedWallReason) &&
+    coverageReasons.every(r => allowedWallReason(r) || r === "agent_unmonitored")
   );
 }
 
@@ -129,10 +135,15 @@ export function renderLivenessBadges(projection: LivenessVerdicts): string {
 export const LIVENESS_BADGE_FN_SOURCE = String.raw`
 var livenessBadgeWords = ${JSON.stringify(LIVENESS_BADGE_WORDS)};
 function isPureUncommissionedWall(reasons, coverageReasons, agentUnconfigured) {
+  var hasUnprovisionedCanary = reasons.includes("canary_unprovisioned");
+  function allowedWallReason(r) {
+    return r === "commissioning_unproven" || r === "canary_unprovisioned" || r === "observer_missing" ||
+      (hasUnprovisionedCanary && (r === "canary_failed" || r === "observation_invalid"));
+  }
   return agentUnconfigured &&
     reasons.includes("commissioning_unproven") &&
-    reasons.every(function(r) { return r === "commissioning_unproven" || r === "canary_unprovisioned" || r === "observer_missing"; }) &&
-    coverageReasons.every(function(r) { return r === "commissioning_unproven" || r === "canary_unprovisioned" || r === "observer_missing" || r === "agent_unmonitored"; });
+    reasons.every(allowedWallReason) &&
+    coverageReasons.every(function(r) { return allowedWallReason(r) || r === "agent_unmonitored"; });
 }
 function isPureUnsupportedWall(reasons) {
   return reasons.length > 0 && reasons.every(function(r) { return r === "unsupported_adapter"; });

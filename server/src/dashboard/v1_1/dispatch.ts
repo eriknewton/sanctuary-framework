@@ -21,6 +21,7 @@ import type { OperatorCredentialInput } from "../../http/operator-credential.js"
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { hostname } from "node:os";
 import { basename } from "node:path";
 
 import { handleHubRoute } from "../../hub/api-router.js";
@@ -123,5 +124,9 @@ export async function dispatchV11Request(
  */
 function tenantNameFromStoragePath(storagePath: string): string {
   const name = basename(storagePath);
-  return name === ".sanctuary" ? "default" : name;
+  if (name === ".sanctuary") {
+    const host = (hostname() || "").replace(/\.local$/i, "").trim();
+    return host || "This machine";
+  }
+  return name;
 }

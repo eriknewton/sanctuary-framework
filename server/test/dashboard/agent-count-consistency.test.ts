@@ -9,8 +9,7 @@ describe("dashboard wrapped-agent count surfaces", () => {
     // Inventory totals now distinguish an unread roster from an empty roster.
     expect(client).toContain("const total = loaded ? state.agents.length : null;");
     expect(client).toContain('const totalAgents = sourceLoaded(HUB + "/agents") ? state.agents.length : "Unknown";');
-    expect(client).toContain(
-      "'<section class=\"card\"><h3>Agents (' + (sourceLoaded(HUB + \"/agents\") ? state.agents.length : \"Unknown\")"
-    );
+    expect(client).toContain('overviewTile("Enrolled", count(total, denominator)');
+    expect(client).not.toContain('overviewTile("Ownerless"');
   });
 });
