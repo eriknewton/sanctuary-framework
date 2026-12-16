@@ -247,7 +247,17 @@ export function createHermesMemoryDashboardReader(options: HermesMemoryDashboard
           return adapterHolder.current.scanForeignSignerDependencies(did, fingerprint);
         },
       });
-      const adapter = new SdwMemoryBackendAdapter({ mode: "standard", ...composed.options });
+      const adapter = new SdwMemoryBackendAdapter({
+        mode: "standard",
+        storage: composed.options.storage,
+        masterKey: composed.options.masterKey,
+        fortressId: composed.options.fortressId,
+        ownerRef: composed.options.ownerRef,
+        resolvePrimarySigningHandle: composed.options.resolvePrimarySigningHandle,
+        resolveSignerPublicKey: composed.options.resolveSignerPublicKey,
+        resolveMemoryIntegrityState: composed.options.resolveMemoryIntegrityState,
+        badSignerAuthority: composed.options.badSignerAuthority,
+      });
       adapterHolder.current = adapter;
       const inspection = await adapter.inspectPassageReadOnly(passageId);
       if (inspection.state === "absent") {
