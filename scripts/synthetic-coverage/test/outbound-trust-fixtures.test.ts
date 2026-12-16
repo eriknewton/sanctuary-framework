@@ -2,12 +2,12 @@ import { describe, expect, it } from "vitest";
 import "../fixtures/outbound-trust/context-gate-source-of-truth.js";
 import { listClaims } from "../registry.js";
 
-const outboundClaims = listClaims().filter((claim) => ["15"].includes(claim.id));
+const outboundClaims = listClaims().filter((claim) => ["13"].includes(claim.id));
 const fixtures = outboundClaims.flatMap((claim) =>
   claim.fixtures.map((fixture) => ({ claim, fixture })),
 );
 
-expect(outboundClaims.map((claim) => claim.id).sort()).toEqual(["15"]);
+expect(outboundClaims.map((claim) => claim.id).sort()).toEqual(["13"]);
 expect(fixtures).toHaveLength(4);
 
 describe("outbound-trust synthetic fixtures", () => {

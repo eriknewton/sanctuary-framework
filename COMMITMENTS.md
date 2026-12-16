@@ -29,14 +29,14 @@ To compare the promises in two versions, run `git diff v<older> v<newer> -- COMM
 - Limit: `sanctuary protect` writes one exact version into your harness settings, and a newer version arrives only when you run `protect` again. Any program running as your user account can edit those settings.
 - Check it yourself: in your harness settings (for Claude Code, `~/.claude.json`), find `@sanctuary-framework/mcp-server@` and the version number after it.
 
-## C-02. Every 1.8 release carries a signature you can check yourself.
+## C-02. Every 1.8 and 1.9 release carries a signature you can check yourself.
 
-- Backed by: none yet
-- Evidence: stated
+- Backed by: Installed package matches its signed release record (`sanctuary verify-release`)
+- Evidence: tests
 - Enforced: release process
 - Holds on: the npm package `@sanctuary-framework/mcp-server`, releases 1.8.0 and later
 - Limit: One signing key, held by the project, signs every release. A valid signature shows the file is the one that key signed. It does not show independent review.
-- Check it yourself: follow "Verify Before You Trust" in `SECURITY.md`; its npm package check ends with `node scripts/verify-release-artifact.mjs --tarball <file> --manifest release-manifest.json --version <version> --expected-public-key <key>`. From the first release that includes it, `sanctuary verify-release --target <dir>` runs the same check, plus npm provenance, against an install.
+- Check it yourself: run `sanctuary verify-release --version <version>` or `sanctuary verify-release --target <dir>` (Node.js `^22.22.2`, `^24.15.0`, or `>=26.0.0`), or follow "Verify Before You Trust" in `SECURITY.md` (`node scripts/verify-release-artifact.mjs --tarball <file> --manifest release-manifest.json --version <version> --expected-public-key <key>`).
 
 ## C-03. In a recorded drill, Sanctuary made no network connection you did not ask for.
 
@@ -83,14 +83,14 @@ To compare the promises in two versions, run `git diff v<older> v<newer> -- COMM
 - Limit: Some kinds of deletion can be caught only by checking a copy on another machine, and that independent check has not been run and published yet.
 - Check it yourself: `sanctuary audit-chain export --output chain.jsonl`, then `sanctuary audit-chain verify --input chain.jsonl --public-key <key>`, where `<key>` is your identity's public key from a copy you keep somewhere other than this machine (`sanctuary identity show` prints it). Without `--public-key`, signed checkpoints are reported as not verified. If a root daemon keeps its own record on this machine, the export needs `--operator-only`, and the check then covers only the operator record, not the daemon's.
 
-## C-08. You can take your data and leave.
+## C-08. You can export your stored state and audit record.
 
-- Backed by: Export / exit bundle
+- Backed by: State envelope integrity / default verify-on-read; Tamper-evident audit chain
 - Evidence: tests
 - Enforced: cooperative code
 - Holds on: Cross-platform server and CLI
-- Limit: The dashboard's export is not a complete exit bundle. An import does not yet report every entry it skips. State saved before a change of identity key may not carry across. Some memory held by the Sovereign Data Warehouse is not covered by exit yet.
-- Check it yourself: `sanctuary exit export --out ./exit-bundle`, then `sanctuary exit verify ./exit-bundle`
+- Limit: Encrypted state, SDW memory archives, and audit chains export separately rather than as a single unified exit bundle (which was retired in v1.9.0). An import does not yet report every entry it skips, and state saved before a change of identity key may not carry across without restoring the writer identity. Uninstalling Sanctuary leaves your `~/.sanctuary` directory in place.
+- Check it yourself: `sanctuary audit-chain export --output chain.jsonl`, plus the `state_export` and `sdw_export` MCP tools.
 
 ## C-09. On Ubuntu 24.04, an agent in its own account reaches only the destinations your signed policy allows.
 

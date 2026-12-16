@@ -243,7 +243,7 @@ Sanctuary</a>
 
 <div class="stage"><div class="wrap">
   <figure class="shot"><img src="/assets/home/console-approvals-hero.png" width="2400" height="964" alt="The Sanctuary console's Approvals screen in its light theme. A queue lists two held requests from demo agents, a Tier 1 state export and a Tier 2 state write, each waiting for a decision, with Allow once and Deny buttons. A side panel explains what the selected request wants to do and why it is held." loading="eager"><figcaption>The console's Approvals screen. An agent asked to export stored data; the request waits until you allow or deny it, and the decision goes into your record.</figcaption></figure>
-  <p class="provenance">Real captures of the Sanctuary console, which ships in the 1.9.0 preview, not yet in the stable release. Recorded 2026-11-17 from a development build (v1.9.0-rc.4) running seeded demo data, not a live user's machine, and cropped to fit.</p>
+  <p class="provenance">Real captures of the Sanctuary console, shipped in the v1.9.0 stable release. Recorded from seeded demo data rather than a live user's machine, and cropped to fit.</p>
 </div></div>
 
 <section class="s" aria-labelledby="h-problem"><div class="wrap split">
@@ -271,7 +271,7 @@ Sanctuary</a>
     <figure class="shot narrow"><img src="/assets/home/detail-approval-drawer.png" width="843" height="898" alt="Detail of a held request: Tier 1, waiting. What it wants to do: export state as a portable bundle. Why it is held: your operator policy lists this operation as Tier 1, so it always asks for approval." loading="lazy"><figcaption>Each held request says what the agent wants to do and why it was stopped.</figcaption></figure>
   </div>
   <div class="row wide">
-    <div class="txt"><h3>Check the record yourself.</h3><p>Each entry is chained to the one before it, and the console in the 1.9.0 preview checks the chain and reports what it finds. This check is still rated partial; the evidence page says what it covers.</p></div>
+    <div class="txt"><h3>Check the record yourself.</h3><p>Each entry is chained to the one before it, and the console checks the chain and reports what it finds. This check is still rated partial; the evidence page says what it covers.</p></div>
     <figure class="shot"><picture><source media="(max-width: 600px)" srcset="/assets/home/detail-chain-verified-sm.png"><img src="/assets/home/detail-chain-verified.png" width="2331" height="220" alt="Detail of the record check: Chain verified. Routine entries verified clean; 0 integrity findings for the whole chain." loading="lazy"></picture><figcaption>The record check, as the console shows it.</figcaption></figure>
   </div>
 </div></section>
@@ -290,7 +290,7 @@ Sanctuary</a>
 <section class="s tint" aria-labelledby="h-trust"><div class="wrap">
   <p class="label eyebrow">Trust</p>
   <h2 id="h-trust">Things you can check yourself.</h2>
-  <ul class="trust"><li><b>Open source</b><span>Apache-2.0. <a href="https://github.com/eriknewton/sanctuary-framework">Read the code on GitHub</a>.</span></li><li><b>Signed releases</b><span>The npm package is signed and carries a provenance record. <a href="https://www.npmjs.com/package/@sanctuary-framework/mcp-server">Check a release yourself</a>.</span></li><li><b>A public Internet-Draft</b><span>A proposal for how agents record what they agreed, co-written by the author, <a href="https://datatracker.ietf.org/doc/draft-newton-agreement-evidence/">draft-newton-agreement-evidence-01</a>, posted at the IETF in November 2026.</span></li><li><b>An honest status table</b><span>Every claim, with what is not proven beside it. <a href="https://github.com/eriknewton/sanctuary-framework/blob/main/ASSURANCE_MATRIX.md">Read the table</a>.</span></li></ul>
+  <ul class="trust"><li><b>Open source</b><span>Apache-2.0. <a href="https://github.com/eriknewton/sanctuary-framework">Read the code on GitHub</a>.</span></li><li><b>Signed releases</b><span>The npm package is signed and carries a Sigstore provenance record you can check with <code>sanctuary verify-release</code>. <a href="https://www.npmjs.com/package/@sanctuary-framework/mcp-server">View on npm</a>.</span></li><li><b>A public Internet-Draft</b><span>A proposal for how agents record what they agreed, co-written by the author, <a href="https://datatracker.ietf.org/doc/draft-newton-agreement-evidence/">draft-newton-agreement-evidence-01</a>, posted at the IETF in November 2026.</span></li><li><b>An honest status table</b><span>Every claim, with what is not proven beside it. <a href="https://github.com/eriknewton/sanctuary-framework/blob/main/ASSURANCE_MATRIX.md">Read the table</a>.</span></li></ul>
 </div></section>
 
 <section class="s" id="quickstart" aria-labelledby="h-start"><div class="wrap"><span id="harnesses"></span>

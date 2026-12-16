@@ -34,6 +34,14 @@ exclude:
   # scoring); unpublished 2026-10-19 by the public-freshness pass. The file stays
   # in the repository; only the site page is removed.
   - research/RESEARCH_ZK_UPGRADE_L3.md
+  # Historical / internal specs kept in git for archival references, excluded from
+  # the public GitHub Pages site and sitemap.xml.
+  - COVERAGE.md
+  - DID_ENCODING.md
+  - MIGRATION_v0.3_to_v0.4.md
+  - SHR_SPEC.md
+  - research/CONCORDIA_STAGE1_FIXTURE_RESEARCH_2026-04-24.md
+  - sdw/
 
 # Defaults
 defaults:

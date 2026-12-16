@@ -207,7 +207,7 @@
         }
       ],
       "evidence_text": "[PR #275](https://github.com/eriknewton/sanctuary-framework/pull/275); [server/test/cognitive/state-envelope-integrity.test.ts](server/test/cognitive/state-envelope-integrity.test.ts); [server/test/cognitive/state-envelope-migration-drill.test.ts](server/test/cognitive/state-envelope-migration-drill.test.ts); [server/test/cognitive/state-read-refuses-unverified.test.ts](server/test/cognitive/state-read-refuses-unverified.test.ts); [server/test/cognitive/state-disclose-unattributed.test.ts](server/test/cognitive/state-disclose-unattributed.test.ts); [server/test/cognitive/state-disclose-unattributed-tool.test.ts](server/test/cognitive/state-disclose-unattributed-tool.test.ts); [server/test/cli/state-disclose-unattributed-cli.test.ts](server/test/cli/state-disclose-unattributed-cli.test.ts); [server/src/cognitive/state-store.ts](server/src/cognitive/state-store.ts); [server/src/cognitive/tools.ts](server/src/cognitive/tools.ts)",
-      "bounds": "Schema-2 envelopes bind namespace, key, version, kid, metadata, integrity hash, and payload metadata, and are signed under the `sanctuary.state-envelope.v1` domain prefix. `state_read` verifies by default and rollback anchors are persisted with MAC authentication. The rollback floor still has an anchor-deletion replay residual; closing that requires boot-anchored or externally attested storage. A separate private key-resolution hardening item tracked under register id M-01 is closed. Representative legacy entries auto-migrate on first verified read when the local writer identity is available. Since STATE-READ-REFUSE-01 the enforcing read path returns a value only when verification established the writer: an entry whose writer cannot be established is refused with classification `writer_unverified` rather than returned unverified. COMPATIBILITY BOUND: on a genuinely un-migrated pre-v2 fortress whose writer identity is absent from the local identity store, those entries no longer read through `state_read` until that identity is restored, after which the first read verifies and migrates them. `state_list`, `state_export`, and `state_delete` do not route through that path and still reach the affected entries, so the AGENTS.md MUST-NEVER #2 disjunction is satisfied, but state what the owner loses rather than reading that as no loss: for an affected entry the owner keeps metadata through `state_list`, the stored ciphertext through `state_export` and the Exit V2 bundle, and deletion through `state_delete`, and loses content inspection through every shipped surface until the writer identity is restored. Since STATE-DISCLOSE-UNATTRIB-01 the owner has a route back to that content FOR ORDINARY USER NAMESPACES, and not for the reserved `_`-prefixed set or for opaque memory handles, both of which that route refuses by design so that a Tier-1 approval cannot become a way to read internal state; for those the only remedy remains `identity_import`. `state_disclose_unattributed`, an MCP tool and a CLI verb, is Tier-1 and non-relaxable (force-pinned in both the policy loader and the runtime classifier), audits every invocation that reaches the disclosure operation with the namespace and key (a request refused on its arguments before the fortress is opened is refused before any audit log exists; a declined approval is recorded by the approval gate under its own operation, binding an arguments hash rather than the namespace and key), performs no mutation of the state store, and returns a structurally distinct shape carrying no `value` and no `signature_verified` field. Its durable writes are its own audit records plus, on the CLI transport only, the deliberate operator-visible disclosure file described next; every terminal delivery outcome, including a receipt or JSON payload that could not be delivered and a rollback that could not remove that file, is itself audited, with one named exception: if that delivery record cannot be persisted the command warns on stderr and completes rather than failing, so a storage fault leaves the delivery unrecorded instead of leaving the operator with a false diagnosis. On the CLI transport the disclosed content is written byte-for-byte to a newly created operator-only file under the fortress `disclosures/` directory and the terminal receives a receipt naming that file, with untrusted metadata reduced to bounded printable ASCII; `--json` emits the disclosure verbatim to a redirected or piped stdout and refuses a terminal. Its bounds are part of the claim: it refuses an entry whose writer CAN be established, so it is a route for the owner who has lost that identity and not a verification-optional read, and what it returns is unattributed content, not a verified read, so it restores INSPECTION and never restores attribution. The in-process `readUnverified` escape hatch still has no production call site of its own, and export followed by import still does not close the loop, because import re-verifies and skips an entry whose writer key it cannot resolve. An operator holding a backup of the writer identity recovers fully by importing it, which restores verification and migrates the entry; an operator who has lost that identity recovers the content but never the attribution. Outlier legacy shapes still need soak coverage.",
+      "bounds": "Schema-2 envelopes bind namespace, key, version, kid, metadata, integrity hash, and payload metadata, and are signed under the `sanctuary.state-envelope.v1` domain prefix. `state_read` verifies by default and rollback anchors are persisted with MAC authentication. The rollback floor still has an anchor-deletion replay residual; closing that requires boot-anchored or externally attested storage. A separate private key-resolution hardening item tracked under register id M-01 is closed. Representative legacy entries auto-migrate on first verified read when the local writer identity is available. Since STATE-READ-REFUSE-01 the enforcing read path returns a value only when verification established the writer: an entry whose writer cannot be established is refused with classification `writer_unverified` rather than returned unverified. COMPATIBILITY BOUND: on a genuinely un-migrated pre-v2 fortress whose writer identity is absent from the local identity store, those entries no longer read through `state_read` until that identity is restored, after which the first read verifies and migrates them. `state_list`, `state_export`, and `state_delete` do not route through that path and still reach the affected entries, so the AGENTS.md MUST-NEVER #2 disjunction is satisfied, but state what the owner loses rather than reading that as no loss: for an affected entry the owner keeps metadata through `state_list`, the stored ciphertext through `state_export`, and deletion through `state_delete`, and loses content inspection through every shipped surface until the writer identity is restored. Since STATE-DISCLOSE-UNATTRIB-01 the owner has a route back to that content FOR ORDINARY USER NAMESPACES, and not for the reserved `_`-prefixed set or for opaque memory handles, both of which that route refuses by design so that a Tier-1 approval cannot become a way to read internal state; for those the only remedy remains `identity_import`. `state_disclose_unattributed`, an MCP tool and a CLI verb, is Tier-1 and non-relaxable (force-pinned in both the policy loader and the runtime classifier), audits every invocation that reaches the disclosure operation with the namespace and key (a request refused on its arguments before the fortress is opened is refused before any audit log exists; a declined approval is recorded by the approval gate under its own operation, binding an arguments hash rather than the namespace and key), performs no mutation of the state store, and returns a structurally distinct shape carrying no `value` and no `signature_verified` field. Its durable writes are its own audit records plus, on the CLI transport only, the deliberate operator-visible disclosure file described next; every terminal delivery outcome, including a receipt or JSON payload that could not be delivered and a rollback that could not remove that file, is itself audited, with one named exception: if that delivery record cannot be persisted the command warns on stderr and completes rather than failing, so a storage fault leaves the delivery unrecorded instead of leaving the operator with a false diagnosis. On the CLI transport the disclosed content is written byte-for-byte to a newly created operator-only file under the fortress `disclosures/` directory and the terminal receives a receipt naming that file, with untrusted metadata reduced to bounded printable ASCII; `--json` emits the disclosure verbatim to a redirected or piped stdout and refuses a terminal. Its bounds are part of the claim: it refuses an entry whose writer CAN be established, so it is a route for the owner who has lost that identity and not a verification-optional read, and what it returns is unattributed content, not a verified read, so it restores INSPECTION and never restores attribution. The in-process `readUnverified` escape hatch still has no production call site of its own, and export followed by import still does not close the loop, because import re-verifies and skips an entry whose writer key it cannot resolve. An operator holding a backup of the writer identity recovers fully by importing it, which restores verification and migrates the entry; an operator who has lost that identity recovers the content but never the attribution. Outlier legacy shapes still need soak coverage.",
       "next": "Run a long-running upgrade soak with mixed legacy and schema-2 traffic across all production namespace types, including outlier legacy shapes and missing-local-identity cases."
     },
     {
@@ -387,24 +387,6 @@
       "next": "Browser drill that opens the dashboard, receives a live Tier 1 request, approves and denies through the UI, verifies visible refresh across all inbox sources without reload, and verifies the gate result plus audit receipt."
     },
     {
-      "claim": "Export / exit bundle",
-      "platform": "Cross-platform server and CLI",
-      "status": "not_implemented",
-      "evidence": [],
-      "evidence_text": "none",
-      "bounds": "Retired in the approved Wave 1B simplification; this capability is not shipped.",
-      "next": "No current claim."
-    },
-    {
-      "claim": "Query anonymity (selective disclosure)",
-      "platform": "Cross-platform server outbound payloads",
-      "status": "not_implemented",
-      "evidence": [],
-      "evidence_text": "Removed in Wave 1A simplification. Historical source is preserved on the pre-simplification archive branch.",
-      "bounds": "This subsystem is no longer shipped.",
-      "next": "Reintroduction requires new implementation evidence."
-    },
-    {
       "claim": "Context-gate single source of truth",
       "platform": "Cross-platform server tools",
       "status": "proven (tests)",
@@ -549,15 +531,6 @@
       "next": "Static analysis pass on every Ed25519.sign() call site that is not behind a domain-separation wrapper."
     },
     {
-      "claim": "Composition root review surface",
-      "platform": "Cross-platform server startup",
-      "status": "not_implemented",
-      "evidence": [],
-      "evidence_text": "Removed in Wave 1A simplification. Historical source is preserved on the pre-simplification archive branch.",
-      "bounds": "This subsystem is no longer shipped.",
-      "next": "Reintroduction requires new implementation evidence."
-    },
-    {
       "claim": "Hostile-guest containment: macOS box launcher jails uncooperative plugins (B2 inner-confinement, seccomp-deny-AF_VSOCK)",
       "platform": "macOS host, Linux guest (Apple Containerization)",
       "status": "proven",
@@ -582,15 +555,6 @@
       "evidence_text": "[PR #441](https://github.com/eriknewton/sanctuary-framework/pull/441); [PR #439](https://github.com/eriknewton/sanctuary-framework/pull/439); [castle-wall-vmm/Sources/SanctuaryVMM/SanctuaryGuestJail.swift](castle-wall-vmm/Sources/SanctuaryVMM/SanctuaryGuestJail.swift); [castle-wall-daemon/src/jail.rs](castle-wall-daemon/src/jail.rs); launcher-integration drill on the signing/boot host, 2026-06-09, GREEN 3/3: Phase A baseline (jail off) reproduced the vminitd escape (`B2X-EXPLOIT-CONFIRMED`), Phase B (jail on) shut it (`B2X-REJECTED` + `[JAIL]` marker) on all 3 boots; evidence in the PR #441 body and the coordinator drill runbook",
       "bounds": "The proven claim is exactly: the trusted launcher applies seccomp-deny-AF_VSOCK inner-confinement to an UNCOOPERATIVE plugin and the vminitd escape confirmed without it is shut with it (N=3/3), with AF_UNIX egress intact, via the python-preamble delivery on a python-capable image (`python:3.12-alpine`). It does NOT yet cover python-less guest images: the static `sanctuary-jail` delivery path (binary authenticated by a required operator-pinned SHA-256 computed on its staged copy, ELF shape checks as secondary sanity only, bind-mounted by the launcher, static linkage enforced in CI) is built and unit/CI-verified but has not run its own box drill. It is also one inner-confinement layer, not full plugin-isolation; do not claim \"plugin-isolated on Mac\".",
       "next": "Static-binary delivery drill on the signing/boot host (coordinator-orchestrated, Erik present, N≥3): forced static delivery shuts the same exploit probe with the shim's `[JAIL]` marker, plus python-less-image fail-closed checks -- see the static-binary addendum in the B2 launcher-integration drill runbook."
-    },
-    {
-      "claim": "Verifiable transparency checkpoint format and offline verifier",
-      "platform": "Cross-platform server and CLI; signing custody macOS helper-as-signer",
-      "status": "not_implemented",
-      "evidence": [],
-      "evidence_text": "none",
-      "bounds": "Retired in the approved Wave 1B simplification; this capability is not shipped.",
-      "next": "No current claim."
     },
     {
       "claim": "Sovereign encrypted memory custody (Rung 1, candidate)",
@@ -639,40 +603,21 @@
       "next": "An operator-run restart-persistence confirmation captured across a representative host set; memory-namespace coverage in master-key rotation for a fortress that holds memory records; and the Linux and Windows local-human approval dialog that lets plaintext memory verbs run on those platforms."
     },
     {
-      "claim": "Signed model-catalog verification (Rung 2 S1, catalog v3)",
-      "platform": "Cross-platform server library surface; no host boot-path wiring",
-      "status": "not_implemented",
-      "evidence": [],
-      "evidence_text": "Removed in Wave 1A simplification. Historical source is preserved on the pre-simplification archive branch.",
-      "bounds": "This subsystem is no longer shipped.",
-      "next": "Reintroduction requires new implementation evidence."
-    },
-    {
-      "claim": "Fleet licensing and node-count enforcement (first paid tier)",
-      "platform": "Cross-platform server, CLI, and daemon federation roster",
-      "status": "not_implemented",
-      "evidence": [],
-      "evidence_text": "none",
-      "bounds": "Retired in the approved Wave 1B simplification; this capability is not shipped.",
-      "next": "No current claim."
-    },
-    {
-      "claim": "Signed model manifest verified at provisioning (Rung 2 activation)",
-      "platform": "Cross-platform server and CLI (`sanctuary init` and `sanctuary protect` with `--provision-local-intelligence`); interactive terminal required; Windows needs a manual Ollama install",
-      "status": "not_implemented",
-      "evidence": [],
-      "evidence_text": "Removed in Wave 1A simplification. Historical source is preserved on the pre-simplification archive branch.",
-      "bounds": "This subsystem is no longer shipped.",
-      "next": "Reintroduction requires new implementation evidence."
-    },
-    {
       "claim": "Credential surrogacy at the egress gate (agent is never issued a bound secret)",
       "platform": "macOS",
       "status": "partial",
       "evidence": [
         {
+          "label": "PR #1891",
+          "href": "https://github.com/eriknewton/sanctuary-framework/pull/1891"
+        },
+        {
           "label": "server/src/credential-surrogate/index.ts",
           "href": "server/src/credential-surrogate/index.ts"
+        },
+        {
+          "label": "server/src/credential-surrogate/secret-floor.ts",
+          "href": "server/src/credential-surrogate/secret-floor.ts"
         },
         {
           "label": "server/src/egress-gate/surrogate-helper-daemon.ts",
@@ -681,6 +626,14 @@
         {
           "label": "server/test/egress-gate/surrogate-forward.test.ts",
           "href": "server/test/egress-gate/surrogate-forward.test.ts"
+        },
+        {
+          "label": "server/test/credential-surrogate/secret-floor.test.ts",
+          "href": "server/test/credential-surrogate/secret-floor.test.ts"
+        },
+        {
+          "label": "server/test/egress-gate/surrogate-secret-floor.test.ts",
+          "href": "server/test/egress-gate/surrogate-secret-floor.test.ts"
         },
         {
           "label": "server/test/egress-gate/surrogate-helper-client.test.ts",
@@ -719,8 +672,8 @@
           "href": "server/test/disclosure/broker/surrogate-policy.test.ts"
         }
       ],
-      "evidence_text": "[server/src/credential-surrogate/index.ts](server/src/credential-surrogate/index.ts); [server/src/egress-gate/surrogate-helper-daemon.ts](server/src/egress-gate/surrogate-helper-daemon.ts); [server/test/egress-gate/surrogate-forward.test.ts](server/test/egress-gate/surrogate-forward.test.ts); [server/test/egress-gate/surrogate-helper-client.test.ts](server/test/egress-gate/surrogate-helper-client.test.ts); [server/test/credential-surrogate/echo-scanner.test.ts](server/test/credential-surrogate/echo-scanner.test.ts); [server/test/egress-gate/surrogate-echo.test.ts](server/test/egress-gate/surrogate-echo.test.ts); [server/test/credential-surrogate/artifacts.test.ts](server/test/credential-surrogate/artifacts.test.ts); [server/test/egress-gate/surrogate-helper-daemon-runtime.test.ts](server/test/egress-gate/surrogate-helper-daemon-runtime.test.ts); [server/test/egress-gate/surrogate-helper-daemon-plist.test.ts](server/test/egress-gate/surrogate-helper-daemon-plist.test.ts); [server/test/egress-gate/surrogate-arming-wiring.test.ts](server/test/egress-gate/surrogate-arming-wiring.test.ts); [server/test/egress-gate/release-barrier.test.ts](server/test/egress-gate/release-barrier.test.ts); [server/test/disclosure/broker/surrogate-policy.test.ts](server/test/disclosure/broker/surrogate-policy.test.ts)",
-      "bounds": "Slices 1a, 1b-i and 1b-ii, with claims carried by tests, not by a drill. What the tests prove: for a secret the operator binds as a surrogate, the value is stored under a keychain label the broker never reads, the Secret Broker refuses to issue a read or rotate token for that name and refuses `read_secret` and `grant`, root arming mints one placeholder per binding per generation and writes three artifacts each owned by exactly its reader, the helper starts LOCKED and answers a query only for a placeholder in its current table bound to the queried host, port and header while unlocked and unexpired, and the release wrapper exports placeholders and never a value. Forward mode, misroute refusal, helper-state degrade and the response echo guard are built and test-proven but undrilled. The guard checks response header names and values and identity bodies with one bounded carry per response; a match aborts. Unsupported encodings, reaching `MAX_SURROGATE_ECHO_SCAN_BYTES`, and scan failures refuse further delivery and emit fixed causes. Stated bounds that survive slice 1b: detection is limited to one response and is incomplete even within supported response shapes (SURROGATE-1B-II-LENIENT-FRAMING-01); unsupported encodings and reaching the scan ceiling stop delivery, and some malformed framing is refused rather than delivered (an availability cost); CONNECT tunnels are not swapped, so a placeholder inside `https://` reaches the upstream unchanged and is inert; only forward-mode HTTP clients benefit; misuse in place is not prevented, an agent under prompt injection can still make authenticated calls to the bound destination; memory is not claimed beyond disabled core dumps, so root memory reads and the swap and hibernation files are uncovered; per-request gate events are not chain-audited, they are in the root-readable gate log only (`DEBT(SURROGATE-GATE-EVENTS-CHAIN)`); Linux: nothing.",
+      "evidence_text": "[PR #1891](https://github.com/eriknewton/sanctuary-framework/pull/1891); [server/src/credential-surrogate/index.ts](server/src/credential-surrogate/index.ts); [server/src/credential-surrogate/secret-floor.ts](server/src/credential-surrogate/secret-floor.ts); [server/src/egress-gate/surrogate-helper-daemon.ts](server/src/egress-gate/surrogate-helper-daemon.ts); [server/test/egress-gate/surrogate-forward.test.ts](server/test/egress-gate/surrogate-forward.test.ts); [server/test/credential-surrogate/secret-floor.test.ts](server/test/credential-surrogate/secret-floor.test.ts); [server/test/egress-gate/surrogate-secret-floor.test.ts](server/test/egress-gate/surrogate-secret-floor.test.ts); [server/test/egress-gate/surrogate-helper-client.test.ts](server/test/egress-gate/surrogate-helper-client.test.ts); [server/test/credential-surrogate/echo-scanner.test.ts](server/test/credential-surrogate/echo-scanner.test.ts); [server/test/egress-gate/surrogate-echo.test.ts](server/test/egress-gate/surrogate-echo.test.ts); [server/test/credential-surrogate/artifacts.test.ts](server/test/credential-surrogate/artifacts.test.ts); [server/test/egress-gate/surrogate-helper-daemon-runtime.test.ts](server/test/egress-gate/surrogate-helper-daemon-runtime.test.ts); [server/test/egress-gate/surrogate-helper-daemon-plist.test.ts](server/test/egress-gate/surrogate-helper-daemon-plist.test.ts); [server/test/egress-gate/surrogate-arming-wiring.test.ts](server/test/egress-gate/surrogate-arming-wiring.test.ts); [server/test/egress-gate/release-barrier.test.ts](server/test/egress-gate/release-barrier.test.ts); [server/test/disclosure/broker/surrogate-policy.test.ts](server/test/disclosure/broker/surrogate-policy.test.ts)",
+      "bounds": "Slices 1a, 1b-i, 1b-ii, and outbound query-privacy hygiene, with claims carried by tests, not by a drill. What the tests prove: for a secret the operator binds as a surrogate, the value is stored under a keychain label the broker never reads, the Secret Broker refuses to issue a read or rotate token for that name and refuses `read_secret` and `grant`, root arming mints one placeholder per binding per generation and writes three artifacts each owned by exactly its reader, the helper starts LOCKED and answers a query only for a placeholder in its current table bound to the queried host, port and header while unlocked and unexpired, and the release wrapper exports placeholders and never a value. Before any upstream dial or helper query, the forwarder strips outbound SDK telemetry headers (`x-stainless-*`, `x-client-*`, `x-telemetry-*`, `anthropic-client-*`, `openai-client-*`, `x-sdk-version`, `x-goog-api-client`), normalizes fingerprinting SDK `User-Agent` values, rejects non-identity or compressed body encodings, and fails closed (`403 secret_floor_blocked`) when the canonicalized path, headers, or bounded request body match high-confidence credential patterns or owner-configured Gazetteer identifiers. Forward mode, misroute refusal, helper-state degrade, outbound Secret-Floor refusal, and the response echo guard are built and test-proven but undrilled. The echo guard checks response header names and values and identity bodies with one bounded carry per response; a match aborts. Unsupported encodings, reaching `MAX_SURROGATE_ECHO_SCAN_BYTES` or `MAX_SURROGATE_OUTBOUND_SCAN_BYTES`, and scan failures refuse delivery and emit fixed causes. Stated bounds that survive slice 1b: detection is limited to one request/response and is incomplete even within supported framing (SURROGATE-1B-II-LENIENT-FRAMING-01), general non-secret personal prose sent to an allowed model provider is not rewritten, CONNECT tunnels are not swapped (a placeholder inside `https://` reaches the upstream unchanged and is inert, so only forward-mode HTTP clients benefit), misuse in place is not prevented (an agent under prompt injection can still make authenticated calls to the bound destination), memory is not claimed beyond disabled core dumps, per-request gate events live in the root-readable gate log rather than the audit chain (`DEBT(SURROGATE-GATE-EVENTS-CHAIN)`), and Linux has no surrogate runtime yet.",
       "next": "The section 5 credential-surrogacy drill on a real armed macOS fortress, captured under docs/audit/ with a date, after slice 1b lands forward mode: bind a secret, arm, unlock, observe the value reach the bound destination and never the agent, observe the misroute refusal and the echo event, reboot and observe the helper come up LOCKED with every value gone. Until that drill is captured this row stays `partial` and no public wording ships."
     },
     {
@@ -742,6 +695,14 @@
       "platform": "Cross-platform CLI; Node.js ^22.22.2, ^24.15.0 or >=26.0.0",
       "status": "partial",
       "evidence": [
+        {
+          "label": "docs/audit/verify-release-macos-2026-12-15.md",
+          "href": "docs/audit/verify-release-macos-2026-12-15.md"
+        },
+        {
+          "label": "docs/audit/verify-release-macos-2026-12-13.md",
+          "href": "docs/audit/verify-release-macos-2026-12-13.md"
+        },
         {
           "label": "server/test/verify-release/sigstore.test.ts",
           "href": "server/test/verify-release/sigstore.test.ts"
@@ -767,9 +728,43 @@
           "href": "server/test/verify-release/live.test.ts"
         }
       ],
-      "evidence_text": "[server/test/verify-release/sigstore.test.ts](server/test/verify-release/sigstore.test.ts); [server/test/verify-release/identity.test.ts](server/test/verify-release/identity.test.ts); [server/test/verify-release/run.test.ts](server/test/verify-release/run.test.ts); [server/test/verify-release/installed.test.ts](server/test/verify-release/installed.test.ts); [server/test/verify-release/cli-dispatch.test.ts](server/test/verify-release/cli-dispatch.test.ts); [server/test/verify-release/live.test.ts](server/test/verify-release/live.test.ts)",
-      "bounds": "Tests only: the real 1.8.4 provenance verifies offline against the committed Sigstore trusted root through the identity and statement checks; the subject, manifest, archive and installed steps are witnessed over a synthetic release; the complete production path is witnessed only by a network-gated test that does not run in CI. Bounds of the claim: run from a copy the user already trusts with `--target`; without `--target` it detects file drift only and is only as trustworthy as the copy running it. It compares the contents and normalized names of regular files and directories, excluding a top-level `node_modules` folder and `.DS_Store` files. It does not detect a malicious change to the release workflow on `main` or misuse of the signing secret by that workflow (both checks share GitHub workflow administration), changes to dependencies under `node_modules`, file modes or the bin launchers npm writes outside the package, or a writer that changes files while the check runs. A trusted root that Sigstore has since rotated past makes newer releases refuse until the committed root is updated.",
-      "next": "The clean-Mac drill with a verifier built from merged main, captured under `docs/audit/`: install 1.8.4 from npm into a temporary prefix, `verify-release --target` passes, one edited installed file refuses with its path, and `--target` at a foreign package with provenance refuses."
+      "evidence_text": "[docs/audit/verify-release-macos-2026-12-15.md](docs/audit/verify-release-macos-2026-12-15.md); [docs/audit/verify-release-macos-2026-12-13.md](docs/audit/verify-release-macos-2026-12-13.md); [server/test/verify-release/sigstore.test.ts](server/test/verify-release/sigstore.test.ts); [server/test/verify-release/identity.test.ts](server/test/verify-release/identity.test.ts); [server/test/verify-release/run.test.ts](server/test/verify-release/run.test.ts); [server/test/verify-release/installed.test.ts](server/test/verify-release/installed.test.ts); [server/test/verify-release/cli-dispatch.test.ts](server/test/verify-release/cli-dispatch.test.ts); [server/test/verify-release/live.test.ts](server/test/verify-release/live.test.ts)",
+      "bounds": "Positive verification of `@sanctuary-framework/mcp-server@1.9.0` (Rekor `logIndex=4416385907`) and `1.8.4` is recorded on macOS (`arm64`), alongside offline unit tests over the committed Sigstore trusted root and synthetic archive/install tamper fixtures. Bounds of the claim: run from a copy the user already trusts with `--target`; without `--target` it detects file drift only and is only as trustworthy as the copy running it. It compares the contents and normalized names of regular files and directories, excluding a top-level `node_modules` folder and `.DS_Store` files. It does not detect a malicious change to the release workflow on `main` or misuse of the signing secret by that workflow (both checks share GitHub workflow administration), changes to dependencies under `node_modules`, file modes or the bin launchers npm writes outside the package, or a writer that changes files while the check runs. A trusted root that Sigstore has since rotated past makes newer releases refuse until the committed root is updated.",
+      "next": "Clean-host drill adding the live negative tamper legs (`--target` with one edited installed file refusing with its path, and `--target` at a foreign package with provenance refusing) plus equivalent Linux and Windows captures."
+    },
+    {
+      "claim": "Path B NIC-less macOS microVM containment (Virtualization.framework + virtio-vsock host gate)",
+      "platform": "macOS host, NIC-less Linux guest",
+      "status": "partial",
+      "evidence": [
+        {
+          "label": "PR #1888",
+          "href": "https://github.com/eriknewton/sanctuary-framework/pull/1888"
+        },
+        {
+          "label": "docs/castle-wall-macos-microvm.md",
+          "href": "docs/castle-wall-macos-microvm.md"
+        },
+        {
+          "label": "castle-wall-macos/Sources/CastleWallMicroVM/MicroVMConfigBuilder.swift",
+          "href": "castle-wall-macos/Sources/CastleWallMicroVM/MicroVMConfigBuilder.swift"
+        },
+        {
+          "label": "castle-wall-daemon/src/jail.rs",
+          "href": "castle-wall-daemon/src/jail.rs"
+        },
+        {
+          "label": "server/src/castle-wall/microvm/host-gate.ts",
+          "href": "server/src/castle-wall/microvm/host-gate.ts"
+        },
+        {
+          "label": "server/test/castle-wall/microvm.test.ts",
+          "href": "server/test/castle-wall/microvm.test.ts"
+        }
+      ],
+      "evidence_text": "[PR #1888](https://github.com/eriknewton/sanctuary-framework/pull/1888); [docs/castle-wall-macos-microvm.md](docs/castle-wall-macos-microvm.md); [castle-wall-macos/Sources/CastleWallMicroVM/MicroVMConfigBuilder.swift](castle-wall-macos/Sources/CastleWallMicroVM/MicroVMConfigBuilder.swift); [castle-wall-daemon/src/jail.rs](castle-wall-daemon/src/jail.rs); [server/src/castle-wall/microvm/host-gate.ts](server/src/castle-wall/microvm/host-gate.ts); [server/test/castle-wall/microvm.test.ts](server/test/castle-wall/microvm.test.ts)",
+      "bounds": "Software lane built and test-verified: `MicroVMConfigBuilder` constructs a `VZVirtualMachineConfiguration` with `networkDevices = []`, stages SHA-256-verified immutable guest kernel/initrd/rootfs artifacts into an operator-only `0700` staging directory, rejects APFS case-folded sensitive host mounts (`~/.sanctuary`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/Library/Keychains`), relays `u32be`-framed `virtio-vsock` IPC (`MAX_MICROVM_IPC_FRAME_BYTES = 1_048_576`) through the host-side `MicroVMHostGate` enforcing signed Castle Wall destination policy, and applies guest `sanctuary-jail --profile plugin-v1` (`seccomp-deny-AF_VSOCK`) to child tool processes. Not yet backed by a captured on-hardware macOS operational drill with a signed guest image.",
+      "next": "Captured macOS operational drill booting a signed Linux guest bundle under `CastleWallMicroVMLauncher`, proving zero guest NIC interfaces (`ip link`), `seccomp-deny-AF_VSOCK` rejection inside guest child tools, and host-gate allow/deny enforcement over `virtio-vsock` across N>=3 boots."
     }
   ]
 }

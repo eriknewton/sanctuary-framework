@@ -291,7 +291,7 @@ organizational entity.
   Both parties verify the other's signature before the handshake is
   considered complete.
 - **DID binding:** agent DIDs are derived from the Ed25519 public key
-  (see [`DID_ENCODING.md`](DID_ENCODING.md)), so a DID without the
+  (see [`DID_ENCODING.md`](https://github.com/eriknewton/sanctuary-framework/blob/main/docs/DID_ENCODING.md)), so a DID without the
   matching private key cannot sign.
 - **Handshake attestations** are signed artifacts that can be
   independently verified later.
@@ -379,7 +379,7 @@ To set honest expectations:
 - OWASP GenAI Security Project: Agentic AI Threats & Mitigations (2025)
 - OWASP Top 10 for LLM Applications (2023, 2025 revision)
 - Sanctuary [`ASSURANCE_MATRIX.md`](../ASSURANCE_MATRIX.md): every trust claim, its evidence, and its bounds
-- Sanctuary [`SHR_SPEC.md`](SHR_SPEC.md): sovereignty health report format
+- Sanctuary [`SHR_SPEC.md`](https://github.com/eriknewton/sanctuary-framework/blob/main/docs/SHR_SPEC.md): sovereignty health report format
 
 ---
 

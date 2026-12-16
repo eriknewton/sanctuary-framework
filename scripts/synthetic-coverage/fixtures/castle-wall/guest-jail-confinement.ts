@@ -37,7 +37,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { registerFixture, type FixtureOutcome } from "../../registry.js";
 
-const CLAIM_ID = "22";
+const CLAIM_ID = "19";
 const CLAIM_LABEL =
   "Hostile-guest containment: macOS box launcher jails uncooperative plugins (B2 inner-confinement, seccomp-deny-AF_VSOCK)";
 
