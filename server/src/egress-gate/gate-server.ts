@@ -18,7 +18,7 @@ import https from "node:https";
 import { checkServerIdentity, type TLSSocket } from "node:tls";
 import {
   SURROGATE_STATUS, SURROGATE_UPSTREAM_CONNECT_DEADLINE_MS, SURROGATE_BOUND_PORT,
-  MAX_SURROGATE_OUTBOUND_SCAN_BYTES,
+  MAX_SURROGATE_OUTBOUND_INFLIGHT_BYTES, MAX_SURROGATE_OUTBOUND_SCAN_BYTES,
   parseSurrogateForwardTarget, reconcileSurrogateHost, checkSurrogateRawHeaders,
   scanSurrogateRequest, surrogateContentLength, buildSurrogateUpstreamHeaders, isSurrogateQueryLocation,
   isSurrogateIdentityContentEncoding, scanSurrogateOutboundSecrets, scanSurrogateRequestSecrets,
@@ -284,6 +284,7 @@ export function createExclusiveEgressGate(options: ExclusiveEgressGateOptions): 
   const secretFloorGazetteer = Object.freeze([...(forward?.secretFloorGazetteer ?? [])].map(String));
   const helperQuery = forward?.helperClient?.query.bind(forward.helperClient);
   const upstreamRequest = options.upstreamRequest ?? https.request;
+  let activeOutboundBodyBytes = 0;
   // A missing authority must fail at construction, never become advisory forwarding.
   if ((forward || forwardUnavailable) && (!clientAuthorize || (forward && !helperQuery))) {
     throw new Error("forward mode requires clientAuth and a surrogate helper client");
@@ -576,10 +577,15 @@ export function createExclusiveEgressGate(options: ExclusiveEgressGateOptions): 
     const queryIds = new Set<SurrogateCorrelationId>();
     let swapSentUpstream = false;
     let bufferedBody: Buffer | null = null;
+    let reservedBodyBytes = 0;
     const clearBufferedBody = (): void => {
       if (bufferedBody !== null) {
         bufferedBody.fill(0);
         bufferedBody = null;
+      }
+      if (reservedBodyBytes > 0) {
+        activeOutboundBodyBytes = Math.max(0, activeOutboundBodyBytes - reservedBodyBytes);
+        reservedBodyBytes = 0;
       }
     };
     const emit = (kind: SurrogateGateEvent["kind"], code: SurrogateGateEvent["code"], status: number, correlationId?: SurrogateCorrelationId): void => {
@@ -665,7 +671,7 @@ export function createExclusiveEgressGate(options: ExclusiveEgressGateOptions): 
       if (!isSurrogateIdentityContentEncoding(request.headers["content-encoding"])) {
         return refuse("secret_floor_blocked");
       }
-      if (scanSurrogateRequestSecrets(target.path, request.headers, secretFloorGazetteer)) {
+      if (scanSurrogateRequestSecrets(target.path, request.headers, secretFloorGazetteer, request.rawHeaders)) {
         return refuse("secret_floor_blocked");
       }
       state = "QUERY";
@@ -693,11 +699,19 @@ export function createExclusiveEgressGate(options: ExclusiveEgressGateOptions): 
       if (stopped()) return;
       if (decision.disposition === "deny") return refuse("policy_denied");
       if (length > 0) {
+        if (activeOutboundBodyBytes + length > MAX_SURROGATE_OUTBOUND_INFLIGHT_BYTES) {
+          return refuse("rate_limited");
+        }
+        reservedBodyBytes = length;
+        activeOutboundBodyBytes += length;
         const collected = await readSurrogateBoundedBody(request, length, stopped, (delta) => {
           requestBytes += delta;
           return requestBytes;
         });
-        if (stopped() || collected === null) return;
+        if (stopped() || collected === null) {
+          clearBufferedBody();
+          return;
+        }
         if (!collected.ok) return refuse(collected.refusal);
         if (scanSurrogateOutboundSecrets(collected.body, secretFloorGazetteer)) {
           collected.body.fill(0);
@@ -845,8 +859,7 @@ export function createExclusiveEgressGate(options: ExclusiveEgressGateOptions): 
             const payload = bufferedBody;
             try {
               upstream!.end(payload, () => {
-                payload.fill(0);
-                if (bufferedBody === payload) bufferedBody = null;
+                clearBufferedBody();
               });
               recordCommit();
             } catch {

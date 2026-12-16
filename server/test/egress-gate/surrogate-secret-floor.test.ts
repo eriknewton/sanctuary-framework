@@ -174,4 +174,38 @@ describe("wired surrogate outbound telemetry hygiene and secret-floor tripwire",
     expect(gate.resolver.resolve).not.toHaveBeenCalled();
     expect(dial).not.toHaveBeenCalled();
   });
+
+  it("enforces the gate-wide aggregate in-flight outbound body budget and releases reservations on disconnect", async () => {
+    const dir = await directory();
+    const upstream = await tlsUpstream(dir);
+    const gate = await direct({
+      upstreamRequest: upstream.dial,
+      forwardMode: { destinations: [`${HOST}:443`], helperClient: { query: vi.fn() } },
+    });
+    const sixteenMiB = 16 * 1024 * 1024;
+    const heldSockets: net.Socket[] = [];
+    try {
+      // Open 4 partial 16 MiB body streams (reserving the full 64 MiB gate-wide budget) and withhold final bytes.
+      for (let i = 0; i < 4; i++) {
+        const sock = net.connect(gate.port, "127.0.0.1", () => {
+          sock.write(request(gate.header, `Content-Length: ${sixteenMiB}\r\n`) + "partial");
+        });
+        sock.on("error", () => {});
+        heldSockets.push(sock);
+      }
+      await new Promise((r) => setTimeout(r, 80));
+
+      // A 5th body-bearing request exceeds the 64 MiB in-flight budget and receives 503 rate_limited immediately.
+      const fifth = await raw(gate.port, request(gate.header, "Content-Length: 4\r\n") + "ping");
+      expect(fifth).toContain("503 Service Unavailable");
+      expect(fifth).toContain("X-Sanctuary-Gate: rate_limited");
+    } finally {
+      for (const s of heldSockets) s.destroy();
+    }
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Once the stalled sockets close, their reservations release and normal requests succeed again.
+    const recovered = await raw(gate.port, request(gate.header, "Content-Length: 4\r\n") + "ping");
+    expect(recovered).toContain("200 OK");
+  });
 });

@@ -116,6 +116,8 @@ describe("fail-closed outbound Secret Floor", () => {
     ["Stripe live secret key", `stripe=${FAKE_STRIPE_LIVE}`],
     ["Signed 3-part JWT", `Bearer ${FAKE_JWT}`],
     ["Embedded basic-auth URL", "https://admin:Tr0ub4dorAnd3Elephant@db.internal.example/prod"],
+    ["JSON slash-escaped basic-auth URL", `{"url":"https:\\/\\/admin:Tr0ub4dorAnd3Elephant@db.internal.example/prod"}`],
+    ["Dollar-prefixed literal URL password", "https://admin:$Tr0ub4dorAnd3Elephant@db.internal.example/prod"],
     ["Presigned URL signature", "https://bucket.s3.amazonaws.com/key?X-Amz-Signature=9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c"],
     ["12-word recovery phrase", "seed phrase: abandon ability able about above absent absorb abstract absurd abuse access accident"],
     ["JSON unicode-escaped API key", `{"content":"\\u0073\\u006b-ant-api03-9qR4mK8vL2pX7nW1zT5yB3cF6hJ0dG4s"}`],
@@ -186,6 +188,22 @@ describe("fail-closed outbound Secret Floor", () => {
         "proxy-authorization": "Bearer local-gate-token",
         "x-custom-leak": FAKE_ANTHROPIC,
       }),
+    ).toBe(true);
+
+    // Header names themselves are screened (both normalized and raw mixed-case names).
+    expect(
+      scanSurrogateRequestSecrets(
+        "/v1/messages",
+        { "proxy-authorization": "Bearer local-gate-token", [`x-leak-${FAKE_ANTHROPIC}`]: "1" },
+      ),
+    ).toBe(true);
+    expect(
+      scanSurrogateRequestSecrets(
+        "/v1/messages",
+        { "proxy-authorization": "Bearer local-gate-token" },
+        undefined,
+        ["X-Key-" + FAKE_AWS_AKIA, "1"],
+      ),
     ).toBe(true);
   });
 });

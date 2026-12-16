@@ -181,6 +181,19 @@ export const SURROGATE_UPSTREAM_CONNECT_DEADLINE_MS = 2 * SURROGATE_QUERY_TIMEOU
 export const MAX_SURROGATE_OUTBOUND_SCAN_BYTES = 16 * MAX_SURROGATE_ECHO_SCAN_BYTES;
 
 /**
+ * Aggregate in-flight outbound request-body bytes one gate instance will buffer
+ * concurrently across all active forward connections.
+ *
+ * Derivation: 4 times `MAX_SURROGATE_OUTBOUND_SCAN_BYTES` (64 MiB), matching
+ * half `SURROGATE_HELPER_MAX_CONCURRENT_QUERIES` full-size bodies (or thousands
+ * of ordinary LLM JSON requests) while preventing staggered partial-body memory
+ * amplification across concurrent connections.
+ *
+ * Enforced at: `state_FORWARD` in `egress-gate/gate-server.ts` (`rate_limited`).
+ */
+export const MAX_SURROGATE_OUTBOUND_INFLIGHT_BYTES = 4 * MAX_SURROGATE_OUTBOUND_SCAN_BYTES;
+
+/**
  * Wall-clock deadline for reading a non-empty outbound request body over local
  * loopback before failing closed with `body_length_mismatch`.
  *

@@ -89,9 +89,12 @@ export function canonicalizeOutboundSecretText(input: string): string {
       .replace(/\\r/g, "\r")
       .replace(/\\t/g, "\t")
       .replace(/\\"/g, '"')
-      .replace(/\\u00([2-7][0-9a-fA-F])/g, (_m, hex: string) =>
-        String.fromCharCode(Number.parseInt(hex, 16)),
-      );
+      .replace(/\\\//g, "/")
+      .replace(/\\u([0-9a-fA-F]{4})/g, (full, hex: string) => {
+        const cp = Number.parseInt(hex, 16);
+        return cp >= 0x20 && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCharCode(cp) : full;
+      })
+      .replace(/\\\\/g, "\\");
   }
   if (!out.includes("&")) return out;
   return out.replace(/&(?:#x([0-9a-fA-F]{1,6})|#([0-9]{1,7})|([A-Za-z]{2,8}));/g, (full, hex?: string, dec?: string, named?: string) => {
@@ -148,14 +151,15 @@ const PLACEHOLDER_WORDS = new Set([
   "here", "example", "placeholder", "redacted", "dummy", "test",
 ]);
 
+const ENV_VAR_PLACEHOLDER_RE = /^\$(?:\{[A-Z_][A-Z0-9_]{1,63}\}|[A-Z_][A-Z0-9_]{1,63})$/;
+
 function isPlaceholderOrNonSecret(raw: string): boolean {
   const trimmed = raw.replace(/^["'`,;]+|["'`,;]+$/g, "");
   if (!trimmed) return true;
   if (KNOWN_DOC_EXAMPLES.has(trimmed)) return true;
   if (
     (trimmed.startsWith("<") && trimmed.endsWith(">")) ||
-    trimmed.startsWith("${") ||
-    trimmed.startsWith("$") ||
+    ENV_VAR_PLACEHOLDER_RE.test(trimmed) ||
     trimmed.startsWith("process.env.") ||
     trimmed.startsWith("os.environ") ||
     trimmed.startsWith("std::env::")
@@ -244,20 +248,33 @@ export function scanSurrogateOutboundSecrets(
   return textHitsSecretFloor(text, gazetteer);
 }
 
-/** Scans unswapped target path and client headers (excluding loopback proxy-authorization). */
+/** Scans unswapped target path and client header names/values (excluding loopback proxy-authorization). */
 export function scanSurrogateRequestSecrets(
   targetPath: string,
   headers: IncomingHttpHeaders,
   gazetteer?: readonly string[],
+  rawHeaders?: readonly string[],
 ): boolean {
   if (textHitsSecretFloor(targetPath, gazetteer)) return true;
   const decodedOnce = percentDecodeOnce(targetPath);
   if (decodedOnce !== targetPath && textHitsSecretFloor(decodedOnce, gazetteer)) return true;
   const decodedTwice = percentDecodeOnce(decodedOnce);
   if (decodedTwice !== decodedOnce && textHitsSecretFloor(decodedTwice, gazetteer)) return true;
+  if (rawHeaders) {
+    for (let i = 0; i + 1 < rawHeaders.length; i += 2) {
+      const rawName = rawHeaders[i]!;
+      const rawValue = rawHeaders[i + 1]!;
+      if (rawName.toLowerCase() === "proxy-authorization") continue;
+      if (textHitsSecretFloor(rawName, gazetteer) || textHitsSecretFloor(rawValue, gazetteer)) {
+        return true;
+      }
+    }
+  }
   for (const [name, value] of Object.entries(headers)) {
     const lower = name.toLowerCase();
-    if (lower === "proxy-authorization" || value === undefined) continue;
+    if (lower === "proxy-authorization") continue;
+    if (textHitsSecretFloor(name, gazetteer)) return true;
+    if (value === undefined) continue;
     for (const part of Array.isArray(value) ? value : [value]) {
       if (textHitsSecretFloor(part, gazetteer)) return true;
     }

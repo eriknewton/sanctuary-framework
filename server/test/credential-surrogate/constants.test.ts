@@ -16,6 +16,7 @@ import {
   MAX_SURROGATE_BINDINGS_PER_HOST,
   MAX_SURROGATE_DESTINATIONS_PER_BINDING,
   MAX_SURROGATE_ECHO_SCAN_BYTES,
+  MAX_SURROGATE_OUTBOUND_INFLIGHT_BYTES,
   MAX_SURROGATE_OUTBOUND_SCAN_BYTES,
   MAX_SURROGATE_UNLOCK_SECONDS,
   MAX_SURROGATE_VALUE_BYTES,
@@ -69,6 +70,7 @@ describe("surrogate bounds that are derived arithmetically", () => {
 
   it("outbound secret-floor scan ceiling is 16 times the echo scan ceiling", () => {
     expect(MAX_SURROGATE_OUTBOUND_SCAN_BYTES).toBe(16 * MAX_SURROGATE_ECHO_SCAN_BYTES);
+    expect(MAX_SURROGATE_OUTBOUND_INFLIGHT_BYTES).toBe(4 * MAX_SURROGATE_OUTBOUND_SCAN_BYTES);
   });
 
   it("outbound body read deadline is twice the upstream connect deadline", () => {
