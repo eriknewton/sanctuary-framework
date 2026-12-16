@@ -1,86 +1,15 @@
 /**
- * The exclusive-egress policy gate: a pinned loopback-TCP CONNECT gate
- * (Unified Protect Slice 1).
+ * The exclusive-egress policy gate: a pinned loopback-TCP CONNECT and surrogate
+ * forward gate (Unified Protect Slice 1 + credential-surrogate forward mode).
  *
- * GREENFIELD (design HIGH-2): this is NOT `server/src/proxy/` (the MCP-tool
- * proxy), NOT `castle-wall/egress-proxy.ts` (the VM/vsock-coupled
- * CONNECT evaluator), and NOT `policy-engine/egress-gate.ts` (the
- * compiled-policy per-agent egress allowlist gate, `evaluateEgressGate`,
- * which shares this module's name but runs inside the policy engine's gate
- * hierarchy). It is the local policy gate the confined agent talks
- * to: the agent's off-box egress is denied at the kernel (proven per-uid
- * floor), its loopback reach is confined to this gate's port by the pf
- * anchor (Slice 3), and this gate applies per-action destination policy and
- * then makes the real off-box request as the gate process's own
- * (non-agent) uid.
- *
- * The DECISION LOGIC is reused, not re-invented: destination policy is
- * `decideEgressProxyConnect` from `castle-wall/egress-proxy.ts`, the TS
- * evaluator that must agree with the Swift `AllowlistEvaluator` (parity
- * invariant asserted in that module's tests).
- *
- * FAIL-CLOSED LIVENESS (MANDATORY, Slice 3 requirement): before ANY
- * tunneling, the gate consults the injected liveness probe (production:
- * `checkPfAnchorLiveness`). If the pf anchor is absent, unloaded, or the
- * probe errors, the gate REFUSES to proxy (503) and emits a
- * `liveness_refused` event so posture surfaces report not-protected. A
- * positive result is NEVER cached across requests: a stale positive would
- * allow the gate to proxy after the anchor was silently flushed. Whether
- * concurrent requests share one in-flight probe is decided AT CONSTRUCTION
- * from the probe's self-declared `coalescing` discriminator (see
- * `singleFlightLiveness` on the options): a coalescing-safe (pfctl-backed)
- * probe is single-flight so the confined agent cannot amplify one traffic
- * burst into one pfctl subprocess tree per socket; a coalescing-forbidden
- * (oracle) probe runs per-CONNECT so no CONNECT can join a pre-flush
- * in-flight green. This is a construction guard, never a caller obligation.
- *
- * SUBPROCESS AMPLIFICATION IS BOUNDED (the confined agent is the adversary
- * on this socket and can open CONNECTs in a tight loop; each probe/lookup
- * spawns a child as the gate's NON-agent uid -- or, since the 2026-07-24 S5-3
- * TCB fix, dials the privileged peer-resolver daemon instead of spawning
- * locally, moving the actual subprocess cost to that root process, which
- * enforces its OWN independent concurrency cap
- * (`PEER_RESOLVER_MAX_CONCURRENT_LOOKUPS`, `peer-resolver-daemon.ts`) -- so
- * unbounded concurrency would let the agent degrade the enforcement host past
- * its own uid's process limits -- a confused-deputy resource amplification):
- *   - a coalescing-safe liveness probe is SINGLE-FLIGHT: concurrent
- *     requests share one in-flight probe instead of each spawning pfctl
- *     (this also bounds the not-live case, where the no-negative-caching
- *     rule would otherwise make every request pay its own probe);
- *   - peer lookups (both the legacy advisory path and the TCB path) are
- *     capped at PEER_LOOKUP_MAX_CONCURRENT in-flight calls to the injected
- *     `peerRunner`; at the cap the lookup is SKIPPED (peer_unresolved /
- *     skipped_cap) rather than queued, because queuing would just move the
- *     amplification into memory. Skipping is always safe in the legacy path
- *     (peer identity is advisory there); in TCB mode a skip is a genuine DENY
- *     (see `gate-client-auth.ts`), which the 2026-07-24 fix left UNCHANGED --
- *     it is now the rare case, not the common one (see that module's
- *     reconciled availability-bound comment).
- *
- * PEER IDENTITY (Slice 2) is advisory-only IN THE LEGACY PATH: a resolved peer
- * uid that is not the agent uid emits a loud `peer_uid_mismatch` event; it never
- * grants and never (alone) denies. The TOCTOU window is documented in
- * `peer-identity.ts`. In FAIL-CLOSED TCB MODE (Slice 5 S5-3, below), the same
- * lookup is a REQUIRED second lens instead: see `gate-client-auth.ts`.
- *
- * FAIL-CLOSED CLIENT AUTH (Slice 5 S5-3): when a `clientAuth` authenticator is
- * supplied the gate runs in TCB mode -- every CONNECT must present a current,
- * generation-bound bearer credential (`gate-credential.ts`) AND resolve to the
- * agent uid, or it is DENIED (403 + a `client_denied` audit event). Bearer never
- * overrides peer, and an unresolved/capped peer denies (fail-closed availability
- * bound, see `gate-client-auth.ts`). In TCB mode the gate's mandatory
- * `livenessProbe` MUST be the root-owned signed-freshness-token oracle probe
- * (`liveness-oracle.ts`) -- the constructor REFUSES any probe that does not
- * self-declare `coalescing: "forbidden"` AND a `binding` (fail-closed; a
- * subprocess-backed or unbound probe cannot give a TCB gate per-CONNECT,
- * principal-bound liveness): the non-root gate verifies liveness by checking a
- * signature, never by holding pf privilege.
- *
- * HONESTY BOUNDS: routing is kernel-enforced; destination policy here is
- * userspace-enforced (this process); loopback confinement is pf-enforced,
- * drill-proven on Tahoe only. Drill acceptance for the composed gate is
- * PENDING. Multiplexed egress over an already-authorized channel is seen
- * and audited upstream, not selectively blocked here.
+ * Distinct from `server/src/proxy/` (MCP-tool proxy), `castle-wall/egress-proxy.ts`
+ * (VM/vsock CONNECT evaluator, reused here via `decideEgressProxyConnect`), and
+ * `policy-engine/egress-gate.ts`. Confined agents have off-box egress denied at
+ * the kernel and loopback confined to this gate's port by pf; this gate enforces
+ * mandatory fail-closed liveness (`checkPfAnchorLiveness` or signed freshness
+ * oracle), TCB client auth (`clientAuth` + peer uid resolution capped at
+ * `PEER_LOOKUP_MAX_CONCURRENT`), destination allowlists, and credential-surrogate
+ * outbound secret-floor + response echo screening.
  */
 
 import http from "node:http";
@@ -89,13 +18,16 @@ import https from "node:https";
 import { checkServerIdentity, type TLSSocket } from "node:tls";
 import {
   SURROGATE_STATUS, SURROGATE_UPSTREAM_CONNECT_DEADLINE_MS, SURROGATE_BOUND_PORT,
+  MAX_SURROGATE_OUTBOUND_INFLIGHT_BYTES, MAX_SURROGATE_OUTBOUND_SCAN_BYTES,
   parseSurrogateForwardTarget, reconcileSurrogateHost, checkSurrogateRawHeaders,
   scanSurrogateRequest, surrogateContentLength, buildSurrogateUpstreamHeaders, isSurrogateQueryLocation,
+  isSurrogateIdentityContentEncoding, scanSurrogateOutboundSecrets, scanSurrogateRequestSecrets,
   SurrogateEchoScanner, SURROGATE_ECHO_BLOCKED,
   type SurrogateEchoCause, type SurrogateEchoCode,
   type SurrogateCorrelationId, type SurrogateRefusal,
 } from "../credential-surrogate/index.js";
 import type { SurrogateHelperClient } from "./surrogate-helper-client.js";
+import { readSurrogateBoundedBody } from "./surrogate-outbound-body.js";
 
 /** Trusted transport seam. Production uses https.request and its bundled roots. */
 export type SurrogateUpstreamRequest = (options: https.RequestOptions, listener: (response: http.IncomingMessage) => void) => http.ClientRequest;
@@ -104,6 +36,8 @@ export type SurrogateUpstreamRequest = (options: https.RequestOptions, listener:
 export interface SurrogateForwardMode {
   destinations: readonly string[];
   helperClient: SurrogateHelperClient;
+  /** Optional owner-configured sensitive identifiers that block outbound requests fail-closed. */
+  secretFloorGazetteer?: readonly string[];
 }
 
 /** Fixed fields only; binding attribution belongs to the helper, never the gate. */
@@ -347,8 +281,10 @@ export function createExclusiveEgressGate(options: ExclusiveEgressGateOptions): 
   const forward = options.forwardMode;
   const forwardUnavailable = options.forwardUnavailable;
   const destinations = new Set(forward?.destinations ?? []);
+  const secretFloorGazetteer = Object.freeze([...(forward?.secretFloorGazetteer ?? [])].map(String));
   const helperQuery = forward?.helperClient?.query.bind(forward.helperClient);
   const upstreamRequest = options.upstreamRequest ?? https.request;
+  let activeOutboundBodyBytes = 0;
   // A missing authority must fail at construction, never become advisory forwarding.
   if ((forward || forwardUnavailable) && (!clientAuthorize || (forward && !helperQuery))) {
     throw new Error("forward mode requires clientAuth and a surrogate helper client");
@@ -640,6 +576,18 @@ export function createExclusiveEgressGate(options: ExclusiveEgressGateOptions): 
     // The placeholder admission cap bounds retained join keys; the request closure owns their lifetime.
     const queryIds = new Set<SurrogateCorrelationId>();
     let swapSentUpstream = false;
+    let bufferedBody: Buffer | null = null;
+    let reservedBodyBytes = 0;
+    const clearBufferedBody = (): void => {
+      if (bufferedBody !== null) {
+        bufferedBody.fill(0);
+        bufferedBody = null;
+      }
+      if (reservedBodyBytes > 0) {
+        activeOutboundBodyBytes = Math.max(0, activeOutboundBodyBytes - reservedBodyBytes);
+        reservedBodyBytes = 0;
+      }
+    };
     const emit = (kind: SurrogateGateEvent["kind"], code: SurrogateGateEvent["code"], status: number, correlationId?: SurrogateCorrelationId): void => {
       // DEBT(SURROGATE-GATE-EVENTS-CHAIN): per-request events reach the root-readable gate log only, not the fortress chain; assurance stays partial.
       // Binding attribution joins correlationId with the helper event; the gate never asserts which binding answered.
@@ -653,6 +601,7 @@ export function createExclusiveEgressGate(options: ExclusiveEgressGateOptions): 
       state = "DONE";
       clearTimeout(deadline);
       upstream?.destroy();
+      clearBufferedBody();
       const [status, code] = SURROGATE_STATUS[reason];
       if (correlationId) queryIds.add(correlationId);
       const kind = unavailable ? "surrogate_helper_unavailable" : "surrogate_denied";
@@ -677,6 +626,7 @@ export function createExclusiveEgressGate(options: ExclusiveEgressGateOptions): 
       request.socket.removeListener("error", onSocketError);
       if (bodyRefusals.get(request.socket) === bodyOwner) bodyRefusals.delete(request.socket);
       upstream?.destroy();
+      clearBufferedBody();
     };
     response.once("finish", () => {
       // A committed swap's completion records final body octets and upstream status; a refused request cannot become a success.
@@ -708,6 +658,22 @@ export function createExclusiveEgressGate(options: ExclusiveEgressGateOptions): 
       const occurrences = scanSurrogateRequest(request.url ?? "", request.headers);
       // Count before admission: an over-cap request creates no query and no queue.
       if (!occurrences) return refuse("limit");
+      if (!occurrences.length && !destinations.has(authority)) {
+        state = "DONE";
+        response.statusCode = 405;
+        response.setHeader("Allow", "CONNECT");
+        response.end("Sanctuary egress gate: use HTTP CONNECT via your configured proxy.");
+        return;
+      }
+      const length = surrogateContentLength(request.headers);
+      if (length === null) return refuse("body_length_mismatch");
+      if (length > MAX_SURROGATE_OUTBOUND_SCAN_BYTES) return refuse("limit");
+      if (!isSurrogateIdentityContentEncoding(request.headers["content-encoding"])) {
+        return refuse("secret_floor_blocked");
+      }
+      if (scanSurrogateRequestSecrets(target.path, request.headers, secretFloorGazetteer, request.rawHeaders)) {
+        return refuse("secret_floor_blocked");
+      }
       state = "QUERY";
       const swaps: { header: string; start: number; length: number; value: string; correlationId: SurrogateCorrelationId }[] = [];
       for (const occurrence of occurrences) {
@@ -726,21 +692,33 @@ export function createExclusiveEgressGate(options: ExclusiveEgressGateOptions): 
         if (!occurrence.header) return refuse("wrong_location", result.correlationId);
         swaps.push({ header: occurrence.header, start: occurrence.start, length: occurrence.placeholder.length, value: result.response.value, correlationId: result.correlationId });
       }
-      if (!occurrences.length && !destinations.has(authority)) {
-        state = "DONE";
-        response.statusCode = 405;
-        response.setHeader("Allow", "CONNECT");
-        response.end("Sanctuary egress gate: use HTTP CONNECT via your configured proxy.");
-        return;
-      }
       state = "POLICY";
       const decision = await decideEgressProxyConnect(authority, {
         rules, ...(boundResolver ? { resolver: boundResolver } : {}), ...(isRoutable ? { isRoutable } : {}),
       });
       if (stopped()) return;
       if (decision.disposition === "deny") return refuse("policy_denied");
-      const length = surrogateContentLength(request.headers);
-      if (length === null) return refuse("body_length_mismatch");
+      if (length > 0) {
+        if (activeOutboundBodyBytes + length > MAX_SURROGATE_OUTBOUND_INFLIGHT_BYTES) {
+          return refuse("rate_limited");
+        }
+        reservedBodyBytes = length;
+        activeOutboundBodyBytes += length;
+        const collected = await readSurrogateBoundedBody(request, length, stopped, (delta) => {
+          requestBytes += delta;
+          return requestBytes;
+        });
+        if (stopped() || collected === null) {
+          clearBufferedBody();
+          return;
+        }
+        if (!collected.ok) return refuse(collected.refusal);
+        if (scanSurrogateOutboundSecrets(collected.body, secretFloorGazetteer)) {
+          collected.body.fill(0);
+          return refuse("secret_floor_blocked");
+        }
+        bufferedBody = collected.body;
+      }
       const headers = { ...request.headers };
       // Descending original offsets prevent an inserted value becoming a later replacement target.
       for (const swap of [...swaps].sort((a, b) => b.start - a.start)) {
@@ -872,11 +850,23 @@ export function createExclusiveEgressGate(options: ExclusiveEgressGateOptions): 
       upstream.on("error", () => refuse(state === "HANDSHAKE" ? "upstream_tls_failed" : "upstream_reset"));
       upstream.on("socket", (socket: TLSSocket) => {
         socket.once("secureConnect", () => {
-          if (state !== "HANDSHAKE") return;
+          if (state !== "HANDSHAKE") { clearBufferedBody(); return; }
           clearTimeout(deadline);
           // No write/end/flushHeaders occurs until TLS authenticates the bound hostname.
           if (!socket.authorized) return refuse("upstream_tls_failed");
           state = "STREAM";
+          if (bufferedBody !== null) {
+            const payload = bufferedBody;
+            try {
+              upstream!.end(payload, () => {
+                clearBufferedBody();
+              });
+              recordCommit();
+            } catch {
+              refuse("header_write_failed");
+            }
+            return;
+          }
           request.on("data", (chunk: Buffer) => {
             if (state !== "STREAM") return;
             requestBytes += chunk.length;

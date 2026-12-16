@@ -129,7 +129,22 @@ export {
   redactSurrogatePlaceholdersInString,
 } from "./redaction.js";
 
-export { SURROGATE_UPSTREAM_CONNECT_DEADLINE_MS } from "./constants.js";
+export {
+  MAX_SURROGATE_OUTBOUND_INFLIGHT_BYTES,
+  MAX_SURROGATE_OUTBOUND_SCAN_BYTES,
+  SURROGATE_OUTBOUND_BODY_DEADLINE_MS,
+  SURROGATE_UPSTREAM_CONNECT_DEADLINE_MS,
+} from "./constants.js";
+export {
+  SECRETS_FLOOR_VERSION,
+  SURROGATE_NORMALIZED_USER_AGENT,
+  canonicalizeOutboundSecretText,
+  isSurrogateIdentityContentEncoding,
+  isSurrogateTelemetryHeader,
+  normalizeSurrogateUserAgent,
+  scanSurrogateOutboundSecrets,
+  scanSurrogateRequestSecrets,
+} from "./secret-floor.js";
 export {
   SURROGATE_STATUS, surrogateCorrelationId, parseSurrogateForwardTarget,
   reconcileSurrogateHost, checkSurrogateRawHeaders, scanSurrogateRequest,

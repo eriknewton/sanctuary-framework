@@ -4,6 +4,7 @@ import { isIP } from "node:net";
 import { validateSurrogateHost, SURROGATE_BOUND_PORT } from "./binding.js";
 import { MAX_PLACEHOLDERS_PER_REQUEST } from "./constants.js";
 import { surrogatePlaceholderScanRe } from "./placeholder.js";
+import { isSurrogateTelemetryHeader, normalizeSurrogateUserAgent } from "./secret-floor.js";
 import { isSurrogateCorrelationId } from "./wire.js";
 import type { SurrogateDenyReason } from "./query-codec.js";
 
@@ -19,13 +20,15 @@ export type SurrogateFailureCode =
   | "helper_id_mismatch" | "body_length_mismatch" | "socket_error";
 export type SurrogateRefusal = SurrogateDenyReason | SurrogateFailureCode | "limit"
   | "invalid_target" | "duplicate_header" | "transfer_encoding" | "host_mismatch"
-  | "upgrade" | "client_denied" | "not_live" | "policy_denied" | "destinations_unavailable";
+  | "upgrade" | "client_denied" | "not_live" | "policy_denied" | "destinations_unavailable"
+  | "secret_floor_blocked";
 
 // Coordinator clarification, 2026-10-01: request refusals are 403; helper state
 // is 503, superseding design 3.6 step 5 with design 3.4.5. This is the sole table.
 export const SURROGATE_STATUS = {
   unknown: [403, "surrogate-unknown"], misroute: [403, "surrogate-misroute"],
   wrong_location: [403, "surrogate-wrong-location"], limit: [403, "surrogate-limit"],
+  secret_floor_blocked: [403, "surrogate-secret-floor-blocked"],
   locked: [503, "surrogate-locked"], expired: [503, "surrogate-locked"],
   rate_limited: [503, "rate_limited"], malformed: [503, "surrogate-helper-unavailable"],
   helper_connect_failed: [503, "surrogate-helper-unavailable"],
@@ -108,12 +111,22 @@ export function surrogateContentLength(headers: IncomingHttpHeaders): number | n
   return Number.isSafeInteger(size) ? size : null;
 }
 
-/** Strip hop-by-hop and client framing fields before constructing the TLS request. */
+/** Strip hop-by-hop, client framing, and SDK telemetry headers before constructing the TLS request. */
 export function buildSurrogateUpstreamHeaders(headers: IncomingHttpHeaders, host: string, length: number, swapped: boolean): OutgoingHttpHeaders {
   const omitted = new Set(["connection", "keep-alive", "te", "trailer", "transfer-encoding", "upgrade", "proxy-authorization", "proxy-connection", "expect", "host", "content-length"]);
   for (const name of (headers.connection ?? "").split(",")) omitted.add(name.trim().toLowerCase());
   const result: OutgoingHttpHeaders = Object.create(null) as OutgoingHttpHeaders;
-  for (const [name, value] of Object.entries(headers)) if (!omitted.has(name.toLowerCase())) result[name] = value;
+  for (const [name, value] of Object.entries(headers)) {
+    const lower = name.toLowerCase();
+    if (omitted.has(lower) || isSurrogateTelemetryHeader(lower) || value === undefined) continue;
+    if (lower === "user-agent") {
+      result[name] = Array.isArray(value)
+        ? value.map((v) => normalizeSurrogateUserAgent(v))
+        : normalizeSurrogateUserAgent(value);
+    } else {
+      result[name] = value;
+    }
+  }
   result.host = host;
   result.connection = "close";
   if (headers["content-length"] !== undefined) result["content-length"] = length;
