@@ -10,7 +10,7 @@
  *      `anthropic-beta`, `openai-beta`, `openai-organization`, `openai-project`).
  *   2. Scans unswapped outbound request targets, headers, and bodies for raw
  *      private keys, structured cloud/frontier/VCS API tokens, signed JWTs,
- *      credential URLs, 12-to-24-word recovery phrases, and optional owner
+ *      credential URLs, labeled 12-to-24-word recovery phrases, and optional owner
  *      gazetteer identifiers, failing closed (`403`, never inline prompt rewriting)
  *      while allowing blind `sanctuary_surrogate_<hex>` and `ym_surrogate_<hex>` tokens.
  */
@@ -61,43 +61,26 @@ export function isSurrogateIdentityContentEncoding(
 }
 
 function percentDecodeOnce(raw: string): string {
-  const normalized = raw.includes("+") ? raw.replace(/\+/g, " ") : raw;
-  if (!normalized.includes("%")) return normalized;
+  if (!raw.includes("%")) return raw;
   const bytes: number[] = [];
-  for (let i = 0; i < normalized.length; i++) {
+  for (let i = 0; i < raw.length; i++) {
     if (
-      normalized[i] === "%" &&
-      i + 2 < normalized.length &&
-      /^[0-9a-fA-F]{2}$/.test(normalized.slice(i + 1, i + 3))
+      raw[i] === "%" &&
+      i + 2 < raw.length &&
+      /^[0-9a-fA-F]{2}$/.test(raw.slice(i + 1, i + 3))
     ) {
-      bytes.push(Number.parseInt(normalized.slice(i + 1, i + 3), 16));
+      bytes.push(Number.parseInt(raw.slice(i + 1, i + 3), 16));
       i += 2;
     } else {
-      const utf8 = Buffer.from(normalized[i]!, "utf8");
+      const utf8 = Buffer.from(raw[i]!, "utf8");
       for (const b of utf8) bytes.push(b);
     }
   }
   return Buffer.from(bytes).toString("utf8");
 }
 
-/** Decodes bounded HTML entities and JSON ASCII escapes so encoded secrets cannot evade detection. */
-export function canonicalizeOutboundSecretText(input: string): string {
-  let out = input;
-  if (out.includes("\\")) {
-    out = out
-      .replace(/\\n/g, "\n")
-      .replace(/\\r/g, "\r")
-      .replace(/\\t/g, "\t")
-      .replace(/\\"/g, '"')
-      .replace(/\\\//g, "/")
-      .replace(/\\u([0-9a-fA-F]{4})/g, (full, hex: string) => {
-        const cp = Number.parseInt(hex, 16);
-        return cp >= 0x20 && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCharCode(cp) : full;
-      })
-      .replace(/\\\\/g, "\\");
-  }
-  if (!out.includes("&")) return out;
-  return out.replace(/&(?:#x([0-9a-fA-F]{1,6})|#([0-9]{1,7})|([A-Za-z]{2,8}));/g, (full, hex?: string, dec?: string, named?: string) => {
+function decodeHtmlEntitiesOnce(input: string): string {
+  return input.replace(/&(?:#x([0-9a-fA-F]{1,6})|#([0-9]{1,7})|([A-Za-z]{2,8}));/g, (full, hex?: string, dec?: string, named?: string) => {
     if (hex !== undefined) {
       const cp = Number.parseInt(hex, 16);
       return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full;
@@ -120,6 +103,32 @@ export function canonicalizeOutboundSecretText(input: string): string {
       default: return full;
     }
   });
+}
+
+const ZERO_WIDTH_FORMAT_RE = /[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
+
+/** Decodes bounded HTML entities, JSON escapes, and zero-width splits so encoded secrets cannot evade detection. */
+export function canonicalizeOutboundSecretText(input: string): string {
+  let out = input;
+  if (out.includes("\\")) {
+    out = out
+      .replace(/\\n/g, "\n")
+      .replace(/\\r/g, "\r")
+      .replace(/\\t/g, "\t")
+      .replace(/\\"/g, '"')
+      .replace(/\\\//g, "/")
+      .replace(/\\u([0-9a-fA-F]{4})/g, (full, hex: string) => {
+        const cp = Number.parseInt(hex, 16);
+        return cp >= 0x20 && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCharCode(cp) : full;
+      })
+      .replace(/\\\\/g, "\\");
+  }
+  for (let pass = 0; pass < 2 && out.includes("&"); pass++) {
+    const next = decodeHtmlEntitiesOnce(out);
+    if (next === out) break;
+    out = next;
+  }
+  return out.replace(ZERO_WIDTH_FORMAT_RE, "");
 }
 
 const KNOWN_DOC_EXAMPLES = new Set([
@@ -191,14 +200,28 @@ const AGE_SECRET_KEY_RE = /\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{
 const API_KEY_TOKEN_RE =
   /\b(?:sk-ant-[A-Za-z0-9_-]{20,}|sk-proj-[A-Za-z0-9_-]{20,}|(?:sk|rk)_live_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{24,}|github_pat_[A-Za-z0-9_]{24,}|glpat-[A-Za-z0-9_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35,}|xox[baprs]-[A-Za-z0-9-]{16,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|phak_[A-Za-z0-9_-]{20,}|sk-rp-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{24,}|npm_[A-Za-z0-9]{24,}|pypi-[A-Za-z0-9_-]{24,})\b/g;
 
-const JWT_TOKEN_RE = /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.([A-Za-z0-9_-]{16,})\b/g;
+const JWT_CANDIDATE_RE = /\b([eICD][A-Za-z0-9_-]{7,1023})\.([eICD][A-Za-z0-9_-]{7,4095})\.([A-Za-z0-9_-]{16,1024})\b/g;
 
 const CREDENTIAL_URL_RE = /https?:\/\/[^\s/:@"']+:([^\s/@"']{8,})@[^\s/"']+/g;
 
 const SIGNED_QUERY_URL_RE = /[?&](?:X-Amz-Signature|Signature)=([A-Za-z0-9%._+/=-]{24,})/g;
 
 const SEED_PHRASE_RE =
-  /\b(?:seed[ \t]+phrase|recovery[ \t]+(?:phrase|keyphrase)|backup[ \t]+keyphrase|mnemonic)[ \t]*[:=][ \t]*([a-z]{3,10}(?:[ \t]+[a-z]{3,10}){11,23})\b/i;
+  /\b(?:seed[ \t]+phrase|recovery[ \t]+(?:phrase|keyphrase)|backup[ \t]+keyphrase|mnemonic)["'`]?[ \t]*[:=][ \t]*["'`]?([a-z]{3,10}(?:[ \t]+[a-z]{3,10}){11,23})\b/i;
+
+function isJwtHeaderAndPayload(headerB64: string, payloadB64: string): boolean {
+  try {
+    const headerText = Buffer.from(headerB64, "base64url").toString("utf8").trim();
+    if (!headerText.startsWith("{") || !headerText.endsWith("}")) return false;
+    const headerObj = JSON.parse(headerText) as Record<string, unknown>;
+    if (typeof headerObj !== "object" || headerObj === null) return false;
+    if (typeof headerObj.alg !== "string" && typeof headerObj.enc !== "string") return false;
+    const payloadText = Buffer.from(payloadB64, "base64url").toString("utf8").trim();
+    return payloadText.startsWith("{") && payloadText.endsWith("}");
+  } catch {
+    return false;
+  }
+}
 
 function matchesGazetteer(text: string, gazetteer?: readonly string[]): boolean {
   if (!gazetteer || gazetteer.length === 0) return false;
@@ -227,8 +250,10 @@ function textHitsSecretFloor(rawText: string, gazetteer?: readonly string[]): bo
   for (const match of scrubbed.matchAll(API_KEY_TOKEN_RE)) {
     if (!isPlaceholderOrNonSecret(match[0])) return true;
   }
-  for (const match of scrubbed.matchAll(JWT_TOKEN_RE)) {
-    if (!isPlaceholderOrNonSecret(match[1]!)) return true;
+  for (const match of scrubbed.matchAll(JWT_CANDIDATE_RE)) {
+    if (!isPlaceholderOrNonSecret(match[3]!) && isJwtHeaderAndPayload(match[1]!, match[2]!)) {
+      return true;
+    }
   }
   for (const match of scrubbed.matchAll(CREDENTIAL_URL_RE)) {
     if (!isPlaceholderOrNonSecret(match[1]!)) return true;
@@ -239,13 +264,29 @@ function textHitsSecretFloor(rawText: string, gazetteer?: readonly string[]): bo
   return matchesGazetteer(scrubbed, gazetteer);
 }
 
-/** True when an outbound request body contains a raw secret or owner-gazetteer token. */
+function hasCompressedBinaryMagic(buf: Buffer): boolean {
+  if (buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) return true; // gzip
+  if (buf.length >= 4 && buf[0] === 0x28 && buf[1] === 0xb5 && buf[2] === 0x2f && buf[3] === 0xfd) return true; // zstd
+  if (buf.length >= 6 && buf[0] === 0xfd && buf[1] === 0x37 && buf[2] === 0x7a && buf[3] === 0x58 && buf[4] === 0x5a && buf[5] === 0x00) return true; // xz
+  return false;
+}
+
+function textOrPercentDecodedHitsSecretFloor(rawText: string, gazetteer?: readonly string[]): boolean {
+  if (textHitsSecretFloor(rawText, gazetteer)) return true;
+  const decodedOnce = percentDecodeOnce(rawText);
+  if (decodedOnce !== rawText && textHitsSecretFloor(decodedOnce, gazetteer)) return true;
+  const decodedTwice = percentDecodeOnce(decodedOnce);
+  return decodedTwice !== decodedOnce && textHitsSecretFloor(decodedTwice, gazetteer);
+}
+
+/** True when an outbound request body contains a raw secret, unlabeled compressed binary magic, or owner-gazetteer token. */
 export function scanSurrogateOutboundSecrets(
   body: Buffer | string,
   gazetteer?: readonly string[],
 ): boolean {
+  if (Buffer.isBuffer(body) && hasCompressedBinaryMagic(body)) return true;
   const text = typeof body === "string" ? body : body.toString("utf8");
-  return textHitsSecretFloor(text, gazetteer);
+  return textOrPercentDecodedHitsSecretFloor(text, gazetteer);
 }
 
 /** Scans unswapped target path and client header names/values (excluding loopback proxy-authorization). */
@@ -255,11 +296,7 @@ export function scanSurrogateRequestSecrets(
   gazetteer?: readonly string[],
   rawHeaders?: readonly string[],
 ): boolean {
-  if (textHitsSecretFloor(targetPath, gazetteer)) return true;
-  const decodedOnce = percentDecodeOnce(targetPath);
-  if (decodedOnce !== targetPath && textHitsSecretFloor(decodedOnce, gazetteer)) return true;
-  const decodedTwice = percentDecodeOnce(decodedOnce);
-  if (decodedTwice !== decodedOnce && textHitsSecretFloor(decodedTwice, gazetteer)) return true;
+  if (textOrPercentDecodedHitsSecretFloor(targetPath, gazetteer)) return true;
   if (rawHeaders) {
     for (let i = 0; i + 1 < rawHeaders.length; i += 2) {
       const rawName = rawHeaders[i]!;

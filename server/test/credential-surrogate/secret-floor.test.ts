@@ -1,6 +1,7 @@
 /**
  * Unit tests for outbound SDK telemetry-header hygiene and fail-closed Secret Floor.
  */
+import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import {
   SECRETS_FLOOR_VERSION,
@@ -23,6 +24,11 @@ const FAKE_STRIPE_LIVE = ["sk", "live", "4mN8bV2cX6zL9kJ3hG7fD1sA"].join("_");
 const FAKE_JWT = [
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
   "eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkFsaWNlIn0",
+  "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+].join(".");
+const PRETTY_JWT = [
+  Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" }, null, 2), "utf8").toString("base64url"),
+  Buffer.from(JSON.stringify({ sub: "1234567890", role: "admin" }, null, 2), "utf8").toString("base64url"),
   "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
 ].join(".");
 const FAKE_PEM = [
@@ -115,15 +121,25 @@ describe("fail-closed outbound Secret Floor", () => {
     ["AWS access key ID", `aws_access_key_id = ${FAKE_AWS_AKIA}`],
     ["Stripe live secret key", `stripe=${FAKE_STRIPE_LIVE}`],
     ["Signed 3-part JWT", `Bearer ${FAKE_JWT}`],
+    ["Pretty-printed JSON JWT segments", `Bearer ${PRETTY_JWT}`],
     ["Embedded basic-auth URL", "https://admin:Tr0ub4dorAnd3Elephant@db.internal.example/prod"],
     ["JSON slash-escaped basic-auth URL", `{"url":"https:\\/\\/admin:Tr0ub4dorAnd3Elephant@db.internal.example/prod"}`],
     ["Dollar-prefixed literal URL password", "https://admin:$Tr0ub4dorAnd3Elephant@db.internal.example/prod"],
     ["Presigned URL signature", "https://bucket.s3.amazonaws.com/key?X-Amz-Signature=9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c"],
     ["12-word recovery phrase", "seed phrase: abandon ability able about above absent absorb abstract absurd abuse access accident"],
+    ["JSON quoted mnemonic phrase", `{"mnemonic":"abandon ability able about above absent absorb abstract absurd abuse access accident"}`],
     ["JSON unicode-escaped API key", `{"content":"\\u0073\\u006b-ant-api03-9qR4mK8vL2pX7nW1zT5yB3cF6hJ0dG4s"}`],
+    ["Zero-width split API key", `{"content":"sk-ant-api03-\\u200b9qR4mK8vL2pX7nW1zT5yB3cF6hJ0dG4s"}`],
     ["HTML-entity obfuscated key", `&#x73;&#x6b;-ant-api03-9qR4mK8vL2pX7nW1zT5yB3cF6hJ0dG4s`],
+    ["Double HTML-entity obfuscated key", `&amp;#x73;&amp;#x6b;-ant-api03-9qR4mK8vL2pX7nW1zT5yB3cF6hJ0dG4s`],
+    ["Percent-encoded body API key", `%73%6b-ant-api03-${FAKE_ANTHROPIC.slice("sk-ant-api03-".length)}`],
   ])("blocks %s fail-closed", (_label, payload) => {
     expect(scanSurrogateOutboundSecrets(Buffer.from(payload, "utf8"))).toBe(true);
+  });
+
+  it("blocks unlabeled gzip-compressed binary bodies even without a Content-Encoding header", () => {
+    const unlabeledGzip = gzipSync(Buffer.from(JSON.stringify({ secret: FAKE_ANTHROPIC }), "utf8"));
+    expect(scanSurrogateOutboundSecrets(unlabeledGzip)).toBe(true);
   });
 
   it("allows blind surrogate placeholders, standard doc examples, placeholders, and normal code prompts", () => {
