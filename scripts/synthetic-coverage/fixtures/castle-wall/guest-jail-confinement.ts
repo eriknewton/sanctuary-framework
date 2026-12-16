@@ -1,5 +1,5 @@
 /**
- * Synthetic fixtures for assurance row 19: hostile-guest containment — the
+ * Synthetic fixtures for assurance row 19: hostile-guest containment: the
  * macOS box launcher jails uncooperative plugins via the B2 inner-confinement
  * seccomp-deny-AF_VSOCK shim.
  *
