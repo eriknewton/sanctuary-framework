@@ -204,6 +204,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 const PRODUCER_REVERIFY_CACHE_CAP = 65_536;
 const PRODUCER_REVERIFY_MAX_CANONICAL_LEN = 8_192;
+const PRODUCER_REVERIFY_MAX_KEY_LEN = 128;
+const PRODUCER_REVERIFY_MAX_SIG_LEN = 256;
 const producerVerifyCache = new Map<string, boolean>();
 
 /**
@@ -294,9 +296,12 @@ export function reverifyEntryProducerSignature(
   let verifiedOk: boolean;
   if (
     verify === verifyProducerSignature &&
+    pinnedProducerKeyB64url.length <= PRODUCER_REVERIFY_MAX_KEY_LEN &&
+    keyId.length <= PRODUCER_REVERIFY_MAX_KEY_LEN &&
+    signatureB64url.length <= PRODUCER_REVERIFY_MAX_SIG_LEN &&
     eventCanonicalJson.length <= PRODUCER_REVERIFY_MAX_CANONICAL_LEN
   ) {
-    const cacheKey = `${pinnedProducerKeyB64url}\0${keyId}\0${seq}\0${capturedAtUnixMs}\0${signatureB64url}\0${eventCanonicalJson}`;
+    const cacheKey = `${pinnedProducerKeyB64url.length}:${pinnedProducerKeyB64url}|${keyId.length}:${keyId}|${seq}|${capturedAtUnixMs}|${signatureB64url.length}:${signatureB64url}|${eventCanonicalJson}`;
     const cached = producerVerifyCache.get(cacheKey);
     if (cached !== undefined) {
       verifiedOk = cached;

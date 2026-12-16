@@ -1,5 +1,5 @@
 import { hermesMemoryReaderFor } from "./hermes-memory-route.js";
-import { isHermesMemoryPostureReadRoute, type HermesMemoryDashboardReader } from "../hermes-memory-bridge/dashboard-activity-contract.js";
+import { isHermesMemoryPassageReadRoute, isHermesMemoryPostureReadRoute, type HermesMemoryDashboardReader } from "../hermes-memory-bridge/dashboard-activity-contract.js";
 import { OperatorCredential, type OperatorCredentialInput } from "../http/operator-credential.js";
 import type { LiveEventRelay } from "./live-event-relay.js";
 import { extractToken } from "./request-token.js";
@@ -380,6 +380,13 @@ export async function handleRequest(
     }
     if (isHermesMemoryPostureReadRoute(method, path) && (!deps.authToken || resolveOperatorCredentialAdmission(deps, req, url) === null)) {
       writeJSON(res, 401, { error: "unauthorized" }); return true;
+    }
+    if (isHermesMemoryPassageReadRoute(method, path)) {
+      const bearer = extractToken(req, url);
+      if (!deps.authToken || !bearer || !OperatorCredential.from(deps.authToken)?.matches(bearer)) {
+        writeJSON(res, 401, { error: "unauthorized" });
+        return true;
+      }
     }
     const handled = await handlePostureRoute(
       {

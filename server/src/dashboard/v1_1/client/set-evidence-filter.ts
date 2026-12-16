@@ -423,7 +423,10 @@ function evidenceCurrent(evidence) {
   const avail = evidence && evidence.enforcement_availability;
   const availAt = avail && avail.status === "live" && typeof avail.signed_captured_at === "string" ? parseEvidenceTimestamp(avail.signed_captured_at) : NaN;
   const availWin = avail ? Number(avail.freshness_window_ms) : NaN;
-  return !!(evidence && evidence.arm_state === "armed" && evidence.audit_integrity_ok !== false &&
+  const hasSignedAgentEvidence = !!((evidence && evidence.agent_evidence && evidence.agent_evidence.signed === true) ||
+    (evidence && evidence.agent_evidence_signed === true));
+  return !!(evidence && evidence.arm_state === "armed" && evidence.audit_integrity_ok === true &&
+    evidence.castle_wall_provision !== "not_yet_walled" && hasSignedAgentEvidence &&
     Number.isFinite(windowMs) && windowMs > 0 &&
     Number.isFinite(availAt) && Number.isFinite(availWin) && availWin > 0 &&
     Date.now() >= availAt && (Date.now() - availAt) <= Math.min(availWin, SEAL_FRESHNESS_MAX_MS));

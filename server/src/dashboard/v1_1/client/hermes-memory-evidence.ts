@@ -23,10 +23,15 @@ async function fetchHermesMemoryPassage(fortressId, agentId, passageId) {
   if (cache[key] && (cache[key].loading || cache[key].status === "present" || cache[key].status === "absent")) return;
   cache[key] = { loading: true };
   renderMain();
-  const headers = TOKEN ? { Authorization: "Bearer " + TOKEN } : {};
+  if (!TOKEN) {
+    cache[key] = { status: "unavailable", reason: "operator_token_required" };
+    if (state.route === "activity") renderMain();
+    return;
+  }
+  const headers = { Authorization: "Bearer " + TOKEN };
   try {
     const qs = "fortress_id=" + encodeURIComponent(fortressId) + "&agent_id=" + encodeURIComponent(agentId || "") + "&passage_id=" + encodeURIComponent(passageId) + "&_t=" + Date.now();
-    const res = await readResponse(credentialedReadUrl("/api/posture/hermes-memory/passage?" + qs, "GET"),
+    const res = await readResponse("/api/posture/hermes-memory/passage?" + qs,
       { headers: headers, cache: "no-store" }, DASHBOARD_READ_DEADLINE_MS);
     const body = await res.json();
     cache[key] = res.ok && body ? body : { status: "unavailable", reason: "read_failed" };
@@ -53,6 +58,8 @@ function renderMemoryPassageInspectDrawer(row) {
         '<div class="memory-passage-text">' + escHtml(item.text) + '</div>';
     } else if (item.status === "absent") {
       bodyHtml = '<p class="muted">This passage was deleted by the owner and is no longer stored in the vault.</p>';
+    } else if (item.reason === "operator_token_required") {
+      bodyHtml = '<p class="muted">Operator token required to decrypt stored memory passages. <button type="button" class="btn btn-sm" data-action="operator-token-open">Paste operator token</button></p>';
     } else {
       bodyHtml = '<p class="muted">Passage content unavailable (' + escHtml((item && item.reason) || "vault locked or provenance unverified") + ').</p>';
     }

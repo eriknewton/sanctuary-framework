@@ -1,5 +1,5 @@
 import { createHermesMemoryDashboardReader } from "../hermes-memory-bridge/dashboard-activity-reader.js";
-import { isHermesMemoryPostureReadRoute } from "../hermes-memory-bridge/dashboard-activity-contract.js";
+import { isHermesMemoryPassageReadRoute, isHermesMemoryPostureReadRoute } from "../hermes-memory-bridge/dashboard-activity-contract.js";
 import type { LivenessSurfaceSource } from "../castle-wall/liveness/surface-reader.js";
 import { type IncomingMessage, type ServerResponse } from "node:http";
 import { platform } from "node:os";
@@ -50,6 +50,10 @@ import type { DashboardContext } from "./dashboard-context.js";
 export async function dispatchPosture(this: DashboardContext, req: IncomingMessage, res: ServerResponse, url: URL, method: string): Promise<boolean> {
   if (isHermesMemoryPostureReadRoute(method, url.pathname)) {
     if (!this.credential) { this.denyAuth(res); return true; }
+    if (isHermesMemoryPassageReadRoute(method, url.pathname) && !this.hasOperatorBearer(req)) {
+      this.denyAuth(res);
+      return true;
+    }
     this.hermesMemoryReader ??= createHermesMemoryDashboardReader({
       ...this.config.hermes_memory_options,
       operatorStoragePath: () => {

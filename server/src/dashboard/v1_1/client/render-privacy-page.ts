@@ -187,25 +187,31 @@ function renderCastleWallPolicyPanel() {
     return '<button type="button" class="btn' + (isCurrent ? ' btn-primary' : '') + '" data-action="policy-load-reach" data-agent-id="' + escHtml(a.agent_id) + '">' +
       (loadingForActive && a.agent_id === activeAgent.agent_id ? "Loading " + escHtml(a.agent_id) + "..." : "Inspect allowlist: " + escHtml(a.agent_id)) + '</button>';
   }).join(" ");
-  let reachBody = '<p class="muted">Click above to inspect the live signed outbound destination rules enforced for an agent. All other outbound destinations are blocked by default.</p>';
+  let reachBody = '<p class="muted">Click above to inspect the outbound destination rules configured for an agent.</p>';
   if (loadedForActive) {
     const dests = read.data.destinations || [];
+    const confirmed = read.data.enforcement_confirmed === true && wall.text === "Enforcing";
+    const statusNote = '<p class="muted">' + (confirmed
+      ? 'Live Castle Wall enforcement is confirmed for ' + escHtml(activeAgent.agent_id) + '.'
+      : 'Configured destination rules for ' + escHtml(activeAgent.agent_id) + ' (live OS enforcement is not currently confirmed on this read).') + '</p>';
     if (!read.data.has_wall_policy) {
-      reachBody = '<p class="muted">No Castle Wall egress allowlist is provisioned for ' + escHtml(activeAgent.agent_id) + ' yet.</p>';
+      reachBody = '<p class="muted">No Castle Wall egress allowlist is configured for ' + escHtml(activeAgent.agent_id) + ' yet.</p>';
     } else if (!dests.length) {
-      reachBody = '<p class="muted">Default-deny policy active: 0 external destinations allowed for ' + escHtml(activeAgent.agent_id) + '.</p>';
+      reachBody = statusNote + '<p class="muted">' + (confirmed
+        ? 'Default-deny policy active: 0 external destinations allowed for ' + escHtml(activeAgent.agent_id) + '.'
+        : 'Configured default-deny policy: 0 external destinations listed for ' + escHtml(activeAgent.agent_id) + ' (enforcement not confirmed).') + '</p>';
     } else {
-      reachBody = '<div class="overview-table-scroll"><table class="overview-table"><thead><tr><th>Destination</th><th>Disposition</th><th>Enforced by</th><th>Rule ID</th></tr></thead><tbody>' +
+      reachBody = statusNote + '<div class="overview-table-scroll"><table class="overview-table"><thead><tr><th>Destination</th><th>Disposition</th><th>Rule layer</th><th>Rule ID</th></tr></thead><tbody>' +
         dests.map(function (d) {
           const tone = d.disposition === "allow" ? "neutral" : d.disposition === "deny" ? "bad" : "warn";
-          return '<tr><td class="mono">' + escHtml(d.destination) + '</td><td>' + overviewChip(tone, d.disposition.toUpperCase()) + '</td><td>' + escHtml(d.enforcing_layer === "castle_wall" ? "Castle Wall (OS kernel)" : "Operator policy") + '</td><td class="mono muted">' + escHtml(d.rule_id) + '</td></tr>';
+          return '<tr><td class="mono">' + escHtml(d.destination) + '</td><td>' + overviewChip(tone, d.disposition.toUpperCase()) + '</td><td>' + escHtml(d.enforcing_layer === "castle_wall" ? "Castle Wall rule" : "Operator policy") + '</td><td class="mono muted">' + escHtml(d.rule_id) + '</td></tr>';
         }).join("") + '</tbody></table></div>';
     }
   } else if (read && read.agentId === activeAgent.agent_id && read.state === "state_FAILED") {
     reachBody = '<p class="muted">Could not load destination rules for ' + escHtml(activeAgent.agent_id) + '. Click Inspect allowlist to retry.</p>';
   }
   return '<section class="policy-panel"><div class="card-head-row"><h2>Allowed network destinations (Castle Wall)</h2><span class="' + wall.cls + '">' + escHtml(wall.text) + '</span></div>' +
-    '<p class="muted">Default-deny OS egress boundary. Only explicitly listed destinations can receive outbound connections from a confined agent.</p>' +
+    '<p class="muted">Configured outbound destination rules per agent, paired with current Castle Wall enforcement status.</p>' +
     '<div class="toolbar" style="margin:10px 0;">' + agentButtons + '</div>' +
     reachBody + '</section>';
 }

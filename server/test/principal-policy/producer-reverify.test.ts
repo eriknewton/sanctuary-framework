@@ -318,6 +318,10 @@ describe("reverifyEntryProducerSignature", () => {
     // Any 1-field tamper misses the cache and fails closed.
     const tampered = { ...details, seq: Number(details.seq) + 1 };
     expect(reverifyEntryProducerSignature(tampered, pubB64, undefined, "fortress:test").basis).toBe("producer_signed_rejected");
+
+    // Oversized malformed signature fields fail closed without entering the cache.
+    const oversizedSig = { ...details, [CASTLE_WALL_PRODUCER_SIG_DETAIL_KEY]: "x".repeat(100_000) };
+    expect(reverifyEntryProducerSignature(oversizedSig, pubB64, undefined, "fortress:test").basis).toBe("producer_signed_rejected");
   });
 });
 

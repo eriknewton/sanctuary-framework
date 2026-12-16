@@ -96,7 +96,7 @@ function setRoute(route) {
   // Tunability UX: entering the Policy surface loads the LIVE plain-English
   // policy from the operator-bearer-gated GET /api/policy/current. Fired
   // fire-and-forget; loadPolicyView rerenders when the view arrives.
-  if (route === "approvals") void loadPolicyView();
+  if (route === "approvals" || route === "policy") void loadPolicyView();
   // Machines probes on every entry, as the Fleet Switcher does on load, and
   // keeps its check age current while it shows.
   // After the new body is written, so the browser cannot re-clamp the old offset onto it.

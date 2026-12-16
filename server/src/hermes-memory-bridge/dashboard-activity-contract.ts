@@ -41,8 +41,12 @@ export interface HermesMemoryDashboardReader {
   read(opts?: { manualRetry?: boolean }): Promise<HermesMemoryActivityResponse>;
   inspectPassage?(opts: { fortressId: string; agentId: string; passageId: string }): Promise<HermesMemoryPassageInspectionResponse>;
 }
+/** Single-passage decryption route requires an explicit operator bearer token (never session/cookie). */
+export function isHermesMemoryPassageReadRoute(method: string, path: string): boolean {
+  return method === "GET" && path === POSTURE_HERMES_MEMORY_PASSAGE_PATH;
+}
 /** Only exact GET/HEAD reads are admitted by the operator credential gate. */
 export function isHermesMemoryPostureReadRoute(method: string, path: string): boolean {
-  if (method === "GET" && path === POSTURE_HERMES_MEMORY_PASSAGE_PATH) return true;
+  if (isHermesMemoryPassageReadRoute(method, path)) return true;
   return (method === "GET" || method === "HEAD") && path === POSTURE_HERMES_MEMORY_PATH;
 }
