@@ -16,10 +16,14 @@ async function fetchHermesMemoryEvidence(deadlineAt) {
   }
 }
 
+function memoryPassageCacheKey(fortressId, agentId, passageId) {
+  return (fortressId || "") + "|" + (agentId || "") + "|" + (passageId || "");
+}
+
 async function fetchHermesMemoryPassage(fortressId, agentId, passageId) {
-  if (!fortressId || !passageId) return;
+  if (!fortressId || !agentId || !passageId) return;
   const cache = state.evidence.hermesMemory.passageCache;
-  const key = fortressId + ":" + passageId;
+  const key = memoryPassageCacheKey(fortressId, agentId, passageId);
   if (cache[key] && (cache[key].loading || cache[key].status === "present" || cache[key].status === "absent")) return;
   cache[key] = { loading: true };
   renderMain();
@@ -45,7 +49,7 @@ function renderMemoryPassageInspectDrawer(row) {
   const cache = state.evidence.hermesMemory.passageCache || {};
   const pids = Array.isArray(row.passage_ids) ? row.passage_ids : [];
   const cards = pids.length ? pids.map(function (pid) {
-    const item = cache[(row.fortress_id || "") + ":" + pid];
+    const item = cache[memoryPassageCacheKey(row.fortress_id, row.agent_id, pid)];
     let bodyHtml;
     if (!item || item.loading) {
       bodyHtml = '<p class="muted">Decrypting and verifying Ed25519 passage provenance...</p>';

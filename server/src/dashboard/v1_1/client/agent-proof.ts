@@ -29,6 +29,17 @@ function agentProofEndsAt(row) {
     agentClock ? agentClock.server + SEAL_FRESHNESS_MAX_MS : NaN);
 }
 function agentProofCurrent(row) { return agentCurrent(row) && agentServerNow() < agentProofEndsAt(row); }
+function agentIdleWallEndsAt(home, row) {
+  if (!home || !row || row.enforcement_reason !== "no_recent_evidence" || (row.panel_state && row.panel_state !== "fresh")) return NaN;
+  const wall = home.castle_wall;
+  const avail = wall && wall.enforcement_availability;
+  const availAt = avail && avail.status === "live" && typeof avail.signed_captured_at === "string" ? parseEvidenceTimestamp(avail.signed_captured_at) : NaN;
+  const availWin = avail ? Number(avail.freshness_window_ms) : NaN;
+  if (!(wall && wall.arm_state === "armed" && wall.audit_integrity_ok === true && wall.castle_wall_provision !== "not_yet_walled" &&
+      wall.agent_evidence && wall.agent_evidence.signed === true &&
+      Number.isFinite(availAt) && Number.isFinite(availWin) && availWin > 0)) return NaN;
+  return Math.min(availAt + Math.min(availWin, SEAL_FRESHNESS_MAX_MS), agentClock ? agentClock.server + SEAL_FRESHNESS_MAX_MS : NaN);
+}
 // Paths, in order. Only the last one is green.
 //   posture not loaded, or a roster record whose roster read is not loaded -> has not loaded
 //   no posture row, no reason, or a reason outside the table               -> no reason this page knows
@@ -52,16 +63,11 @@ function agentVerdictNow(agent) {
   const listed = state.agents.find(function (a) { return a.agent_id === row.agent_id; });
   const protectable = ![agent, row].concat(listed || []).some(function (record) { return !AGENT_PROTECTABLE_STATES.includes(record.status); });
   let idleWallAt = NaN;
-  if (row.enforcement_reason === "no_recent_evidence" && protectable && (!row.panel_state || row.panel_state === "fresh")) {
-    const wall = home.castle_wall;
-    const avail = wall && wall.enforcement_availability;
-    const availAt = avail && avail.status === "live" && typeof avail.signed_captured_at === "string" ? parseEvidenceTimestamp(avail.signed_captured_at) : NaN;
-    const availWin = avail ? Number(avail.freshness_window_ms) : NaN;
+  if (protectable) {
+    const idleEnds = agentIdleWallEndsAt(home, row);
     const srvNow = agentServerNow();
-    if (wall && wall.arm_state === "armed" && wall.audit_integrity_ok === true && wall.castle_wall_provision !== "not_yet_walled" &&
-        wall.agent_evidence && wall.agent_evidence.signed === true &&
-        Number.isFinite(availAt) && Number.isFinite(availWin) && availWin > 0 && Number.isFinite(srvNow) &&
-        srvNow >= availAt && srvNow < availAt + Math.min(availWin, SEAL_FRESHNESS_MAX_MS)) {
+    const availAt = home.castle_wall && home.castle_wall.enforcement_availability ? parseEvidenceTimestamp(home.castle_wall.enforcement_availability.signed_captured_at) : NaN;
+    if (Number.isFinite(idleEnds) && Number.isFinite(srvNow) && srvNow >= availAt && srvNow < idleEnds) {
       idleWallAt = availAt;
     }
   }

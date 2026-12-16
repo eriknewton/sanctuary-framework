@@ -179,7 +179,7 @@ export function createHermesMemoryDashboardReader(options: HermesMemoryDashboard
   }): Promise<HermesMemoryPassageInspectionResponse> {
     const { fortressId, agentId, passageId } = opts;
     const ownerRef = agentId.startsWith("agent:") ? agentId.slice("agent:".length) : "";
-    if (!home || !isAbsolute(home) || !ID_GRAMMAR.test(fortressId) || !isSdwIdentifier(passageId) || !isSdwIdentifier(ownerRef)) {
+    if (!home || !isAbsolute(home) || !ID_GRAMMAR.test(fortressId) || !isSdwIdentifier(passageId) || !ID_GRAMMAR.test(ownerRef)) {
       return { status: "unavailable", fortress_id: fortressId, passage_id: passageId, reason: "invalid_parameters" };
     }
     let candidates: string[];

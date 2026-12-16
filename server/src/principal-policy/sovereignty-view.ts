@@ -38,6 +38,7 @@ export function buildSovereigntyView(wall: CastleWallPosture, configLoaded: bool
         ? {
             enforcement_availability: wall.enforcement_availability,
             ...(wall.agent_evidence?.signed === true ? { agent_evidence_signed: true } : {}),
+            ...(wall.castle_wall_provision !== undefined ? { castle_wall_provision: wall.castle_wall_provision } : {}),
           }
         : {}),
     },

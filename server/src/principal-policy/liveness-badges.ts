@@ -27,18 +27,23 @@ export interface LivenessBadge {
   detail: string;
 }
 
-function isPureUncommissionedWall(reasons: readonly string[], coverageReasons: readonly string[], agentUnconfigured: boolean): boolean {
-  const hasUnprovisionedCanary = reasons.includes("canary_unprovisioned");
-  const allowedWallReason = (r: string) =>
+function isUncommissionedReasonList(list: readonly string[], allowAgentUnmonitored: boolean): boolean {
+  const hasBothUncommissionedFlags = list.includes("commissioning_unproven") && list.includes("canary_unprovisioned");
+  return list.every(r =>
     r === "commissioning_unproven" ||
     r === "canary_unprovisioned" ||
     r === "observer_missing" ||
-    (hasUnprovisionedCanary && (r === "canary_failed" || r === "observation_invalid"));
+    (allowAgentUnmonitored && r === "agent_unmonitored") ||
+    (hasBothUncommissionedFlags && (r === "canary_failed" || r === "observation_invalid"))
+  );
+}
+
+function isPureUncommissionedWall(reasons: readonly string[], coverageReasons: readonly string[], agentUnconfigured: boolean): boolean {
   return (
     agentUnconfigured &&
     reasons.includes("commissioning_unproven") &&
-    reasons.every(allowedWallReason) &&
-    coverageReasons.every(r => allowedWallReason(r) || r === "agent_unmonitored")
+    isUncommissionedReasonList(reasons, false) &&
+    isUncommissionedReasonList(coverageReasons, true)
   );
 }
 
@@ -134,16 +139,19 @@ export function renderLivenessBadges(projection: LivenessVerdicts): string {
 /** Must match buildLivenessBadges/renderLivenessBadges above and the interpolation sites in posture-home-html.ts, posture-agent-html.ts and dashboard/v1_1/client.ts. */
 export const LIVENESS_BADGE_FN_SOURCE = String.raw`
 var livenessBadgeWords = ${JSON.stringify(LIVENESS_BADGE_WORDS)};
-function isPureUncommissionedWall(reasons, coverageReasons, agentUnconfigured) {
-  var hasUnprovisionedCanary = reasons.includes("canary_unprovisioned");
-  function allowedWallReason(r) {
+function isUncommissionedReasonList(list, allowAgentUnmonitored) {
+  var hasBoth = list.includes("commissioning_unproven") && list.includes("canary_unprovisioned");
+  return list.every(function(r) {
     return r === "commissioning_unproven" || r === "canary_unprovisioned" || r === "observer_missing" ||
-      (hasUnprovisionedCanary && (r === "canary_failed" || r === "observation_invalid"));
-  }
+      (allowAgentUnmonitored && r === "agent_unmonitored") ||
+      (hasBoth && (r === "canary_failed" || r === "observation_invalid"));
+  });
+}
+function isPureUncommissionedWall(reasons, coverageReasons, agentUnconfigured) {
   return agentUnconfigured &&
     reasons.includes("commissioning_unproven") &&
-    reasons.every(allowedWallReason) &&
-    coverageReasons.every(function(r) { return allowedWallReason(r) || r === "agent_unmonitored"; });
+    isUncommissionedReasonList(reasons, false) &&
+    isUncommissionedReasonList(coverageReasons, true);
 }
 function isPureUnsupportedWall(reasons) {
   return reasons.length > 0 && reasons.every(function(r) { return r === "unsupported_adapter"; });

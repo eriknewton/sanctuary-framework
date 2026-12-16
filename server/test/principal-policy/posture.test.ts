@@ -1410,6 +1410,16 @@ describe("liveness badges", () => {
       expect(faulted).toContain('class="pill amber tone-unverified"');
       expect(textOutsideTags(faulted)).toBe("Canary: Down");
     }
+
+    // Coverage reasons carrying canary_failed or observation_invalid without both uncommissioned flags still alarm.
+    const coverageFault = renderLivenessBadges({
+      wall: { state: "wall_DOWN", alarm: true, reasons: ["commissioning_unproven", "canary_unprovisioned"], cause: null },
+      agent: { state: "agent_UNMONITORED", alarm: true, reasons: ["agent_unmonitored"], cause: null },
+      coverage: { state: "coverage_UNAVAILABLE", alarm: true, reasons: ["canary_failed"], cause: null },
+      exit_code: 1,
+    } as any);
+    expect(coverageFault).toContain('class="pill amber tone-unverified"');
+    expect(textOutsideTags(coverageFault)).toBe("Canary: Down");
   });
   it("uses the alarm tone unless a known healthy state earns green (or unconfigured optional state is neutral)", async () => {
     const { LIVENESS_STATES } = await import("../../src/castle-wall/liveness/constants.js");

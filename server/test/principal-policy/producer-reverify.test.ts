@@ -322,6 +322,22 @@ describe("reverifyEntryProducerSignature", () => {
     // Oversized malformed signature fields fail closed without entering the cache.
     const oversizedSig = { ...details, [CASTLE_WALL_PRODUCER_SIG_DETAIL_KEY]: "x".repeat(100_000) };
     expect(reverifyEntryProducerSignature(oversizedSig, pubB64, undefined, "fortress:test").basis).toBe("producer_signed_rejected");
+
+    // Numeric boundary shifts (seq=12, ts=3 vs seq=1, ts=23) never collide in the cache key.
+    const sig12_3 = toBase64url(ed25519.sign(producerSigningBytes(canonical, 3, 12), priv));
+    const entry12_3 = {
+      ...details,
+      seq: 12,
+      [CASTLE_WALL_PRODUCER_CAPTURED_AT_MS_DETAIL_KEY]: 3,
+      [CASTLE_WALL_PRODUCER_SIG_DETAIL_KEY]: sig12_3,
+    };
+    expect(reverifyEntryProducerSignature(entry12_3, pubB64, undefined, "fortress:test").basis).toBe("producer_signed_verified");
+    const shifted1_23 = {
+      ...entry12_3,
+      seq: 1,
+      [CASTLE_WALL_PRODUCER_CAPTURED_AT_MS_DETAIL_KEY]: 23,
+    };
+    expect(reverifyEntryProducerSignature(shifted1_23, pubB64, undefined, "fortress:test").basis).toBe("producer_signed_rejected");
   });
 });
 

@@ -301,7 +301,9 @@ export function reverifyEntryProducerSignature(
     signatureB64url.length <= PRODUCER_REVERIFY_MAX_SIG_LEN &&
     eventCanonicalJson.length <= PRODUCER_REVERIFY_MAX_CANONICAL_LEN
   ) {
-    const cacheKey = `${pinnedProducerKeyB64url.length}:${pinnedProducerKeyB64url}|${keyId.length}:${keyId}|${seq}|${capturedAtUnixMs}|${signatureB64url.length}:${signatureB64url}|${eventCanonicalJson}`;
+    const seqStr = String(seq);
+    const capStr = String(capturedAtUnixMs);
+    const cacheKey = `${pinnedProducerKeyB64url.length}:${pinnedProducerKeyB64url}|${keyId.length}:${keyId}|${seqStr.length}:${seqStr}|${capStr.length}:${capStr}|${signatureB64url.length}:${signatureB64url}|${eventCanonicalJson.length}:${eventCanonicalJson}`;
     const cached = producerVerifyCache.get(cacheKey);
     if (cached !== undefined) {
       verifiedOk = cached;

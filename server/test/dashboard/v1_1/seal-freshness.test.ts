@@ -436,5 +436,9 @@ describe("v1.1 dashboard seal freshness", () => {
     delete withoutIntegrity.audit_integrity_ok;
     harness.state.posture.data = { live_enforcement: withoutIntegrity };
     expect(harness.deriveSeal().word).toBe("Attention");
+
+    // not_yet_walled provision claim never renders the seal Protected on idle availability.
+    harness.state.posture.data = { live_enforcement: { ...baseLive, castle_wall_provision: "not_yet_walled" } };
+    expect(harness.deriveSeal().word).toBe("Attention");
   });
 });

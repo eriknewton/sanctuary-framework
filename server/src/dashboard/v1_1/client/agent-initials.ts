@@ -255,9 +255,9 @@ async function loadAgentReach(agentId) {
       agentReachInFlight--;
       const next = agentReachPendingId;
       agentReachPendingId = null;
-      // setRoute clears this slot whenever the detail route closes, so a subject still pending here belongs to an open
-      // or opening detail page: an open from another route queues the read before its hashchange lands.
-      if (next && next === state.selectedAgentId) void loadAgentReach(next);
+      // setRoute clears this slot whenever the detail or policy route closes, so a subject still pending here belongs
+      // to an open detail page or active policy allowlist selection.
+      if (next && (next === state.selectedAgentId || (state.route === "policy" && next === state.agentReach.agentId))) void loadAgentReach(next);
     }
   })();
   try {

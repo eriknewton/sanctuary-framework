@@ -69,9 +69,9 @@ function setRoute(route) {
   if (route === "evidence") route = "activity";
   if (!Object.prototype.hasOwnProperty.call(ROUTE_RAIL_PARENT, route)) route = "posture";
   if (state.route !== route) clearExitRekey();
-  // A queued reach read belongs to the open detail route, never to a remembered selection; a cleared subject was
-  // never read, so its loading placeholder returns to unread rather than claiming a read in progress.
-  if (route !== "agent-detail") {
+  // A queued reach read belongs to the open detail or policy route, never to a remembered selection; a cleared subject
+  // was never read, so its loading placeholder returns to unread rather than claiming a read in progress.
+  if (route !== "agent-detail" && route !== "policy") {
     if (agentReachPendingId && state.agentReach.agentId === agentReachPendingId && state.agentReach.state === "state_LOADING") state.agentReach = { state: "state_UNREAD", agentId: null, data: null, readAt: 0 };
     agentReachPendingId = null;
   }
