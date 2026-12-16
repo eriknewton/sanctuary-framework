@@ -29,14 +29,14 @@ To compare the promises in two versions, run `git diff v<older> v<newer> -- COMM
 - Limit: `sanctuary protect` writes one exact version into your harness settings, and a newer version arrives only when you run `protect` again. Any program running as your user account can edit those settings.
 - Check it yourself: in your harness settings (for Claude Code, `~/.claude.json`), find `@sanctuary-framework/mcp-server@` and the version number after it.
 
-## C-02. Every 1.8 and 1.9 release carries a signature you can check yourself.
+## C-02. Every 1.8 release carries a signature you can check yourself.
 
-- Backed by: Installed package matches its signed release record (`sanctuary verify-release`)
-- Evidence: tests
+- Backed by: none yet
+- Evidence: stated
 - Enforced: release process
 - Holds on: the npm package `@sanctuary-framework/mcp-server`, releases 1.8.0 and later
 - Limit: One signing key, held by the project, signs every release. A valid signature shows the file is the one that key signed. It does not show independent review.
-- Check it yourself: run `sanctuary verify-release --version <version>` or `sanctuary verify-release --target <dir>` (Node.js `^22.22.2`, `^24.15.0`, or `>=26.0.0`), or follow "Verify Before You Trust" in `SECURITY.md` (`node scripts/verify-release-artifact.mjs --tarball <file> --manifest release-manifest.json --version <version> --expected-public-key <key>`).
+- Check it yourself: follow "Verify Before You Trust" in `SECURITY.md`; its npm package check ends with `node scripts/verify-release-artifact.mjs --tarball <file> --manifest release-manifest.json --version <version> --expected-public-key <key>`. From the first release that includes it, `sanctuary verify-release --target <dir>` runs the same check, plus npm provenance, against an install.
 
 ## C-03. In a recorded drill, Sanctuary made no network connection you did not ask for.
 
