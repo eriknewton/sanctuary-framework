@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Commitments changed
+
+- C-08 (correction): narrowed from the retired `sanctuary exit` unified exit bundle to the shipped separate export paths (`sanctuary audit-chain export`, `state_export`, and `sdw_export`), backed by `State envelope integrity / default verify-on-read` and `Tamper-evident audit chain`.
+
 ### Next Castle Wall Linux package (not in 0.1.0-1)
 
 - `sanctuary-linux policy-install`, `start` and `enable` refuse a policy whose `scope.agent_ids` entries are not the confined `uid-<agent uid>` form for the installed agent uid. An install carrying another form must re-sign its policy with the `uid-<uid>` form and reinstall it; `start` and `enable` refuse until then.

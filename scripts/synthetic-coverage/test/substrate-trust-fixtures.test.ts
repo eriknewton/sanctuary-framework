@@ -5,15 +5,15 @@ import "../fixtures/substrate-trust/local-state-and-did.js";
 import { listClaims } from "../registry.js";
 
 const substrateClaims = listClaims().filter((claim) =>
-  ["4", "5", "19", "20"].includes(claim.id),
+  ["4", "5", "17", "18"].includes(claim.id),
 );
 const fixtures = substrateClaims.flatMap((claim) =>
   claim.fixtures.map((fixture) => ({ claim, fixture })),
 );
 
 expect(substrateClaims.map((claim) => claim.id).sort()).toEqual([
-  "19",
-  "20",
+  "17",
+  "18",
   "4",
   "5",
 ]);

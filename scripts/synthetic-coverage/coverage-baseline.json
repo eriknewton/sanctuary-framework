@@ -153,22 +153,6 @@
     },
     {
       "assurance_row_id": "13",
-      "label": "Export / exit bundle",
-      "assurance_status": "not_implemented",
-      "fixtures_passed": 0,
-      "coverage_state": "not_implemented",
-      "passing_fixture_names": []
-    },
-    {
-      "assurance_row_id": "14",
-      "label": "Query anonymity (selective disclosure)",
-      "assurance_status": "not_implemented",
-      "fixtures_passed": 0,
-      "coverage_state": "not_implemented",
-      "passing_fixture_names": []
-    },
-    {
-      "assurance_row_id": "15",
       "label": "Context-gate single source of truth",
       "assurance_status": "proven",
       "fixtures_passed": 4,
@@ -181,7 +165,7 @@
       ]
     },
     {
-      "assurance_row_id": "16",
+      "assurance_row_id": "14",
       "label": "Proxy isolation: env (PR #267)",
       "assurance_status": "proven",
       "fixtures_passed": 3,
@@ -193,7 +177,7 @@
       ]
     },
     {
-      "assurance_row_id": "17",
+      "assurance_row_id": "15",
       "label": "Proxy SSE SSRF protection",
       "assurance_status": "proven",
       "fixtures_passed": 5,
@@ -207,7 +191,7 @@
       ]
     },
     {
-      "assurance_row_id": "18",
+      "assurance_row_id": "16",
       "label": "Dynamic proxy tool discovery",
       "assurance_status": "proven",
       "fixtures_passed": 4,
@@ -220,7 +204,7 @@
       ]
     },
     {
-      "assurance_row_id": "19",
+      "assurance_row_id": "17",
       "label": "did:key encoding (PR #268, base58btc compliant)",
       "assurance_status": "proven",
       "fixtures_passed": 3,
@@ -232,7 +216,7 @@
       ]
     },
     {
-      "assurance_row_id": "20",
+      "assurance_row_id": "18",
       "label": "Identity signing authority (PR #270, raw identity_sign Tier 1)",
       "assurance_status": "proven",
       "fixtures_passed": 5,
@@ -246,15 +230,7 @@
       ]
     },
     {
-      "assurance_row_id": "21",
-      "label": "Composition root review surface",
-      "assurance_status": "not_implemented",
-      "fixtures_passed": 0,
-      "coverage_state": "not_implemented",
-      "passing_fixture_names": []
-    },
-    {
-      "assurance_row_id": "22",
+      "assurance_row_id": "19",
       "label": "Hostile-guest containment: macOS box launcher jails uncooperative plugins (B2 inner-confinement, seccomp-deny-AF_VSOCK)",
       "assurance_status": "proven",
       "fixtures_passed": 8,
@@ -271,15 +247,7 @@
       ]
     },
     {
-      "assurance_row_id": "23",
-      "label": "Verifiable transparency checkpoint format and offline verifier",
-      "assurance_status": "not_implemented",
-      "fixtures_passed": 0,
-      "coverage_state": "not_implemented",
-      "passing_fixture_names": []
-    },
-    {
-      "assurance_row_id": "24",
+      "assurance_row_id": "20",
       "label": "Sovereign encrypted memory custody (Rung 1, candidate)",
       "assurance_status": "partial",
       "fixtures_passed": 0,
@@ -287,31 +255,7 @@
       "passing_fixture_names": []
     },
     {
-      "assurance_row_id": "25",
-      "label": "Signed model-catalog verification (Rung 2 S1, catalog v3)",
-      "assurance_status": "not_implemented",
-      "fixtures_passed": 0,
-      "coverage_state": "not_implemented",
-      "passing_fixture_names": []
-    },
-    {
-      "assurance_row_id": "26",
-      "label": "Fleet licensing and node-count enforcement (first paid tier)",
-      "assurance_status": "not_implemented",
-      "fixtures_passed": 0,
-      "coverage_state": "not_implemented",
-      "passing_fixture_names": []
-    },
-    {
-      "assurance_row_id": "27",
-      "label": "Signed model manifest verified at provisioning (Rung 2 activation)",
-      "assurance_status": "not_implemented",
-      "fixtures_passed": 0,
-      "coverage_state": "not_implemented",
-      "passing_fixture_names": []
-    },
-    {
-      "assurance_row_id": "28",
+      "assurance_row_id": "21",
       "label": "Credential surrogacy at the egress gate (agent is never issued a bound secret)",
       "assurance_status": "partial",
       "fixtures_passed": 0,
@@ -319,7 +263,7 @@
       "passing_fixture_names": []
     },
     {
-      "assurance_row_id": "29",
+      "assurance_row_id": "22",
       "label": "No unrequested network contact (observed by packet capture)",
       "assurance_status": "partial",
       "fixtures_passed": 0,
@@ -327,8 +271,16 @@
       "passing_fixture_names": []
     },
     {
-      "assurance_row_id": "30",
+      "assurance_row_id": "23",
       "label": "Installed package matches its signed release record (`sanctuary verify-release`)",
+      "assurance_status": "partial",
+      "fixtures_passed": 0,
+      "coverage_state": "no_fixture",
+      "passing_fixture_names": []
+    },
+    {
+      "assurance_row_id": "24",
+      "label": "Path B NIC-less macOS microVM containment (Virtualization.framework + virtio-vsock host gate)",
       "assurance_status": "partial",
       "fixtures_passed": 0,
       "coverage_state": "no_fixture",

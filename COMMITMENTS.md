@@ -83,14 +83,14 @@ To compare the promises in two versions, run `git diff v<older> v<newer> -- COMM
 - Limit: Some kinds of deletion can be caught only by checking a copy on another machine, and that independent check has not been run and published yet.
 - Check it yourself: `sanctuary audit-chain export --output chain.jsonl`, then `sanctuary audit-chain verify --input chain.jsonl --public-key <key>`, where `<key>` is your identity's public key from a copy you keep somewhere other than this machine (`sanctuary identity show` prints it). Without `--public-key`, signed checkpoints are reported as not verified. If a root daemon keeps its own record on this machine, the export needs `--operator-only`, and the check then covers only the operator record, not the daemon's.
 
-## C-08. You can take your data and leave.
+## C-08. You can export your stored state and audit record.
 
-- Backed by: Export / exit bundle
+- Backed by: State envelope integrity / default verify-on-read; Tamper-evident audit chain
 - Evidence: tests
 - Enforced: cooperative code
 - Holds on: Cross-platform server and CLI
-- Limit: The dashboard's export is not a complete exit bundle. An import does not yet report every entry it skips. State saved before a change of identity key may not carry across. Some memory held by the Sovereign Data Warehouse is not covered by exit yet.
-- Check it yourself: `sanctuary exit export --out ./exit-bundle`, then `sanctuary exit verify ./exit-bundle`
+- Limit: Encrypted state, SDW memory archives, and audit chains export separately rather than as a single unified exit bundle (which was retired in v1.9.0). An import does not yet report every entry it skips, and state saved before a change of identity key may not carry across without restoring the writer identity. Uninstalling Sanctuary leaves your `~/.sanctuary` directory in place.
+- Check it yourself: `sanctuary audit-chain export --output chain.jsonl`, plus the `state_export` and `sdw_export` MCP tools.
 
 ## C-09. On Ubuntu 24.04, an agent in its own account reaches only the destinations your signed policy allows.
 
