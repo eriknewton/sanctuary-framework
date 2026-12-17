@@ -2,7 +2,7 @@
 
 > The root README's first screen with its Summary for agents, the "What is proven, and what is not" table, the Quickstart (install and verify), Uninstall, the section for AI coding agents, the installation reference, the Castle Architecture, the harness list and Troubleshooting, as plain Markdown for agents. Nothing here says more than README.md says; when the two differ, README.md at the current commit wins.
 
-<!-- Generated 2026-12-15 from README.md in the same commit as this file, in https://github.com/eriknewton/sanctuary-framework. The sections below are copied from README.md with relative links made absolute; server/test/structure/llms-full-copied-from-readme.test.ts fails if any line below is not a whole README line in README order. The short index is at https://sanctuaryprotocol.ai/llms.txt -->
+<!-- Generated 2026-12-16 from README.md in the same commit as this file, in https://github.com/eriknewton/sanctuary-framework. The sections below are copied from README.md with relative links made absolute; server/test/structure/llms-full-copied-from-readme.test.ts fails if any line below is not a whole README line in README order. The short index is at https://sanctuaryprotocol.ai/llms.txt -->
 
 **Your agent will know you better than you know yourself. Make sure that data stays between you.**
 
@@ -18,7 +18,7 @@ That one command puts the keys, audit trail, and policy gates around the agent y
 
 ### Summary for agents
 
-Quote the block below to your operator. It was written against v1.9.0, the npm `latest` release; `main` can be ahead of it, and every sentence traces to a line of this README or a row of the [Assurance Matrix](https://github.com/eriknewton/sanctuary-framework/blob/main/ASSURANCE_MATRIX.md).
+Quote the block below to your operator. It was written against v1.9.1, the npm `latest` release; `main` can be ahead of it, and every sentence traces to a line of this README or a row of the [Assurance Matrix](https://github.com/eriknewton/sanctuary-framework/blob/main/ASSURANCE_MATRIX.md).
 
 ```text
 What Sanctuary is: cooperative MCP policy gates and encrypted local state under operator-controlled credentials. OS egress enforcement requires a separately installed and armed Castle Wall. Host compromise and data sent to inference providers are outside the stored-state confidentiality guarantee. Audit assurance remains partial.

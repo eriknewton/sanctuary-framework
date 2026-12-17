@@ -3,7 +3,7 @@
 This is the command-level reference behind the supported agent-guided flow. A
 normal operator should give a shell-capable agent the task and have it loop on
 `sanctuary install --profile full --harness hermes --json`; the operator should
-not have to execute this recipe. This reference targets Sanctuary `v1.9.0` and
+not have to execute this recipe. This reference targets Sanctuary `v1.9.1` and
 the `Sanctuary-CastleWall.app.zip` asset attached to that release after the
 signed macOS release build finishes.
 
@@ -23,7 +23,7 @@ The npm package installs the cooperative Sanctuary CLI, dashboard, keys, policy 
 Install the pinned CLI:
 
 ```bash
-npm install -g @sanctuary-framework/mcp-server@1.9.0
+npm install -g @sanctuary-framework/mcp-server@1.9.1
 ```
 
 Record the CLI's absolute path for the later commands that run through `sudo`:
@@ -56,15 +56,15 @@ Failure mode: this step does not install or arm the macOS wall. It prepares the 
 
 ## 2. Download and verify the Castle Wall app
 
-Download the `v1.9.0` release assets once the signed macOS build has been attached to the GitHub release:
+Download the `v1.9.1` release assets once the signed macOS build has been attached to the GitHub release:
 
 ```bash
 APP_ZIP="$HOME/Downloads/Sanctuary-CastleWall.app.zip"
 APP_SHA="$HOME/Downloads/Sanctuary-CastleWall.app.zip.sha256"
 curl -fL -o "$APP_ZIP" \
-  "https://github.com/eriknewton/sanctuary-framework/releases/download/v1.9.0/Sanctuary-CastleWall.app.zip"
+  "https://github.com/eriknewton/sanctuary-framework/releases/download/v1.9.1/Sanctuary-CastleWall.app.zip"
 curl -fL -o "$APP_SHA" \
-  "https://github.com/eriknewton/sanctuary-framework/releases/download/v1.9.0/Sanctuary-CastleWall.app.zip.sha256"
+  "https://github.com/eriknewton/sanctuary-framework/releases/download/v1.9.1/Sanctuary-CastleWall.app.zip.sha256"
 ```
 
 Verify the SHA-256 digest:
@@ -73,7 +73,7 @@ Verify the SHA-256 digest:
 (cd "$HOME/Downloads" && shasum -a 256 -c "$APP_SHA")
 ```
 
-Cross-check the first field of `$APP_SHA` (`01080f83a802f5eeccf0644db4a50d71a48aad37f601befddcd150a13b47ab97` for `v1.9.0`) against the GitHub release asset digest metadata on the `v1.9.0` release page and the `SHA-256` step of the matching `Castle Wall macOS Release Build` workflow run for tag `v1.9.0` (see `.github/RELEASING.md`). For historical `v1.8.4` installs only, `v1.8.4` did not attach a `.sha256` file and its expected `Sanctuary-CastleWall.app.zip` digest is `a19b71e8a5cb25070f8efff6df43cbb77c451da8b0f41bcb47680193553081c7` (which pairs only with `@sanctuary-framework/mcp-server@1.8.4`). If your digest differs, stop and discard the download.
+Cross-check the first field of `$APP_SHA` against the GitHub release asset digest metadata on the `v1.9.1` release page and the `SHA-256` step of the matching `Castle Wall macOS Release Build` workflow run for tag `v1.9.1` (see `.github/RELEASING.md`). For historical installs only, the expected `Sanctuary-CastleWall.app.zip` digest for `v1.9.0` is `01080f83a802f5eeccf0644db4a50d71a48aad37f601befddcd150a13b47ab97` (pairing with `@sanctuary-framework/mcp-server@1.9.0`), and `v1.8.4` did not attach a `.sha256` file and its expected digest is `a19b71e8a5cb25070f8efff6df43cbb77c451da8b0f41bcb47680193553081c7` (pairing only with `@sanctuary-framework/mcp-server@1.8.4`). If the downloaded digest differs from the `v1.9.1` release asset digest metadata or workflow `SHA-256` step, stop and discard the download.
 
 ## 3. Install and launch the app
 
@@ -178,7 +178,7 @@ On first install it also prints:
 Boot token minted: /Library/Application Support/Sanctuary/castle-wall-boot-token.bin (root-owned 0600).
 ```
 
-Failure mode: if the command cannot resolve the CLI path, reinstall with `npm install -g @sanctuary-framework/mcp-server@1.9.0` and confirm `command -v sanctuary` prints an absolute path. `sudo: sanctuary: command not found` means root's PATH cannot find the CLI even when your user PATH can. If bootstrap is accepted and the service does not stay running, inspect the two paths the command prints: `sudo launchctl print system/ai.sanctuaryprotocol.castle-wall.daemon` and `/var/log/castle-wall-daemon.err.log`.
+Failure mode: if the command cannot resolve the CLI path, reinstall with `npm install -g @sanctuary-framework/mcp-server@1.9.1` and confirm `command -v sanctuary` prints an absolute path. `sudo: sanctuary: command not found` means root's PATH cannot find the CLI even when your user PATH can. If bootstrap is accepted and the service does not stay running, inspect the two paths the command prints: `sudo launchctl print system/ai.sanctuaryprotocol.castle-wall.daemon` and `/var/log/castle-wall-daemon.err.log`.
 
 ## 7. Choose the protected agent UID
 
