@@ -2477,4 +2477,107 @@ describe("wrapper script surrogate placeholder export (live behavior, Linux-visi
       expect(h.refusal().observations.surrogate_file).toBe("not_regular");
     }),
   );
+
+  it("auto-exports loopback *_BASE_URL and NO_PROXY for provider placeholder keys while preserving existing *_BASE_URL overrides", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "surrogate-baseurl-wrapper-"));
+    try {
+      const shasum = writeSha256SumShim(dir);
+      const wrapper = join(dir, "release-exec-wrapper.sh");
+      writeFileSync(wrapper, renderLinuxVisibleWrapperScript(shasum));
+      chmodSync(wrapper, 0o755);
+
+      const uid = process.getuid ? process.getuid() : 0;
+      const hold = join(dir, `${uid}.release`);
+      const token = gateCredentialTokenPath(uid, dir);
+      const surrogatePath = gateSurrogatePlaceholderPath(uid, dir);
+      const refusalPath = join(dir, "agent-harness.release-refusal.log");
+      const show = join(dir, "show-base-urls.sh");
+      writeFileSync(
+        show,
+        [
+          "#!/bin/sh",
+          'printf "ANTHROPIC=%s\\n" "${ANTHROPIC_BASE_URL-unset}"',
+          'printf "OPENAI=%s\\n" "${OPENAI_BASE_URL-unset}"',
+          'printf "OPENROUTER=%s\\n" "${OPENROUTER_BASE_URL-unset}"',
+          'printf "GEMINI=%s\\n" "${GEMINI_BASE_URL-unset}"',
+          'printf "GOOGLE_GEMINI=%s\\n" "${GOOGLE_GEMINI_BASE_URL-unset}"',
+          'printf "NO_PROXY=%s\\n" "${NO_PROXY-unset}"',
+          'printf "no_proxy=%s\\n" "${no_proxy-unset}"',
+        ].join("\n") + "\n",
+      );
+      chmodSync(show, 0o755);
+
+      const argv = [show];
+      writeFileSync(
+        hold,
+        renderHarnessReleaseHoldFile({
+          generation_id: 7,
+          agent_uid: uid,
+          harness_label: AGENT_HARNESS_DAEMON_LABEL,
+          argv_digest: computeHarnessArgvDigest(argv),
+          boot_session_uuid: TEST_BOOT_SESSION_UUID,
+        }),
+      );
+      const secretHex = "ab".repeat(32);
+      writeFileSync(
+        token,
+        JSON.stringify({ version: 1, generation_id: 7, secret: secretHex }),
+      );
+      const bindings = [
+        minted("ANTHROPIC_API_KEY", 1),
+        minted("OPENAI_API_KEY", 2),
+        minted("OPENROUTER_API_KEY", 3),
+        minted("GEMINI_API_KEY", 4),
+      ];
+      writeFileSync(surrogatePath, renderSurrogatePlaceholderFile(7, bindings));
+
+      const r = await new Promise<{ code: number; stdout: string; stderr: string }>((resolveRun) => {
+        execFile(
+          "/bin/sh",
+          [
+            wrapper,
+            hold,
+            "7",
+            "49152",
+            token,
+            refusalPath,
+            GATE_PROXY_BASIC_USERNAME,
+            AGENT_HARNESS_DAEMON_LABEL,
+            "--",
+            ...argv,
+          ],
+          {
+            env: {
+              PATH: process.env.PATH ?? "/usr/bin:/bin",
+              OPENROUTER_BASE_URL: "https://custom-openrouter.internal/api/v1",
+              NO_PROXY: "corp.local",
+            },
+          },
+          (err, stdout, stderr) => {
+            const exitCode =
+              err && typeof (err as NodeJS.ErrnoException & { code?: number }).code === "number"
+                ? ((err as unknown as { code: number }).code)
+                : err
+                  ? 1
+                  : 0;
+            resolveRun({ code: exitCode, stdout, stderr });
+          },
+        );
+      });
+
+      expect(r.code).toBe(0);
+      const root = `http://127.0.0.1:49152/__sanctuary_upstream/t/7.${secretHex}`;
+      expect(r.stdout.trim().split("\n")).toEqual([
+        `ANTHROPIC=${root}/api.anthropic.com`,
+        `OPENAI=${root}/api.openai.com/v1`,
+        "OPENROUTER=https://custom-openrouter.internal/api/v1",
+        `GEMINI=${root}/generativelanguage.googleapis.com`,
+        `GOOGLE_GEMINI=${root}/generativelanguage.googleapis.com`,
+        "NO_PROXY=corp.local,127.0.0.1,localhost",
+        "no_proxy=127.0.0.1,localhost",
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

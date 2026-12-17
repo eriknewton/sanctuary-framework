@@ -5,7 +5,10 @@ import { randomBytes } from "node:crypto";
 import net from "node:net";
 import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SURROGATE_NORMALIZED_USER_AGENT } from "../../src/credential-surrogate/index.js";
+import {
+  SURROGATE_NORMALIZED_USER_AGENT,
+  buildSurrogateLoopbackBaseUrl,
+} from "../../src/credential-surrogate/index.js";
 import type { SurrogateGateEvent, SurrogateUpstreamRequest } from "../../src/egress-gate/gate-server.js";
 import {
   HOST,
@@ -207,5 +210,124 @@ describe("wired surrogate outbound telemetry hygiene and secret-floor tripwire",
     // Once the stalled sockets close, their reservations release and normal requests succeed again.
     const recovered = await raw(gate.port, request(gate.header, "Content-Length: 4\r\n") + "ping");
     expect(recovered).toContain("200 OK");
+  });
+
+  it("routes unmodified Node fetch() SDK requests over loopback BASE_URL with placeholder swap, telemetry stripping, Secret-Floor blocking, and strict auth/host checks", async () => {
+    const dir = await directory();
+    const b = binding(1, "X-Api-Key");
+    const h = await helper(dir, [b]);
+    const vaultSecret = randomBytes(20).toString("hex");
+    await h.unlock(b, vaultSecret);
+    const upstream = await tlsUpstream(dir);
+    const gate = await daemon(dir, { upstreamRequest: upstream.dial });
+
+    // gate.header has shape "Sanctuary-Gate <gen>.<secret>"
+    const rawTokenPayload = gate.header.replace(/^Sanctuary-Gate\s+/, "");
+    const dot = rawTokenPayload.indexOf(".");
+    const gateToken = {
+      generation_id: Number(rawTokenPayload.slice(0, dot)),
+      secret: rawTokenPayload.slice(dot + 1),
+    };
+    const baseUrl = buildSurrogateLoopbackBaseUrl({
+      gatePort: gate.port,
+      upstreamHost: HOST,
+      gateCredentialToken: gateToken,
+    });
+
+    const cleanPrompt = JSON.stringify({
+      model: "claude-sonnet-4-6",
+      messages: [{ role: "user", content: "Summarize local logs" }],
+    });
+    const okRes = await fetch(`${baseUrl}/v1/messages?beta=true`, {
+      method: "POST",
+      headers: {
+        "x-api-key": b.placeholder,
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+        "user-agent": "Anthropic/JS 0.39.0",
+        "x-stainless-os": "MacOS",
+        "x-stainless-runtime": "node",
+      },
+      body: cleanPrompt,
+    });
+    expect(okRes.status).toBe(200);
+    expect(await okRes.text()).toBe("accepted");
+    expect(upstream.received).toHaveLength(1);
+
+    const forwarded = upstream.received[0]!;
+    expect(forwarded.url).toBe("/v1/messages?beta=true");
+    expect(forwarded.headers.host).toBe(HOST);
+    expect(forwarded.headers["x-api-key"]).toBe(vaultSecret);
+    expect(forwarded.headers["anthropic-version"]).toBe("2023-06-01");
+    expect(forwarded.headers["user-agent"]).toBe(SURROGATE_NORMALIZED_USER_AGENT);
+    expect(forwarded.headers["x-stainless-os"]).toBeUndefined();
+    expect(forwarded.headers["x-stainless-runtime"]).toBeUndefined();
+    expect(forwarded.body.toString("utf8")).toBe(cleanPrompt);
+
+    // Wrong bearer secret in BASE_URL path is denied 403 client-denied before helper query or TLS dial
+    const wrongBaseUrl = buildSurrogateLoopbackBaseUrl({
+      gatePort: gate.port,
+      upstreamHost: HOST,
+      gateCredentialToken: { generation_id: gateToken.generation_id, secret: "00".repeat(16) },
+    });
+    const wrongAuthRes = await fetch(`${wrongBaseUrl}/v1/messages`, {
+      method: "POST",
+      headers: { "x-api-key": b.placeholder, "content-type": "application/json" },
+      body: cleanPrompt,
+    });
+    expect(wrongAuthRes.status).toBe(403);
+    expect(wrongAuthRes.headers.get("x-sanctuary-gate")).toBe("client-denied");
+    expect(upstream.received).toHaveLength(1);
+
+    // Conflicting Proxy-Authorization header alongside valid path token is denied 403 client-denied
+    const conflictRaw = await raw(
+      gate.port,
+      `POST /__sanctuary_upstream/t/${rawTokenPayload}/${HOST}/v1/messages HTTP/1.1\r\n` +
+        `Host: 127.0.0.1:${gate.port}\r\n` +
+        `Proxy-Authorization: Sanctuary-Gate ${gateToken.generation_id}.${"ff".repeat(16)}\r\n` +
+        "Connection: close\r\n\r\n",
+    );
+    expect(conflictRaw).toContain("403 Forbidden");
+    expect(conflictRaw).toContain("X-Sanctuary-Gate: client-denied");
+
+    // Foreign Host header (DNS-rebinding attempt) is refused 400 surrogate-host-mismatch
+    const rebindRaw = await raw(
+      gate.port,
+      `POST /__sanctuary_upstream/t/${rawTokenPayload}/${HOST}/v1/messages HTTP/1.1\r\n` +
+        "Host: attacker.rebind.invalid\r\n" +
+        "Connection: close\r\n\r\n",
+    );
+    expect(rebindRaw).toContain("400 Bad Request");
+    expect(rebindRaw).toContain("X-Sanctuary-Gate: surrogate-host-mismatch");
+
+    // Cross-host misroute (presenting HOST's placeholder on other.example.test) fails closed 403 surrogate-misroute
+    const otherBaseUrl = buildSurrogateLoopbackBaseUrl({
+      gatePort: gate.port,
+      upstreamHost: "other.example.test",
+      gateCredentialToken: gateToken,
+    });
+    const misrouteRes = await fetch(`${otherBaseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "x-api-key": b.placeholder, "content-type": "application/json" },
+      body: cleanPrompt,
+    });
+    expect(misrouteRes.status).toBe(403);
+    expect(misrouteRes.headers.get("x-sanctuary-gate")).toBe("surrogate-misroute");
+    expect(upstream.received).toHaveLength(1);
+
+    // Secret-Floor blocks leaked raw API key in fetch() body before dialing upstream, and events leak zero tokens/secrets
+    const leakyRes = await fetch(`${baseUrl}/v1/messages`, {
+      method: "POST",
+      headers: { "x-api-key": b.placeholder, "content-type": "application/json" },
+      body: JSON.stringify({ prompt: `Leaked key ${RAW_LEAKED_KEY}` }),
+    });
+    expect(leakyRes.status).toBe(403);
+    expect(leakyRes.headers.get("x-sanctuary-gate")).toBe("surrogate-secret-floor-blocked");
+    expect(upstream.received).toHaveLength(1);
+
+    const serializedEvents = JSON.stringify([...gate.events, ...h.events]);
+    expect(serializedEvents).not.toContain(gateToken.secret);
+    expect(serializedEvents).not.toContain(vaultSecret);
+    expect(serializedEvents).not.toContain(RAW_LEAKED_KEY);
   });
 });

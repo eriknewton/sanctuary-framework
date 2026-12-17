@@ -22,6 +22,8 @@ import {
   parseSurrogateForwardTarget, reconcileSurrogateHost, checkSurrogateRawHeaders,
   scanSurrogateRequest, surrogateContentLength, buildSurrogateUpstreamHeaders, isSurrogateQueryLocation,
   isSurrogateIdentityContentEncoding, scanSurrogateOutboundSecrets, scanSurrogateRequestSecrets,
+  extractSurrogateLoopbackPathAuth, isSurrogateLoopbackRequestLine,
+  parseSurrogateLoopbackUrl, reconcileSurrogateLoopbackHost, resolveSurrogateForwardAuthorityForEvent,
   SurrogateEchoScanner, SURROGATE_ECHO_BLOCKED,
   type SurrogateEchoCause, type SurrogateEchoCode,
   type SurrogateCorrelationId, type SurrogateRefusal,
@@ -197,20 +199,10 @@ export interface ExclusiveEgressGateOptions {
    */
   clientAuth?: GateClientAuthenticator;
   /**
-   * Whether concurrent CONNECTs share ONE in-flight liveness probe (Slice 5
-   * S5-3; Codex F4 fix-round). Keyed off the probe's EXPLICIT
-   * {@link GateLivenessProbe.coalescing} discriminator, never inferred. For a
-   * coalescing-safe (or undeclared, i.e. legacy pfctl-backed) probe the
-   * default is `true`, bounding pfctl subprocess amplification -- including a
-   * future pfctl-backed probe that also declares a `binding`. For a
-   * `coalescing: "forbidden"` probe (the subprocess-free oracle probe) the
-   * CONSTRUCTOR enforces per-CONNECT liveness: omitting this option
-   * auto-disables single-flight, and `true` is REFUSED at construction (a
-   * shared in-flight green would let a CONNECT arriving after a flush read
-   * stale liveness -- the post-flush shared-green window; there is no
-   * amplification cost to lose). This is a construction guard, not a caller
-   * obligation: the S5-6 wiring constructs with `createOracleLivenessProbe`
-   * and simply omits this option.
+   * Whether concurrent CONNECTs share one in-flight liveness probe (Slice 5 S5-3).
+   * Keyed off {@link GateLivenessProbe.coalescing}: defaults to `true` for
+   * coalescing-safe probes and auto-disables (refusing `true` at construction)
+   * when `coalescing: "forbidden"` (`createOracleLivenessProbe`).
    */
   singleFlightLiveness?: boolean;
   /** Event sink for audit/posture wiring. */
@@ -234,37 +226,15 @@ export interface ExclusiveEgressGateHandle {
  * tests can drive it on an ephemeral port.
  */
 export function createExclusiveEgressGate(options: ExclusiveEgressGateOptions): http.Server {
-  // CHOKEPOINT: CAPTURE EVERY CONSUMED DEPENDENCY AT CONSTRUCTION (Codex round-5).
-  // The gate must never re-dereference the caller-owned `options` object at
-  // runtime -- otherwise a caller mutating its own `options` after construction
-  // (swapping `clientAuth`/`livenessProbe`/`rules`, or mutating `policy`) would
-  // change what the gate ENFORCES while the construction guards already passed
-  // against the original -- the advertised-vs-enforced divergence class, one
-  // level up from the individual objects. Everything below (guards AND the
-  // per-CONNECT handlers) reads these frozen/captured locals ONLY; `options` is
-  // never touched again. `policy` is a FROZEN COPY (so even field mutation on the
-  // caller's policy cannot change the gate); the authenticator and oracle probe
-  // are themselves frozen at their factories, so capturing the reference is
-  // sufficient for those.
+  // CHOKEPOINT: capture frozen copies and bound methods at construction so
+  // caller post-construction mutation or method reassignment cannot alter runtime enforcement.
   const policy = Object.freeze({
     agent_uid: options.policy.agent_uid,
     gate_port: options.policy.gate_port,
   });
   const clientAuth = options.clientAuth;
   const livenessProbe = options.livenessProbe;
-  // BIND injected-op METHODS once at construction (Codex round-7). Runtime must
-  // never re-read `obj.method` off a caller-held object, or a caller could
-  // reassign `.check`/`.run`/`.resolve` after construction and flip enforcement
-  // (503->200, fake a peer uid, redirect resolution). Binding captures the
-  // method as it was at construction; a later property swap on the caller's
-  // object cannot reach the gate. (What an injected method closes over is the
-  // injector's own behavior -- the injector is trusted TCB by construction; this
-  // closes the REASSIGNMENT vector, which is the accidental/aliasing one.)
   const probeCheck = livenessProbe.check.bind(livenessProbe);
-  // Bind the authenticator's method too (uniform with the other injected ops),
-  // so the discipline "runtime never re-reads obj.method" holds independently of
-  // the factory freeze -- even a hand-rolled unfrozen authenticator cannot have
-  // its `.authorize` swapped after construction.
   const clientAuthorize = clientAuth ? clientAuth.authorize.bind(clientAuth) : undefined;
   const boundPeerRunner: PeerCommandRunner | undefined = options.peerRunner
     ? Object.freeze({ run: options.peerRunner.run.bind(options.peerRunner) })
@@ -462,7 +432,11 @@ export function createExclusiveEgressGate(options: ExclusiveEgressGateOptions): 
     if (request.socket.destroyed) return;
     if (activeForward.has(request.socket)) {
       // Destroy rather than queue a refusal behind a streaming response: queued refusals are also retained state.
-      onEvent?.({ kind: "surrogate_denied", authority: parseSurrogateForwardTarget(request.url ?? "")?.authority ?? "",
+      const rejectedUrl = request.url ?? "";
+      const rejectedAuthority =
+        parseSurrogateForwardTarget(rejectedUrl)?.authority ||
+        resolveSurrogateForwardAuthorityForEvent(rejectedUrl, policy.gate_port);
+      onEvent?.({ kind: "surrogate_denied", authority: rejectedAuthority,
         code: "limit", reason: "limit", status: 403, requestBytes: 0, responseBytes: 0 });
       request.socket.destroy();
       return;
@@ -512,7 +486,7 @@ export function createExclusiveEgressGate(options: ExclusiveEgressGateOptions): 
           line += String.fromCharCode(chunk[offset]!);
           if (!line.endsWith("\r\n")) continue;
           if (firstLine) {
-            provenance.forward = /^[A-Z]+ http:\/\//i.test(line);
+            provenance.forward = /^[A-Z]+ http:\/\//i.test(line) || isSurrogateLoopbackRequestLine(line);
             firstLine = false;
             if (/^CONNECT /i.test(line)) phase = "STOP";
           } else if (line === "\r\n") {
@@ -645,17 +619,36 @@ export function createExclusiveEgressGate(options: ExclusiveEgressGateOptions): 
       if (stopped()) return;
       const peer = await resolvePeerForAuth(request.socket, boundPeerRunner);
       if (stopped()) return;
-      if (!(await clientAuthorize!({ credentialHeader: request.headers["proxy-authorization"], peer })).allow) return refuse("client_denied");
+      const rawUrl = request.url ?? "";
+      const loopbackAuth = extractSurrogateLoopbackPathAuth(rawUrl, policy.gate_port);
+      const headerCred = request.headers["proxy-authorization"];
+      if (loopbackAuth.kind === "path_credential") {
+        if (!(await clientAuthorize!({ credentialHeader: loopbackAuth.credentialHeader, peer })).allow) {
+          return refuse("client_denied");
+        }
+        if (headerCred !== undefined) {
+          if (!(await clientAuthorize!({ credentialHeader: headerCred, peer })).allow) {
+            return refuse("client_denied");
+          }
+        }
+      } else if (!(await clientAuthorize!({ credentialHeader: headerCred, peer })).allow) {
+        return refuse("client_denied");
+      }
       if (stopped()) return;
       if (forwardUnavailable) return refuse(forwardUnavailable);
       state = "PARSE";
-      const target = parseSurrogateForwardTarget(request.url ?? "");
+      const parsedLoopback = parseSurrogateLoopbackUrl(rawUrl, policy.gate_port);
+      const isLoopbackRoute = parsedLoopback !== "not_loopback";
+      const target = isLoopbackRoute ? parsedLoopback?.target ?? null : parseSurrogateForwardTarget(rawUrl);
       if (!target) return refuse("invalid_target");
       authority = target.authority;
       const rawRefusal = checkSurrogateRawHeaders(request.rawHeaders);
       if (rawRefusal) return refuse(rawRefusal);
-      if (!reconcileSurrogateHost(target.host, request.headers.host)) return refuse("host_mismatch");
-      const occurrences = scanSurrogateRequest(request.url ?? "", request.headers);
+      const hostAligned = isLoopbackRoute
+        ? reconcileSurrogateLoopbackHost(request.headers.host, policy.gate_port)
+        : reconcileSurrogateHost(target.host, request.headers.host);
+      if (!hostAligned) return refuse("host_mismatch");
+      const occurrences = scanSurrogateRequest(isLoopbackRoute ? target.path : rawUrl, request.headers);
       // Count before admission: an over-cap request creates no query and no queue.
       if (!occurrences) return refuse("limit");
       if (!occurrences.length && !destinations.has(authority)) {
