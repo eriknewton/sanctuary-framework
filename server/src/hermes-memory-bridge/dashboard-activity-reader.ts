@@ -4,6 +4,7 @@ import { IdentityManager } from "../cognitive/tools.js";
 import { unlockExistingMasterReadOnly } from "../core/master-custody.js";
 import type { AuditLog } from "../operational/audit-log.js";
 import { createOwnerAuditReader } from "../operational/owner-audit-reader.js";
+import { fortressIdFromStoragePath } from "../paths.js";
 import {
   HERMES_INSERT_INTENT_KEY,
   HERMES_INSERT_INTENT_NAMESPACE,
@@ -236,10 +237,11 @@ export function createHermesMemoryDashboardReader(options: HermesMemoryDashboard
         return { status: "indeterminate", fortress_id: fortressId, passage_id: passageId, reason: "identity_unavailable" };
       }
       const adapterHolder: { current?: SdwMemoryBackendAdapter } = {};
+      // Must match process-shell.ts and cli/hermes-memory.ts: SDW AEAD binds the canonical storage-path digest, not the folder basename.
       const composed = await composeHermesMemoryAdapterOptions({
         storage: readonlyStorage,
         masterKey,
-        fortressId,
+        fortressId: fortressIdFromStoragePath(path),
         ownerRef,
         identityManager: identities,
         scanForeignDependencies: async (did, fingerprint) => {

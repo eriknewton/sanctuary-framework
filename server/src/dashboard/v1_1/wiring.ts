@@ -1,4 +1,4 @@
-import { fortressOwnerLabel } from "../../paths.js";
+import { fortressIdFromStoragePath, fortressOwnerLabel } from "../../paths.js";
 /**
  * v1.1 Server Wiring (v1.1.1 hotfix; agent-registry persistence in v1.1.5)
  *
@@ -32,7 +32,6 @@ import { fortressOwnerLabel } from "../../paths.js";
  */
 
 import type { ConstructionWork } from "../construction-work.js";
-import { createHash, } from "node:crypto";
 
 import { type SanctuaryConfig } from "../../config.js";
 import type { AuditLog } from "../../operational/audit-log.js";
@@ -286,7 +285,4 @@ export function buildV11Bindings(
   };
 }
 
-export function fortressIdFromStoragePath(storagePath: string): string {
-  const digest = createHash("sha256").update(storagePath).digest("hex");
-  return `fortress-${digest.slice(0, 16)}`;
-}
+export { fortressIdFromStoragePath };

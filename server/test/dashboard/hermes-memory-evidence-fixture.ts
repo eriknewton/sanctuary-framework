@@ -15,7 +15,7 @@ import { AuditForwarder } from "../../src/hermes-memory-bridge/process-shell.js"
 import { parsePublicFrame, type NodeToRelayInput } from "../../src/hermes-memory-bridge/envelopes.js";
 import { SdwMemoryBackendAdapter } from "../../src/sdw/adapters/sdw-memory-backend.js";
 import { DashboardApprovalChannel } from "../../src/principal-policy/dashboard.js";
-import { buildV11Bindings } from "../../src/dashboard/v1_1/wiring.js";
+import { buildV11Bindings, fortressIdFromStoragePath } from "../../src/dashboard/v1_1/wiring.js";
 import { ConstructionWork } from "../../src/dashboard/construction-work.js";
 import { MemoryStorage } from "../../src/storage/memory.js";
 import { bindWithRetry, randomTestPort } from "../util/port-collision-retry.js";
@@ -67,10 +67,11 @@ export async function memoryFixture(input: { home?: string; fortressId?: string 
   await identities.load();
   const { storedIdentity } = createIdentity("hermes memory fixture", derivePurposeKey(custody.masterKey, "identity-encryption"), "passphrase");
   await identities.save(storedIdentity);
+  const canonicalFortress = await realpath(fortress);
   const composed = await composeHermesMemoryAdapterOptions({
     storage,
     masterKey: custody.masterKey,
-    fortressId,
+    fortressId: fortressIdFromStoragePath(canonicalFortress),
     ownerRef: AGENT,
     identityManager: identities,
     scanForeignDependencies: async (did, fingerprint) => adapter.scanForeignSignerDependencies(did, fingerprint),
