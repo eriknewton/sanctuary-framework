@@ -382,8 +382,8 @@ function runCensus(): CensusResult {
   return result;
 }
 
-// 36 = the 33 post-Wave-1B formatter sites plus 3 castle-wall-microvm.ts sites.
-const EXPECTED_FORMATTER_SITES = 36;
+// 37 = the 33 post-Wave-1B formatter sites plus 4 castle-wall-microvm.ts sites.
+const EXPECTED_FORMATTER_SITES = 37;
 
 describe("source census: refusal strings route argv tokens through the formatter", () => {
   const census = runCensus();
