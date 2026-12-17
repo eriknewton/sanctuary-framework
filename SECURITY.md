@@ -54,7 +54,7 @@ reporting an issue you cannot reproduce on it.
 
 | Version | Supported |
 |---|---|
-| `1.9.x` (npm `latest`, currently `1.9.0`) | :white_check_mark: |
+| `1.9.x` (npm `latest`, currently `1.9.1`) | :white_check_mark: |
 | `< 1.9` | :x: |
 
 The npm `latest` dist-tag is the authoritative pointer to the currently

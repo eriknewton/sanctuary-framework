@@ -6,10 +6,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
-### Commitments changed
-
-- C-08 (correction): narrowed from the retired `sanctuary exit` unified exit bundle to the shipped separate export paths (`sanctuary audit-chain export`, `state_export`, and `sdw_export`), backed by `State envelope integrity / default verify-on-read` and `Tamper-evident audit chain`.
-
 ### Next Castle Wall Linux package (not in 0.1.0-1)
 
 - `sanctuary-linux policy-install`, `start` and `enable` refuse a policy whose `scope.agent_ids` entries are not the confined `uid-<agent uid>` form for the installed agent uid. An install carrying another form must re-sign its policy with the `uid-<uid>` form and reinstall it; `start` and `enable` refuse until then.
@@ -17,6 +13,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### `@sanctuary-framework/quickstart` 0.2.0 (separate npm package, not in this release)
 
 - `@sanctuary-framework/quickstart` 0.2.0: publishing is opt-in. In a terminal it shows the destination and the exact request body and asks `[y/N]` (default No); `--publish` publishes without asking, `--no-publish` never publishes, and a run without a terminal does not publish unless `--publish` is given. The local identity exists before the publish decision in every case. A saved identity in `~/.sanctuary/quickstart-identity.json` is reused and never rewritten; `--new-identity` mints a fresh one after copying the old file to a backup.
+
+## [1.9.1] - 2026-12-16
+
+Stable release on npm's `latest` channel (`@sanctuary-framework/mcp-server@1.9.1`), streamlining the local operator console, adding operator-authenticated Agent Memory passage inspection, adding forward-mode Credential Surrogate outbound SDK telemetry-header stripping and fail-closed Secret-Floor body screening, landing the software-tested Path B NIC-less macOS `Virtualization.framework` microVM containment lane, and aligning public site and Assurance Matrix documentation with shipped scope. No claim goes beyond the bounded rows of the [Assurance Matrix](ASSURANCE_MATRIX.md).
+
+### Commitments changed
+
+- C-08 (correction): narrowed from the retired `sanctuary exit` unified exit bundle to the shipped separate export paths (`sanctuary audit-chain export`, `state_export`, and `sdw_export`), backed by `State envelope integrity / default verify-on-read` and `Tamper-evident audit chain`.
+
+### Operator console, idle-wall liveness, and Agent Memory passage inspection
+
+- **Console surface cleanup and `producer-reverify` memoization.** Removed retired tabs and unwired rows (`Machines`, `Ownerless`, `At risk`, unwired `Enforcement` rows, `Query privacy`, `All time`, and `deployment/mode: unavailable` chips), moved the Theme toggle into Settings, surfaced unwrapped harnesses detected on disk so `Agents` counts reconcile, and cached Ed25519 `producer-reverify` results by record digest so warm `/api/posture/home` reads complete in milliseconds across multi-thousand-checkpoint audit chains.
+- **Idle-wall protection liveness and Agent Memory inspect drawer.** Preserved green `Protected` status while the armed Castle Wall extension is actively enforcing during idle agent periods (displaying the last evidence timestamp and neutral `Canary: Not provisioned` status on uncommissioned hosts), generalized the Evidence memory section to **Agent Memory**, and added operator-bearer-authenticated read-only passage decryption and Ed25519 provenance verification (`GET /api/posture/hermes-memory/passage`, deriving canonical `fortressIdFromStoragePath`) so clicking a stored memory row displays its passage text without mutating vault bytes.
+
+### Credential Surrogate, Path B microVM lane, and runtime hygiene
+
+- **Forward-mode Credential Surrogate outbound hygiene (`partial` on macOS).** Added SDK telemetry-header stripping (`x-stainless-*`, `anthropic-client-*`, `openai-organization`, `openai-project`, `x-client-*`, `x-telemetry-*`), SDK `User-Agent` normalization, and fail-closed Secret-Floor (`SECRETS_FLOOR_VERSION = 2026-12-15.ym-olympus-v2.1`) and Gazetteer screening on unswapped targets, headers, and bounded identity-coded JSON request bodies routed through the local Credential Surrogate.
+- **Path B NIC-less macOS microVM containment software lane (`proven (tests)`).** Added the `Virtualization.framework` NIC-less Linux microVM launcher, single host `virtio-vsock` gate, and guest `seccomp-deny-AF_VSOCK` plan (`docs/castle-wall-macos-microvm.md`); live signed-guest operational drills remain pending.
+- **Runtime and documentation hygiene.** Decomposed `operational/audit-log.ts` into focused `operational/audit/*` submodules, fixed Linux `dash` `ulimit -c 0` `RLIMIT_CORE` `EINVAL` handling in process containment, recorded the clean-Mac `1.9.0` `verify-release` audit record (`docs/audit/verify-release-macos-2026-12-15.md`), and pruned retired tombstones from `ASSURANCE_MATRIX.md`, `docs/.well-known/product-facts.json`, and `sanctuaryprotocol.ai`.
 
 ## [1.9.0] - 2026-12-14
 
