@@ -193,6 +193,17 @@ function validateUpstreamDnsHost(rawHost: string): string | null {
   return host;
 }
 
+function hasUnsafeUpstreamPathEncodingOrTraversal(pathname: string): boolean {
+  if (!pathname.startsWith("/") || pathname.startsWith("//")) return true;
+  if (/%00|%2f|%5c/i.test(pathname)) return true;
+  for (const segment of pathname.split("/")) {
+    if (segment.length === 0) continue;
+    const normalized = segment.replace(/%2e/gi, ".");
+    if (normalized === "." || normalized === "..") return true;
+  }
+  return false;
+}
+
 /**
  * Parse a loopback `/__sanctuary_upstream/<t|h>/...` URL into its canonical
  * upstream HTTPS target (`<host>:443` and stripped `<path>`), or `null` when
@@ -242,7 +253,7 @@ export function parseSurrogateLoopbackUrl(
   const rawHost = hostSlash >= 0 ? hostAndPath.slice(0, hostSlash) : hostAndPath;
   const rawUpstreamPath = hostSlash >= 0 ? hostAndPath.slice(hostSlash) : "/";
   const host = validateUpstreamDnsHost(rawHost);
-  if (host === null) return null;
+  if (host === null || hasUnsafeUpstreamPathEncodingOrTraversal(rawUpstreamPath)) return null;
 
   return {
     mode,
@@ -313,8 +324,11 @@ export function buildSurrogateLoopbackBaseUrl(input: BuildSurrogateLoopbackBaseU
   }
   let normalizedBasePath = "";
   if (input.basePath !== undefined && input.basePath !== "" && input.basePath !== "/") {
-    // eslint-disable-next-line no-control-regex
-    if (!input.basePath.startsWith("/") || /[\s\\?#\x00-\x1f\x7f]/.test(input.basePath)) {
+    if (
+      // eslint-disable-next-line no-control-regex
+      /[\s\\?#\x00-\x1f\x7f]/.test(input.basePath) ||
+      hasUnsafeUpstreamPathEncodingOrTraversal(input.basePath)
+    ) {
       throw new Error(`Invalid surrogate basePath: ${input.basePath}`);
     }
     normalizedBasePath = input.basePath.replace(/\/+$/, "");

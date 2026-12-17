@@ -83,6 +83,7 @@ import type {
   GateClientDenyReason,
   GatePeerResolution,
 } from "./gate-client-auth.js";
+import { reconcileLoopbackGateCredentialHeaders } from "./gate-credential.js";
 
 /** The loopback address the gate binds. Never configurable wider. */
 export const GATE_BIND_HOST = "127.0.0.1";
@@ -621,17 +622,16 @@ export function createExclusiveEgressGate(options: ExclusiveEgressGateOptions): 
       if (stopped()) return;
       const rawUrl = request.url ?? "";
       const loopbackAuth = extractSurrogateLoopbackPathAuth(rawUrl, policy.gate_port);
-      const headerCred = request.headers["proxy-authorization"];
+      let effectiveCred: string | string[] | undefined = request.headers["proxy-authorization"];
       if (loopbackAuth.kind === "path_credential") {
-        if (!(await clientAuthorize!({ credentialHeader: loopbackAuth.credentialHeader, peer })).allow) {
-          return refuse("client_denied");
-        }
-        if (headerCred !== undefined) {
-          if (!(await clientAuthorize!({ credentialHeader: headerCred, peer })).allow) {
-            return refuse("client_denied");
-          }
-        }
-      } else if (!(await clientAuthorize!({ credentialHeader: headerCred, peer })).allow) {
+        const reconciled = reconcileLoopbackGateCredentialHeaders(
+          loopbackAuth.credentialHeader,
+          effectiveCred,
+        );
+        if (reconciled === null) return refuse("client_denied");
+        effectiveCred = reconciled;
+      }
+      if (!(await clientAuthorize!({ credentialHeader: effectiveCred, peer })).allow) {
         return refuse("client_denied");
       }
       if (stopped()) return;

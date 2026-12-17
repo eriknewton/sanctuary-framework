@@ -105,9 +105,23 @@ describe("surrogate forward pure functions", () => {
       `/__sanctuary_upstream/t/7.${secret}/api.anthropic.com:8443/v1`,
       `/__sanctuary_upstream/t/7.${secret}/api.anthropic.com/v1#frag`,
       `/__sanctuary_upstream/t/7.${secret}/api.anthropic.com\\evil/v1`,
+      `/__sanctuary_upstream/t/7.${secret}/api.anthropic.com/v1/../admin`,
+      `/__sanctuary_upstream/t/7.${secret}/api.anthropic.com/v1/%2e%2e/admin`,
+      `/__sanctuary_upstream/t/7.${secret}/api.anthropic.com/v1/%00`,
+      `/__sanctuary_upstream/t/7.${secret}/api.anthropic.com//other.example.test/x`,
       `http://127.0.0.1:9999/__sanctuary_upstream/t/7.${secret}/api.anthropic.com/v1`,
     ]) {
       expect(parseSurrogateLoopbackUrl(bad, 49152)).toBeNull();
+    }
+
+    for (const badBasePath of ["/../other.example.test/v1", "/%2e%2e/v1", "//other/v1", "/v1/%00"]) {
+      expect(() =>
+        buildSurrogateLoopbackBaseUrl({
+          gatePort: 49152,
+          upstreamHost: "api.anthropic.com",
+          basePath: badBasePath,
+        }),
+      ).toThrow(/Invalid surrogate basePath/);
     }
 
     expect(reconcileSurrogateLoopbackHost("127.0.0.1:49152", 49152)).toBe(true);
