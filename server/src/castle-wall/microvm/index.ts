@@ -40,5 +40,21 @@ export {
   assertSecureSocketPathAncestors,
   type MicrovmCustomSyscallHandler,
   type MicrovmHostGateOptions,
+  type MicrovmPolicyReloadResult,
   type MicrovmRoleTokens,
+  type MicrovmSignedPolicyHostGateOptions,
 } from "./host-gate.js";
+
+export {
+  MAX_MICROVM_MANIFEST_BYTES,
+  MAX_MICROVM_RULE_FILE_BYTES,
+  createDurableMicrovmJsonlAuditSink,
+  evaluateSignedMicrovmEgress,
+  isMicrovmRuleActiveAt,
+  loadSignedMicrovmPolicyFromDirectory,
+  ruleAppliesToMicrovmScope,
+  type DurableMicrovmAuditSink,
+  type LoadSignedMicrovmPolicyOptions,
+  type LoadedSignedMicrovmPolicy,
+  type MicrovmAgentPolicyScope,
+} from "./signed-policy.js";

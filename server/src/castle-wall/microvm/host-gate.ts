@@ -30,6 +30,16 @@ import {
   type EgressProxyOptions,
 } from "../egress-proxy.js";
 import {
+  MicrovmSignedPolicyHolder,
+  evaluateSignedMicrovmEgress,
+  loadSignedMicrovmPolicyFromDirectory,
+  type LoadSignedMicrovmPolicyOptions,
+  type LoadedSignedMicrovmPolicy,
+  type MicrovmPolicyReloadResult,
+} from "./signed-policy.js";
+
+export type { MicrovmPolicyReloadResult } from "./signed-policy.js";
+import {
   MAX_MICROVM_AUTH_TOKEN_BYTES,
   MAX_MICROVM_IPC_FRAME_BYTES,
   MIN_MICROVM_AUTH_TOKEN_BYTES,
@@ -66,7 +76,11 @@ export type MicrovmCustomSyscallHandler = (
 export interface MicrovmHostGateOptions {
   socketPath: string;
   tokens: MicrovmRoleTokens;
-  egress: EgressProxyOptions;
+  egress?: EgressProxyOptions;
+  signedPolicy?: LoadedSignedMicrovmPolicy;
+  signedPolicySource?: LoadSignedMicrovmPolicyOptions;
+  egressTransport?: Omit<EgressProxyOptions, "rules">;
+  nowFn?: () => Date;
   auditSink: EgressAuditSink;
   auditIdentityId?: string;
   maxFrameBytes?: number;
@@ -75,6 +89,11 @@ export interface MicrovmHostGateOptions {
   requestTimeoutMs?: number;
   idleTimeoutMs?: number;
   onCustomSyscall?: MicrovmCustomSyscallHandler;
+}
+
+export interface MicrovmSignedPolicyHostGateOptions
+  extends Omit<MicrovmHostGateOptions, "egress" | "signedPolicy" | "signedPolicySource"> {
+  policySource: LoadSignedMicrovmPolicyOptions;
 }
 
 function validateDistinctRoleTokens(tokens: MicrovmRoleTokens): void {
@@ -194,6 +213,7 @@ async function withDeadline<T>(work: Promise<T>, timeoutMs: number): Promise<T> 
 
 export class MicrovmHostGateServer {
   private readonly options: MicrovmHostGateOptions;
+  private readonly policyHolder: MicrovmSignedPolicyHolder | null;
   private server: net.Server | null = null;
   private readonly activeSockets = new Set<net.Socket>();
   private boundSocketPath: string | null = null;
@@ -203,8 +223,51 @@ export class MicrovmHostGateServer {
     if (!options.auditSink || typeof options.auditSink.appendCritical !== "function") {
       throw new Error("MicroVM host gate requires a critical auditSink");
     }
+    if (!options.signedPolicy && !options.egress) {
+      throw new Error("MicroVM host gate requires either signedPolicy or egress options");
+    }
+    if (options.signedPolicy && options.egress) {
+      throw new Error("MicroVM host gate accepts either signedPolicy or raw egress options, never both");
+    }
     validateDistinctRoleTokens(options.tokens);
     this.options = options;
+    this.policyHolder = options.signedPolicy
+      ? new MicrovmSignedPolicyHolder(options.signedPolicy, options.signedPolicySource)
+      : null;
+  }
+
+  static async fromSignedPolicy(
+    options: MicrovmSignedPolicyHostGateOptions,
+  ): Promise<MicrovmHostGateServer> {
+    const sourceCopy: LoadSignedMicrovmPolicyOptions = {
+      ...options.policySource,
+      pinnedPublicKey: new Uint8Array(options.policySource.pinnedPublicKey),
+      ...(options.policySource.agentScope
+        ? { agentScope: { ...options.policySource.agentScope } }
+        : {}),
+    };
+    const loaded = await loadSignedMicrovmPolicyFromDirectory(sourceCopy);
+    const { policySource: _omitted, ...rest } = options;
+    void _omitted;
+    return new MicrovmHostGateServer({
+      ...rest,
+      signedPolicy: loaded,
+      signedPolicySource: sourceCopy,
+    });
+  }
+
+  getActiveSignedPolicy(): LoadedSignedMicrovmPolicy | null {
+    return this.policyHolder ? this.policyHolder.getActive() : null;
+  }
+
+  async reloadSignedPolicy(): Promise<MicrovmPolicyReloadResult> {
+    if (!this.policyHolder) {
+      throw new Error("MicroVM host gate was not initialized with a reloadable signedPolicySource");
+    }
+    return await this.policyHolder.reload(
+      this.options.auditSink,
+      this.options.auditIdentityId ?? "microvm-host-gate",
+    );
   }
 
   async start(): Promise<string> {
@@ -400,12 +463,21 @@ export class MicrovmHostGateServer {
     }
 
     if (request.syscall === "status") {
+      const policy = this.getActiveSignedPolicy();
       return buildMicrovmSuccessResponse(request.id, {
         protocol: "sanctuary.path-b.v1",
         nic_less_host_config: true,
         guest_af_vsock_seccomp_policy: "pinned_guest_image_required",
         operational_drill_recorded: false,
         caller_role: role,
+        signed_policy_bound: policy !== null,
+        ...(policy
+          ? {
+              policy_fortress_id: policy.fortressId,
+              policy_generation: policy.generation,
+              policy_signing_key_id: policy.signingKeyId,
+            }
+          : {}),
       });
     }
 
@@ -451,7 +523,15 @@ export class MicrovmHostGateServer {
       return buildMicrovmErrorResponse(request.id, "ERR_INVALID_AUTHORITY");
     }
 
-    const decision = await decideEgressProxyConnect(authority, this.options.egress);
+    const activeSigned = this.getActiveSignedPolicy();
+    const decision = activeSigned
+      ? await evaluateSignedMicrovmEgress(
+          authority,
+          activeSigned,
+          this.options.egressTransport,
+          this.options.nowFn ? this.options.nowFn() : new Date(),
+        )
+      : await decideEgressProxyConnect(authority, this.options.egress!);
     try {
       await this.options.auditSink.appendCritical({
         layer: "l2",

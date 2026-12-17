@@ -43,7 +43,7 @@ Path B targets daily-driver macOS workloads that run Linux-compatible agent harn
 2. **Cross-UID-isolated `0700` SHA-256 staging (`O_NOFOLLOW | O_NONBLOCK`).** Both `guest-confinement.ts` (TypeScript planner) and `MicroVMConfigBuilder.stageAndVerifyArtifact` (Swift launcher) open `vmlinuz`, `initramfs`, `rootfs.img`, and `sanctuary-jail` with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` (failing closed immediately on symlinks or FIFOs). Before constructing `VZVirtualMachineConfiguration`, the Swift launcher copies all four artifacts into `0400`/`0555` files inside a private `0700` `mkdtemp` staging directory while computing `CryptoKit.SHA256` and passes those staged `URL`s to `Virtualization.framework`. Because Apple's `Virtualization.framework` (`VZLinuxBootLoader`, `VZDiskImageStorageDeviceAttachment`, `VZSharedDirectory`) accepts filesystem `URL`s rather than open file descriptors, `0700` staging isolates against other local UIDs and source drift after planning, while same-UID host processes sit inside the host trust boundary (`ASSURANCE_MATRIX.md`).
 3. **Guest `seccomp-deny-AF_VSOCK` delivery and pinned-image boundary.** The Swift launcher stages the verified static `sanctuary-jail` binary and `guest-launch.json` (`jailed_exec_argv`) inside the reserved read-only VirtioFS share `sanctuary_runtime` and sets kernel `commandLine` `init=/sbin/sanctuary-init sanctuary.runtime_tag=sanctuary_runtime`. Inner guest execution of `sanctuary-jail --profile plugin-v1` (`castle-wall-daemon/src/jail.rs`, blocking `AF_VSOCK`, `AF_NETLINK`, and `AF_PACKET` while keeping `AF_UNIX` intact) relies on the operator-pinned guest `initramfs`/`rootfs` honoring `/sbin/sanctuary-init`; the host gate does not claim unverified runtime attestation of guest seccomp state (`guest_af_vsock_seccomp_policy: "pinned_guest_image_required"`).
 4. **Strict operator-home VirtioFS containment and ancestor custody.** User VirtioFS shares must resolve via `realpath` strictly underneath the operator's real home directory (rejecting `/`, `/private/*`, `/var/*`, `/tmp/*`, `/Users/other/*`, and `operatorHome` itself, with no `--operator-home` CLI override), case-fold top-level entries to block `~/Library` (`~/library`) and `~/sanctuary-fortress-key-backups` on case-insensitive APFS, reject any dot-prefixed directory segment (`~/.<anything>`, `.git`, `.env`), verify every ancestor up to `operatorHome` is owned by the operator UID and mode `0022`-clean, and re-verify `(st_dev, st_ino)` via `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` + `F_GETPATH` before passing the directory `URL` to `VZSharedDirectory`.
-5. **Bounded `u32be` framed JSON host gate and `getpeereid`-authenticated relay.** `MicrovmHostGateServer` requires a mandatory critical `auditSink` and distinct `16..512`-byte role tokens (`owner`, `connector_write_only`, `harness`), verifies `0700` parent and sticky/root-or-owner ancestor custody, caps per-connection in-flight requests, request deadlines, and outbound write buffers, and evaluates `check_egress` through `decideEgressProxyConnect`. `VsockUnixRelay` authenticates the connected host socket peer UID via `getpeereid` and tears down both directions on host close so silent guests cannot exhaust relay slots.
+5. **Bounded `u32be` framed JSON host gate, Ed25519-signed policy binding, and `getpeereid`-authenticated relay.** `MicrovmHostGateServer` requires a mandatory critical `auditSink` and distinct `16..512`-byte role tokens (`owner`, `connector_write_only`, `harness`), verifies `0700` parent and sticky/root-or-owner ancestor custody, caps per-connection in-flight requests, request deadlines, and outbound write buffers, and supports authenticated Ed25519-signed operator-policy loading (`MicrovmHostGateServer.fromSignedPolicy`, `loadSignedMicrovmPolicyFromDirectory`, and monotonic generation `reloadSignedPolicy` over `SIGHUP`) enforcing macOS deny-anywhere-wins (both pre-DNS and post-DNS on resolved IP/CIDR targets), local `time_window` bounds, and principal scope isolation. `VsockUnixRelay` authenticates the connected host socket peer UID via `getpeereid` and tears down both directions on host close so silent guests cannot exhaust relay slots.
 
 ---
 
@@ -67,4 +67,16 @@ sanctuary castle-wall microvm plan \
   --jail-bin /path/to/sanctuary-jail --jail-sha256 <64-hex> \
   --ro-share workspace:/Users/operator/Projects/my-app \
   --json -- /usr/bin/node /workspace/agent.js
+```
+
+Run the production host gate bound to an Ed25519-signed Castle Wall policy directory (with owner-only `0600` role-token and durable JSONL audit files, and `SIGHUP` monotonic-generation hot reload):
+
+```bash
+sanctuary castle-wall microvm serve-gate \
+  --host-socket ~/.sanctuary/run/microvm-gate.sock \
+  --allowlist-dir ~/.sanctuary/policy/egress \
+  --pinned-pubkey <pinned-ed25519-pubkey-b64url> \
+  --tokens-file ~/.sanctuary/run/microvm-role-tokens.json \
+  --audit-file ~/.sanctuary/run/microvm-gate-audit.jsonl \
+  --agent-id agent:hermes --agent-template hermes --json
 ```

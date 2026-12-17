@@ -10,11 +10,20 @@ import { lstat } from "node:fs/promises";
 import { homedir, release } from "node:os";
 import { dirname, resolve } from "node:path";
 
+import { fromBase64url } from "../core/encoding.js";
 import {
   DEFAULT_MICROVM_VSOCK_PORT,
+  MicrovmHostGateServer,
   buildValidatedMicrovmLaunchPlan,
+  createDurableMicrovmJsonlAuditSink,
+  type LoadedSignedMicrovmPolicy,
+  type MicrovmAgentPolicyScope,
+  type MicrovmPolicyReloadResult,
+  type MicrovmRoleTokens,
   type VirtioFsMountInput,
 } from "../castle-wall/microvm/index.js";
+import type { EgressProxyOptions } from "../castle-wall/egress-proxy.js";
+import { readFileCustody } from "../storage/custody-fs.js";
 import {
   FORTRESS_FLAG_USAGE_EXIT_CODE,
   argvTokenForDisplay,
@@ -29,6 +38,13 @@ export interface CastleWallMicrovmCliOptions {
   operatorHomeDir?: string;
   writeStdout?: (line: string) => void;
   writeStderr?: (line: string) => void;
+  egressTransport?: Omit<EgressProxyOptions, "rules">;
+  onGateReady?: (info: {
+    socketPath: string;
+    policy: LoadedSignedMicrovmPolicy;
+    reload: () => Promise<MicrovmPolicyReloadResult>;
+  }) => void;
+  untilStopSignal?: Promise<void>;
 }
 
 export interface MicrovmHostStatusReport {
@@ -97,6 +113,9 @@ function printMicrovmUsage(write: (line: string) => void): void {
       "    --rootfs <path> --rootfs-sha256 <hex> --jail-bin <path> --jail-sha256 <hex> \\",
       "    [--ro-share <tag:/abs/dir>] [--rw-share <tag:/abs/dir>] [--vsock-port <port>] \\",
       "    [--cpus <1..16>] [--memory-mib <256..32768>] [--json] -- <guest-agent-cmd...>",
+      "  sanctuary castle-wall microvm serve-gate --host-socket <path> --allowlist-dir <dir> \\",
+      "    --pinned-pubkey <b64url> --tokens-file <0600-json> --audit-file <0600-jsonl> \\",
+      "    [--agent-id <id>] [--agent-template <tpl>] [--agent-uid <uid>] [--json]",
     ].join("\n"),
   );
 }
@@ -277,6 +296,221 @@ async function runPlanSubcommand(
   }
 }
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+
+async function readRoleTokensFile(tokensFilePath: string): Promise<MicrovmRoleTokens> {
+  if (!tokensFilePath || !tokensFilePath.startsWith("/")) {
+    throw new Error("--tokens-file must be an absolute path to an owner-only 0600 JSON file");
+  }
+  const currentUid = typeof process.getuid === "function" ? process.getuid() : -1;
+  const raw = await readFileCustody(tokensFilePath, {
+    encoding: "utf8",
+    maxBytes: 16_384,
+    verifyPathIdentity: true,
+    ...(currentUid >= 0 ? { uid: currentUid } : {}),
+    mode: { rejectGroupOrOther: true },
+  });
+  const parsed: unknown = JSON.parse(raw);
+  if (!isPlainObject(parsed)) {
+    throw new Error("--tokens-file must contain a JSON object");
+  }
+  for (const key of Object.keys(parsed)) {
+    if (key !== "harness" && key !== "owner" && key !== "connectorWriteOnly") {
+      throw new Error(`--tokens-file contains unknown role key '${key}'`);
+    }
+  }
+  if (typeof parsed.harness !== "string") {
+    throw new Error("--tokens-file must define a string 'harness' token");
+  }
+  if (parsed.owner !== undefined && typeof parsed.owner !== "string") {
+    throw new Error("--tokens-file 'owner' token must be a string when present");
+  }
+  if (parsed.connectorWriteOnly !== undefined && typeof parsed.connectorWriteOnly !== "string") {
+    throw new Error("--tokens-file 'connectorWriteOnly' token must be a string when present");
+  }
+  return {
+    harness: parsed.harness,
+    ...(parsed.owner !== undefined ? { owner: parsed.owner } : {}),
+    ...(parsed.connectorWriteOnly !== undefined
+      ? { connectorWriteOnly: parsed.connectorWriteOnly }
+      : {}),
+  };
+}
+
+function waitForTerminationSignal(onSighup: () => void): {
+  promise: Promise<void>;
+  cleanup: () => void;
+} {
+  let resolveStop!: () => void;
+  const onStop = () => resolveStop();
+  const promise = new Promise<void>((res) => {
+    resolveStop = res;
+  });
+  process.on("SIGINT", onStop);
+  process.on("SIGTERM", onStop);
+  process.on("SIGHUP", onSighup);
+  return {
+    promise,
+    cleanup: () => {
+      process.off("SIGINT", onStop);
+      process.off("SIGTERM", onStop);
+      process.off("SIGHUP", onSighup);
+    },
+  };
+}
+
+async function runServeGateSubcommand(
+  rawArgs: string[],
+  opts: Required<Pick<CastleWallMicrovmCliOptions, "writeStdout" | "writeStderr">> &
+    Pick<CastleWallMicrovmCliOptions, "egressTransport" | "onGateReady" | "untilStopSignal">,
+): Promise<number> {
+  const jsonMode = rawArgs.includes("--json");
+  let rest = rawArgs.filter((t) => t !== "--json");
+
+  const requiredFlags = [
+    "--host-socket",
+    "--allowlist-dir",
+    "--pinned-pubkey",
+    "--tokens-file",
+    "--audit-file",
+  ] as const;
+  const optionalFlags = ["--agent-id", "--agent-template", "--agent-uid"] as const;
+  const values = new Map<string, string>();
+
+  for (const flag of [...requiredFlags, ...optionalFlags]) {
+    const consumed = consumeFlagValue(rest, flag);
+    if (consumed.error) {
+      opts.writeStderr(`castle-wall microvm serve-gate: ${consumed.error}`);
+      return FORTRESS_FLAG_USAGE_EXIT_CODE;
+    }
+    if (consumed.value !== undefined) {
+      values.set(flag, consumed.value);
+    }
+    rest = consumed.argv;
+  }
+  if (rest.length > 0) {
+    opts.writeStderr(
+      `castle-wall microvm serve-gate: unexpected argument ${argvTokenForDisplay(rest[0])}`,
+    );
+    return FORTRESS_FLAG_USAGE_EXIT_CODE;
+  }
+  for (const req of requiredFlags) {
+    if (!values.has(req)) {
+      opts.writeStderr(`castle-wall microvm serve-gate: missing required flag ${req}`);
+      return FORTRESS_FLAG_USAGE_EXIT_CODE;
+    }
+  }
+  if ((values.has("--agent-template") || values.has("--agent-uid")) && !values.has("--agent-id")) {
+    opts.writeStderr(
+      "castle-wall microvm serve-gate: --agent-template and --agent-uid require --agent-id",
+    );
+    return FORTRESS_FLAG_USAGE_EXIT_CODE;
+  }
+
+  let agentScope: MicrovmAgentPolicyScope | undefined;
+  if (values.has("--agent-id")) {
+    let parsedUid: number | undefined;
+    if (values.has("--agent-uid")) {
+      const rawUid = values.get("--agent-uid")!;
+      const num = Number(rawUid);
+      if (!/^\d+$/.test(rawUid) || !Number.isSafeInteger(num) || num < 1) {
+        opts.writeStderr("castle-wall microvm serve-gate: --agent-uid must be a positive integer");
+        return FORTRESS_FLAG_USAGE_EXIT_CODE;
+      }
+      parsedUid = num;
+    }
+    agentScope = {
+      agentId: values.get("--agent-id")!,
+      ...(values.has("--agent-template") ? { agentTemplate: values.get("--agent-template")! } : {}),
+      ...(parsedUid !== undefined ? { agentUid: parsedUid } : {}),
+    };
+  }
+
+  let auditSink: Awaited<ReturnType<typeof createDurableMicrovmJsonlAuditSink>> | null = null;
+  let gate: MicrovmHostGateServer | null = null;
+  try {
+    const pinnedPublicKey = fromBase64url(values.get("--pinned-pubkey")!);
+    const tokens = await readRoleTokensFile(values.get("--tokens-file")!);
+    auditSink = await createDurableMicrovmJsonlAuditSink(values.get("--audit-file")!);
+    gate = await MicrovmHostGateServer.fromSignedPolicy({
+      socketPath: values.get("--host-socket")!,
+      tokens,
+      auditSink,
+      ...(opts.egressTransport ? { egressTransport: opts.egressTransport } : {}),
+      policySource: {
+        allowlistDir: values.get("--allowlist-dir")!,
+        pinnedPublicKey,
+        ...(agentScope ? { agentScope } : {}),
+      },
+    });
+    const boundSocket = await gate.start();
+    const policy = gate.getActiveSignedPolicy()!;
+    await auditSink.appendCritical({
+      layer: "l2",
+      operation: "microvm_gate_started",
+      result: "success",
+      identity_id: "microvm-host-gate",
+      details: {
+        socket_path: boundSocket,
+        fortress_id: policy.fortressId,
+        generation: policy.generation,
+        signing_key_id: policy.signingKeyId,
+        manifest_sha256: policy.manifestSha256,
+        allow_rule_count: policy.allowRules.length,
+        deny_rule_count: policy.denyRules.length,
+      },
+    });
+
+    if (jsonMode) {
+      opts.writeStdout(
+        JSON.stringify({
+          contract: "sanctuary.path-b.serve-gate.v1",
+          status: "listening",
+          socket_path: boundSocket,
+          fortress_id: policy.fortressId,
+          generation: policy.generation,
+          signing_key_id: policy.signingKeyId,
+        }),
+      );
+    } else {
+      opts.writeStdout(
+        `Path B MicroVM host gate listening on ${boundSocket} (fortress=${policy.fortressId} generation=${policy.generation})`,
+      );
+    }
+
+    opts.onGateReady?.({
+      socketPath: boundSocket,
+      policy,
+      reload: () => gate!.reloadSignedPolicy(),
+    });
+
+    if (opts.untilStopSignal) {
+      await opts.untilStopSignal;
+    } else {
+      const sigWait = waitForTerminationSignal(() => {
+        void gate!.reloadSignedPolicy().catch(() => undefined);
+      });
+      try {
+        await sigWait.promise;
+      } finally {
+        sigWait.cleanup();
+      }
+    }
+    return 0;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    opts.writeStderr(`castle-wall microvm serve-gate refused: ${msg}`);
+    return 1;
+  } finally {
+    if (gate) await gate.stop().catch(() => undefined);
+    if (auditSink) await auditSink.close().catch(() => undefined);
+  }
+}
+
 export async function runCastleWallMicrovmCommand(
   options: CastleWallMicrovmCliOptions,
 ): Promise<number> {
@@ -305,6 +539,15 @@ export async function runCastleWallMicrovmCommand(
       operatorHomeDir,
       writeStdout,
       writeStderr,
+    });
+  }
+  if (sub === "serve-gate") {
+    return await runServeGateSubcommand(options.argv.slice(1), {
+      writeStdout,
+      writeStderr,
+      egressTransport: options.egressTransport,
+      onGateReady: options.onGateReady,
+      untilStopSignal: options.untilStopSignal,
     });
   }
 
