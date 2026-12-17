@@ -60,7 +60,12 @@ export interface MicrovmAgentPolicyScope {
 export interface LoadSignedMicrovmPolicyOptions {
   allowlistDir: string;
   pinnedPublicKey: Uint8Array;
+  expectedFortressId?: string;
   minimumGeneration?: number;
+  priorGenerationManifest?: {
+    readonly generation: number;
+    readonly manifestSha256: string;
+  };
   agentScope?: MicrovmAgentPolicyScope;
 }
 
@@ -209,6 +214,14 @@ async function assertRuleSubdirectoriesClean(baseDir: string, targetFile: string
   }
 }
 
+export function isBlockingMicrovmDisposition(
+  disposition: AllowlistRule["disposition"],
+): boolean {
+  // Non-interactive vsock mode has no interactive prompt channel, so prompt rules
+  // fail closed alongside explicit deny rules even under a broader allow rule.
+  return disposition === "deny" || disposition === "prompt";
+}
+
 export function ruleAppliesToMicrovmScope(
   rule: AllowlistRule,
   agentScope?: MicrovmAgentPolicyScope,
@@ -220,29 +233,32 @@ export function ruleAppliesToMicrovmScope(
   if (!scopedByAgent && !scopedByTemplate && !scopedByUids) {
     return true;
   }
+  const isBlocking = isBlockingMicrovmDisposition(rule.disposition);
   if (!agentScope) {
     // Unattributed gate: never widen a principal-scoped allow rule, while keeping
-    // deny rules active so omitting --agent-id cannot bypass a scoped block.
-    return rule.disposition === "deny";
+    // blocking rules active so omitting --agent-id cannot bypass a scoped block.
+    return isBlocking;
   }
   // Per the Castle Wall RuleScope contract, declared scope dimensions
-  // (agent_ids, template_ids, uids) compose as an OR.
+  // (agent_ids, template_ids, uids) compose as an OR. When an attribution axis
+  // (agentTemplate or agentUid) is omitted at startup, blocking rules scoped to
+  // that omitted axis remain conservatively active while allow rules never widen.
   if (scopedByAgent && rule.scope.agent_ids!.includes(agentScope.agentId)) {
     return true;
   }
-  if (
-    scopedByTemplate &&
-    agentScope.agentTemplate !== undefined &&
-    rule.scope.template_ids!.includes(agentScope.agentTemplate)
-  ) {
-    return true;
+  if (scopedByTemplate) {
+    if (agentScope.agentTemplate === undefined) {
+      if (isBlocking) return true;
+    } else if (rule.scope.template_ids!.includes(agentScope.agentTemplate)) {
+      return true;
+    }
   }
-  if (
-    scopedByUids &&
-    agentScope.agentUid !== undefined &&
-    rule.scope.uids!.includes(agentScope.agentUid)
-  ) {
-    return true;
+  if (scopedByUids) {
+    if (agentScope.agentUid === undefined) {
+      if (isBlocking) return true;
+    } else if (rule.scope.uids!.includes(agentScope.agentUid)) {
+      return true;
+    }
   }
   return false;
 }
@@ -258,8 +274,8 @@ export function isMicrovmRuleActiveAt(rule: AllowlistRule, now: Date = new Date(
   const start = parseHhMmMinutes(rule.time_window.start);
   const end = parseHhMmMinutes(rule.time_window.end);
   if (start === null || end === null || start >= end) {
-    // Fail closed: malformed window disables allow rules and keeps deny rules active.
-    return rule.disposition === "deny";
+    // Fail closed: malformed window disables allow rules and keeps blocking rules active.
+    return isBlockingMicrovmDisposition(rule.disposition);
   }
   const currentMinutes = now.getHours() * 60 + now.getMinutes();
   return currentMinutes >= start && currentMinutes < end;
@@ -268,6 +284,9 @@ export function isMicrovmRuleActiveAt(rule: AllowlistRule, now: Date = new Date(
 export async function loadSignedMicrovmPolicyFromDirectory(
   options: LoadSignedMicrovmPolicyOptions,
 ): Promise<LoadedSignedMicrovmPolicy> {
+  if (options.expectedFortressId !== undefined && options.expectedFortressId.trim().length === 0) {
+    throw new Error("Signed policy expectedFortressId must be non-empty when set");
+  }
   if (options.minimumGeneration !== undefined) {
     if (!Number.isSafeInteger(options.minimumGeneration) || options.minimumGeneration < 0) {
       throw new Error("Signed policy minimumGeneration must be a non-negative safe integer");
@@ -324,9 +343,34 @@ export async function loadSignedMicrovmPolicyFromDirectory(
   if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 0) {
     throw new Error("Signed policy manifest must carry a non-negative integer generation");
   }
-  if (options.minimumGeneration !== undefined && generation < options.minimumGeneration) {
+  if (
+    options.expectedFortressId !== undefined &&
+    signed.manifest.fortress_id !== options.expectedFortressId
+  ) {
     throw new Error(
-      `Signed policy generation rollback refused (manifest=${generation} < minimum=${options.minimumGeneration})`,
+      `Signed policy fortress_id mismatch (expected ${options.expectedFortressId}, got ${signed.manifest.fortress_id})`,
+    );
+  }
+  const effectiveMinGen = Math.max(
+    options.minimumGeneration ?? 0,
+    options.priorGenerationManifest?.generation ?? 0,
+  );
+  if (
+    (options.minimumGeneration !== undefined || options.priorGenerationManifest !== undefined) &&
+    generation < effectiveMinGen
+  ) {
+    throw new Error(
+      `Signed policy generation rollback refused (manifest=${generation} < minimum=${effectiveMinGen})`,
+    );
+  }
+  const manifestSha256 = createHash("sha256").update(manifestBytes).digest("hex");
+  if (
+    options.priorGenerationManifest !== undefined &&
+    generation === options.priorGenerationManifest.generation &&
+    manifestSha256 !== options.priorGenerationManifest.manifestSha256
+  ) {
+    throw new Error(
+      `Signed policy generation equivocation refused: generation ${generation} changed manifest bytes without advancing generation`,
     );
   }
 
@@ -372,8 +416,9 @@ export async function loadSignedMicrovmPolicyFromDirectory(
 
   const applicable = rulesResult.value.filter((r) => ruleAppliesToMicrovmScope(r, options.agentScope));
   const allowRules = deepFreezeClone(applicable.filter((r) => r.disposition === "allow"));
-  const denyRules = deepFreezeClone(applicable.filter((r) => r.disposition === "deny"));
-  const manifestSha256 = createHash("sha256").update(manifestBytes).digest("hex");
+  const denyRules = deepFreezeClone(
+    applicable.filter((r) => isBlockingMicrovmDisposition(r.disposition)),
+  );
 
   return Object.freeze({
     fortressId: signed.manifest.fortress_id,

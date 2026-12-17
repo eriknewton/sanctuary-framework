@@ -8,23 +8,21 @@
 
 import { lstat } from "node:fs/promises";
 import { homedir, release } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 
 import { fromBase64url } from "../core/encoding.js";
 import {
   DEFAULT_MICROVM_VSOCK_PORT,
   MicrovmHostGateServer,
-  assertSecurePolicyDirectory,
   buildValidatedMicrovmLaunchPlan,
   createDurableMicrovmJsonlAuditSink,
+  readMicrovmRoleTokensFile,
   type LoadedSignedMicrovmPolicy,
   type MicrovmAgentPolicyScope,
   type MicrovmPolicyReloadResult,
-  type MicrovmRoleTokens,
   type VirtioFsMountInput,
 } from "../castle-wall/microvm/index.js";
 import type { EgressProxyOptions } from "../castle-wall/egress-proxy.js";
-import { readFileCustody } from "../storage/custody-fs.js";
 import {
   FORTRESS_FLAG_USAGE_EXIT_CODE,
   argvTokenForDisplay,
@@ -116,6 +114,7 @@ function printMicrovmUsage(write: (line: string) => void): void {
       "    [--cpus <1..16>] [--memory-mib <256..32768>] [--json] -- <guest-agent-cmd...>",
       "  sanctuary castle-wall microvm serve-gate --host-socket <path> --allowlist-dir <dir> \\",
       "    --pinned-pubkey <b64url> --tokens-file <0600-json> --audit-file <0600-jsonl> \\",
+      "    [--expected-fortress-id <id>] [--min-generation <n>] [--max-audit-bytes <bytes>] \\",
       "    [--agent-id <id>] [--agent-template <tpl>] [--agent-uid <uid>] [--json]",
     ].join("\n"),
   );
@@ -297,77 +296,6 @@ async function runPlanSubcommand(
   }
 }
 
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const proto = Object.getPrototypeOf(v);
-  return proto === Object.prototype || proto === null;
-}
-
-async function readRoleTokensFile(tokensFilePath: string): Promise<MicrovmRoleTokens> {
-  if (!tokensFilePath || !tokensFilePath.startsWith("/")) {
-    throw new Error("--tokens-file must be an absolute path to an owner-only 0600 JSON file");
-  }
-  const leafName = basename(tokensFilePath);
-  if (!leafName || leafName === "." || leafName === "..") {
-    throw new Error("--tokens-file must name a regular leaf file");
-  }
-  const verifiedParent = await assertSecurePolicyDirectory(dirname(tokensFilePath), true);
-  const canonicalTokensPath = join(verifiedParent.canonicalDir, leafName);
-  const currentUid = typeof process.getuid === "function" ? process.getuid() : -1;
-  const raw = await readFileCustody(canonicalTokensPath, {
-    encoding: "utf8",
-    maxBytes: 16_384,
-    verifyPathIdentity: true,
-    ...(currentUid >= 0 ? { uid: currentUid } : {}),
-    mode: { rejectGroupOrOther: true },
-    onDescriptorVerified: async ({ stats }) => {
-      if (stats.nlink !== 1) {
-        throw new Error("--tokens-file must have link count 1");
-      }
-      const parentAfter = await lstat(verifiedParent.canonicalDir);
-      if (
-        parentAfter.isSymbolicLink() ||
-        !parentAfter.isDirectory() ||
-        parentAfter.dev !== verifiedParent.dev ||
-        parentAfter.ino !== verifiedParent.ino
-      ) {
-        throw new Error("--tokens-file parent directory changed during read");
-      }
-    },
-  });
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    // Never propagate V8 SyntaxError text, which quotes raw credential bytes from the file.
-    throw new Error("--tokens-file does not contain valid JSON");
-  }
-  if (!isPlainObject(parsed)) {
-    throw new Error("--tokens-file must contain a JSON object");
-  }
-  for (const key of Object.keys(parsed)) {
-    if (key !== "harness" && key !== "owner" && key !== "connectorWriteOnly") {
-      throw new Error("--tokens-file contains an unrecognized role key");
-    }
-  }
-  if (typeof parsed.harness !== "string") {
-    throw new Error("--tokens-file must define a string 'harness' token");
-  }
-  if (parsed.owner !== undefined && typeof parsed.owner !== "string") {
-    throw new Error("--tokens-file 'owner' token must be a string when present");
-  }
-  if (parsed.connectorWriteOnly !== undefined && typeof parsed.connectorWriteOnly !== "string") {
-    throw new Error("--tokens-file 'connectorWriteOnly' token must be a string when present");
-  }
-  return {
-    harness: parsed.harness,
-    ...(parsed.owner !== undefined ? { owner: parsed.owner } : {}),
-    ...(parsed.connectorWriteOnly !== undefined
-      ? { connectorWriteOnly: parsed.connectorWriteOnly }
-      : {}),
-  };
-}
-
 function waitForTerminationSignal(onSighup: () => void): {
   promise: Promise<void>;
   cleanup: () => void;
@@ -405,7 +333,14 @@ async function runServeGateSubcommand(
     "--tokens-file",
     "--audit-file",
   ] as const;
-  const optionalFlags = ["--agent-id", "--agent-template", "--agent-uid"] as const;
+  const optionalFlags = [
+    "--expected-fortress-id",
+    "--min-generation",
+    "--max-audit-bytes",
+    "--agent-id",
+    "--agent-template",
+    "--agent-uid",
+  ] as const;
   const values = new Map<string, string>();
 
   for (const flag of [...requiredFlags, ...optionalFlags]) {
@@ -457,12 +392,60 @@ async function runServeGateSubcommand(
     };
   }
 
+  let cliMinGeneration: number | undefined;
+  if (values.has("--min-generation")) {
+    const rawGen = values.get("--min-generation")!;
+    const numGen = Number(rawGen);
+    if (!/^\d+$/.test(rawGen) || !Number.isSafeInteger(numGen) || numGen < 0) {
+      opts.writeStderr(
+        "castle-wall microvm serve-gate: --min-generation must be a non-negative integer",
+      );
+      return FORTRESS_FLAG_USAGE_EXIT_CODE;
+    }
+    cliMinGeneration = numGen;
+  }
+  let maxAuditBytes: number | undefined;
+  if (values.has("--max-audit-bytes")) {
+    const rawCap = values.get("--max-audit-bytes")!;
+    const numCap = Number(rawCap);
+    if (!/^\d+$/.test(rawCap) || !Number.isSafeInteger(numCap) || numCap < 512) {
+      opts.writeStderr(
+        "castle-wall microvm serve-gate: --max-audit-bytes must be an integer >= 512",
+      );
+      return FORTRESS_FLAG_USAGE_EXIT_CODE;
+    }
+    maxAuditBytes = numCap;
+  }
+  const cliExpectedFortressId = values.get("--expected-fortress-id");
+  if (cliExpectedFortressId !== undefined && cliExpectedFortressId.trim().length === 0) {
+    opts.writeStderr("castle-wall microvm serve-gate: --expected-fortress-id must be non-empty");
+    return FORTRESS_FLAG_USAGE_EXIT_CODE;
+  }
+
   let auditSink: Awaited<ReturnType<typeof createDurableMicrovmJsonlAuditSink>> | null = null;
   let gate: MicrovmHostGateServer | null = null;
   try {
     const pinnedPublicKey = fromBase64url(values.get("--pinned-pubkey")!);
-    const tokens = await readRoleTokensFile(values.get("--tokens-file")!);
-    auditSink = await createDurableMicrovmJsonlAuditSink(values.get("--audit-file")!);
+    const tokens = await readMicrovmRoleTokensFile(values.get("--tokens-file")!);
+    auditSink = await createDurableMicrovmJsonlAuditSink(values.get("--audit-file")!, {
+      ...(maxAuditBytes !== undefined ? { maxBytes: maxAuditBytes } : {}),
+    });
+    const recovered = auditSink.recoveredPolicyFloor;
+    if (
+      cliExpectedFortressId !== undefined &&
+      recovered !== null &&
+      cliExpectedFortressId !== recovered.fortressId
+    ) {
+      throw new Error(
+        `Signed policy fortress_id mismatch against persisted audit history (expected ${cliExpectedFortressId}, persisted ${recovered.fortressId})`,
+      );
+    }
+    const expectedFortressId = cliExpectedFortressId ?? recovered?.fortressId;
+    const minimumGeneration =
+      cliMinGeneration !== undefined || recovered !== null
+        ? Math.max(cliMinGeneration ?? 0, recovered?.generation ?? 0)
+        : undefined;
+
     gate = await MicrovmHostGateServer.fromSignedPolicy({
       socketPath: values.get("--host-socket")!,
       tokens,
@@ -471,6 +454,16 @@ async function runServeGateSubcommand(
       policySource: {
         allowlistDir: values.get("--allowlist-dir")!,
         pinnedPublicKey,
+        ...(expectedFortressId !== undefined ? { expectedFortressId } : {}),
+        ...(minimumGeneration !== undefined ? { minimumGeneration } : {}),
+        ...(recovered !== null
+          ? {
+              priorGenerationManifest: {
+                generation: recovered.generation,
+                manifestSha256: recovered.manifestSha256,
+              },
+            }
+          : {}),
         ...(agentScope ? { agentScope } : {}),
       },
     });

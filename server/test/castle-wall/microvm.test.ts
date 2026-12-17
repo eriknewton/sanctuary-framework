@@ -27,10 +27,13 @@ import {
   buildGuestConfinementSpec,
   buildValidatedMicrovmLaunchPlan,
   constantTimeTokenEquals,
+  createDurableMicrovmJsonlAuditSink,
   encodeMicrovmFrame,
+  evaluateSignedMicrovmEgress,
   loadSignedMicrovmPolicyFromDirectory,
   parseMicrovmRequestJson,
   roleAllowsMicrovmSyscall,
+  ruleAppliesToMicrovmScope,
   validateVirtioFsSharePath,
   verifyPinnedArtifactFile,
   type MicrovmHostGateOptions,
@@ -996,6 +999,217 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
         "microvm_gate_started",
         "microvm_gate_egress_allow",
       ]);
+
+      // Restarting serve-gate with the same --audit-file must recover the persisted
+      // policy floor (fortress-path-b-test, generation 1) and refuse generation rollback
+      // or cross-fortress substitution.
+      await writeSignedPolicyDir(policyDir, privKey, {
+        fortressId: "fortress-other-tenant",
+        generation: 5,
+        rules: [],
+      });
+      const crossFortressErr: string[] = [];
+      const crossFortressRc = await runCastleWallMicrovmCommand({
+        argv: [
+          "serve-gate",
+          "--host-socket",
+          socketPath,
+          "--allowlist-dir",
+          policyDir,
+          "--pinned-pubkey",
+          toBase64url(pubKey),
+          "--tokens-file",
+          tokensPath,
+          "--audit-file",
+          auditPath,
+          "--agent-id",
+          "agent:hermes",
+          "--json",
+        ],
+        writeStdout: () => undefined,
+        writeStderr: (l) => crossFortressErr.push(l),
+      });
+      expect(crossFortressRc).toBe(1);
+      expect(crossFortressErr.join("\n")).toMatch(/fortress_id mismatch/i);
+
+      // Same-generation equivocation across restart (generation 1 with altered rules) must also fail closed
+      await writeSignedPolicyDir(policyDir, privKey, {
+        fortressId: "fortress-path-b-test",
+        generation: 1,
+        rules: [],
+      });
+      const restartEquivErr: string[] = [];
+      const restartEquivRc = await runCastleWallMicrovmCommand({
+        argv: [
+          "serve-gate",
+          "--host-socket",
+          socketPath,
+          "--allowlist-dir",
+          policyDir,
+          "--pinned-pubkey",
+          toBase64url(pubKey),
+          "--tokens-file",
+          tokensPath,
+          "--audit-file",
+          auditPath,
+          "--agent-id",
+          "agent:hermes",
+          "--json",
+        ],
+        writeStdout: () => undefined,
+        writeStderr: (l) => restartEquivErr.push(l),
+      });
+      expect(restartEquivRc).toBe(1);
+      expect(restartEquivErr.join("\n")).toMatch(/equivocation/i);
+
+      // Explicit --min-generation floor refuses lower generation even on a fresh audit file
+      const freshAuditPath = join(tempRoot, "fresh-audit.jsonl");
+      const minGenErr: string[] = [];
+      const minGenRc = await runCastleWallMicrovmCommand({
+        argv: [
+          "serve-gate",
+          "--host-socket",
+          socketPath,
+          "--allowlist-dir",
+          policyDir,
+          "--pinned-pubkey",
+          toBase64url(pubKey),
+          "--expected-fortress-id",
+          "fortress-path-b-test",
+          "--min-generation",
+          "4",
+          "--tokens-file",
+          tokensPath,
+          "--audit-file",
+          freshAuditPath,
+          "--agent-id",
+          "agent:hermes",
+          "--json",
+        ],
+        writeStdout: () => undefined,
+        writeStderr: (l) => minGenErr.push(l),
+      });
+      expect(minGenRc).toBe(1);
+      expect(minGenErr.join("\n")).toMatch(/rollback refused/i);
+    });
+
+    it("fails closed on prompt rules under wildcard allows, retains scoped denies under partial attribution, and enforces audit storage and torn-record checks", async () => {
+      const privKey = ed25519.utils.randomPrivateKey();
+      const policyDir = join(tempRoot, "r2-hardening-policy");
+      const rules: AllowlistRule[] = [
+        {
+          id: "allow-wildcard-example-r2",
+          schema_version: CASTLE_WALL_SCHEMA_VERSION_V1,
+          created_at: "2026-12-17T18:00:00.000Z",
+          match: { host_pattern: "*.example.com", port: 443, protocol: "tcp" },
+          scope: {},
+          disposition: "allow",
+        },
+        {
+          id: "prompt-payments-example-r2",
+          schema_version: CASTLE_WALL_SCHEMA_VERSION_V1,
+          created_at: "2026-12-17T18:00:00.000Z",
+          match: { host: "payments.example.com", port: 443, protocol: "tcp" },
+          scope: {},
+          disposition: "prompt",
+        },
+        {
+          id: "deny-hermes-template-r2",
+          schema_version: CASTLE_WALL_SCHEMA_VERSION_V1,
+          created_at: "2026-12-17T18:00:00.000Z",
+          match: { host: "api.example.com", port: 443, protocol: "tcp" },
+          scope: { template_ids: ["hermes"] },
+          disposition: "deny",
+        },
+        {
+          id: "allow-hermes-template-only-r2",
+          schema_version: CASTLE_WALL_SCHEMA_VERSION_V1,
+          created_at: "2026-12-17T18:00:00.000Z",
+          match: { host: "tpl.vendor.org", port: 443, protocol: "tcp" },
+          scope: { template_ids: ["hermes"] },
+          disposition: "allow",
+        },
+      ];
+      const pubKey = await writeSignedPolicyDir(policyDir, privKey, { generation: 1, rules });
+
+      // Partial attribution (agentId provided, agentTemplate omitted) retains template-scoped deny
+      // while refusing to widen template-scoped allow.
+      expect(ruleAppliesToMicrovmScope(rules[2]!, { agentId: "agent:hermes" })).toBe(true);
+      expect(ruleAppliesToMicrovmScope(rules[3]!, { agentId: "agent:hermes" })).toBe(false);
+      expect(
+        ruleAppliesToMicrovmScope(rules[2]!, {
+          agentId: "agent:hermes",
+          agentTemplate: "other-template",
+        }),
+      ).toBe(false);
+
+      const partialLoaded = await loadSignedMicrovmPolicyFromDirectory({
+        allowlistDir: policyDir,
+        pinnedPublicKey: pubKey,
+        expectedFortressId: "fortress-path-b-test",
+        agentScope: { agentId: "agent:hermes" },
+      });
+      const fakeTransport = {
+        resolver: { resolve: async () => ["93.184.216.34"] },
+        isRoutable: () => true,
+      };
+      // Prompt rule fails closed even though *.example.com is allowed
+      const promptOutcome = await evaluateSignedMicrovmEgress(
+        "payments.example.com:443",
+        partialLoaded,
+        fakeTransport,
+      );
+      expect(promptOutcome.disposition).toBe("deny");
+
+      // Template-scoped deny stays active when agentTemplate attribution was omitted
+      const partialDenyOutcome = await evaluateSignedMicrovmEgress(
+        "api.example.com:443",
+        partialLoaded,
+        fakeTransport,
+      );
+      expect(partialDenyOutcome.disposition).toBe("deny");
+
+      // Unblocked sibling under *.example.com still succeeds
+      const docsOutcome = await evaluateSignedMicrovmEgress(
+        "docs.example.com:443",
+        partialLoaded,
+        fakeTransport,
+      );
+      expect(docsOutcome.disposition).toBe("allow");
+
+      // Bounded audit storage ceiling fails closed once maxBytes is reached
+      const cappedAuditPath = join(tempRoot, "capped-audit.jsonl");
+      const cappedSink = await createDurableMicrovmJsonlAuditSink(cappedAuditPath, {
+        maxBytes: 600,
+      });
+      try {
+        await cappedSink.appendCritical({
+          layer: "l2",
+          operation: "microvm_gate_egress_allow",
+          result: "success",
+          identity_id: "probe",
+          details: { seq: 1, pad: "x".repeat(200) },
+        });
+        await expect(
+          cappedSink.appendCritical({
+            layer: "l2",
+            operation: "microvm_gate_egress_allow",
+            result: "success",
+            identity_id: "probe",
+            details: { seq: 2, pad: "y".repeat(300) },
+          }),
+        ).rejects.toThrow(/storage ceiling exceeded/i);
+      } finally {
+        await cappedSink.close();
+      }
+
+      // Torn non-newline audit tail fails closed on reopen
+      const tornAuditPath = join(tempRoot, "torn-audit.jsonl");
+      await writeFile(tornAuditPath, '{"operation":"torn_prefix"', { mode: 0o600 });
+      await chmod(tornAuditPath, 0o600);
+      await expect(createDurableMicrovmJsonlAuditSink(tornAuditPath)).rejects.toThrow(
+        /incomplete torn JSONL record/i,
+      );
     });
   });
 });

@@ -76,6 +76,7 @@ sanctuary castle-wall microvm serve-gate \
   --host-socket ~/.sanctuary/run/microvm-gate.sock \
   --allowlist-dir ~/.sanctuary/policy/egress \
   --pinned-pubkey <pinned-ed25519-pubkey-b64url> \
+  --expected-fortress-id <fortress-id> \
   --tokens-file ~/.sanctuary/run/microvm-role-tokens.json \
   --audit-file ~/.sanctuary/run/microvm-gate-audit.jsonl \
   --agent-id agent:hermes --agent-template hermes --json
