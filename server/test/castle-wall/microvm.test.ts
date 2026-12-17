@@ -780,6 +780,12 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
         });
         expect(afterReload.ok).toBe(true);
 
+        // Same-generation manifest equivocation (generation 3 with altered rules) is refused
+        await writeSignedPolicyDir(policyDir, privKey, { generation: 3, rules });
+        const equivocationAttempt = await gate.reloadSignedPolicy();
+        expect(equivocationAttempt.reloaded).toBe(false);
+        expect(equivocationAttempt.generation).toBe(3);
+
         // Generation rollback (3 -> 2) is refused and keeps generation 3 enforcing
         await writeSignedPolicyDir(policyDir, privKey, { generation: 2, rules });
         const rollbackAttempt = await gate.reloadSignedPolicy();
@@ -862,6 +868,74 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
       expect(badRc).toBe(1);
       expect(badErr.join("\n")).toMatch(/refused/i);
 
+      // Malformed JSON inside 0600 --tokens-file must never echo raw token bytes to stderr
+      const rawCanarySecret = "super-secret-canary-token-998877";
+      await writeFile(tokensPath, rawCanarySecret, { mode: 0o600 });
+      await chmod(tokensPath, 0o600);
+      const malformedErr: string[] = [];
+      const malformedRc = await runCastleWallMicrovmCommand({
+        argv: [
+          "serve-gate",
+          "--host-socket",
+          socketPath,
+          "--allowlist-dir",
+          policyDir,
+          "--pinned-pubkey",
+          toBase64url(pubKey),
+          "--tokens-file",
+          tokensPath,
+          "--audit-file",
+          auditPath,
+          "--agent-id",
+          "agent:hermes",
+          "--json",
+        ],
+        writeStdout: () => undefined,
+        writeStderr: (l) => malformedErr.push(l),
+      });
+      expect(malformedRc).toBe(1);
+      expect(malformedErr.join("\n")).not.toContain(rawCanarySecret);
+
+      // Non-root intermediate symlink directory for --tokens-file must be refused
+      const realCredDir = join(tempRoot, "real-cred-dir");
+      await mkdir(realCredDir, { mode: 0o700 });
+      await chmod(realCredDir, 0o700);
+      const linkedCredDir = join(tempRoot, "linked-cred-dir");
+      await symlink(realCredDir, linkedCredDir);
+      const realTokensInDir = join(realCredDir, "tokens.json");
+      await writeFile(
+        realTokensInDir,
+        JSON.stringify({ harness: "cli-harness-token-0123456789" }),
+        { mode: 0o600 },
+      );
+      const symlinkParentErr: string[] = [];
+      const symlinkParentRc = await runCastleWallMicrovmCommand({
+        argv: [
+          "serve-gate",
+          "--host-socket",
+          socketPath,
+          "--allowlist-dir",
+          policyDir,
+          "--pinned-pubkey",
+          toBase64url(pubKey),
+          "--tokens-file",
+          join(linkedCredDir, "tokens.json"),
+          "--audit-file",
+          auditPath,
+          "--agent-id",
+          "agent:hermes",
+          "--json",
+        ],
+        writeStdout: () => undefined,
+        writeStderr: (l) => symlinkParentErr.push(l),
+      });
+      expect(symlinkParentRc).toBe(1);
+
+      await writeFile(
+        tokensPath,
+        JSON.stringify({ harness: "cli-harness-token-0123456789" }),
+        { mode: 0o600 },
+      );
       await chmod(tokensPath, 0o600);
       let triggerStop!: () => void;
       const stopPromise = new Promise<void>((res) => {

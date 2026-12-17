@@ -24,8 +24,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { constants as fsConstants } from "node:fs";
-import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import net from "node:net";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -45,7 +44,6 @@ import {
   type EgressProxyOptions,
 } from "../egress-proxy.js";
 import { describeUntrusted } from "../../errors/index.js";
-import type { AuditEntryInput } from "../../operational/audit-log.js";
 import { readFileCustody } from "../../storage/custody-fs.js";
 
 export const MAX_MICROVM_MANIFEST_BYTES = 1_048_576;
@@ -97,45 +95,94 @@ function deepFreezeClone<T>(value: T): T {
   return cloned;
 }
 
-async function assertSecurePolicyDirectory(dirPath: string): Promise<string> {
-  if (!dirPath || !isAbsolute(dirPath)) {
-    throw new Error("Signed policy allowlistDir must be an absolute path");
-  }
-  const uid = typeof process.getuid === "function" ? process.getuid() : -1;
-  const st = await lstat(dirPath);
-  if (st.isSymbolicLink() || !st.isDirectory()) {
-    throw new Error(`Signed policy allowlistDir must be a real directory (${dirPath})`);
-  }
-  if (uid >= 0 && st.uid !== uid && st.uid !== 0) {
-    throw new Error(`Signed policy allowlistDir uid ${st.uid} is neither current uid ${uid} nor root`);
-  }
-  if ((st.mode & 0o022) !== 0) {
-    throw new Error(
-      `Signed policy allowlistDir must not be group/world-writable (mode 0${(st.mode & 0o777).toString(8)})`,
-    );
-  }
-
-  const canonicalDir = await realpath(dirPath);
-  let cur = canonicalDir;
+async function assertOriginalAncestorsTrustworthy(rawDirPath: string, uid: number): Promise<void> {
+  let cur = resolve(rawDirPath);
   while (true) {
-    const anc = await lstat(cur);
-    if (anc.isSymbolicLink() || !anc.isDirectory()) {
-      throw new Error(`Signed policy ancestor must be a real directory (${cur})`);
-    }
-    if (uid >= 0 && anc.uid !== 0 && anc.uid !== uid) {
-      throw new Error(`Signed policy ancestor ${cur} owned by untrusted uid ${anc.uid}`);
-    }
-    const groupOrWorldWritable = (anc.mode & 0o022) !== 0;
-    const isSticky = (anc.mode & STICKY_BIT) !== 0;
-    if (groupOrWorldWritable && (cur === canonicalDir || !isSticky)) {
-      throw new Error(`Signed policy ancestor ${cur} is group/world-writable without sticky bit`);
+    const st = await lstat(cur);
+    if (st.isSymbolicLink()) {
+      // Permit only root-owned OS directory symlinks (e.g. macOS /tmp -> /private/tmp, /var -> /private/var).
+      if (st.uid !== 0) {
+        throw new Error(`Signed policy ancestor symlink ${cur} is not root-owned (uid ${st.uid})`);
+      }
+    } else if (!st.isDirectory()) {
+      throw new Error(`Signed policy ancestor must be a directory (${cur})`);
+    } else {
+      if (uid >= 0 && st.uid !== 0 && st.uid !== uid) {
+        throw new Error(`Signed policy ancestor ${cur} owned by untrusted uid ${st.uid}`);
+      }
+      const groupOrWorldWritable = (st.mode & 0o022) !== 0;
+      const isSticky = (st.mode & STICKY_BIT) !== 0;
+      if (groupOrWorldWritable && !isSticky) {
+        throw new Error(`Signed policy ancestor ${cur} is group/world-writable without sticky bit`);
+      }
     }
     if (cur === "/") break;
     const next = dirname(cur);
     if (next === cur) break;
     cur = next;
   }
-  return canonicalDir;
+}
+
+export async function assertSecurePolicyDirectory(
+  dirPath: string,
+  requireMode0700 = false,
+): Promise<{ canonicalDir: string; dev: number; ino: number }> {
+  if (!dirPath || !isAbsolute(dirPath)) {
+    throw new Error("Directory path must be an absolute path");
+  }
+  const uid = typeof process.getuid === "function" ? process.getuid() : -1;
+  const leafSt = await lstat(dirPath);
+  if (leafSt.isSymbolicLink() || !leafSt.isDirectory()) {
+    throw new Error(`Target directory must be a real non-symlink directory (${dirPath})`);
+  }
+  if (requireMode0700) {
+    if (uid >= 0 && leafSt.uid !== uid) {
+      throw new Error(`Directory uid ${leafSt.uid} does not match current uid ${uid}`);
+    }
+    if ((leafSt.mode & 0o077) !== 0) {
+      throw new Error(`Directory must be mode 0700 (got 0${(leafSt.mode & 0o777).toString(8)})`);
+    }
+  } else {
+    if (uid >= 0 && leafSt.uid !== uid && leafSt.uid !== 0) {
+      throw new Error(`Directory uid ${leafSt.uid} is neither current uid ${uid} nor root`);
+    }
+    if ((leafSt.mode & 0o022) !== 0) {
+      throw new Error(`Directory must not be group/world-writable (mode 0${(leafSt.mode & 0o777).toString(8)})`);
+    }
+  }
+
+  await assertOriginalAncestorsTrustworthy(dirname(dirPath), uid);
+  const canonicalDir = await realpath(dirPath);
+  const canonLeafSt = await lstat(canonicalDir);
+  if (
+    canonLeafSt.isSymbolicLink() ||
+    !canonLeafSt.isDirectory() ||
+    canonLeafSt.dev !== leafSt.dev ||
+    canonLeafSt.ino !== leafSt.ino
+  ) {
+    throw new Error("Directory identity changed during canonicalization");
+  }
+
+  let cur = canonicalDir;
+  while (true) {
+    const anc = await lstat(cur);
+    if (anc.isSymbolicLink() || !anc.isDirectory()) {
+      throw new Error(`Canonical ancestor must be a real directory (${cur})`);
+    }
+    if (uid >= 0 && anc.uid !== 0 && anc.uid !== uid) {
+      throw new Error(`Canonical ancestor ${cur} owned by untrusted uid ${anc.uid}`);
+    }
+    const groupOrWorldWritable = (anc.mode & 0o022) !== 0;
+    const isSticky = (anc.mode & STICKY_BIT) !== 0;
+    if (groupOrWorldWritable && (cur === canonicalDir || !isSticky)) {
+      throw new Error(`Canonical ancestor ${cur} is group/world-writable without sticky bit`);
+    }
+    if (cur === "/") break;
+    const next = dirname(cur);
+    if (next === cur) break;
+    cur = next;
+  }
+  return { canonicalDir, dev: canonLeafSt.dev, ino: canonLeafSt.ino };
 }
 
 async function assertRuleSubdirectoriesClean(baseDir: string, targetFile: string): Promise<void> {
@@ -178,6 +225,8 @@ export function ruleAppliesToMicrovmScope(
     // deny rules active so omitting --agent-id cannot bypass a scoped block.
     return rule.disposition === "deny";
   }
+  // Per the Castle Wall RuleScope contract, declared scope dimensions
+  // (agent_ids, template_ids, uids) compose as an OR.
   if (scopedByAgent && rule.scope.agent_ids!.includes(agentScope.agentId)) {
     return true;
   }
@@ -228,7 +277,7 @@ export async function loadSignedMicrovmPolicyFromDirectory(
     throw new Error("Signed policy agentScope.agentId must be non-empty when agentScope is set");
   }
 
-  const canonicalDir = await assertSecurePolicyDirectory(options.allowlistDir);
+  const { canonicalDir } = await assertSecurePolicyDirectory(options.allowlistDir, false);
   const uid = typeof process.getuid === "function" ? process.getuid() : -1;
   const manifestPath = join(canonicalDir, "manifest.json");
 
@@ -426,6 +475,14 @@ export class MicrovmSignedPolicyHolder {
             `Signed policy fortress_id mismatch (expected ${prior.fortressId}, got ${candidate.fortressId})`,
           );
         }
+        if (
+          candidate.generation === prior.generation &&
+          candidate.manifestSha256 !== prior.manifestSha256
+        ) {
+          throw new Error(
+            `Signed policy generation equivocation refused: generation ${candidate.generation} changed manifest bytes without advancing generation`,
+          );
+        }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         await auditSink.appendCritical({
@@ -474,74 +531,4 @@ export class MicrovmSignedPolicyHolder {
     await step;
     return outcome;
   }
-}
-
-export interface DurableMicrovmAuditSink extends EgressAuditSink {
-  close(): Promise<void>;
-}
-
-export async function createDurableMicrovmJsonlAuditSink(
-  auditFilePath: string,
-): Promise<DurableMicrovmAuditSink> {
-  if (!auditFilePath || !isAbsolute(auditFilePath)) {
-    throw new Error("MicroVM audit file path must be an absolute path");
-  }
-  const parentDir = dirname(auditFilePath);
-  const uid = typeof process.getuid === "function" ? process.getuid() : -1;
-  const parentSt = await lstat(parentDir);
-  if (parentSt.isSymbolicLink() || !parentSt.isDirectory()) {
-    throw new Error(`MicroVM audit parent must be a real directory (${parentDir})`);
-  }
-  if (uid >= 0 && parentSt.uid !== uid) {
-    throw new Error(`MicroVM audit parent uid ${parentSt.uid} does not match current uid ${uid}`);
-  }
-  if ((parentSt.mode & 0o077) !== 0) {
-    throw new Error("MicroVM audit parent directory must be mode 0700");
-  }
-  await assertSecurePolicyDirectory(parentDir);
-
-  const openFlags =
-    fsConstants.O_CREAT |
-    fsConstants.O_APPEND |
-    fsConstants.O_WRONLY |
-    (fsConstants.O_NOFOLLOW ?? 0) |
-    (fsConstants.O_NONBLOCK ?? 0);
-  const handle: FileHandle = await open(auditFilePath, openFlags, 0o600);
-  try {
-    const fileSt = await handle.stat();
-    if (
-      !fileSt.isFile() ||
-      fileSt.nlink !== 1 ||
-      (uid >= 0 && fileSt.uid !== uid) ||
-      (fileSt.mode & 0o077) !== 0
-    ) {
-      throw new Error("MicroVM audit file must be an unlinked-free regular 0600 file owned by current uid");
-    }
-  } catch (err) {
-    await handle.close().catch(() => undefined);
-    throw err;
-  }
-
-  let closed = false;
-  let writeQueue: Promise<void> = Promise.resolve();
-
-  return {
-    async appendCritical(entry: AuditEntryInput): Promise<void> {
-      const task = writeQueue.then(async () => {
-        if (closed) {
-          throw new Error("MicroVM audit sink is closed");
-        }
-        const record = `${JSON.stringify({ timestamp: new Date().toISOString(), ...entry })}\n`;
-        await handle.write(record, null, "utf8");
-        await handle.datasync();
-      });
-      writeQueue = task.catch(() => undefined);
-      await task;
-    },
-    async close(): Promise<void> {
-      closed = true;
-      await writeQueue;
-      await handle.close();
-    },
-  };
 }

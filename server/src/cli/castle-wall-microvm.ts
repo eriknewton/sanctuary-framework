@@ -8,12 +8,13 @@
 
 import { lstat } from "node:fs/promises";
 import { homedir, release } from "node:os";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 import { fromBase64url } from "../core/encoding.js";
 import {
   DEFAULT_MICROVM_VSOCK_PORT,
   MicrovmHostGateServer,
+  assertSecurePolicyDirectory,
   buildValidatedMicrovmLaunchPlan,
   createDurableMicrovmJsonlAuditSink,
   type LoadedSignedMicrovmPolicy,
@@ -306,21 +307,47 @@ async function readRoleTokensFile(tokensFilePath: string): Promise<MicrovmRoleTo
   if (!tokensFilePath || !tokensFilePath.startsWith("/")) {
     throw new Error("--tokens-file must be an absolute path to an owner-only 0600 JSON file");
   }
+  const leafName = basename(tokensFilePath);
+  if (!leafName || leafName === "." || leafName === "..") {
+    throw new Error("--tokens-file must name a regular leaf file");
+  }
+  const verifiedParent = await assertSecurePolicyDirectory(dirname(tokensFilePath), true);
+  const canonicalTokensPath = join(verifiedParent.canonicalDir, leafName);
   const currentUid = typeof process.getuid === "function" ? process.getuid() : -1;
-  const raw = await readFileCustody(tokensFilePath, {
+  const raw = await readFileCustody(canonicalTokensPath, {
     encoding: "utf8",
     maxBytes: 16_384,
     verifyPathIdentity: true,
     ...(currentUid >= 0 ? { uid: currentUid } : {}),
     mode: { rejectGroupOrOther: true },
+    onDescriptorVerified: async ({ stats }) => {
+      if (stats.nlink !== 1) {
+        throw new Error("--tokens-file must have link count 1");
+      }
+      const parentAfter = await lstat(verifiedParent.canonicalDir);
+      if (
+        parentAfter.isSymbolicLink() ||
+        !parentAfter.isDirectory() ||
+        parentAfter.dev !== verifiedParent.dev ||
+        parentAfter.ino !== verifiedParent.ino
+      ) {
+        throw new Error("--tokens-file parent directory changed during read");
+      }
+    },
   });
-  const parsed: unknown = JSON.parse(raw);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    // Never propagate V8 SyntaxError text, which quotes raw credential bytes from the file.
+    throw new Error("--tokens-file does not contain valid JSON");
+  }
   if (!isPlainObject(parsed)) {
     throw new Error("--tokens-file must contain a JSON object");
   }
   for (const key of Object.keys(parsed)) {
     if (key !== "harness" && key !== "owner" && key !== "connectorWriteOnly") {
-      throw new Error(`--tokens-file contains unknown role key '${key}'`);
+      throw new Error("--tokens-file contains an unrecognized role key");
     }
   }
   if (typeof parsed.harness !== "string") {

@@ -46,14 +46,18 @@ export {
 } from "./host-gate.js";
 
 export {
+  createDurableMicrovmJsonlAuditSink,
+  type DurableMicrovmAuditSink,
+} from "./audit-sink.js";
+
+export {
   MAX_MICROVM_MANIFEST_BYTES,
   MAX_MICROVM_RULE_FILE_BYTES,
-  createDurableMicrovmJsonlAuditSink,
+  assertSecurePolicyDirectory,
   evaluateSignedMicrovmEgress,
   isMicrovmRuleActiveAt,
   loadSignedMicrovmPolicyFromDirectory,
   ruleAppliesToMicrovmScope,
-  type DurableMicrovmAuditSink,
   type LoadSignedMicrovmPolicyOptions,
   type LoadedSignedMicrovmPolicy,
   type MicrovmAgentPolicyScope,
