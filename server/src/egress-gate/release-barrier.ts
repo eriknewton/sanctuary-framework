@@ -13,65 +13,22 @@ import { requireSystemDirectory } from "../storage/system-directory.js";
  * surface can release the agent:
  *
  *   1. LAUNCHD DISABLE STATE. The harness LaunchDaemon is rendered
- *      `Disabled=true` with `RunAtLoad=false` and a `{Crashed:true}`
- *      KeepAlive (crash-restart only, never start-at-load; NOT
- *      `SuccessfulExit`, which launchd.plist(5) documents as implying
- *      `RunAtLoad=true`), and the job is
- *      `launchctl disable`d. A disabled job is not bootstrapped at boot and
- *      cannot be bootstrapped until explicitly enabled -- root-only state in
- *      launchd's override database. Because `launchctl enable` PERSISTS, the
- *      release sequence RE-DISABLES the job as its final step after a
- *      successful bootstrap (re-parking the boot path while the live session
- *      continues); without that re-park the NEXT boot would auto-start the
- *      harness before G5 -- the exact B2' escape.
- *   2. ROOT-OWNED HOLD FILE at `/var/db/sanctuary/agent-harness/<uid>.release`.
- *      Root-authored in a root-owned directory; the agent uid can neither
- *      create, modify, nor remove it. It names the EXACT committed
- *      generation id, the agent uid, the harness label, the harness argv
- *      digest, and THIS BOOT SESSION's `kern.bootsessionuuid`. The G5 commit
- *      writes it; unprotect and EVERY abort branch remove it.
- *   3. EXEC WRAPPER (`ProgramArguments[0]`, root-owned). Before `exec`ing the
- *      real harness argv, it refuses unless the hold file exists, matches the
- *      expected generation id embedded in the plist at release time, matches
- *      its own runtime uid + label, was written in the CURRENT boot session,
- *      and names the digest of the exact argv being exec'd. So a mistaken
- *      `launchctl enable`, a stale plist, or a hold file surviving a reboot
- *      can never release the agent: a stale hold file fails the boot-session
- *      check, a stale plist fails the generation check, a swapped argv fails
- *      the digest check.
+ *      `Disabled=true` with `RunAtLoad=false` and a `{Crashed:true}` KeepAlive
+ *      (crash-restart only, never start-at-load), and `launchctl disable`d.
+ *      Because `launchctl enable` persists across reboots, the release sequence
+ *      re-disables the job as its final step after bootstrap so the next boot
+ *      cannot auto-start the harness before G5.
+ *   2. ROOT-OWNED HOLD FILE at `/var/db/sanctuary/agent-harness/<uid>.release`
+ *      (root-owned 0644 in a root-owned 0755 directory; readable but immutable
+ *      to the agent uid). Names the committed generation id, agent uid, harness
+ *      label, argv digest, and current `kern.bootsessionuuid`.
+ *   3. EXEC WRAPPER (`ProgramArguments[0]`, root-owned, runs as the agent uid).
+ *      Refuses before `exec` unless the hold file exists and matches expected
+ *      generation, runtime uid + label, current boot session, and argv digest.
  *
- * FILE MODES (disclosed deviation from the design's "0600" note): the hold
- * file is root-owned mode 0644 in a root-owned 0755 directory, NOT 0600. The
- * wrapper runs AS THE AGENT UID (launchd's `UserName` drop -- the proven
- * confinement mechanism; the wrapper never runs as root, so a wrapper defect
- * can never be a root exploit) and must READ the hold file. The security
- * property the design requires -- the agent uid cannot create, modify, or
- * remove the hold file -- holds by ownership (root file, non-agent-writable
- * root directory); the file carries no secret (a generation id + digest), so
- * integrity, not confidentiality, is the guarantee.
- *
- * FAIL-CLOSED DIRECTION: every abort branch in the release sequence removes
- * the hold file and leaves the job disabled. No gate commit means no harness
- * start, ever; the trade is "agent may be down after boot" for "agent can
- * never run unconfined" (never-silently-degrade). A cleanup failure inside an
- * abort is reported LOUDLY in the outcome (`holdFileRemoved`/`jobDisabled`
- * false + `cleanupErrors`), never swallowed.
- *
- * HONESTY BOUNDS. This module is the release-barrier LIBRARY over injected
- * ops: it renders the parked plist + wrapper, plans/executes the parked
- * install, and sequences re-arm -> gate-verify -> commit -> verify-committed
- * -> hold-file -> released-plist -> enable -> bootstrap -> verify-running ->
- * re-park -> verify-running. It is WIRED (S5-6): `runProvisionFlow`'s
- * exclusive stage and the safe-mode boot daemon route through it via
- * `egress-gate/arming-wiring.ts` (S5-7 still wires unprotect). It advances
- * no capability claim: the Erik-present S5-DRILL is still owed.
- * The wrapper verifies the argv DIGEST, not binary content (a swapped binary
- * AT an allowed path is out of scope, per the design's argv-digest bound).
- * The `{Crashed:true}` KeepAlive semantics ("crash-restart within a
- * bootstrapped session, no start-at-load, no restart of a plain refusal
- * exit") and the disable-while-running re-park are drill-owed launchd
- * behaviors (S5-DRILL), stated here as the design intent, not as proven
- * facts. macOS-only (launchd + pf).
+ * FAIL-CLOSED DIRECTION: every abort branch removes the hold file and leaves
+ * the job disabled (`holdFileRemoved`/`jobDisabled` + `cleanupErrors` reported
+ * loudly). Wired via `egress-gate/arming-wiring.ts`; macOS-only (launchd + pf).
  */
 
 import { createHash } from "node:crypto";
@@ -732,31 +689,13 @@ export HTTP_PROXY="$PROXY_URL"
 export https_proxy="$PROXY_URL"
 export http_proxy="$PROXY_URL"
 
-# ---------------------------------------------------------------------------
 # Credential surrogacy (design 3.2): export this generation's PLACEHOLDERS.
-#
 # The wrapper exports NAMES bound to PLACEHOLDERS, never values: the value only
 # ever exists inside the root helper, and the gate swaps the placeholder for it
-# on the wire. So there is nothing here to keep out of the agent's environment;
-# the placeholder IS what the agent is meant to hold.
-#
-# The path is DERIVED from TOKEN_FILE rather than passed as a tenth argument, so
-# the launchd ProgramArguments contract and the argv digest that pins it do not
-# change when a fortress starts or stops using surrogacy. Must match
-# gateSurrogatePlaceholderPath in gate-credential.ts, which spells the same
-# <dir>/<uid>.surrogates beside this <dir>/<uid>.token.
-#
-# Placement: LAST, after every release check and after the proxy export. A
-# refusal here therefore exits 78 with no exec, so the agent never starts with a
-# half-built environment, and a placeholder file left behind by an earlier
-# generation can never be exported (the generation check below is the same
-# equality the hold file and the bearer token already get).
-#
-# TRUST BOUND: this file is owned by the AGENT uid at 0600, so the agent can
-# rewrite it. These checks are self-integrity, not authorization: they turn a
-# corrupt file into a loud refusal instead of a mangled environment. Nothing
-# downstream trusts them, because the helper resolves a placeholder against its
-# own root-owned table and not against anything the agent presents.
+# on the wire. Path is derived from TOKEN_FILE (matching gateSurrogatePlaceholderPath
+# in gate-credential.ts) so the launchd ProgramArguments digest stays unchanged.
+# Placement: LAST, after every release check and proxy export, so any refusal
+# exits 78 before exec. Owned by the agent uid (0600): self-integrity checks only.
 case "$TOKEN_FILE" in
   *.token) ;;
   *) fail "gate credential token path does not end in .token; cannot derive the surrogate placeholder path" ;;
@@ -827,6 +766,8 @@ if [ -e "$SURROGATE_FILE" ]; then
   # matching its text, so a body line that happened to look like a header could
   # never shadow it. Every line reaching export already matched the anchored
   # grammar above, so it carries no whitespace, no quote and no glob character.
+  SURROGATE_BASE_ROOT="http://127.0.0.1:$GATE_PORT/__sanctuary_upstream/t/$TOKEN_GEN.$TOKEN_SECRET"
+  SURROGATE_ANY_PROVIDER_MATCHED=0
   SURROGATE_LINE=""
   SURROGATE_LINE_NO=0
   while IFS= read -r SURROGATE_LINE || [ -n "$SURROGATE_LINE" ]; do
@@ -835,7 +776,45 @@ if [ -e "$SURROGATE_FILE" ]; then
       continue
     fi
     export "$SURROGATE_LINE"
+    # Loopback BASE_URL routing for stock WHATWG fetch() SDKs; must match SURROGATE_PROVIDER_BASE_URL_SPECS.
+    case "$SURROGATE_LINE" in
+      ANTHROPIC_API_KEY=*|ANTHROPIC_AUTH_TOKEN=*)
+        SURROGATE_ANY_PROVIDER_MATCHED=1
+        [ -n "$(printenv ANTHROPIC_BASE_URL 2>/dev/null || :)" ] || export ANTHROPIC_BASE_URL="$SURROGATE_BASE_ROOT/api.anthropic.com"
+        ;;
+      OPENAI_API_KEY=*)
+        SURROGATE_ANY_PROVIDER_MATCHED=1
+        [ -n "$(printenv OPENAI_BASE_URL 2>/dev/null || :)" ] || export OPENAI_BASE_URL="$SURROGATE_BASE_ROOT/api.openai.com/v1"
+        ;;
+      OPENROUTER_API_KEY=*)
+        SURROGATE_ANY_PROVIDER_MATCHED=1
+        [ -n "$(printenv OPENROUTER_BASE_URL 2>/dev/null || :)" ] || export OPENROUTER_BASE_URL="$SURROGATE_BASE_ROOT/openrouter.ai/api/v1"
+        ;;
+      GEMINI_API_KEY=*|GOOGLE_API_KEY=*)
+        SURROGATE_ANY_PROVIDER_MATCHED=1
+        [ -n "$(printenv GEMINI_BASE_URL 2>/dev/null || :)" ] || export GEMINI_BASE_URL="$SURROGATE_BASE_ROOT/generativelanguage.googleapis.com"
+        [ -n "$(printenv GOOGLE_GEMINI_BASE_URL 2>/dev/null || :)" ] || export GOOGLE_GEMINI_BASE_URL="$SURROGATE_BASE_ROOT/generativelanguage.googleapis.com"
+        ;;
+    esac
   done < "$SURROGATE_FILE"
+  if [ "$SURROGATE_ANY_PROVIDER_MATCHED" -eq 1 ]; then
+    CUR_NO_PROXY=$(printenv NO_PROXY 2>/dev/null || :)
+    CUR_LC_NO_PROXY=$(printenv no_proxy 2>/dev/null || :)
+    for LOOPBACK_HOST in 127.0.0.1 localhost; do
+      case ",$CUR_NO_PROXY," in
+        *,"$LOOPBACK_HOST",*) ;;
+        ",,") CUR_NO_PROXY="$LOOPBACK_HOST" ;;
+        *) CUR_NO_PROXY="$CUR_NO_PROXY,$LOOPBACK_HOST" ;;
+      esac
+      case ",$CUR_LC_NO_PROXY," in
+        *,"$LOOPBACK_HOST",*) ;;
+        ",,") CUR_LC_NO_PROXY="$LOOPBACK_HOST" ;;
+        *) CUR_LC_NO_PROXY="$CUR_LC_NO_PROXY,$LOOPBACK_HOST" ;;
+      esac
+    done
+    export NO_PROXY="$CUR_NO_PROXY"
+    export no_proxy="$CUR_LC_NO_PROXY"
+  fi
 else
   # No surrogate policy for this uid, or arming removed the file: export nothing
   # and release normally. Surrogacy is opt-in per fortress and its absence is

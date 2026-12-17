@@ -264,6 +264,36 @@ export function parseGateCredentialHeader(
 }
 
 /**
+ * Reconcile an embedded loopback `/__sanctuary_upstream/t/<token>` credential
+ * with an optional `Proxy-Authorization` header before a single `clientAuthorize`
+ * call. Returns `pathCredentialHeader` when `proxyAuthHeader` is absent or names
+ * the exact same `(generation_id, secret)` in constant time; returns `null` on
+ * any mismatch or malformed header so rotation cannot admit conflicting tokens.
+ */
+export function reconcileLoopbackGateCredentialHeaders(
+  pathCredentialHeader: string,
+  proxyAuthHeader: string | string[] | undefined,
+): string | null {
+  if (proxyAuthHeader === undefined) {
+    return pathCredentialHeader;
+  }
+  const pathCred = parseGateCredentialHeader(pathCredentialHeader);
+  const headerCred = parseGateCredentialHeader(proxyAuthHeader);
+  if (pathCred === null || headerCred === null) {
+    return null;
+  }
+  if (pathCred.generation_id !== headerCred.generation_id) {
+    return null;
+  }
+  const a = Buffer.from(pathCred.secret, "utf8");
+  const b = Buffer.from(headerCred.secret, "utf8");
+  if (a.length !== b.length || !timingSafeEqual(a, b)) {
+    return null;
+  }
+  return pathCredentialHeader;
+}
+
+/**
  * Constant-time verify of a presented credential against the committed
  * accept-state. Fail-closed at every branch:
  *   - no accept-state (unprotected / not yet minted) -> `no_accept_state`;

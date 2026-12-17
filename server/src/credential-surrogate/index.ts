@@ -157,3 +157,19 @@ export {
   SurrogateEchoScanner, SURROGATE_ECHO_BLOCKED,
   type SurrogateEchoCause, type SurrogateEchoCode, type SurrogateEchoScanResult,
 } from "./echo-scanner.js";
+
+export {
+  SURROGATE_LOOPBACK_UPSTREAM_PREFIX,
+  SURROGATE_PROVIDER_BASE_URL_SPECS,
+  buildSurrogateLoopbackBaseUrl,
+  deriveSurrogateBaseUrlEnvironment,
+  extractSurrogateLoopbackPathAuth,
+  isSurrogateLoopbackRequestLine,
+  parseSurrogateLoopbackUrl,
+  reconcileSurrogateLoopbackHost,
+  resolveSurrogateForwardAuthorityForEvent,
+  type BuildSurrogateLoopbackBaseUrlInput,
+  type ParsedSurrogateLoopbackUrl,
+  type SurrogateLoopbackAuthExtraction,
+  type SurrogateProviderBaseUrlSpec,
+} from "./loopback-base-url.js";

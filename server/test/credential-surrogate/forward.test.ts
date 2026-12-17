@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   parseSurrogateForwardTarget, reconcileSurrogateHost, checkSurrogateRawHeaders,
   scanSurrogateRequest, buildSurrogateUpstreamHeaders, surrogateContentLength,
+  buildSurrogateLoopbackBaseUrl, deriveSurrogateBaseUrlEnvironment,
+  extractSurrogateLoopbackPathAuth, parseSurrogateLoopbackUrl, reconcileSurrogateLoopbackHost,
   SURROGATE_STATUS, mintSurrogatePlaceholder, MAX_PLACEHOLDERS_PER_REQUEST,
 } from "../../src/credential-surrogate/index.js";
 
@@ -43,5 +45,129 @@ describe("surrogate forward pure functions", () => {
     expect(Object.fromEntries(["unknown", "misroute", "wrong_location", "limit"].map(k => [k, SURROGATE_STATUS[k as keyof typeof SURROGATE_STATUS][0]]))).toEqual({ unknown: 403, misroute: 403, wrong_location: 403, limit: 403 });
     for (const reason of ["locked", "expired", "rate_limited", "malformed", "helper_timeout", "helper_malformed", "helper_id_mismatch", "helper_connect_failed"] as const) expect(SURROGATE_STATUS[reason][0]).toBe(503);
     expect(SURROGATE_STATUS.expired[1]).toBe("surrogate-locked");
+  });
+
+  it("parses authenticated and header-authenticated loopback BASE_URL routes and strips path credentials", () => {
+    const secret = "ab".repeat(32);
+    const parsedT = parseSurrogateLoopbackUrl(
+      `/__sanctuary_upstream/t/7.${secret}/API.Anthropic.com/v1/messages?beta=true`,
+      49152,
+    );
+    expect(parsedT).toEqual({
+      mode: "t",
+      pathCredentialHeader: `Sanctuary-Gate 7.${secret}`,
+      target: {
+        host: "api.anthropic.com",
+        authority: "api.anthropic.com:443",
+        path: "/v1/messages?beta=true",
+      },
+    });
+    expect(
+      extractSurrogateLoopbackPathAuth(
+        `/__sanctuary_upstream/t/7.${secret}/api.anthropic.com/v1/messages`,
+        49152,
+      ),
+    ).toEqual({
+      kind: "path_credential",
+      credentialHeader: `Sanctuary-Gate 7.${secret}`,
+    });
+    expect(
+      parseSurrogateLoopbackUrl("/__sanctuary_upstream/h/api.openai.com/v1/chat/completions", 49152),
+    ).toEqual({
+      mode: "h",
+      target: {
+        host: "api.openai.com",
+        authority: "api.openai.com:443",
+        path: "/v1/chat/completions",
+      },
+    });
+    expect(
+      parseSurrogateLoopbackUrl(
+        `http://127.0.0.1:49152/__sanctuary_upstream/t/7.${secret}/openrouter.ai`,
+        49152,
+      ),
+    ).toMatchObject({
+      mode: "t",
+      target: { host: "openrouter.ai", authority: "openrouter.ai:443", path: "/" },
+    });
+    expect(parseSurrogateLoopbackUrl("http://api.example.test/v1", 49152)).toBe("not_loopback");
+
+    for (const bad of [
+      "/__sanctuary_upstream",
+      "/__sanctuary_upstream/",
+      "/__sanctuary_upstream/x/api.anthropic.com/v1",
+      "/__sanctuary_upstream/t/bad-token/api.anthropic.com/v1",
+      `/__sanctuary_upstream/t/7.${secret}/127.0.0.1/v1`,
+      `/__sanctuary_upstream/t/7.${secret}/0x7f000001/v1`,
+      `/__sanctuary_upstream/t/7.${secret}/2130706433/v1`,
+      `/__sanctuary_upstream/t/7.${secret}/[::1]/v1`,
+      `/__sanctuary_upstream/t/7.${secret}/user@api.anthropic.com/v1`,
+      `/__sanctuary_upstream/t/7.${secret}/api.anthropic.com:8443/v1`,
+      `/__sanctuary_upstream/t/7.${secret}/api.anthropic.com/v1#frag`,
+      `/__sanctuary_upstream/t/7.${secret}/api.anthropic.com\\evil/v1`,
+      `/__sanctuary_upstream/t/7.${secret}/api.anthropic.com/v1/../admin`,
+      `/__sanctuary_upstream/t/7.${secret}/api.anthropic.com/v1/%2e%2e/admin`,
+      `/__sanctuary_upstream/t/7.${secret}/api.anthropic.com/v1/%00`,
+      `/__sanctuary_upstream/t/7.${secret}/api.anthropic.com//other.example.test/x`,
+      `http://127.0.0.1:9999/__sanctuary_upstream/t/7.${secret}/api.anthropic.com/v1`,
+    ]) {
+      expect(parseSurrogateLoopbackUrl(bad, 49152)).toBeNull();
+    }
+
+    for (const badBasePath of ["/../other.example.test/v1", "/%2e%2e/v1", "//other/v1", "/v1/%00"]) {
+      expect(() =>
+        buildSurrogateLoopbackBaseUrl({
+          gatePort: 49152,
+          upstreamHost: "api.anthropic.com",
+          basePath: badBasePath,
+        }),
+      ).toThrow(/Invalid surrogate basePath/);
+    }
+
+    expect(reconcileSurrogateLoopbackHost("127.0.0.1:49152", 49152)).toBe(true);
+    expect(reconcileSurrogateLoopbackHost("127.0.0.1", 80)).toBe(true);
+    for (const badHost of ["127.0.0.1", "127.0.0.1:9999", "localhost:49152", "evil.example.com", undefined, ["127.0.0.1:49152"]]) {
+      expect(reconcileSurrogateLoopbackHost(badHost, 49152)).toBe(false);
+    }
+  });
+
+  it("derives provider *_BASE_URL and NO_PROXY values only for surrogate-placeholder keys while preserving custom overrides", () => {
+    const pAnthropic = mintSurrogatePlaceholder();
+    const pOpenai = mintSurrogatePlaceholder();
+    const pGemini = mintSurrogatePlaceholder();
+    const token = { generation_id: 9, secret: "cd".repeat(32) };
+
+    const derived = deriveSurrogateBaseUrlEnvironment({
+      gatePort: 49152,
+      gateCredentialToken: token,
+      env: {
+        ANTHROPIC_API_KEY: pAnthropic,
+        OPENAI_API_KEY: pOpenai,
+        OPENAI_BASE_URL: "https://custom-enterprise-gateway.internal/v1",
+        OPENROUTER_API_KEY: "not-a-placeholder",
+        GEMINI_API_KEY: pGemini,
+        NO_PROXY: "internal.corp,127.0.0.1",
+      },
+    });
+
+    expect(derived).toEqual({
+      ANTHROPIC_BASE_URL: buildSurrogateLoopbackBaseUrl({
+        gatePort: 49152,
+        upstreamHost: "api.anthropic.com",
+        gateCredentialToken: token,
+      }),
+      GEMINI_BASE_URL: buildSurrogateLoopbackBaseUrl({
+        gatePort: 49152,
+        upstreamHost: "generativelanguage.googleapis.com",
+        gateCredentialToken: token,
+      }),
+      GOOGLE_GEMINI_BASE_URL: buildSurrogateLoopbackBaseUrl({
+        gatePort: 49152,
+        upstreamHost: "generativelanguage.googleapis.com",
+        gateCredentialToken: token,
+      }),
+      NO_PROXY: "internal.corp,127.0.0.1,localhost",
+      no_proxy: "127.0.0.1,localhost",
+    });
   });
 });
