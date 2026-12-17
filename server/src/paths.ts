@@ -9,6 +9,7 @@
  * helpers so two instances on the same host can pick distinct locations.
  */
 
+import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { access, constants, stat } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
@@ -281,4 +282,9 @@ export function fortressOwnerLabel(storagePath: string): string {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return `fortress:${resolve(storagePath)}`;
   }
+}
+
+export function fortressIdFromStoragePath(storagePath: string): string {
+  const digest = createHash("sha256").update(storagePath).digest("hex");
+  return `fortress-${digest.slice(0, 16)}`;
 }

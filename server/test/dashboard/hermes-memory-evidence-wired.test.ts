@@ -89,8 +89,8 @@ describe("Hermes memory Evidence wired consumer", () => {
     expect((await fetch(passageUrl, { headers: { Cookie: `sanctuary_session=${encodeURIComponent(session.session_id)}` } })).status).toBe(401);
     const passageRes = await fetch(passageUrl, { headers: dashboard.headers });
     expect(passageRes.status).toBe(200);
-    const passageBody = await passageRes.json() as { status: string; text?: string; passage_id: string };
-    expect(passageBody).toMatchObject({ status: "present", passage_id: PASSAGE_ID, text: PASSAGE });
+    const passageBody = await passageRes.json() as { status: string; text?: string; passage_id: string; fortress_id?: string };
+    expect(passageBody).toMatchObject({ status: "present", fortress_id: basename(memory.fortress), passage_id: PASSAGE_ID, text: PASSAGE });
     expect(await treeHash(memory.fortress)).toBe(before);
   }, 45_000);
 

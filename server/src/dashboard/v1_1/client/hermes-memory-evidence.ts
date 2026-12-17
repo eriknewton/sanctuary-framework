@@ -68,7 +68,7 @@ function renderMemoryPassageInspectDrawer(row) {
       bodyHtml = '<p class="muted">Passage content unavailable (' + escHtml((item && item.reason) || "vault locked or provenance unverified") + ').</p>';
     }
     return '<div class="memory-passage-card"><div class="mono muted">Passage ID: ' + escHtml(pid) + '</div>' + bodyHtml + '</div>';
-  }).join("") : '<p class="muted">No stored passage IDs recorded on this event.</p>';
+  }).join("") : (row.action === "recalled" ? '<p class="muted">Recall search returned 0 matching passages.</p>' : '<p class="muted">No stored passage IDs recorded on this event.</p>');
   return '<tr class="memory-inspect-row"><td colspan="4"><div class="memory-inspect-box">' +
     '<div class="muted"><strong>Settlement:</strong> ' + escHtml(row.settlement || "unknown") +
       ' · <strong>Vault:</strong> <span class="mono">' + escHtml(row.fortress_id || "unknown") + '</span>' +
