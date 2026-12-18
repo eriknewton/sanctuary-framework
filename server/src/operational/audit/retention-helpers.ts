@@ -218,3 +218,84 @@ export function parseSigningHeadData(
     hard_downgrade_ever_latched: v.hard_downgrade_ever_latched,
   };
 }
+
+export function mergeSigningHeadFields(
+  base: SigningHeadData,
+  intent: {
+    addIncidents?: SigningHeadIncident[];
+    tipCandidate?: number;
+    floorCandidate?: number | null;
+    addMarkers?: SigningHeadLatchedMarker[];
+  },
+): SigningHeadData {
+  const addIncidents = intent.addIncidents ?? [];
+  const incidentUnion = [...base.recent];
+  for (const incident of addIncidents) {
+    if (
+      !incidentUnion.some(
+        (existing) =>
+          existing.sequence === incident.sequence &&
+          existing.reason_class === incident.reason_class
+      )
+    ) {
+      incidentUnion.push(incident);
+    }
+  }
+  incidentUnion.sort((a, b) => a.sequence - b.sequence);
+  const recent = incidentUnion.slice(-SIGNING_HEAD_RECENT_RING_MAX);
+
+  const incidentSequences = [
+    base.first_incident_sequence,
+    base.last_incident_sequence,
+    ...addIncidents.map((incident) => incident.sequence),
+  ].filter((sequence): sequence is number => sequence !== null);
+
+  const addMarkers = (intent.addMarkers ?? []).map((marker) => ({
+    marker_kind: marker.marker_kind,
+    detail: marker.detail.slice(0, SIGNING_HEAD_MARKER_DETAIL_MAX_CHARS),
+  }));
+  const markerUnion = [...base.latched];
+  for (const marker of addMarkers) {
+    if (
+      !markerUnion.some(
+        (existing) =>
+          existing.marker_kind === marker.marker_kind &&
+          existing.detail === marker.detail
+      )
+    ) {
+      markerUnion.push(marker);
+    }
+  }
+  const hardEver =
+    base.hard_downgrade_ever_latched ||
+    markerUnion.some((marker) => marker.marker_kind === "downgrade_latched");
+  const evicted = Math.max(0, markerUnion.length - SIGNING_HEAD_LATCHED_RING_MAX);
+  const latched = markerUnion.slice(evicted);
+
+  const nonNullFloors = [
+    base.lowest_signed_checkpoint_sequence,
+    intent.floorCandidate ?? null,
+  ].filter((sequence): sequence is number => sequence !== null);
+  let lowest = nonNullFloors.length > 0 ? Math.min(...nonNullFloors) : null;
+  const highest = Math.max(
+    base.highest_signed_checkpoint_sequence,
+    intent.tipCandidate ?? 0
+  );
+  if (highest > 0 && lowest === null && intent.tipCandidate !== undefined) {
+    lowest = intent.tipCandidate;
+  }
+
+  return {
+    incident_count: base.incident_count + addIncidents.length,
+    first_incident_sequence:
+      incidentSequences.length > 0 ? Math.min(...incidentSequences) : null,
+    last_incident_sequence:
+      incidentSequences.length > 0 ? Math.max(...incidentSequences) : null,
+    recent,
+    highest_signed_checkpoint_sequence: highest,
+    lowest_signed_checkpoint_sequence: lowest,
+    latched,
+    latched_evicted_count: base.latched_evicted_count + evicted,
+    hard_downgrade_ever_latched: hardEver,
+  };
+}

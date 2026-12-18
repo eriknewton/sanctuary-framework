@@ -33,6 +33,12 @@ import type { StorageBackend } from "../storage/interface.js";
 import { decrypt, type EncryptedPayload } from "../core/encryption.js";
 import { bytesToString, toBase64url } from "../core/encoding.js";
 import { sign, type StoredIdentity } from "../core/identity.js";
+import {
+  HYBRID_IDENTITY_KEY_TYPE,
+  signMlDsa87,
+} from "../core/identity-hybrid.js";
+import { HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID } from "../core/crypto-suite-registry.js";
+import { assertValidStoredIdentityData } from "../cognitive/identity-validation.js";
 import { resolveAuthenticatedIdentityWriterPublicKeys } from "../cognitive/state-store.js";
 import {
   checkpointSigningBytes,
@@ -134,13 +140,18 @@ export function isStructuralNamespaceRefusal(err: unknown): boolean {
  * Spread into `AuditLogConfig`, or consumed by `AuditLog`'s constructor
  * default (the IC-05 enforcement site in `operational/audit-log.ts`).
  */
+export interface FortressResolvedCheckpointKey {
+  readonly publicKey: string;
+  readonly pqPublicKey?: string;
+}
+
 export interface FortressCheckpointIdentityBinding {
   checkpointSigner: (
     payload: AuditCheckpointSigningPayload
   ) => Promise<AuditCheckpointSignature | null>;
   checkpointPublicKeyResolver: (
     signerKid: string
-  ) => Promise<readonly string[] | undefined>;
+  ) => Promise<ReadonlyArray<string | FortressResolvedCheckpointKey> | undefined>;
 }
 
 type StoredIdentityRead =
@@ -195,6 +206,7 @@ async function readStoredIdentity(
         detail: `identity record ${kid} claims a different identity_id`,
       };
     }
+    assertValidStoredIdentityData(identity);
     return { status: "ok", identity };
   } catch {
     return {
@@ -351,11 +363,31 @@ export function createFortressCheckpointIdentityBinding(
       );
       if (!identity) return null;
       try {
+        const signingBytes = checkpointSigningBytes(payload);
         const signature = sign(
-          checkpointSigningBytes(payload),
+          signingBytes,
           identity.encrypted_private_key,
           identityEncryptionKey
         );
+        if (identity.key_type === HYBRID_IDENTITY_KEY_TYPE) {
+          if (!identity.encrypted_pq_private_key || !identity.pq_public_key) {
+            throw new Error("hybrid identity missing PQ key material");
+          }
+          const pqSignature = signMlDsa87(
+            signingBytes,
+            identity.encrypted_pq_private_key,
+            identityEncryptionKey
+          );
+          return {
+            signer_kid: identity.identity_id,
+            public_key: identity.public_key,
+            signature: toBase64url(signature),
+            signature_algorithm: "Ed25519+ML-DSA-87",
+            signature_suite: HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID,
+            pq_public_key: identity.pq_public_key,
+            pq_signature: toBase64url(pqSignature),
+          };
+        }
         return {
           signer_kid: identity.identity_id,
           // The embedded public_key is carried for export tooling and
@@ -392,7 +424,14 @@ export function createFortressCheckpointIdentityBinding(
       if (read.status !== "ok") return undefined;
       const keys = resolveAuthenticatedIdentityWriterPublicKeys(read.identity);
       if (keys.length === 0) return undefined;
-      return keys.map((key) => key.publicKeyBase64url);
+      return keys.map((key) =>
+        key.pqPublicKeyBase64url !== undefined
+          ? {
+              publicKey: key.publicKeyBase64url,
+              pqPublicKey: key.pqPublicKeyBase64url,
+            }
+          : key.publicKeyBase64url
+      );
     },
   };
 }

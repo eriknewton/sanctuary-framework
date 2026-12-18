@@ -1,4 +1,5 @@
 import type { AuditCheckpointRecord } from "../audit/chain.js";
+import type { AuditCheckpointKeyCandidate } from "./audit/types.js";
 import { sha256Hex } from "../audit/chain.js";
 import { toBase64url } from "../core/encoding.js";
 import type { StorageBackend, StorageEntryMeta } from "../storage/interface.js";
@@ -56,11 +57,22 @@ export async function* readCheckpointBodies(
   }
 }
 
+function encodeCandidatePart(value: string | Uint8Array): string {
+  return typeof value === "string" ? `s:${value}` : `b:${toBase64url(value)}`;
+}
+
 export function computeCheckpointTrustBasisKey(
-  resolvedPublicKeys: ReadonlyArray<string | Uint8Array>,
+  resolvedPublicKeys: ReadonlyArray<AuditCheckpointKeyCandidate>,
   usedEmbeddedSelfCheck: boolean,
 ): string {
-  const parts = resolvedPublicKeys.map((k) => (typeof k === "string" ? `s:${k}` : `b:${toBase64url(k)}`));
+  const parts = resolvedPublicKeys.map((k) => {
+    if (typeof k === "string" || k instanceof Uint8Array) {
+      return encodeCandidatePart(k);
+    }
+    const edPart = encodeCandidatePart(k.publicKey);
+    const pqPart = k.pqPublicKey !== undefined ? encodeCandidatePart(k.pqPublicKey) : "classical";
+    return `g:${edPart}|${pqPart}`;
+  });
   return sha256Hex(`${usedEmbeddedSelfCheck ? "embedded" : "resolved"}\n${parts.join("\n")}`);
 }
 

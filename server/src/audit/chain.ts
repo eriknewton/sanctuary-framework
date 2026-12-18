@@ -66,12 +66,17 @@ export interface AuditEntryHashInput {
   timestamp: string;
   encrypted_payload_bytes: string;
   schema_version: number;
+  signed_checkpoint_high_water?: number;
 }
 
 export interface AuditCheckpointSignature {
   signer_kid: string;
   signature: string;
   public_key?: string;
+  signature_algorithm?: "Ed25519" | "Ed25519+ML-DSA-87";
+  signature_suite?: "ed25519-v1" | "ed25519+ml-dsa-87-v1";
+  pq_signature?: string;
+  pq_public_key?: string;
 }
 
 export function canonicalJson(value: unknown): string {

@@ -84,6 +84,8 @@ export interface EntryExportRecord {
   timestamp: string;
   /** Base64url-encoded encrypted payload bytes. Sufficient to recompute entry_hash. */
   encrypted_payload_bytes: string;
+  /** Highest committed signed checkpoint sequence known when this entry was persisted (IC-05). */
+  signed_checkpoint_high_water?: number;
 }
 
 export interface CheckpointExportRecord {
@@ -96,7 +98,11 @@ export interface CheckpointExportRecord {
   signed_at: string;
   signer_kid: string | null;
   signature: string | null;
+  signature_algorithm?: "Ed25519" | "Ed25519+ML-DSA-87" | null;
+  signature_suite?: "ed25519-v1" | "ed25519+ml-dsa-87-v1";
+  pq_signature?: string;
   public_key?: string;
+  pq_public_key?: string;
   unsigned: boolean;
 }
 
@@ -109,7 +115,11 @@ export interface LegacyAnchorExportRecord {
   signed_at: string;
   signer_kid: string | null;
   signature: string | null;
+  signature_algorithm?: "Ed25519" | "Ed25519+ML-DSA-87" | null;
+  signature_suite?: "ed25519-v1" | "ed25519+ml-dsa-87-v1";
+  pq_signature?: string;
   public_key?: string;
+  pq_public_key?: string;
   unsigned: boolean;
 }
 
@@ -229,6 +239,9 @@ export async function exportAuditChain(
       entry_hash: parsed.entry_hash,
       timestamp: parsed.timestamp,
       encrypted_payload_bytes: parsed.encrypted_payload_bytes,
+      ...(parsed.signed_checkpoint_high_water !== undefined
+        ? { signed_checkpoint_high_water: parsed.signed_checkpoint_high_water }
+        : {}),
     };
     await writeRecord(record);
     entriesExported++;
@@ -303,7 +316,11 @@ export async function exportAuditChain(
         signed_at: parsed.signed_at,
         signer_kid: parsed.signer_kid,
         signature: parsed.signature,
+        signature_algorithm: parsed.signature_algorithm,
+        ...(parsed.signature_suite != null ? { signature_suite: parsed.signature_suite } : {}),
+        ...(parsed.pq_signature != null ? { pq_signature: parsed.pq_signature } : {}),
         ...(parsed.public_key != null ? { public_key: parsed.public_key } : {}),
+        ...(parsed.pq_public_key != null ? { pq_public_key: parsed.pq_public_key } : {}),
         unsigned: parsed.unsigned,
       };
       await writeRecord(record);
@@ -318,7 +335,11 @@ export async function exportAuditChain(
         signed_at: parsed.signed_at,
         signer_kid: parsed.signer_kid,
         signature: parsed.signature,
+        signature_algorithm: parsed.signature_algorithm,
+        ...(parsed.signature_suite != null ? { signature_suite: parsed.signature_suite } : {}),
+        ...(parsed.pq_signature != null ? { pq_signature: parsed.pq_signature } : {}),
         ...(parsed.public_key != null ? { public_key: parsed.public_key } : {}),
+        ...(parsed.pq_public_key != null ? { pq_public_key: parsed.pq_public_key } : {}),
         unsigned: parsed.unsigned,
       };
       await writeRecord(record);
@@ -540,7 +561,11 @@ function isPersistedAuditEnvelopeV2(value: unknown): value is PersistedAuditEnve
     typeof value.prev_hash === "string" &&
     typeof value.entry_hash === "string" &&
     typeof value.timestamp === "string" &&
-    typeof value.encrypted_payload_bytes === "string"
+    typeof value.encrypted_payload_bytes === "string" &&
+    (value.signed_checkpoint_high_water === undefined ||
+      (typeof value.signed_checkpoint_high_water === "number" &&
+        Number.isSafeInteger(value.signed_checkpoint_high_water) &&
+        value.signed_checkpoint_high_water > 0))
   );
 }
 
