@@ -449,7 +449,7 @@ describe("IC-05: Production hybrid Ed25519+ML-DSA-87 checkpoints & signed_checkp
     });
     expect(edOnlyReport.verdict).toBe("FAIL");
     expect(
-      edOnlyReport.findings.some(
+      edOnlyReport.findings.every(
         (f) => f.kind === "checkpoint_signature_missing_key"
       )
     ).toBe(true);
@@ -511,7 +511,7 @@ describe("IC-05: Production hybrid Ed25519+ML-DSA-87 checkpoints & signed_checkp
     expect(afterRotateQuery.total).toBe(302);
 
     expect(edOnlyReport.signatures_verified).toBe(0);
-    expect(edOnlyReport.findings.map((f) => f.kind)).toEqual(["checkpoint_signature_missing_key", "checkpoint_signature_missing_key", "checkpoint_high_water_mismatch"]);
+    expect(edOnlyReport.findings.map((f) => f.kind)).toEqual(["checkpoint_signature_missing_key", "checkpoint_signature_missing_key"]);
     const pub = storedIdentity.public_key, pqPub = storedIdentity.pq_public_key;
     for (const c of parsedRecords.filter((r): r is CheckpointExportRecord => r.type === "checkpoint")) {
       expect([c.signature!.length, fromBase64urlStrict(c.signature!).length, c.pq_signature!.length, fromBase64urlStrict(c.pq_signature!).length]).toEqual([86, ED25519_SIGNATURE_BYTES, 6170, ML_DSA_87_SIGNATURE_BYTES]);

@@ -1859,40 +1859,47 @@ export class AuditLog {
         this.highestCommittedSignedCheckpointSequence = Math.max(this.highestCommittedSignedCheckpointSequence, head.data.highest_signed_checkpoint_sequence);
       }
     }
-    const anchor = await this.loadHeadAnchor([]);
+    const splitBoundary = await this.loadSplitBoundary();
     this.assertAuditWriteLockActive(signal);
-    if (anchor.status !== "valid") return;
-    const parseHw = (raw: Uint8Array | null, minSeq: number, reqSeq?: number, reqHash?: string): number => {
-      if (!raw) return 0;
-      let p: unknown;
-      try { p = JSON.parse(bytesToString(raw)); } catch { return 0; }
-      if (!isPersistedAuditEnvelopeV2(p) || p.sequence <= minSeq || (reqSeq !== undefined && p.sequence !== reqSeq)) return 0;
-      const h = computeAuditEntryHash({ sequence: p.sequence, prev_hash: p.prev_hash, timestamp: p.timestamp, encrypted_payload_bytes: p.encrypted_payload_bytes, schema_version: p.schema_version, ...(p.signed_checkpoint_high_water !== undefined ? { signed_checkpoint_high_water: p.signed_checkpoint_high_water } : {}) });
-      return h === p.entry_hash && (reqHash === undefined || h === reqHash) ? (p.signed_checkpoint_high_water ?? 0) : 0;
-    };
-    if (anchor.highest_sequence > this.highestCommittedSignedCheckpointSequence) {
-      const k = keys.find((key) => parseEntryKeySequence(key) === anchor.highest_sequence);
-      const raw = k !== undefined ? await this.storage.read(AUDIT_NAMESPACE, k) : null;
-      this.assertAuditWriteLockActive(signal);
-      const authenticatedTailHighWater = parseHw(raw, 0, anchor.highest_sequence, anchor.head_hash);
-      this.highestCommittedSignedCheckpointSequence = Math.max(this.highestCommittedSignedCheckpointSequence, authenticatedTailHighWater);
+    const sealed_through_sequence = splitBoundary.status === "valid" ? splitBoundary.boundary.sealed_tip_sequence : 0;
+    const anchor = await this.loadHeadAnchor([], splitBoundary.status === "valid");
+    this.assertAuditWriteLockActive(signal);
+    if (
+      anchor.status !== "valid" ||
+      anchor.highest_sequence <= Math.max(sealed_through_sequence, this.verifiedLegacyCount) ||
+      anchor.highest_sequence <= this.highestCommittedSignedCheckpointSequence
+    ) {
+      return;
     }
-    const tipKey = keys.at(-1), tipSeq = tipKey !== undefined ? parseEntryKeySequence(tipKey) : null;
-    if (tipSeq !== null && tipSeq > anchor.highest_sequence) {
-      const tipRaw = await this.storage.read(AUDIT_NAMESPACE, tipKey!);
+    const k = keys.find((key) => parseEntryKeySequence(key) === anchor.highest_sequence);
+    if (k === undefined) {
+      const rotation = await this.loadRotationAnchor([]);
       this.assertAuditWriteLockActive(signal);
-      const uHw = parseHw(tipRaw, anchor.highest_sequence);
-      if (uHw > this.highestCommittedSignedCheckpointSequence) {
-        const cpRaw = await this.storage.read(AUDIT_CHECKPOINT_NAMESPACE, `audit-checkpoint-${String(uHw).padStart(20, "0")}`);
-        this.assertAuditWriteLockActive(signal);
-        let cp: unknown;
-        try { cp = cpRaw ? JSON.parse(bytesToString(cpRaw)) : null; } catch { cp = null; }
-        const ok = isAuditCheckpointRecord(cp) && !cp.unsigned && cp.checkpoint_sequence === uHw && (await this.verifyCheckpointRecordSignature(cp, [], undefined, false));
-        this.assertAuditWriteLockActive(signal);
-        if (ok) this.highestCommittedSignedCheckpointSequence = Math.max(this.highestCommittedSignedCheckpointSequence, uHw);
-        else if (this.integrityMode === "strict") throw new AuditIntegrityError([{ kind: "checkpoint_signing_downgrade", variant: "high-water-tail-deleted", sequence: uHw, expected: uHw, actual: this.highestCommittedSignedCheckpointSequence, message: `unanchored audit tail claims signed_checkpoint_high_water ${uHw}` }]);
+      if (rotation.status === "valid" && anchor.highest_sequence === rotation.base_sequence - 1) return;
+      if (this.integrityMode === "strict") {
+        throw new AuditIntegrityError([{ kind: "sequence_gap_or_reorder", sequence: anchor.highest_sequence, message: `audit head anchor named entry at sequence ${anchor.highest_sequence} is absent` }]);
       }
+      return;
     }
+    const raw = await this.storage.read(AUDIT_NAMESPACE, k);
+    this.assertAuditWriteLockActive(signal);
+    let p: unknown;
+    try { p = raw === null ? undefined : JSON.parse(bytesToString(raw)); } catch { p = undefined; }
+    if (!isPersistedAuditEnvelopeV2(p) || p.sequence !== anchor.highest_sequence) {
+      if (this.integrityMode === "strict") {
+        throw new AuditIntegrityError([{ kind: raw === null ? "entry_unreadable" : "entry_malformed", sequence: anchor.highest_sequence, message: `audit head anchor named entry at sequence ${anchor.highest_sequence} is ${raw === null ? "absent" : "malformed"}` }]);
+      }
+      return;
+    }
+    const h = computeAuditEntryHash({ sequence: p.sequence, prev_hash: p.prev_hash, timestamp: p.timestamp, encrypted_payload_bytes: p.encrypted_payload_bytes, schema_version: p.schema_version, ...(p.signed_checkpoint_high_water !== undefined ? { signed_checkpoint_high_water: p.signed_checkpoint_high_water } : {}) });
+    if (h !== p.entry_hash || h !== anchor.head_hash) {
+      if (this.integrityMode === "strict") {
+        throw new AuditIntegrityError([{ kind: h !== p.entry_hash ? "entry_hash_mismatch" : "tail_anchor_invalid", sequence: anchor.highest_sequence, expected: h !== p.entry_hash ? h : anchor.head_hash, actual: h !== p.entry_hash ? p.entry_hash : h, message: `audit head anchor hash mismatch at sequence ${anchor.highest_sequence}` }]);
+      }
+      return;
+    }
+    const authenticatedTailHighWater = p.signed_checkpoint_high_water ?? 0;
+    this.highestCommittedSignedCheckpointSequence = Math.max(this.highestCommittedSignedCheckpointSequence, authenticatedTailHighWater);
   }
 
   private async persistChainedEntry(

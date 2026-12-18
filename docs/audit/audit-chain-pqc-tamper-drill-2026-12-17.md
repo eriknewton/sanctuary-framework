@@ -17,15 +17,15 @@ scope: end-to-end execution of built CLI verbs (`identity create --suite ed25519
 |---|---|
 | Host | Apple Silicon Mac (`darwin-arm64`), Node.js `v24.14.0` |
 | Branch | `feat/pqc-hybrid-ic05-2026-12-17` |
-| `server/dist/cli.js` SHA-256 | `667ea3564c39457d426b61a93565bdd71fbe99c77ec5a8a8599f1a66f73484db` |
-| `server/dist/index.js` SHA-256 | `620b9b580dbd24dbcde0ae1a5657c39e87e46e8371487564316cd6b9c7371a36` |
+| `server/dist/cli.js` SHA-256 | `af093f666ca86e234c58e2fa1f4275b856d71de58812b00a946f0f97c64c1cce` |
+| `server/dist/index.js` SHA-256 | `757436f5974915cc42802c7d441e67085caeaea4f4dca045dc6744bc6c94db43` |
 | Post-quantum implementation | `@noble/post-quantum` `0.7.1` (`ml_dsa87`, FIPS 204 ML-DSA-87: `2592 B` public key, `4896 B` secret key, `4627 B` signature) |
-| Primary hybrid identity ID | `a69cded9aa9b10b5daaf023d74046929` |
-| Primary DID (`did:key`) | `did:key:z6Mkk59aXeZSkbaZ3SyfkkhQDS2sRa3HsUPSBgzQXYKstC4B` |
+| Primary hybrid identity ID | `a91da37b85c30cdab4c1e913703e9685` |
+| Primary DID (`did:key`) | `did:key:z6MkmvXHy34JBrPia3kXd9oAZYQrBabDk4cFmKeTnPshcLsD` |
 | Signature suite | `ed25519+ml-dsa-87-v1` (`Ed25519+ML-DSA-87`) |
-| Pinned Ed25519 public key | `U3wILuLVBlWfrP-VlM5D9hE554oU01CH4FHei7rd01w` (`43` base64url chars, `32 B`) |
-| Pinned ML-DSA-87 public key | `HNKXfx8FnMuB_lUJuRJqlygF6qapokV5PTG4hLAM...` (`3456` base64url chars, `2592 B`) |
-| Captured timestamp | `2026-12-18T04:18:49.147Z` (`2026-12-17` Pacific) |
+| Pinned Ed25519 public key | `bv27K7o8_5hOsKzsxNzIHIzdEMMZ7uwtl-CaNFr2YkQ` (`43` base64url chars, `32 B`) |
+| Pinned ML-DSA-87 public key | `mEYt0ShtCIy2-VzOfwBh3piHdbK_o3Yvle_95NPj...` (`3456` base64url chars, `2592 B`) |
+| Captured timestamp | `2026-12-18T04:35:25.834Z` (`2026-12-17` Pacific) |
 
 ## Drill execution sequence
 
@@ -33,21 +33,21 @@ scope: end-to-end execution of built CLI verbs (`identity create --suite ed25519
 2. **Production server boot and multi-interval critical audit writes.** Booted `createSanctuaryServer` from `server/dist/index.js` against the filesystem fortress (`SANCTUARY_RECOVERY_KEY` unlock), verifying clean boot and `cleanup()` flush of hybrid checkpoint `2` (`audit-checkpoint-00000000000000000002`). Then instantiated bare production `new AuditLog(storage, masterKey)` (zero test signer or key-resolver overrides) over `FilesystemStorage` and appended:
    - `100` critical `state_write` entries (`seq 3..102`) followed by `flush()`, committing hybrid checkpoint `102` (`audit-checkpoint-00000000000000000102`) and snapshotting the MAC-authenticated `_audit_checkpoints/__signing_head` bytes at checkpoint `102`;
    - `100` additional critical `state_write` entries (`seq 103..202`, each stamped with `signed_checkpoint_high_water: 102`) followed by `flush()`, committing hybrid checkpoint `202` (`audit-checkpoint-00000000000000000202`, `signature` `86` chars, `pq_signature` `6170` chars);
-   - `1` post-checkpoint entry (`seq 203`, `entry_hash: 1e0a9a8e74a3cea14ed1e24d997326b1897dde045b209ed13ca7bbe50f73efdc`, `signed_checkpoint_high_water: 202`).
+   - `1` post-checkpoint entry (`seq 203`, `entry_hash: ffa7d4eaa4b4a264578a45bfc0b569e7be8fd130676b340324df97d1a4c264c2`, `signed_checkpoint_high_water: 202`).
 3. **Export and dual-surface verification across clean and mutated fixtures.** Cloned the filesystem fortress into five isolated directories, applied one targeted on-disk storage mutation per directory, tested local reload via bare `new AuditLog(storage, masterKey).query({})`, exported each store via `node server/dist/cli.js audit-chain export --fortress <dir> --output <fixture>.jsonl`, and verified each JSONL file offline via `node server/dist/cli.js audit-chain verify --input <fixture>.jsonl --public-key <ed> --pq-public-key <pq>`.
 
 ## Summary of captured results
 
 | Fixture | Exported JSONL SHA-256 | Local `AuditLog` reload | `audit-chain verify` exit / verdict | Recorded finding kinds (local / offline) |
 |---|---|---|---|---|
-| `0-clean` (`203` entries, `3` cp) | `74833f286539ff7092b7fade3149f7f48ed91a51b333991c683d188476abe78a` | `PASS` | `0` / `PASS` (`3/3` pinned) | None / None |
-| `0-clean` (`--trust-embedded`) | `74833f286539ff7092b7fade3149f7f48ed91a51b333991c683d188476abe78a` | `PASS` | `0` / `PASS` (`3/3` embedded) | None / None |
-| `0-clean` (`--public-key` only) | `74833f286539ff7092b7fade3149f7f48ed91a51b333991c683d188476abe78a` | N/A | `1` / `FAIL` (`0` verified) | N/A / `checkpoint_signature_missing_key` (`x3`), `checkpoint_high_water_mismatch` |
-| `1-entry-ciphertext-tamper` | `0b37441eb9a65be6df81314db5da5a40667675bc3001711126e244b479cbd607` | `FAIL` | `1` / `FAIL` | `entry_hash_mismatch`, `entry_decrypt_failed`, `prev_hash_mismatch`, `checkpoint_root_mismatch` |
-| `2-ed25519-half-tamper` | `732612111cbcb73ee73edd43a9b7bfc48a2acd4b814fc1fc0ae568325ec0da75` | `FAIL` | `1` / `FAIL` | `checkpoint_signature_mismatch` / `checkpoint_signature_invalid` |
-| `3-mldsa87-half-tamper` | `7beafec0f5cf31c6e74f5b0dd7a69a5acef0e20356e8f183445ee7891eda0e3c` | `FAIL` | `1` / `FAIL` | `checkpoint_signature_mismatch` / `checkpoint_signature_invalid` |
-| `4-pq-strip-downgrade` (all 3 modes) | `aaafe4fdbec1a4878dffff9fcdad91600ea8d4ac1d3b98cb56a219272538ac70` | `FAIL` | `1` / `FAIL` | `checkpoint_signature_mismatch` / `checkpoint_signature_invalid` |
-| `5-signing-head-replay` | `a444b278fba86d051289a176f487ff74ac6c7438792e2bed0edc68d6063626da` | `FAIL` | `1` / `FAIL` | `checkpoint_signing_downgrade` (`x2`, veto) / `checkpoint_high_water_mismatch` |
+| `0-clean` (`203` entries, `3` cp) | `5fa71ac3edf961d14993e6da23bed9796aaf8be9ae4cb7f6940597bc1491ab40` | `PASS` | `0` / `PASS` (`3/3` pinned) | None / None |
+| `0-clean` (`--trust-embedded`) | `5fa71ac3edf961d14993e6da23bed9796aaf8be9ae4cb7f6940597bc1491ab40` | `PASS` | `0` / `PASS` (`3/3` embedded) | None / None |
+| `0-clean` (`--public-key` only) | `5fa71ac3edf961d14993e6da23bed9796aaf8be9ae4cb7f6940597bc1491ab40` | N/A | `1` / `FAIL` (`0` verified) | N/A / `checkpoint_signature_missing_key` (`x3`) |
+| `1-entry-ciphertext-tamper` | `70f36664af3c00600fccaf5ab176b5ce26682fd79e472be9d222ffae0b71b1ce` | `FAIL` | `1` / `FAIL` | `entry_hash_mismatch`, `entry_decrypt_failed`, `prev_hash_mismatch`, `checkpoint_root_mismatch` |
+| `2-ed25519-half-tamper` | `bfd8e4b40d0b2d7d9a98c4e5fa2f6c27ec2f241b6575a6168f5e788a5d13bc22` | `FAIL` | `1` / `FAIL` | `checkpoint_signature_mismatch` / `checkpoint_signature_invalid` |
+| `3-mldsa87-half-tamper` | `905abe2b71b132ca27c287afe5b3bfa426f02c9fd1c334f71e62bbcac4366317` | `FAIL` | `1` / `FAIL` | `checkpoint_signature_mismatch` / `checkpoint_signature_invalid` |
+| `4-pq-strip-downgrade` (all 3 modes) | `9b7205b57cab314f5708302f28e16d6b61c035c7beb5fc240433b3bfdbcfdc71` | `FAIL` | `1` / `FAIL` | `checkpoint_signature_mismatch` / `checkpoint_signature_invalid` |
+| `5-signing-head-replay` | `8fdeb784e42757d38e5d26ecc21587b72c87211002b2b811fb2615abd204035c` | `FAIL` | `1` / `FAIL` | `checkpoint_signing_downgrade` (`x2`, veto) / `checkpoint_high_water_mismatch` |
 
 ## Representative verifier outputs
 
