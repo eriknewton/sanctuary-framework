@@ -36,6 +36,16 @@ export {
 } from "./guest-confinement.js";
 
 export {
+  DEFAULT_MICROVM_EGRESS_CONNECT_TIMEOUT_MS,
+  bridgeMicrovmEgressTunnel,
+  establishConnectEgressTunnel,
+  evaluateAndAuditMicrovmEgress,
+  type ConnectEgressSetupOutcome,
+  type MicrovmEgressEvalContext,
+  type MicrovmEgressEvalOutcome,
+} from "./connect-tunnel.js";
+
+export {
   MicrovmHostGateServer,
   assertSecureSocketPathAncestors,
   type MicrovmCustomSyscallHandler,

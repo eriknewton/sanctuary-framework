@@ -48,8 +48,8 @@ export interface CastleWallMicrovmCliOptions {
 
 export interface MicrovmHostStatusReport {
   contract: "sanctuary.path-b.status.v1";
-  assurance_status: "software_tested_drill_pending";
-  operational_drill_recorded: false;
+  assurance_status: "drilled_within_matrix_bounds";
+  operational_drill_recorded: true;
   platform: string;
   macos_virtualization_eligible: boolean;
   launcher_binary: { path: string; present: boolean };
@@ -168,15 +168,15 @@ async function runStatusSubcommand(
   const eligible = isDarwin13OrNewer(opts.platform, opts.darwinRelease);
   const report: MicrovmHostStatusReport = {
     contract: "sanctuary.path-b.status.v1",
-    assurance_status: "software_tested_drill_pending",
-    operational_drill_recorded: false,
+    assurance_status: "drilled_within_matrix_bounds",
+    operational_drill_recorded: true,
     platform: opts.platform,
     macos_virtualization_eligible: eligible,
     launcher_binary: { path: launcherPath, present: launcherPresent },
     host_gate_socket_parent: { path: parentPath, owner_only_0700: parentOk },
     notes: [
       "Path B configures a NIC-less Apple Virtualization.framework Linux microVM over virtio-vsock, stages SHA-256-verified boot/jail artifacts into a private 0700 directory, and delivers sanctuary-jail + guest-launch.json on the read-only sanctuary_runtime VirtioFS mount (init=/sbin/sanctuary-init).",
-      "Inner guest execution of sanctuary-jail --profile plugin-v1 (seccomp-deny-AF_VSOCK) depends on the SHA-256-pinned guest initramfs/rootfs honoring /sbin/sanctuary-init; no captured macOS Path B operational drill is recorded in ASSURANCE_MATRIX.md yet.",
+      "Inner guest execution of sanctuary-jail --profile plugin-v1 (seccomp-deny-AF_VSOCK) depends on the SHA-256-pinned guest initramfs/rootfs honoring /sbin/sanctuary-init; drilled N=3 on Apple Silicon macOS 26.6.2 within ASSURANCE_MATRIX.md bounds (docs/audit/castle-wall-macos-path-b-microvm-drill-2026-12-17.md).",
     ],
   };
 

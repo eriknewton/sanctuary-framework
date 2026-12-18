@@ -138,8 +138,11 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
       expect(roleAllowsMicrovmSyscall("connector_write_only", "status")).toBe(true);
       expect(roleAllowsMicrovmSyscall("connector_write_only", "commit_ingested_batch")).toBe(true);
       expect(roleAllowsMicrovmSyscall("connector_write_only", "check_egress")).toBe(false);
+      expect(roleAllowsMicrovmSyscall("connector_write_only", "connect_egress")).toBe(false);
       expect(roleAllowsMicrovmSyscall("harness", "check_egress")).toBe(true);
+      expect(roleAllowsMicrovmSyscall("harness", "connect_egress")).toBe(true);
       expect(roleAllowsMicrovmSyscall("harness", "export_exit_archive")).toBe(false);
+      expect(roleAllowsMicrovmSyscall("owner", "connect_egress")).toBe(true);
       expect(roleAllowsMicrovmSyscall("owner", "export_exit_archive")).toBe(true);
     });
   });
@@ -434,7 +437,7 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
         expect(statusResp.ok).toBe(true);
         expect(statusResp.result).toMatchObject({
           guest_af_vsock_seccomp_policy: "pinned_guest_image_required",
-          operational_drill_recorded: false,
+          operational_drill_recorded: true,
         });
 
         const forbidden = await sendIpcRequest(socketPath, {
@@ -531,7 +534,8 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
       expect(err).toEqual([]);
       const parsedStatus = JSON.parse(out.join("\n"));
       expect(parsedStatus.macos_virtualization_eligible).toBe(true);
-      expect(parsedStatus.operational_drill_recorded).toBe(false);
+      expect(parsedStatus.assurance_status).toBe("drilled_within_matrix_bounds");
+      expect(parsedStatus.operational_drill_recorded).toBe(true);
       expect(parsedStatus.host_gate_socket_parent.owner_only_0700).toBe(true);
     });
   });
@@ -1210,6 +1214,246 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
       await expect(createDurableMicrovmJsonlAuditSink(tornAuditPath)).rejects.toThrow(
         /incomplete torn JSONL record/i,
       );
+    });
+
+    it("establishes bidirectional connect_egress TCP tunnels on signed allow rules and fails closed on deny, audit failure, connect refusal, or trailing-byte smuggling", async () => {
+      let upstreamConnections = 0;
+      const echoServer = net.createServer((upstreamConn) => {
+        upstreamConnections += 1;
+        upstreamConn.on("data", (chunk: Buffer) => {
+          upstreamConn.write(Buffer.concat([Buffer.from("ECHO:", "utf8"), chunk]));
+        });
+        upstreamConn.on("end", () => {
+          upstreamConn.end();
+        });
+      });
+
+      await new Promise<void>((res, rej) => {
+        echoServer.once("error", rej);
+        echoServer.listen(0, "127.0.0.1", () => res());
+      });
+      const echoPort = (echoServer.address() as net.AddressInfo).port;
+
+      // Reserve an unused ephemeral port by opening and immediately closing a listener.
+      const closedPortServer = net.createServer();
+      await new Promise<void>((res, rej) => {
+        closedPortServer.once("error", rej);
+        closedPortServer.listen(0, "127.0.0.1", () => res());
+      });
+      const closedPort = (closedPortServer.address() as net.AddressInfo).port;
+      await new Promise<void>((res) => closedPortServer.close(() => res()));
+
+      const privKey = ed25519.utils.randomPrivateKey();
+      const policyDir = join(tempRoot, "tunnel-policy");
+      const pubKey = await writeSignedPolicyDir(policyDir, privKey, {
+        generation: 1,
+        rules: [
+          {
+            id: "allow-echo-tunnel",
+            schema_version: CASTLE_WALL_SCHEMA_VERSION_V1,
+            created_at: "2026-12-17T18:00:00.000Z",
+            match: { host: "tunnel.example.com", port: echoPort, protocol: "tcp" },
+            scope: { agent_ids: ["agent:hermes"] },
+            disposition: "allow",
+          },
+          {
+            id: "allow-closed-upstream",
+            schema_version: CASTLE_WALL_SCHEMA_VERSION_V1,
+            created_at: "2026-12-17T18:00:00.000Z",
+            match: { host: "dead.example.com", port: closedPort, protocol: "tcp" },
+            scope: { agent_ids: ["agent:hermes"] },
+            disposition: "allow",
+          },
+          {
+            id: "deny-explicit-tunnel",
+            schema_version: CASTLE_WALL_SCHEMA_VERSION_V1,
+            created_at: "2026-12-17T18:00:00.000Z",
+            match: { host: "blocked.example.com", port: echoPort, protocol: "tcp" },
+            scope: {},
+            disposition: "deny",
+          },
+        ],
+      });
+
+      const auditEvents: AuditEntryInput[] = [];
+      let failAudit = false;
+      const socketPath = join(tempRoot, "tunnel-gate.sock");
+      const gate = await MicrovmHostGateServer.fromSignedPolicy({
+        socketPath,
+        tokens: {
+          harness: "tunnel-harness-token-0123456789",
+          connectorWriteOnly: "tunnel-connector-token-01234567",
+        },
+        egressConnectTimeoutMs: 1_500,
+        egressTransport: {
+          resolver: { resolve: async () => ["127.0.0.1"] },
+          isRoutable: () => true,
+        },
+        auditSink: {
+          appendCritical: async (entry) => {
+            if (failAudit) throw new Error("audit storage unavailable");
+            auditEvents.push(entry);
+          },
+        },
+        policySource: {
+          allowlistDir: policyDir,
+          pinnedPublicKey: pubKey,
+          agentScope: { agentId: "agent:hermes" },
+        },
+      });
+
+      await gate.start();
+      try {
+        // 1. Forbidden role (connector_write_only) cannot open connect_egress
+        const roleDenied = await sendIpcRequest(socketPath, {
+          id: "tun-role",
+          syscall: "connect_egress",
+          params: { authority: `tunnel.example.com:${echoPort}` },
+          auth_token: "tunnel-connector-token-01234567",
+        });
+        expect(roleDenied.ok).toBe(false);
+        expect(roleDenied.error_code).toBe("ERR_FORBIDDEN_ROLE");
+        expect(upstreamConnections).toBe(0);
+
+        // 2. Unlisted and explicit-deny destinations fail closed without dialing upstream
+        for (const deniedHost of [`unlisted.example.com:${echoPort}`, `blocked.example.com:${echoPort}`]) {
+          const deniedResp = await sendIpcRequest(socketPath, {
+            id: `tun-deny-${deniedHost}`,
+            syscall: "connect_egress",
+            params: { authority: deniedHost },
+            auth_token: "tunnel-harness-token-0123456789",
+          });
+          expect(deniedResp.ok).toBe(false);
+          expect(deniedResp.error_code).toBe("ERR_EGRESS_DENIED_ALLOWLIST_MISS");
+        }
+        expect(upstreamConnections).toBe(0);
+
+        // 3. Allowed target establishes raw bidirectional stream tunnel after response frame
+        const tunnelTranscript = await new Promise<{
+          handshake: MicrovmIpcResponse;
+          echoedText: string;
+        }>((resolveTunnel, rejectTunnel) => {
+          const client = net.createConnection(socketPath);
+          const acc = new MicrovmFrameAccumulator();
+          let upgraded = false;
+          let handshake!: MicrovmIpcResponse;
+          const rawChunks: Buffer[] = [];
+
+          client.once("error", rejectTunnel);
+          client.once("connect", () => {
+            client.write(
+              encodeMicrovmFrame({
+                id: "tun-live-1",
+                syscall: "connect_egress",
+                params: { authority: `tunnel.example.com:${echoPort}` },
+                auth_token: "tunnel-harness-token-0123456789",
+              }),
+            );
+          });
+
+          client.on("data", (chunk: Buffer) => {
+            if (!upgraded) {
+              const fed = acc.feed(chunk);
+              if (!fed.ok) {
+                client.destroy();
+                rejectTunnel(new Error(`Handshake frame error: ${fed.code}`));
+                return;
+              }
+              if (fed.frames.length > 0) {
+                upgraded = true;
+                handshake = JSON.parse(fed.frames[0]!) as MicrovmIpcResponse;
+                client.write("hello-across-vsock\n");
+                setTimeout(() => {
+                  client.end("second-chunk\n");
+                }, 20);
+              }
+              return;
+            }
+            rawChunks.push(Buffer.from(chunk));
+          });
+
+          client.once("end", () => {
+            resolveTunnel({
+              handshake,
+              echoedText: Buffer.concat(rawChunks).toString("utf8"),
+            });
+          });
+        });
+
+        expect(tunnelTranscript.handshake).toEqual({
+          id: "tun-live-1",
+          ok: true,
+          result: {
+            disposition: "allow",
+            host: "tunnel.example.com",
+            port: echoPort,
+            resolved_address: "127.0.0.1",
+            tunnel: "established",
+          },
+          error_code: null,
+        });
+        expect(tunnelTranscript.echoedText).toBe("ECHO:hello-across-vsock\nECHO:second-chunk\n");
+        expect(upstreamConnections).toBe(1);
+
+        // 4. Upstream TCP connect refusal returns ERR_EGRESS_CONNECT_FAILED cleanly
+        const connectFailed = await sendIpcRequest(socketPath, {
+          id: "tun-dead",
+          syscall: "connect_egress",
+          params: { authority: `dead.example.com:${closedPort}` },
+          auth_token: "tunnel-harness-token-0123456789",
+        });
+        expect(connectFailed.ok).toBe(false);
+        expect(connectFailed.error_code).toBe("ERR_EGRESS_CONNECT_FAILED");
+
+        // 5. Trailing unconsumed bytes smuggled behind connect_egress fail closed without dialing
+        const smuggledResp = await new Promise<MicrovmIpcResponse>((res, rej) => {
+          const client = net.createConnection(socketPath);
+          const acc = new MicrovmFrameAccumulator();
+          client.once("error", rej);
+          client.once("connect", () => {
+            const reqBuf = encodeMicrovmFrame({
+              id: "tun-smuggle",
+              syscall: "connect_egress",
+              params: { authority: `tunnel.example.com:${echoPort}` },
+              auth_token: "tunnel-harness-token-0123456789",
+            });
+            // Append 2 partial header bytes behind the request frame before handshake completes.
+            client.write(Buffer.concat([reqBuf, Buffer.from([0x00, 0x10])]));
+          });
+          client.on("data", (chunk: Buffer) => {
+            const fed = acc.feed(chunk);
+            if (fed.ok && fed.frames.length > 0) {
+              client.destroy();
+              res(JSON.parse(fed.frames[0]!) as MicrovmIpcResponse);
+            }
+          });
+        });
+        expect(smuggledResp.ok).toBe(false);
+        expect(smuggledResp.error_code).toBe("ERR_INVALID_REQUEST");
+        expect(upstreamConnections).toBe(1);
+
+        // 6. Critical audit write failure fails closed before upstream dial
+        failAudit = true;
+        const auditFailResp = await sendIpcRequest(socketPath, {
+          id: "tun-audit-fail",
+          syscall: "connect_egress",
+          params: { authority: `tunnel.example.com:${echoPort}` },
+          auth_token: "tunnel-harness-token-0123456789",
+        });
+        expect(auditFailResp.ok).toBe(false);
+        expect(auditFailResp.error_code).toBe("ERR_AUDIT_FAILED");
+        expect(upstreamConnections).toBe(1);
+        expect(
+          auditEvents.some(
+            (e) =>
+              e.operation === "microvm_gate_egress_allow" &&
+              (e.details as Record<string, unknown>)?.syscall === "connect_egress",
+          ),
+        ).toBe(true);
+      } finally {
+        await gate.stop();
+        await new Promise<void>((res) => echoServer.close(() => res()));
+      }
     });
   });
 });
