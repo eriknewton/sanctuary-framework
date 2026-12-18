@@ -19,6 +19,7 @@
 import { createHash } from "node:crypto";
 
 import type { AuditEntry } from "../operational/audit-log.js";
+import { parseIsoInstantWithOffset } from "../core/time.js";
 import type { LocalAgentRecord } from "../contracts/v1.1/local-agent-records.js";
 import type {
   HubActivityFeedEntry,
@@ -284,10 +285,10 @@ export async function aggregateActivity(
 
   let filtered = projected;
   if (filter.since !== undefined) {
-    const sinceMs = Date.parse(filter.since);
+    const sinceMs = parseIsoInstantWithOffset(filter.since);
     filtered = filtered.filter((e) => {
-      const emittedMs = Date.parse(e.emitted_at);
-      return Number.isFinite(sinceMs) && Number.isFinite(emittedMs)
+      const emittedMs = parseIsoInstantWithOffset(e.emitted_at);
+      return sinceMs !== undefined && emittedMs !== undefined
         ? emittedMs >= sinceMs
         : e.emitted_at >= filter.since!;
     });

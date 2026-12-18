@@ -10,6 +10,7 @@
 
 import type { AuditEntry } from "../operational/audit-log.js";
 import { canonicalize } from "../core/canonical-json.js";
+import { parseIsoInstantWithOffset } from "../core/time.js";
 import {
   CASTLE_WALL_EVIDENCE_BASIS_DETAIL_KEY,
   CASTLE_WALL_EVIDENCE_BASIS_PRODUCER_SIGNED,
@@ -249,14 +250,9 @@ function normalizedSignedResult(result: unknown): unknown {
   return result;
 }
 
-const ISO_TIMESTAMP_RE =
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
-
 function isParseableIsoTimestamp(value: unknown): value is string {
   return (
-    typeof value === "string" &&
-    ISO_TIMESTAMP_RE.test(value) &&
-    Number.isFinite(Date.parse(value))
+    typeof value === "string" && parseIsoInstantWithOffset(value) !== undefined
   );
 }
 
