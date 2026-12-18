@@ -41,6 +41,8 @@ const VERIFIED_KEY_CACHE_LIMIT = (8 * 1024) / ED25519_PUBLIC_KEY_LENGTH;
 // BoundedMap has asynchronous audited admission, unsuitable for this synchronous primitive.
 const verifiedKeys = new Map<string, KeyObject>();
 
+export type IdentityKeyType = "ed25519" | "ed25519+ml-dsa-87";
+
 /** Public identity information (safe to share) */
 export interface PublicIdentity {
   identity_id: string;
@@ -48,17 +50,23 @@ export interface PublicIdentity {
   public_key: string; // base64url
   did: string; // did:key format
   created_at: string;
-  key_type: "ed25519";
+  key_type: IdentityKeyType;
   key_protection: "passphrase" | "hardware-key" | "recovery-key";
+  signature_suite?: "ed25519-v1" | "ed25519+ml-dsa-87-v1";
+  pq_algorithm?: "ml-dsa-87-v1";
+  pq_public_key?: string;
 }
 
 /** Stored identity (private key is encrypted) */
 export interface StoredIdentity extends PublicIdentity {
   encrypted_private_key: EncryptedPayload;
+  encrypted_pq_private_key?: EncryptedPayload;
   /** Previous public keys (for rotation chain verification) */
   rotation_history: Array<{
     old_public_key: string;
     new_public_key: string;
+    old_pq_public_key?: string;
+    new_pq_public_key?: string;
     rotation_event: string; // base64url signed event
     rotated_at: string;
   }>;
@@ -68,11 +76,15 @@ export interface StoredIdentity extends PublicIdentity {
 export interface RotationEvent {
   old_public_key: string;
   new_public_key: string;
+  old_pq_public_key?: string;
+  new_pq_public_key?: string;
   identity_id: string;
   reason: string;
   rotated_at: string;
   /** Signature over the event by the OLD key (proves the holder authorized rotation) */
   signature: string;
+  /** ML-DSA-87 signature by the retiring PQ key (required when retiring a hybrid generation) */
+  pq_signature?: string;
 }
 
 /**
@@ -483,6 +495,18 @@ export function rotateKeys(
   encryptionKey: Uint8Array,
   reason: string
 ): { updatedIdentity: StoredIdentity; rotationEvent: RotationEvent } {
+  if (
+    storedIdentity.key_type !== "ed25519" ||
+    (storedIdentity.signature_suite !== undefined &&
+      storedIdentity.signature_suite !== "ed25519-v1") ||
+    storedIdentity.pq_algorithm !== undefined ||
+    storedIdentity.pq_public_key !== undefined ||
+    storedIdentity.encrypted_pq_private_key !== undefined
+  ) {
+    throw new Error(
+      "Refusing hybrid -> classical downgrade rotation; use rotateHybridKeys for hybrid identities."
+    );
+  }
   const { publicKey: newPublicKey, privateKey: newPrivateKey } =
     generateKeypair();
   try {

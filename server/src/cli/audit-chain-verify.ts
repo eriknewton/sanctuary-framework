@@ -1,51 +1,18 @@
 /**
  * sanctuary audit-chain verify
  *
- * Standalone external verifier for exported Sanctuary audit chains.
- *
- * Reads a JSONL export produced by `sanctuary audit-chain export` and
- * independently verifies:
- *   1. Entry hash recomputation (SHA-256 over canonical JSON of envelope fields)
- *   2. Chain monotonicity (sequence numbers, prev_hash linkage)
+ * Standalone external verifier for exported Sanctuary audit chains:
+ *   1. Entry hash recomputation (including `signed_checkpoint_high_water`)
+ *   2. Chain monotonicity (`seq`, `prev_hash`, and `signed_checkpoint_high_water`)
  *   3. Checkpoint root hash recomputation
- *   4. Checkpoint Ed25519 signature verification
- *   5. Legacy-anchor soundness
- *   6. Rotation-anchor LINKAGE and shape ONLY. The anchor's authenticity MAC
- *      is keyed from the fortress custody (master) key, which this standalone
- *      verifier deliberately does not hold, so it does NOT and CANNOT prove a
- *      rotation anchor is authentic; only the fortress runtime can verify the
- *      MAC (the export carries it for exactly that purpose). The report states
- *      this bound in `rotation_anchor_scope`.
+ *   4. Classical Ed25519 and hybrid Ed25519+ML-DSA-87 signature verification
+ *   5. Legacy-anchor soundness and rotation-anchor linkage/shape
  *
- * STANDALONE PROPERTY, stated precisely (corrected 2026-08-05; the previous
- * wording claimed this module imports NO Sanctuary server module, which was
- * already false when it was written). What is true, and what the property
- * actually buys, is that NOTHING on this module's transitive import graph
- * requires a running server, a fortress, storage, or key material:
- *
- *   - `@noble/curves`, `@noble/hashes`, and Node builtins.
- *   - `../lockdown/status.js`, whose own imports are `node:fs/promises` and
- *     `node:path` and nothing else.
- *   - `../audit/checkpoint-shape.js`, which has ZERO imports of any kind and
- *     exists specifically so this file and the raw exporter can share
- *     definitions rather than hand-copy them.
- *
- * So: no storage backend, no AuditLog, no encryption key, no passphrase. A
- * security reviewer can run it against an exported chain without a running
- * Sanctuary server. The rule for future edits is the CAPABILITY bound above,
- * not a literal no-server-imports rule: adding an import is fine only if it
- * drags in nothing that needs a live fortress.
- *
- * Usage:
- *   sanctuary audit-chain verify --input chain.jsonl [--public-key <base64url>]
- *   sanctuary audit-chain verify --input chain.jsonl --trust-embedded
- *   sanctuary audit-chain verify --input chain.jsonl --no-strict
- *     # still reports FAIL findings, then exits 10 after completing verification
+ * STANDALONE PROPERTY: nothing on this module's transitive import graph
+ * requires a running server, fortress storage, or master key material.
  */
 
 import { readFileSync } from "node:fs";
-import { ed25519 } from "@noble/curves/ed25519";
-import { sha256 } from "@noble/hashes/sha256";
 import { lockdownBanner, readLockdownStatus } from "../lockdown/status.js";
 import { flagValue } from "./argv.js";
 import {
@@ -53,6 +20,10 @@ import {
   AUDIT_CHAIN_SCHEMA_VERSION,
   AUDIT_CHECKPOINT_DOMAIN_PREFIX,
 } from "../audit/checkpoint-shape.js";
+import {
+  sha256Hex,
+  verifyExportedCheckpointSignature,
+} from "./audit-chain-verify-crypto.js";
 
 // ---- Minimal canonical-JSON implementation (no server imports) ---------------
 
@@ -76,66 +47,11 @@ function canonicalJson(value: unknown): string {
     .join(",")}}`;
 }
 
-// ---- Minimal base64url decode (no server imports) ---------------------------
-
-const BASE64URL_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-const BASE64URL_LOOKUP = new Uint8Array(256).fill(255);
-for (let i = 0; i < BASE64URL_CHARS.length; i++) {
-  BASE64URL_LOOKUP[BASE64URL_CHARS.charCodeAt(i)!] = i;
-}
-
-function fromBase64url(s: string): Uint8Array {
-  // Normalize: accept standard base64 with + / or url-safe - _
-  const normalized = s.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  const pad = (4 - (normalized.length % 4)) % 4;
-  const padded = normalized + "=".repeat(pad);
-  const std = padded.replace(/-/g, "+").replace(/_/g, "/");
-  const bin = atob(std);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-function toBase64url(bytes: Uint8Array): string {
-  const base64 = Buffer.from(bytes).toString("base64");
-  return base64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-function fromBase64urlStrict(s: string): Uint8Array {
-  if (!/^[A-Za-z0-9\-_]*$/.test(s) || s.length % 4 === 1) {
-    throw new TypeError("non-canonical base64url");
-  }
-  const decoded = fromBase64url(s);
-  if (toBase64url(decoded) !== s) {
-    throw new TypeError("non-canonical base64url");
-  }
-  return decoded;
-}
-
-function toHex(bytes: Uint8Array): string {
-  return Array.from(bytes)
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-// ---- Hash helpers -----------------------------------------------------------
-
-function sha256Hex(input: string): string {
-  const bytes = new TextEncoder().encode(input);
-  return toHex(sha256(bytes));
-}
-
 // These three are IMPORTED from `audit/checkpoint-shape.js` at the top of this
-// file, not re-typed, so they cannot drift. That module has ZERO imports (it
-// exists precisely so the raw exporter and this verifier can share definitions
-// without pulling the server runtime in), which is why importing it costs this
-// module nothing. `canonicalJson`, `computeAuditEntryHash`, `computeAuditRoot`,
-// and `checkpointSigningBytes` below are still hand-duplicated from
-// `audit/chain.ts`, because `checkpointSigningBytes` needs `stringToBytes` from
-// `core/encoding.ts` and cannot move to the zero-import module. A drifted copy
-// of THOSE compiles and runs; it just reports a signature FAILURE on a valid
-// chain, which reads as tampering rather than as drift.
-// Enforced by `server/test/structure/cross-file-contract-pins.test.ts`.
+// file, not re-typed, so they cannot drift. `canonicalJson`,
+// `computeAuditEntryHash`, `computeAuditRoot`, and `checkpointSigningBytes`
+// below are hand-duplicated from `audit/chain.ts` and pinned by
+// `server/test/structure/cross-file-contract-pins.test.ts`.
 
 interface AuditEntryHashInput {
   sequence: number;
@@ -143,6 +59,7 @@ interface AuditEntryHashInput {
   timestamp: string;
   encrypted_payload_bytes: string;
   schema_version: number;
+  signed_checkpoint_high_water?: number;
 }
 
 function computeAuditEntryHash(input: AuditEntryHashInput): string {
@@ -160,26 +77,13 @@ interface CheckpointSigningPayload {
   root_hash: string;
   previous_checkpoint_sequence: number;
   signed_at: string;
+  signature_suite?: "ed25519+ml-dsa-87-v1";
 }
 
 function checkpointSigningBytes(payload: CheckpointSigningPayload): Uint8Array {
   return new TextEncoder().encode(
     `${AUDIT_CHECKPOINT_DOMAIN_PREFIX}${canonicalJson(payload)}`
   );
-}
-
-function verifyEd25519(
-  message: Uint8Array,
-  signatureB64: string,
-  publicKeyB64: string
-): boolean {
-  try {
-    const sig = fromBase64urlStrict(signatureB64);
-    const pub = fromBase64urlStrict(publicKeyB64);
-    return ed25519.verify(sig, message, pub);
-  } catch {
-    return false;
-  }
 }
 
 // ---- Export record types (duplicated from export module for standalone use) --
@@ -192,6 +96,7 @@ export interface EntryExportRecord {
   entry_hash: string;
   timestamp: string;
   encrypted_payload_bytes: string;
+  signed_checkpoint_high_water?: number;
 }
 
 export interface CheckpointExportRecord {
@@ -204,7 +109,11 @@ export interface CheckpointExportRecord {
   signed_at: string;
   signer_kid: string | null;
   signature: string | null;
+  signature_algorithm?: "Ed25519" | "Ed25519+ML-DSA-87" | null;
+  signature_suite?: "ed25519-v1" | "ed25519+ml-dsa-87-v1";
+  pq_signature?: string;
   public_key?: string;
+  pq_public_key?: string;
   unsigned: boolean;
 }
 
@@ -217,7 +126,11 @@ export interface LegacyAnchorExportRecord {
   signed_at: string;
   signer_kid: string | null;
   signature: string | null;
+  signature_algorithm?: "Ed25519" | "Ed25519+ML-DSA-87" | null;
+  signature_suite?: "ed25519-v1" | "ed25519+ml-dsa-87-v1";
+  pq_signature?: string;
   public_key?: string;
+  pq_public_key?: string;
   unsigned: boolean;
 }
 
@@ -255,6 +168,7 @@ export type RecordFindingKind =
   | "checkpoint_coverage_absent"
   | "checkpoint_signature_invalid"
   | "checkpoint_signature_missing_key"
+  | "checkpoint_high_water_mismatch"
   | "legacy_anchor_mismatch"
   | "rotation_anchor_mismatch"
   | "schema_error";
@@ -328,7 +242,12 @@ export const SIGNATURE_COVERAGE_SCOPE =
  */
 export function verifyAuditChainRecords(
   records: ExportRecord[],
-  opts: { publicKey?: string; strict?: boolean; trustEmbedded?: boolean } = {}
+  opts: {
+    publicKey?: string;
+    pqPublicKey?: string;
+    strict?: boolean;
+    trustEmbedded?: boolean;
+  } = {}
 ): VerifyReport {
   const findings: RecordFinding[] = [];
   let signaturesVerified = 0;
@@ -341,11 +260,19 @@ export function verifyAuditChainRecords(
   const checkpoints = records
     .filter((r): r is CheckpointExportRecord => r.type === "checkpoint")
     .sort((a, b) => a.checkpoint_sequence - b.checkpoint_sequence);
-  const signatureBasis: SignatureBasis = opts.publicKey
-    ? "pinned"
-    : opts.trustEmbedded
-      ? "embedded"
-      : "none";
+  const signatureBasis: SignatureBasis =
+    opts.publicKey || opts.pqPublicKey
+      ? "pinned"
+      : opts.trustEmbedded
+        ? "embedded"
+        : "none";
+  if (opts.pqPublicKey && !opts.publicKey) {
+    findings.push({
+      kind: "checkpoint_signature_missing_key",
+      message:
+        "--pq-public-key requires --public-key so both classical Ed25519 and post-quantum ML-DSA-87 signatures are verified",
+    });
+  }
   // A requested key policy requires a checkpoint witness; counters alone cannot satisfy it.
   if (signatureBasis !== "none" && checkpoints.length === 0) {
     findings.push({
@@ -416,6 +343,8 @@ export function verifyAuditChainRecords(
   }
 
   const entryHashBySeq = new Map<number, string>();
+  let prevHighWater = 0;
+  let maxChainHighWater = 0;
 
   for (const entry of entries) {
     // Sequence monotonicity
@@ -445,6 +374,33 @@ export function verifyAuditChainRecords(
       });
     }
 
+    if (
+      entry.signed_checkpoint_high_water !== undefined &&
+      (typeof entry.signed_checkpoint_high_water !== "number" ||
+        !Number.isSafeInteger(entry.signed_checkpoint_high_water) ||
+        entry.signed_checkpoint_high_water <= 0)
+    ) {
+      findings.push({
+        kind: "schema_error",
+        seq: entry.seq,
+        message: `Entry at seq ${entry.seq} has invalid signed_checkpoint_high_water`,
+      });
+    } else {
+      const hw = entry.signed_checkpoint_high_water ?? 0;
+      if (hw < prevHighWater) {
+        findings.push({
+          kind: "checkpoint_high_water_mismatch",
+          seq: entry.seq,
+          expected: prevHighWater,
+          actual: entry.signed_checkpoint_high_water ?? 0,
+          message: `signed_checkpoint_high_water regressed at seq ${entry.seq}: expected >= ${prevHighWater}, found ${entry.signed_checkpoint_high_water ?? "absent"}`,
+        });
+      } else {
+        prevHighWater = hw;
+        if (hw > maxChainHighWater) maxChainHighWater = hw;
+      }
+    }
+
     // entry_hash recomputation
     const recomputed = computeAuditEntryHash({
       sequence: entry.seq,
@@ -452,6 +408,9 @@ export function verifyAuditChainRecords(
       timestamp: entry.timestamp,
       encrypted_payload_bytes: entry.encrypted_payload_bytes,
       schema_version: entry.schema_version ?? AUDIT_CHAIN_SCHEMA_VERSION,
+      ...(entry.signed_checkpoint_high_water !== undefined
+        ? { signed_checkpoint_high_water: entry.signed_checkpoint_high_water }
+        : {}),
     });
     if (recomputed !== entry.entry_hash) {
       findings.push({
@@ -471,6 +430,7 @@ export function verifyAuditChainRecords(
   }
 
   // Step 3 + 4: Verify checkpoints
+  const failedSignatureSeqs = new Set<number>();
   for (const cp of checkpoints) {
     // Collect hashes for this checkpoint span
     const spansRotatedEntries =
@@ -526,44 +486,65 @@ export function verifyAuditChainRecords(
       });
       signaturesSkipped += 1;
     } else {
-      // Embedded checkpoint keys are attacker-controllable in an export; using
-      // them as verification evidence requires an explicit self-check opt-in.
-      const pubKey = opts.publicKey ?? (opts.trustEmbedded ? cp.public_key : undefined);
-      if (!pubKey) {
-        findings.push({
-          kind: "checkpoint_signature_missing_key",
-          seq: cp.checkpoint_sequence,
-          message:
-            `Checkpoint at seq ${cp.checkpoint_sequence} was not verified against a trusted public key; ` +
-            "pass --public-key with an out-of-band signer key, or explicitly use --trust-embedded for an internal-consistency check only",
-        });
-      } else if (!cp.signature) {
+      const payload: CheckpointSigningPayload = {
+        checkpoint_kind: cp.checkpoint_kind,
+        checkpoint_sequence: cp.checkpoint_sequence,
+        from_sequence: cp.from_sequence,
+        root_hash: cp.root_hash,
+        previous_checkpoint_sequence: cp.previous_checkpoint_sequence,
+        signed_at: cp.signed_at,
+        ...(cp.signature_suite === "ed25519+ml-dsa-87-v1"
+          ? { signature_suite: "ed25519+ml-dsa-87-v1" }
+          : {}),
+      };
+      const sigBytes = checkpointSigningBytes(payload);
+      const sigCheck = verifyExportedCheckpointSignature(cp, sigBytes, {
+        publicKey: opts.publicKey,
+        pqPublicKey: opts.pqPublicKey,
+        trustEmbedded: opts.trustEmbedded,
+      });
+      if (sigCheck.status === "verified") {
+        signaturesVerified += 1;
+      } else if (sigCheck.status === "missing_key") {
+        if (!(opts.pqPublicKey && !opts.publicKey)) {
+          findings.push({
+            kind: "checkpoint_signature_missing_key",
+            seq: cp.checkpoint_sequence,
+            message: sigCheck.message,
+          });
+        }
+      } else {
+        failedSignatureSeqs.add(cp.checkpoint_sequence);
         findings.push({
           kind: "checkpoint_signature_invalid",
           seq: cp.checkpoint_sequence,
-          message: `Checkpoint at seq ${cp.checkpoint_sequence} is marked signed but has no signature`,
+          message: sigCheck.message,
         });
-      } else {
-        const payload: CheckpointSigningPayload = {
-          checkpoint_kind: cp.checkpoint_kind,
-          checkpoint_sequence: cp.checkpoint_sequence,
-          from_sequence: cp.from_sequence,
-          root_hash: cp.root_hash,
-          previous_checkpoint_sequence: cp.previous_checkpoint_sequence,
-          signed_at: cp.signed_at,
-        };
-        const sigBytes = checkpointSigningBytes(payload);
-        const valid = verifyEd25519(sigBytes, cp.signature, pubKey);
-        if (valid) {
-          signaturesVerified += 1;
-        } else {
-          findings.push({
-            kind: "checkpoint_signature_invalid",
-            seq: cp.checkpoint_sequence,
-            message: `Checkpoint signature invalid at seq ${cp.checkpoint_sequence}`,
-          });
-        }
       }
+    }
+  }
+
+  if (maxChainHighWater > 0) {
+    const highestSignedCheckpointSeq = checkpoints.reduce(
+      (acc, cp) =>
+        cp.unsigned === false &&
+        Boolean(cp.signature) &&
+        !failedSignatureSeqs.has(cp.checkpoint_sequence) &&
+        cp.checkpoint_sequence > acc
+          ? cp.checkpoint_sequence
+          : acc,
+      0
+    );
+    if (highestSignedCheckpointSeq < maxChainHighWater) {
+      findings.push({
+        kind: "checkpoint_high_water_mismatch",
+        seq: maxChainHighWater,
+        expected: maxChainHighWater,
+        actual: highestSignedCheckpointSeq,
+        message:
+          `Entries commit signed_checkpoint_high_water ${maxChainHighWater} inside the hash chain, ` +
+          `but highest exported signed checkpoint is ${highestSignedCheckpointSeq} (tail checkpoint deleted)`,
+      });
     }
   }
 
@@ -618,14 +599,14 @@ export function parseJsonl(content: string): ExportRecord[] {
 }
 
 export function emptyInputReport(
-  opts: { publicKey?: string; trustEmbedded?: boolean } = {}
+  opts: { publicKey?: string; pqPublicKey?: string; trustEmbedded?: boolean } = {}
 ): VerifyReport {
   return verifyAuditChainRecords([], opts);
 }
 
 export function malformedInputReport(
   err: unknown,
-  opts: { publicKey?: string; trustEmbedded?: boolean } = {}
+  opts: { publicKey?: string; pqPublicKey?: string; trustEmbedded?: boolean } = {}
 ): VerifyReport {
   return {
     // Malformed bytes cannot erase the relying caller's requested key policy.
@@ -641,7 +622,12 @@ export function malformedInputReport(
 
 export function verifyAuditChainContent(
   content: string,
-  opts: { publicKey?: string; strict?: boolean; trustEmbedded?: boolean } = {}
+  opts: {
+    publicKey?: string;
+    pqPublicKey?: string;
+    strict?: boolean;
+    trustEmbedded?: boolean;
+  } = {}
 ): VerifyReport {
   if (content.length === 0) {
     return emptyInputReport(opts);
@@ -673,6 +659,7 @@ export interface VerifyArgs {
   input: string;
   strict: boolean;
   publicKey?: string;
+  pqPublicKey?: string;
   trustEmbedded: boolean;
   storagePath?: string;
 }
@@ -681,12 +668,13 @@ export function parseVerifyArgs(argv: string[], env?: NodeJS.ProcessEnv): Verify
   const input = flagValue(argv, "--input") ?? flagValue(argv, "-i") ?? "";
   const strict = !argv.includes("--no-strict");
   const publicKey = flagValue(argv, "--public-key");
+  const pqPublicKey = flagValue(argv, "--pq-public-key");
   const trustEmbedded = argv.includes("--trust-embedded");
   const storagePath =
     flagValue(argv, "--storage-path") ??
     env?.SANCTUARY_STORAGE_PATH ??
     env?.SANCTUARY_FORTRESS_PATH;
-  return { input, strict, publicKey, trustEmbedded, storagePath };
+  return { input, strict, publicKey, pqPublicKey, trustEmbedded, storagePath };
 }
 
 export async function runVerify(args: VerifyArgs): Promise<number> {
@@ -705,6 +693,7 @@ export async function runVerify(args: VerifyArgs): Promise<number> {
 
   const report = verifyAuditChainContent(content, {
     publicKey: args.publicKey,
+    pqPublicKey: args.pqPublicKey,
     strict: args.strict,
     trustEmbedded: args.trustEmbedded,
   });

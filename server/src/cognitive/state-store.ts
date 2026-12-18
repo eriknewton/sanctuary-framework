@@ -47,7 +47,6 @@ import {
 import type { EncryptedPayload as EncPayload } from "../core/encryption.js";
 import { derivePurposeKey } from "../core/key-derivation.js";
 import type { StoredIdentity } from "../core/identity.js";
-import { verifyRotationChain } from "../core/rotation-chain.js";
 import {
   LEGACY_STATE_ENVELOPE_SCHEMA_VERSION,
   STATE_ENVELOPE_SCHEMA_VERSION,
@@ -510,97 +509,22 @@ export function getReservedNamespaceViolation(namespace: string): string | null 
   return namespace;
 }
 
-export type WriterPublicKeyTrustBasis = "authenticated" | "unauthenticated";
+import {
+  appendResolvedWriterKey,
+  createStateImportWriterKeyResolver,
+  resolveAuthenticatedIdentityWriterPublicKeys,
+  type ResolvedWriterPublicKey,
+  type StateImportPublicKeyResolver,
+  type WriterPublicKeyTrustBasis,
+} from "./writer-key-resolution.js";
 
-export interface ResolvedWriterPublicKey {
-  publicKey: Uint8Array;
-  publicKeyBase64url: string;
-  trustBasis: WriterPublicKeyTrustBasis;
-  /** true only for retired keys whose authenticated rotation reason declares compromise. */
-  compromised: boolean;
-  source:
-    | "identity-current"
-    | "identity-rotation-chain"
-    | "plaintext-registry";
-}
-
-export type StateImportPublicKeyResolver = (
-  kid: string
-) => readonly Uint8Array[] | null | undefined;
-
-function appendResolvedWriterKey(
-  keys: ResolvedWriterPublicKey[],
-  seen: Set<string>,
-  publicKeyBase64url: string,
-  source: ResolvedWriterPublicKey["source"],
-  trustBasis: WriterPublicKeyTrustBasis,
-  compromised = false
-): boolean {
-  if (seen.has(publicKeyBase64url)) return true;
-  try {
-    const publicKey = fromBase64url(publicKeyBase64url);
-    keys.push({ publicKey, publicKeyBase64url, trustBasis, source, compromised });
-    seen.add(publicKeyBase64url);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function resolveAuthenticatedIdentityWriterPublicKeys(
-  identity: StoredIdentity
-): ResolvedWriterPublicKey[] {
-  const keys: ResolvedWriterPublicKey[] = [];
-  const seen = new Set<string>();
-  const result = verifyRotationChain({
-    identityId: identity.identity_id,
-    currentPublicKey: identity.public_key,
-    rotationHistory: identity.rotation_history,
-  });
-  if (result.status !== "verified") return [];
-
-  for (const retired of [...result.chain.retired].reverse()) {
-    if (
-      !appendResolvedWriterKey(
-        keys,
-        seen,
-        retired.public_key_base64url,
-        "identity-rotation-chain",
-        "authenticated",
-        retired.compromised
-      )
-    ) {
-      return [];
-    }
-  }
-  return appendResolvedWriterKey(
-    keys,
-    seen,
-    identity.public_key,
-    "identity-current",
-    "authenticated",
-    false
-  )
-    ? keys
-    : [];
-}
-
-export function createStateImportWriterKeyResolver(
-  getIdentity: (kid: string) => StoredIdentity | null | undefined
-): StateImportPublicKeyResolver {
-  return (kid: string): readonly Uint8Array[] | null => {
-    const identity = getIdentity(kid);
-    if (!identity) return null;
-    // INVARIANT: import and restore consume external bytes, so keys retired by
-    // a compromised-reason rotation are not admissible here; state_read keeps
-    // resolving them for locally retained entries until that separate policy changes.
-    const keys = resolveAuthenticatedIdentityWriterPublicKeys(identity);
-    const importableKeys = keys.filter((key) => !key.compromised);
-    return importableKeys.length > 0
-      ? importableKeys.map((key) => key.publicKey)
-      : null;
-  };
-}
+export {
+  createStateImportWriterKeyResolver,
+  resolveAuthenticatedIdentityWriterPublicKeys,
+  type ResolvedWriterPublicKey,
+  type StateImportPublicKeyResolver,
+  type WriterPublicKeyTrustBasis,
+};
 
 /** Result of a state write operation */
 export interface WriteResult {

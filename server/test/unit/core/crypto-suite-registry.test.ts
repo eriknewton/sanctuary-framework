@@ -3,8 +3,10 @@ import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import {
   CryptoSuiteRegistry,
   ED25519_SIGNATURE_SUITE_ID,
+  HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID,
   HYBRID_SIGNATURE_SUITE_ID,
   ML_DSA_65_COMPONENT_ALG,
+  ML_DSA_87_COMPONENT_ALG,
   SIGNATURE_BUNDLE_VERSION,
   SIGNED_SURFACE_DOMAIN,
   canonicalSignedSurface,
@@ -104,6 +106,12 @@ describe("CryptoSuiteRegistry", () => {
         components: [ED25519_SIGNATURE_SUITE_ID, ML_DSA_65_COMPONENT_ALG],
         maxSignatureBytes: 3373,
         maxPublicKeyBytes: 1984,
+      },
+      {
+        id: HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID,
+        components: [ED25519_SIGNATURE_SUITE_ID, ML_DSA_87_COMPONENT_ALG],
+        maxSignatureBytes: 4691,
+        maxPublicKeyBytes: 2624,
       },
     ]);
   });

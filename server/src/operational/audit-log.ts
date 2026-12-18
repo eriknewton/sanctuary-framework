@@ -10,8 +10,7 @@
  */
 
 import { lstat, mkdir, open, readFile, readdir, rm, link, stat, unlink, rename } from "node:fs/promises";
-import { constants, readFileSync, type Stats } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { constants, type Stats } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -43,7 +42,6 @@ import {
   computeAuditRoot,
   isAuditCheckpointRecord,
   sha256Hex,
-  verifyCheckpointSignature,
 } from "../audit/chain.js";
 import {
   createFortressCheckpointIdentityBinding,
@@ -100,7 +98,6 @@ import {
   asFilesystemCapabilities,
   isRecord,
   isPersistedAuditEnvelopeV2,
-  checkpointPayload,
   isHardIntegrityFinding,
   type AuditEntry,
   type VerifiedChainItem,
@@ -147,12 +144,20 @@ import {
   probePidLiveness,
   auditBootIdentityKind,
   auditGuardExpectedDirOwnerUid,
+  currentBootId,
   currentBootTimeMs,
   currentUptimeMs,
   currentProcessStartMs,
   type AuditPersistenceFailureClassification,
   type AuditStaleLockDecision,
 } from "./audit/errors-and-config.js";
+import {
+  evaluateChainCheckpointHighWater,
+  evaluateHighWaterCoverage,
+  normalizeResolvedCheckpointKeys,
+  resolveEmbeddedCheckpointKeyCandidate,
+  verifyCheckpointAgainstCandidates,
+} from "./audit/checkpoint-signing.js";
 import {
   AUDIT_CHECKPOINT_READ_CONCURRENCY,
   AUDIT_ENTRY_READ_CONCURRENCY,
@@ -203,9 +208,6 @@ import {
   type CallScopeHandle,
 } from "./audit/query-and-anchors.js";
 import {
-  SIGNING_HEAD_RECENT_RING_MAX,
-  SIGNING_HEAD_LATCHED_RING_MAX,
-  SIGNING_HEAD_MARKER_DETAIL_MAX_CHARS,
   SIGNING_HEAD_MAX_SERIALIZED_BYTES,
   trimInMemoryRetentionWindow,
   normalizeAuditEntry,
@@ -214,6 +216,7 @@ import {
   isAboveSealedFloor,
   computeRetentionSignature,
   parseSigningHeadData,
+  mergeSigningHeadFields,
   type SigningHeadIncident,
   type SigningHeadLatchedMarker,
   type SigningHeadData,
@@ -843,6 +846,7 @@ interface SealedEnvelopeV2 {
   timestamp: string;
   encrypted_payload_bytes: string;
   schema_version: number;
+  signed_checkpoint_high_water?: number;
 }
 
 function isSealedEnvelopeV2(value: unknown): value is SealedEnvelopeV2 {
@@ -856,7 +860,11 @@ function isSealedEnvelopeV2(value: unknown): value is SealedEnvelopeV2 {
     typeof value.entry_hash === "string" &&
     /^[0-9a-f]{64}$/.test(value.entry_hash) &&
     typeof value.timestamp === "string" &&
-    typeof value.encrypted_payload_bytes === "string"
+    typeof value.encrypted_payload_bytes === "string" &&
+    (value.signed_checkpoint_high_water === undefined ||
+      (typeof value.signed_checkpoint_high_water === "number" &&
+        Number.isSafeInteger(value.signed_checkpoint_high_water) &&
+        value.signed_checkpoint_high_water > 0))
   );
 }
 
@@ -948,6 +956,9 @@ export async function verifySealedRegionAt(opts: {
       timestamp: env.timestamp,
       encrypted_payload_bytes: env.encrypted_payload_bytes,
       schema_version: env.schema_version,
+      ...(env.signed_checkpoint_high_water !== undefined
+        ? { signed_checkpoint_high_water: env.signed_checkpoint_high_water }
+        : {}),
     });
     if (recomputed !== env.entry_hash) {
       return { status: "hash_mismatch", sequence: seq, expected: env.entry_hash, actual: recomputed };
@@ -1204,6 +1215,7 @@ export class AuditLog {
   private lastEntryHash = AUDIT_CHAIN_GENESIS;
   private hashesSinceCheckpoint: string[] = [];
   private lastCheckpointSequence = 0;
+  private highestCommittedSignedCheckpointSequence = 0;
   private criticalAppendsSinceCheckpoint = 0;
   private oldestUncheckpointedOwnEntryAt: number | undefined;
   // The flag is a per-hold ownership token, not a process-wide latch: an
@@ -1839,6 +1851,19 @@ export class AuditLog {
     return task;
   }
 
+  private async refreshSigningHighWaterUnderLock(signal: AuditWriteLockAbortSignal): Promise<void> {
+    if (this.signingDetectionMode !== "non-fortress") {
+      const head = await this.readSigningHead();
+      this.assertAuditWriteLockActive(signal);
+      if (head.status === "valid" && head.data.highest_signed_checkpoint_sequence > 0) {
+        this.highestCommittedSignedCheckpointSequence = Math.max(
+          this.highestCommittedSignedCheckpointSequence,
+          head.data.highest_signed_checkpoint_sequence,
+        );
+      }
+    }
+  }
+
   private async persistChainedEntry(
     entry: AuditEntryInput,
     options: { verifyDurability: boolean; critical: boolean },
@@ -1899,6 +1924,8 @@ export class AuditLog {
         }
         // Never re-read nextSequence / lastEntryHash here: a reload that finished since discovery can have moved them back.
         const { sequence, prevHash } = position;
+        await this.refreshSigningHighWaterUnderLock(signal);
+        const entryHighWater = this.highestCommittedSignedCheckpointSequence;
         // Hash-chain invariant: the entry hash covers the previous hash and the
         // encrypted payload bytes, so changing either content or position in the
         // append-only chain changes the digest checked on every reload.
@@ -1908,6 +1935,7 @@ export class AuditLog {
           timestamp: normalized.timestamp,
           encrypted_payload_bytes: encryptedPayloadBytes,
           schema_version: AUDIT_CHAIN_SCHEMA_VERSION,
+          ...(entryHighWater > 0 ? { signed_checkpoint_high_water: entryHighWater } : {}),
         });
         const envelope: PersistedAuditEnvelopeV2 = {
           schema_version: AUDIT_CHAIN_SCHEMA_VERSION,
@@ -1916,6 +1944,7 @@ export class AuditLog {
           entry_hash: entryHash,
           timestamp: normalized.timestamp,
           encrypted_payload_bytes: encryptedPayloadBytes,
+          ...(entryHighWater > 0 ? { signed_checkpoint_high_water: entryHighWater } : {}),
         };
         const key = `${AUDIT_ENTRY_KEY_PREFIX}${String(sequence).padStart(20, "0")}-${Date.now()}-${this.counter++}-${this.instanceKeyNonce}`;
         const persistedBytes = stringToBytes(JSON.stringify(envelope));
@@ -4107,6 +4136,7 @@ export class AuditLog {
   /** The boot source is injectable on test instances; process identity remains an independent proof. */
   private currentLockBootId(): string | undefined { return currentBootId(); }
 
+  // Only differing session UUIDs prove reboot in decideStaleAuditLock.
   private async decideStaleAuditLock(lockPath: string, strict = false): Promise<AuditStaleLockDecision> {
     let proven: Stats;
     let bytes: Buffer;
@@ -4328,11 +4358,13 @@ export class AuditLog {
   ): Promise<void> {
     if (head.status !== "valid") return;
     const sequence = head.highest_sequence;
+    const sealed_through_sequence = boundary?.sealed_tip_sequence ?? 0;
     // A valid boundary authenticates the region below its sealed tip without reading sealed bodies.
-    if (boundary && sequence < boundary.sealed_tip_sequence) return;
+    if (boundary && sequence < sealed_through_sequence) return;
     let hash: string | undefined;
+    let authenticatedTailHighWater = 0;
     // Must match loadPersistedEntries: the legacy root was recomputed by the successful load, never inferred from entry count alone.
-    if (boundary && sequence === boundary.sealed_tip_sequence) {
+    if (boundary && sequence === sealed_through_sequence) {
       hash = boundary.sealed_tip_entry_hash;
     } else if (this.verifiedLegacyCount > 0 && sequence === this.verifiedLegacyCount) {
       hash = this.verifiedLegacyRoot;
@@ -4351,6 +4383,9 @@ export class AuditLog {
             timestamp: parsed.timestamp,
             encrypted_payload_bytes: parsed.encrypted_payload_bytes,
             schema_version: parsed.schema_version,
+            ...(parsed.signed_checkpoint_high_water !== undefined
+              ? { signed_checkpoint_high_water: parsed.signed_checkpoint_high_water }
+              : {}),
           });
           // Discovery adopts the stored hash, so that field must agree with the digest bound to the head.
           if (hash !== parsed.entry_hash) {
@@ -4362,6 +4397,7 @@ export class AuditLog {
               message: `audit named entry hash mismatch at sequence ${sequence}`,
             }]);
           }
+          authenticatedTailHighWater = parsed.signed_checkpoint_high_water ?? 0;
         } else {
           throw new AuditIntegrityError([{
             kind: raw === null ? "entry_unreadable" : "entry_malformed",
@@ -4399,6 +4435,15 @@ export class AuditLog {
         actual: hash,
         message: `audit head anchor hash does not match the named entry at sequence ${sequence}`,
       }]);
+    }
+    if (
+      authenticatedTailHighWater > 0 &&
+      sequence > Math.max(sealed_through_sequence, this.verifiedLegacyCount)
+    ) {
+      this.highestCommittedSignedCheckpointSequence = Math.max(
+        this.highestCommittedSignedCheckpointSequence,
+        authenticatedTailHighWater,
+      );
     }
   }
 
@@ -4833,6 +4878,9 @@ export class AuditLog {
             timestamp: parsed.timestamp,
             encrypted_payload_bytes: parsed.encrypted_payload_bytes,
             schema_version: parsed.schema_version,
+            ...(parsed.signed_checkpoint_high_water !== undefined
+              ? { signed_checkpoint_high_water: parsed.signed_checkpoint_high_water }
+              : {}),
           });
           if (expectedHash !== parsed.entry_hash) {
             findings.push({
@@ -4862,8 +4910,16 @@ export class AuditLog {
           }
           // Failed hash/decrypt results are never cached: their findings must recur every pass.
           if (!consumer && expectedHash === parsed.entry_hash) {
-            const { sequence, prev_hash, entry_hash, timestamp, schema_version } = parsed;
-            cleanThisPass.retain(byteKey, { sequence, prev_hash, entry_hash, timestamp, schema_version, entry });
+            const { sequence, prev_hash, entry_hash, timestamp, schema_version, signed_checkpoint_high_water } = parsed;
+            cleanThisPass.retain(byteKey, {
+              sequence,
+              prev_hash,
+              entry_hash,
+              timestamp,
+              schema_version,
+              ...(signed_checkpoint_high_water !== undefined ? { signed_checkpoint_high_water } : {}),
+              entry,
+            });
           }
           // Retain only cheap envelope metadata for the full-chain verify.
           chainedEntries.push({ key: meta.key, envelope: parsed });
@@ -5553,6 +5609,7 @@ export class AuditLog {
    */
   private async detectCheckpointSigningState(
     checkpoints: readonly AuditCheckpointRecord[],
+    entries: readonly PersistedAuditEnvelopeV2[],
     enumerationComplete: boolean,
     resolverVerifiedSequences: ReadonlySet<number>,
     sealedTipSequence: number,
@@ -5579,6 +5636,19 @@ export class AuditLog {
       // it may soften without opening the review's manufactured-composition
       // bypass.
       return;
+    }
+    const highWaterEval = evaluateChainCheckpointHighWater(entries, findings);
+    if (highWaterEval.chainHighWater > 0 && findings.length === 0) {
+      this.highestCommittedSignedCheckpointSequence = Math.max(
+        this.highestCommittedSignedCheckpointSequence,
+        highWaterEval.chainHighWater
+      );
+    }
+    if (head.status === "valid" && head.data.highest_signed_checkpoint_sequence > 0) {
+      this.highestCommittedSignedCheckpointSequence = Math.max(
+        this.highestCommittedSignedCheckpointSequence,
+        head.data.highest_signed_checkpoint_sequence
+      );
     }
 
     // Scope guard (carried from #1243 round 3): the floor logic consumes
@@ -5778,8 +5848,22 @@ export class AuditLog {
     // Tracks whether any coverage finding fired: rolled-floor evidence and
     // its siblings VETO durable stamping exactly like the review's
     // re-arm-above-the-deleted-prefix kill shot requires.
-    let coverageVeto = duplicatesFound;
+    let coverageVeto = duplicatesFound || highWaterEval.nonMonotonic;
     if (enumerationComplete && !indeterminate) {
+      if (
+        evaluateHighWaterCoverage({
+          chainHighWater: highWaterEval.chainHighWater,
+          highestVerified,
+          headHighestSigned:
+            head.status === "valid"
+              ? head.data.highest_signed_checkpoint_sequence
+              : null,
+          sealedTipSequence,
+          findings,
+        })
+      ) {
+        coverageVeto = true;
+      }
       if (head.status === "valid") {
         // Tip predicate (deleted-tail variant): the committed tip is a
         // monotone lower bound on how far the signed history extends; a
@@ -6215,11 +6299,16 @@ export class AuditLog {
       );
       if (resolverVerified && checkpoint.checkpoint_kind === "audit-checkpoint") {
         resolverVerifiedSequences.add(checkpoint.checkpoint_sequence);
+        this.highestCommittedSignedCheckpointSequence = Math.max(
+          this.highestCommittedSignedCheckpointSequence,
+          checkpoint.checkpoint_sequence
+        );
       }
     }
 
     await this.detectCheckpointSigningState(
       checkpoints,
+      entries,
       enumerationComplete,
       resolverVerifiedSequences,
       sealedTipSequence,
@@ -6273,9 +6362,7 @@ export class AuditLog {
       // A resolver failure reads as "signer unknown" and surfaces as a finding below; never verified.
       resolution = undefined;
     }
-    const resolvedPublicKeys = (
-      Array.isArray(resolution) ? resolution : [resolution]
-    ).filter((key): key is string | Uint8Array => key !== undefined);
+    const resolvedPublicKeys = normalizeResolvedCheckpointKeys(resolution);
     // Checkpoint trust-basis invariant: an embedded public key is part of the
     // checkpoint being verified, so it is attacker-controlled unless the caller
     // explicitly asks for an internal-consistency check instead of signer trust.
@@ -6283,33 +6370,33 @@ export class AuditLog {
     // for this signer_kid: a signature that fails against them is a mismatch,
     // never a reason to retry against the embedded copy.
     if (resolvedPublicKeys.length === 0) {
-      const embeddedPublicKey = this.trustEmbeddedCheckpointPublicKeys
-        ? checkpoint.public_key
-        : undefined;
-      if (!embeddedPublicKey) {
-        if (checkpoint.public_key) {
-          findings.push({
-            kind: "checkpoint_signature_embedded_key_untrusted",
-            sequence: checkpoint.checkpoint_sequence,
-            message:
-              `checkpoint signer ${checkpoint.signer_kid} has only an embedded public key; ` +
-              "configure checkpointPublicKeyResolver with an authenticated key, or explicitly opt in to embedded-key self-checks",
-          });
-          return false;
-        }
+      const embedded = resolveEmbeddedCheckpointKeyCandidate(
+        checkpoint,
+        this.trustEmbeddedCheckpointPublicKeys
+      );
+      if (embedded.status !== "ok") {
         findings.push({
-          kind: "checkpoint_signature_unverifiable",
+          kind:
+            embedded.status === "embedded_untrusted"
+              ? "checkpoint_signature_embedded_key_untrusted"
+              : embedded.status === "mismatch"
+                ? "checkpoint_signature_mismatch"
+                : "checkpoint_signature_unverifiable",
           sequence: checkpoint.checkpoint_sequence,
-          message: `checkpoint signer ${checkpoint.signer_kid} has no known public key`,
+          message:
+            embedded.status === "embedded_untrusted"
+              ? `checkpoint signer ${checkpoint.signer_kid} has only an embedded public key; ` +
+                "configure checkpointPublicKeyResolver with an authenticated key, or explicitly opt in to embedded-key self-checks"
+              : embedded.status === "mismatch"
+                ? `checkpoint ${checkpoint.checkpoint_sequence} lacks required hybrid embedded public key material`
+                : `checkpoint signer ${checkpoint.signer_kid} has no known public key`,
         });
         return false;
       }
-      resolvedPublicKeys.push(embeddedPublicKey);
+      resolvedPublicKeys.push(embedded.candidate);
       const basisKey = computeCheckpointTrustBasisKey(resolvedPublicKeys, true);
       if (useCache && this.checkpointCache.isSignatureVerified(checkpoint, basisKey)) return true;
-      const selfConsistent = resolvedPublicKeys.some((publicKey) =>
-        verifyCheckpointSignature(checkpointPayload(checkpoint), checkpoint.signature!, publicKey)
-      );
+      const selfConsistent = verifyCheckpointAgainstCandidates(checkpoint, resolvedPublicKeys);
       if (!selfConsistent) {
         findings.push({
           kind: "checkpoint_signature_mismatch",
@@ -6324,9 +6411,7 @@ export class AuditLog {
 
     const basisKey = computeCheckpointTrustBasisKey(resolvedPublicKeys, false);
     if (useCache && this.checkpointCache.isSignatureVerified(checkpoint, basisKey)) return true;
-    const valid = resolvedPublicKeys.some((publicKey) =>
-      verifyCheckpointSignature(checkpointPayload(checkpoint), checkpoint.signature!, publicKey)
-    );
+    const valid = verifyCheckpointAgainstCandidates(checkpoint, resolvedPublicKeys);
     if (!valid) {
       findings.push({
         kind: "checkpoint_signature_mismatch",
@@ -6908,7 +6993,10 @@ export class AuditLog {
       ...payload,
       signer_kid: signed?.signer_kid ?? null,
       signature: signed?.signature ?? null,
-      signature_algorithm: signed ? "Ed25519" : null,
+      signature_algorithm: signed ? (signed.signature_algorithm ?? "Ed25519") : null,
+      ...(signed?.signature_suite ? { signature_suite: signed.signature_suite } : {}),
+      ...(signed?.pq_signature ? { pq_signature: signed.pq_signature } : {}),
+      ...(signed?.pq_public_key ? { pq_public_key: signed.pq_public_key } : {}),
       payload_encoding: "domain-separated-canonical-json-v1",
       unsigned: !signed,
       ...(signed?.public_key ? { public_key: signed.public_key } : {}),
@@ -6929,6 +7017,12 @@ export class AuditLog {
       key,
       stringToBytes(JSON.stringify(record))
     );
+    if (payload.checkpoint_kind === "audit-checkpoint" && signed) {
+      this.highestCommittedSignedCheckpointSequence = Math.max(
+        this.highestCommittedSignedCheckpointSequence,
+        payload.checkpoint_sequence
+      );
+    }
 
     if (controlWritesEnabled && signed) {
       // Sign-then-commit ordering (§d): the tip advances AFTER the
@@ -7041,47 +7135,6 @@ export class AuditLog {
   }
 }
 
-// Cache for {@link currentBootId}: `undefined` = not yet read, `null` = read but
-// no source available.
-let cachedBootId: string | null | undefined;
-
-function currentBootId(): string | undefined {
-  if (cachedBootId !== undefined) return cachedBootId ?? undefined;
-  cachedBootId = readBootIdUncached() ?? null;
-  return cachedBootId ?? undefined;
-}
-
-/** One-shot platform read behind {@link currentBootId}'s cache. */
-function readBootIdUncached(): string | undefined {
-  try {
-    if (process.platform === "linux") {
-      const id = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-      return id.length > 0 ? id : undefined;
-    }
-    if (process.platform === "darwin") {
-      const readSysctl = (name: string): string => {
-        try {
-          return execFileSync("sysctl", ["-n", name], {
-            encoding: "utf8",
-            stdio: ["ignore", "pipe", "ignore"],
-            timeout: 2_000,
-          }).trim();
-        } catch {
-          return "";
-        }
-      };
-      const sessionUuid = readSysctl("kern.bootsessionuuid");
-      if (sessionUuid.length > 0) return sessionUuid;
-      // Only differing session UUIDs prove reboot in decideStaleAuditLock.
-      const boottime = readSysctl("kern.boottime");
-      return boottime.length > 0 ? boottime : undefined;
-    }
-    return undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * The signing head's monotone merge rule (LD6): given the RE-READ current
  * record and a writer's intent, every memory moves only in its safe
@@ -7110,85 +7163,5 @@ function mergeSigningHead(
     addMarkers?: SigningHeadLatchedMarker[];
   }
 ): SigningHeadData {
-  const addIncidents = intent.addIncidents ?? [];
-  const incidentUnion = [...base.recent];
-  for (const incident of addIncidents) {
-    if (
-      !incidentUnion.some(
-        (existing) =>
-          existing.sequence === incident.sequence &&
-          existing.reason_class === incident.reason_class
-      )
-    ) {
-      incidentUnion.push(incident);
-    }
-  }
-  incidentUnion.sort((a, b) => a.sequence - b.sequence);
-  const recent = incidentUnion.slice(-SIGNING_HEAD_RECENT_RING_MAX);
-
-  const incidentSequences = [
-    base.first_incident_sequence,
-    base.last_incident_sequence,
-    ...addIncidents.map((incident) => incident.sequence),
-  ].filter((sequence): sequence is number => sequence !== null);
-
-  const addMarkers = (intent.addMarkers ?? []).map((marker) => ({
-    marker_kind: marker.marker_kind,
-    // Clamp BEFORE dedup/merge: the detail string is writer-composed but may
-    // embed attacker-influenced sequences/messages, and the byte-ceiling
-    // derivation (rule 8) is sound only if no element can exceed its bound.
-    detail: marker.detail.slice(0, SIGNING_HEAD_MARKER_DETAIL_MAX_CHARS),
-  }));
-  const markerUnion = [...base.latched];
-  for (const marker of addMarkers) {
-    if (
-      !markerUnion.some(
-        (existing) =>
-          existing.marker_kind === marker.marker_kind &&
-          existing.detail === marker.detail
-      )
-    ) {
-      markerUnion.push(marker);
-    }
-  }
-  const hardEver =
-    base.hard_downgrade_ever_latched ||
-    markerUnion.some((marker) => marker.marker_kind === "downgrade_latched");
-  const evicted = Math.max(0, markerUnion.length - SIGNING_HEAD_LATCHED_RING_MAX);
-  const latched = markerUnion.slice(evicted);
-
-  const nonNullFloors = [
-    base.lowest_signed_checkpoint_sequence,
-    intent.floorCandidate ?? null,
-  ].filter((sequence): sequence is number => sequence !== null);
-  let lowest = nonNullFloors.length > 0 ? Math.min(...nonNullFloors) : null;
-  const highest = Math.max(
-    base.highest_signed_checkpoint_sequence,
-    intent.tipCandidate ?? 0
-  );
-  if (highest > 0 && lowest === null && intent.tipCandidate !== undefined) {
-    // DELTA-3 enforcement site: the tip and floor commit TOGETHER — a head
-    // must never persist with a committed tip and an uncommitted floor
-    // (readSigningHead treats that shape as TAMPERED). A tip candidate is a
-    // sequence the writer itself just durably persisted as a signed
-    // checkpoint, so it is a legitimate floor witness; committing it high is
-    // the SAFE direction (E < lowest_signed is the benign arm-crash shape,
-    // healed downward by the next clean load — lowering only widens the
-    // defended range, and no path ever raises a committed floor).
-    lowest = intent.tipCandidate;
-  }
-
-  return {
-    incident_count: base.incident_count + addIncidents.length,
-    first_incident_sequence:
-      incidentSequences.length > 0 ? Math.min(...incidentSequences) : null,
-    last_incident_sequence:
-      incidentSequences.length > 0 ? Math.max(...incidentSequences) : null,
-    recent,
-    highest_signed_checkpoint_sequence: highest,
-    lowest_signed_checkpoint_sequence: lowest,
-    latched,
-    latched_evicted_count: base.latched_evicted_count + evicted,
-    hard_downgrade_ever_latched: hardEver,
-  };
+  return mergeSigningHeadFields(base, intent);
 }

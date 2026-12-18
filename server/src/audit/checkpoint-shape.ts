@@ -129,7 +129,13 @@ export const AUDIT_CHECKPOINT_REQUIRED_KEYS = [
   "payload_encoding", "unsigned",
 ] as const;
 /** Optional producer fields carry no independent signing authority. */
-export const AUDIT_CHECKPOINT_OPTIONAL_KEYS = ["unsigned_reason", "public_key"] as const;
+export const AUDIT_CHECKPOINT_OPTIONAL_KEYS = [
+  "unsigned_reason",
+  "public_key",
+  "signature_suite",
+  "pq_signature",
+  "pq_public_key",
+] as const;
 
 /** The fields a checkpoint signature ranges over. */
 export interface AuditCheckpointSigningPayload {
@@ -139,14 +145,19 @@ export interface AuditCheckpointSigningPayload {
   root_hash: string;
   previous_checkpoint_sequence: number;
   signed_at: string;
+  signature_suite?: "ed25519+ml-dsa-87-v1";
 }
 
 /** The persisted checkpoint / legacy-anchor record. */
-export interface AuditCheckpointRecord extends AuditCheckpointSigningPayload {
+export interface AuditCheckpointRecord
+  extends Omit<AuditCheckpointSigningPayload, "signature_suite"> {
   schema_version: typeof AUDIT_CHECKPOINT_SCHEMA_VERSION;
   signer_kid: string | null;
   signature: string | null;
-  signature_algorithm: "Ed25519" | null;
+  signature_algorithm: "Ed25519" | "Ed25519+ML-DSA-87" | null;
+  signature_suite?: "ed25519-v1" | "ed25519+ml-dsa-87-v1";
+  pq_signature?: string;
+  pq_public_key?: string;
   /**
    * SHARED VOCABULARY, not a two-sided contract. The string
    * `domain-separated-canonical-json-v1` names ONE encoding (a domain prefix
@@ -287,7 +298,13 @@ export function isAuditCheckpointRecord(
     (typeof value.signer_kid === "string" || value.signer_kid === null) &&
     (typeof value.signature === "string" || value.signature === null) &&
     (value.signature_algorithm === "Ed25519" ||
+      value.signature_algorithm === "Ed25519+ML-DSA-87" ||
       value.signature_algorithm === null) &&
+    (value.signature_suite === undefined ||
+      value.signature_suite === "ed25519-v1" ||
+      value.signature_suite === "ed25519+ml-dsa-87-v1") &&
+    (value.pq_signature === undefined || typeof value.pq_signature === "string") &&
+    (value.pq_public_key === undefined || typeof value.pq_public_key === "string") &&
     value.payload_encoding === "domain-separated-canonical-json-v1" &&
     typeof value.unsigned === "boolean"
   );

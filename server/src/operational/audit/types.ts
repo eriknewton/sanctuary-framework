@@ -58,6 +58,7 @@ export interface PersistedAuditEnvelopeV2 {
   entry_hash: string;
   timestamp: string;
   encrypted_payload_bytes: string;
+  signed_checkpoint_high_water?: number;
 }
 
 export type AuditIntegrityFindingKind =
@@ -113,10 +114,19 @@ export interface AuditCreateOwner {
 
 export type AuditLockFileHandle = Awaited<ReturnType<typeof open>>;
 
-export type AuditCheckpointKeyResolution =
+export interface ResolvedCheckpointPublicKeyGeneration {
+  readonly publicKey: string | Uint8Array;
+  readonly pqPublicKey?: string | Uint8Array;
+}
+
+export type AuditCheckpointKeyCandidate =
   | string
   | Uint8Array
-  | ReadonlyArray<string | Uint8Array>
+  | ResolvedCheckpointPublicKeyGeneration;
+
+export type AuditCheckpointKeyResolution =
+  | AuditCheckpointKeyCandidate
+  | ReadonlyArray<AuditCheckpointKeyCandidate>
   | undefined;
 
 /** A daemon fence identifies the exact unsettled lifecycle state. */
@@ -282,7 +292,12 @@ export class BoundedVerificationEntries<T> {
 
 export type VerifiedEntrySummary = Pick<
   PersistedAuditEnvelopeV2,
-  "sequence" | "prev_hash" | "entry_hash" | "timestamp" | "schema_version"
+  | "sequence"
+  | "prev_hash"
+  | "entry_hash"
+  | "timestamp"
+  | "schema_version"
+  | "signed_checkpoint_high_water"
 > & { entry: AuditEntry };
 
 export const BROKER_OPS = {
@@ -384,7 +399,11 @@ export function isPersistedAuditEnvelopeV2(
     typeof value.entry_hash === "string" &&
     /^[0-9a-f]{64}$/.test(value.entry_hash) &&
     typeof value.timestamp === "string" &&
-    typeof value.encrypted_payload_bytes === "string"
+    typeof value.encrypted_payload_bytes === "string" &&
+    (value.signed_checkpoint_high_water === undefined ||
+      (typeof value.signed_checkpoint_high_water === "number" &&
+        Number.isSafeInteger(value.signed_checkpoint_high_water) &&
+        value.signed_checkpoint_high_water > 0))
   );
 }
 
@@ -398,5 +417,8 @@ export function checkpointPayload(
     root_hash: checkpoint.root_hash,
     previous_checkpoint_sequence: checkpoint.previous_checkpoint_sequence,
     signed_at: checkpoint.signed_at,
+    ...(checkpoint.signature_suite === "ed25519+ml-dsa-87-v1"
+      ? { signature_suite: "ed25519+ml-dsa-87-v1" }
+      : {}),
   };
 }

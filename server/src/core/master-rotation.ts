@@ -84,7 +84,6 @@ import {
 import {
   encrypt,
   decrypt,
-  type EncryptedPayload,
 } from "./encryption.js";
 import { deriveNamespaceKey, derivePurposeKey } from "./key-derivation.js";
 import { generateRandomKey } from "./random.js";
@@ -142,28 +141,20 @@ import {
   type EpochWitnessData,
 } from "./anti-rollback.js";
 import {
-  resolveAuthenticatedIdentityWriterPublicKeys,
   rotateStateEntryBytes,
   rotateStateMetaRecordBytes,
   STATE_META_PUBLIC_KEYS_KEY,
   STATE_META_VERSION_ANCHORS_KEY,
   type RotationWriterMaterial,
 } from "../cognitive/state-store.js";
-import type { StoredIdentity } from "./identity.js";
+import {
+  convertIdentities,
+  parseEncryptedPayload,
+  resolveWriter,
+  RotationPreflightError,
+} from "./master-rotation-identities.js";
 
-// ── Errors ──────────────────────────────────────────────────────────
-
-/** Preflight refused: rotation would not be able to convert this fortress
- * completely. NOTHING has been mutated. */
-export class RotationPreflightError extends Error {
-  constructor(message: string) {
-    super(
-      `Sanctuary: refusing to rotate the master key.\n${message}\n` +
-        "Nothing was changed; the fortress remains fully under its current master."
-    );
-    this.name = "RotationPreflightError";
-  }
-}
+export { RotationPreflightError };
 
 async function runtimeMarkerExists(fortressPath: string | undefined): Promise<boolean> {
   if (fortressPath === undefined) return false;
@@ -1100,24 +1091,6 @@ function aadCandidates(
   return unique.map((c) => (c === undefined ? undefined : stringToBytes(c)));
 }
 
-function parseEncryptedPayload(raw: Uint8Array): EncryptedPayload | null {
-  try {
-    const parsed = JSON.parse(bytesToString(raw)) as EncryptedPayload;
-    if (
-      parsed &&
-      typeof parsed === "object" &&
-      parsed.v === 1 &&
-      parsed.alg === "aes-256-gcm" &&
-      typeof parsed.iv === "string" &&
-      typeof parsed.ct === "string"
-    ) {
-      return parsed;
-    }
-  } catch {
-    // not an EncryptedPayload
-  }
-  return null;
-}
 
 // ── Options & context ───────────────────────────────────────────────
 
@@ -1270,103 +1243,6 @@ async function listKeys(
   return (await storage.list(namespace)).map((m) => m.key);
 }
 
-/** Resolve a state writer's signing material from `_identities`, under
- * whichever master currently encrypts the record (resume-safe). */
-async function resolveWriter(
-  ctx: Ctx,
-  kid: string
-): Promise<RotationWriterMaterial | null> {
-  if (ctx.writerCache.has(kid)) return ctx.writerCache.get(kid) ?? null;
-  let material: RotationWriterMaterial | null = null;
-  const raw = await ctx.storage.read("_identities", kid);
-  if (raw) {
-    const payload = parseEncryptedPayload(raw);
-    if (payload) {
-      for (const master of [ctx.newMaster, ctx.oldMaster]) {
-        const idKey = derivePurposeKey(master, "identity-encryption");
-        try {
-          const identity = JSON.parse(
-            bytesToString(decrypt(payload, idKey))
-          ) as StoredIdentity;
-          material = {
-            encryptedPrivateKey: identity.encrypted_private_key,
-            identityEncryptionKey: idKey,
-            publicKey: fromBase64url(identity.public_key),
-            verificationPublicKeys:
-              resolveAuthenticatedIdentityWriterPublicKeys(identity),
-          };
-          break;
-        } catch {
-          idKey.fill(0);
-        }
-      }
-    }
-  }
-  ctx.writerCache.set(kid, material);
-  return material;
-}
-
-/** `_identities`: re-encrypt the outer record AND the inner private key. */
-async function convertIdentities(ctx: Ctx, verifyOnly: boolean): Promise<number> {
-  const oldKey = derivePurposeKey(ctx.oldMaster, "identity-encryption");
-  const newKey = derivePurposeKey(ctx.newMaster, "identity-encryption");
-  let converted = 0;
-  try {
-    for (const key of await listKeys(ctx.storage, "_identities")) {
-      const raw = await ctx.storage.read("_identities", key);
-      if (!raw) continue;
-      const payload = parseEncryptedPayload(raw);
-      if (!payload) {
-        throw new RotationPreflightError(
-          `_identities/${key} is not an encrypted payload`
-        );
-      }
-      try {
-        decrypt(payload, newKey).fill(0);
-        continue; // already converted
-      } catch {
-        // fall through to the old key
-      }
-      let identity: StoredIdentity;
-      try {
-        identity = JSON.parse(
-          bytesToString(decrypt(payload, oldKey))
-        ) as StoredIdentity;
-      } catch {
-        throw new RotationPreflightError(
-          `_identities/${key} does not decrypt under either master`
-        );
-      }
-      const innerSeed = decrypt(identity.encrypted_private_key, oldKey);
-      if (verifyOnly) {
-        innerSeed.fill(0);
-        continue;
-      }
-      const rotated: StoredIdentity = {
-        ...identity,
-        encrypted_private_key: encrypt(innerSeed, newKey),
-      };
-      innerSeed.fill(0);
-      await fenced(ctx, () =>
-        ctx.storage.write(
-          "_identities",
-          key,
-          stringToBytes(encryptToJson(rotated, newKey)),
-        ),
-      );
-      converted++;
-      ctx.failpoint(`converted:_identities/${key}`);
-    }
-  } finally {
-    oldKey.fill(0);
-    newKey.fill(0); // resolveWriter derives its own copy; safe to zero.
-  }
-  return converted;
-}
-
-function encryptToJson(value: unknown, key: Uint8Array): string {
-  return JSON.stringify(encrypt(stringToBytes(JSON.stringify(value)), key));
-}
 
 /** User state namespaces: re-encrypt + re-sign each entry. */
 async function convertStateNamespace(

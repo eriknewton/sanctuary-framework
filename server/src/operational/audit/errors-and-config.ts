@@ -2,7 +2,8 @@
  * Sanctuary MCP Server — Operational Audit Log Error Hierarchy, Lock Helpers, and Config Resolvers
  */
 
-import type { Stats } from "node:fs";
+import { readFileSync, type Stats } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { uptime as osUptime } from "node:os";
 import {
   AUDIT_WRITE_LOCK_IDLESS_STALE_MS,
@@ -287,6 +288,43 @@ export function currentUptimeMs(): number | undefined {
 export function currentProcessStartMs(): number | undefined {
   try {
     return Date.now() - process.uptime() * 1000;
+  } catch {
+    return undefined;
+  }
+}
+
+let cachedBootId: string | null | undefined;
+
+export function currentBootId(): string | undefined {
+  if (cachedBootId !== undefined) return cachedBootId ?? undefined;
+  cachedBootId = readBootIdUncached() ?? null;
+  return cachedBootId ?? undefined;
+}
+
+function readBootIdUncached(): string | undefined {
+  try {
+    if (process.platform === "linux") {
+      const id = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+      return id.length > 0 ? id : undefined;
+    }
+    if (process.platform === "darwin") {
+      const readSysctl = (name: string): string => {
+        try {
+          return execFileSync("sysctl", ["-n", name], {
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore"],
+            timeout: 2_000,
+          }).trim();
+        } catch {
+          return "";
+        }
+      };
+      const sessionUuid = readSysctl("kern.bootsessionuuid");
+      if (sessionUuid.length > 0) return sessionUuid;
+      const boottime = readSysctl("kern.boottime");
+      return boottime.length > 0 ? boottime : undefined;
+    }
+    return undefined;
   } catch {
     return undefined;
   }
