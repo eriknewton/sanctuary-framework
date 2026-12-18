@@ -292,15 +292,33 @@ registerFixture(
       authenticateCallerRole(tokens.connectorWriteOnly, tokens) === "connector_write_only" &&
       authenticateCallerRole(tokens.owner, tokens) === "owner";
 
+    const allKnownSyscalls = [
+      "status",
+      "commit_ingested_batch",
+      "check_egress",
+      "connect_egress",
+      "scoped_search_and_read",
+      "folder_tree_counts",
+      "invoke_model",
+      "invoke_model_stream",
+      "record_decision_trace",
+    ];
+    const unknownRoles = ["guest", "plugin", ""];
+    const unknownRolesDeniedAcrossAllSyscalls = unknownRoles.every((badRole) =>
+      allKnownSyscalls.every(
+        (sc) => roleAllowsMicrovmSyscall(badRole as MicrovmCallerRole, sc) === false,
+      ),
+    );
+
     const roleChecks =
-      roleAllowsMicrovmSyscall("harness", "check_egress") &&
-      roleAllowsMicrovmSyscall("harness", "connect_egress") &&
-      roleAllowsMicrovmSyscall("owner", "connect_egress") &&
-      !roleAllowsMicrovmSyscall("connector_write_only", "check_egress") &&
-      !roleAllowsMicrovmSyscall("connector_write_only", "connect_egress") &&
-      !roleAllowsMicrovmSyscall("guest" as MicrovmCallerRole, "connect_egress") &&
-      !roleAllowsMicrovmSyscall("plugin" as MicrovmCallerRole, "connect_egress") &&
-      !roleAllowsMicrovmSyscall("" as MicrovmCallerRole, "connect_egress");
+      roleAllowsMicrovmSyscall("harness", "check_egress") === true &&
+      roleAllowsMicrovmSyscall("harness", "connect_egress") === true &&
+      roleAllowsMicrovmSyscall("owner", "connect_egress") === true &&
+      roleAllowsMicrovmSyscall("owner", "commit_ingested_batch") === true &&
+      roleAllowsMicrovmSyscall("connector_write_only", "commit_ingested_batch") === true &&
+      roleAllowsMicrovmSyscall("connector_write_only", "check_egress") === false &&
+      roleAllowsMicrovmSyscall("connector_write_only", "connect_egress") === false &&
+      unknownRolesDeniedAcrossAllSyscalls;
 
     const passed =
       duplicateRejected &&
@@ -325,11 +343,22 @@ registerFixture(
   async () => {
     const started = performance.now();
     const events: string[] = [];
+    let dialInvocations = 0;
     let tcpConnections = 0;
+
+    const origConnect = net.connect;
+    const origCreateConnection = net.createConnection;
+    const spyConnect = ((...args: unknown[]) => {
+      dialInvocations += 1;
+      events.push("dial_invoked");
+      return (origConnect as (...a: unknown[]) => net.Socket)(...args);
+    }) as typeof net.connect;
+    net.connect = spyConnect;
+    net.createConnection = spyConnect;
 
     const server = net.createServer((sock) => {
       tcpConnections += 1;
-      events.push("tcp_connect");
+      events.push("tcp_accepted");
       sock.end();
     });
     await new Promise<void>((resolveListen) => {
@@ -358,8 +387,17 @@ registerFixture(
         },
       ];
 
-      // 1. Awaited critical audit completes BEFORE upstream TCP dial starts.
-      const allowOutcome = await establishConnectEgressTunnel(
+      // 1. Deterministic barrier proves zero dial invocations occur until appendCritical resolves.
+      let markAuditEntered!: () => void;
+      const auditEntered = new Promise<void>((resolveEntered) => {
+        markAuditEntered = resolveEntered;
+      });
+      let releaseAuditBarrier!: () => void;
+      const auditBarrier = new Promise<void>((resolveBarrier) => {
+        releaseAuditBarrier = resolveBarrier;
+      });
+
+      const allowPromise = establishConnectEgressTunnel(
         {
           requestId: "req-allow",
           authority: allowedAuthority,
@@ -373,7 +411,8 @@ registerFixture(
           },
           auditSink: {
             appendCritical: async () => {
-              await new Promise((r) => setTimeout(r, 15));
+              markAuditEntered();
+              await auditBarrier;
               events.push("audit_committed");
             },
           },
@@ -381,18 +420,24 @@ registerFixture(
         2_000,
         () => false,
       );
+      await auditEntered;
+      // Flush a macrotask turn while audit is suspended to catch any unawaited dial initiation.
+      await new Promise((r) => setImmediate(r));
+      const zeroDialsWhileAuditPending = dialInvocations === 0 && tcpConnections === 0;
+      releaseAuditBarrier();
+
+      const allowOutcome = await allowPromise;
       if (allowOutcome.kind === "tunnel") {
         allowOutcome.upstreamSocket.destroy();
       }
-      // Wait briefly for server "connection" callback if not already delivered.
-      await new Promise((r) => setTimeout(r, 15));
       const orderingOk =
+        zeroDialsWhileAuditPending &&
         allowOutcome.kind === "tunnel" &&
+        dialInvocations === 1 &&
         events[0] === "audit_committed" &&
-        events[1] === "tcp_connect" &&
-        tcpConnections === 1;
+        events[1] === "dial_invoked";
 
-      // 2. Audit failure fails closed with ERR_AUDIT_FAILED and opens ZERO sockets.
+      // 2. Audit failure fails closed with ERR_AUDIT_FAILED and invokes ZERO dial attempts.
       const auditFailOutcome = await establishConnectEgressTunnel(
         {
           requestId: "req-audit-fail",
@@ -418,9 +463,9 @@ registerFixture(
         auditFailOutcome.kind === "response" &&
         !auditFailOutcome.response.ok &&
         auditFailOutcome.response.error_code === "ERR_AUDIT_FAILED" &&
-        tcpConnections === 1;
+        dialInvocations === 1;
 
-      // 3. Non-IP resolvedAddress fails closed with ERR_NON_IP_RESOLVED_ADDRESS and opens ZERO sockets.
+      // 3. Non-IP resolvedAddress fails closed with ERR_NON_IP_RESOLVED_ADDRESS and invokes ZERO dial attempts.
       const nonIpOutcome = await establishConnectEgressTunnel(
         {
           requestId: "req-non-ip",
@@ -444,9 +489,9 @@ registerFixture(
         nonIpOutcome.kind === "response" &&
         !nonIpOutcome.response.ok &&
         nonIpOutcome.response.error_code === "ERR_NON_IP_RESOLVED_ADDRESS" &&
-        tcpConnections === 1;
+        dialInvocations === 1;
 
-      // 4. Denied destination is audited and blocked with ZERO sockets opened.
+      // 4. Denied destination is audited and blocked with ZERO dial attempts.
       let denyAudited = false;
       const denyOutcome = await establishConnectEgressTunnel(
         {
@@ -476,7 +521,7 @@ registerFixture(
         !denyOutcome.response.ok &&
         denyOutcome.response.error_code === "ERR_EGRESS_DENIED_ALLOWLIST_MISS" &&
         denyAudited &&
-        tcpConnections === 1;
+        dialInvocations === 1;
 
       const passed = orderingOk && auditFailOk && nonIpOk && denyOk;
       return timed(
@@ -485,6 +530,8 @@ registerFixture(
         `Tunnel behavioral checks failed: ordering=${orderingOk} auditFail=${auditFailOk} nonIp=${nonIpOk} deny=${denyOk}`,
       );
     } finally {
+      net.connect = origConnect;
+      net.createConnection = origCreateConnection;
       await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
     }
   },

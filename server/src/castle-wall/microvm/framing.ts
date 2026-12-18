@@ -82,6 +82,8 @@ export function roleAllowsMicrovmSyscall(role: MicrovmCallerRole, syscall: strin
       return CONNECTOR_SYSCALLS.has(syscall);
     case "harness":
       return HARNESS_SYSCALLS.has(syscall);
+    default:
+      return false;
   }
 }
 
