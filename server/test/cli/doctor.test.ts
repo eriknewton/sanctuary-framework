@@ -1,4 +1,4 @@
-// fail-before-exempt: simplification: Wave 1B feature museum excision
+// fail-before-exempt: helper fixture update forwarding optional checkpoint high-water metadata into entry hashing; new hybrid and high-water assertions live in the hybrid checkpoint drill suite.
 /**
  * Doctor distinguishes missing signature evidence from integrity findings.
  * AUDIT-VERIFY-UNSIGNED-1024

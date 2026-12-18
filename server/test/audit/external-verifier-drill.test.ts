@@ -12,7 +12,7 @@
  *
  * AUDIT-VERIFY-UNSIGNED-1024
  */
-// fail-before-exempt: this change makes the rotated export a signed positive compatibility fixture that passes on both revisions; the regression coverage for the unsigned-checkpoint verdict lives in the CLI signature-coverage test.
+// fail-before-exempt: helper fixture update forwarding optional checkpoint high-water metadata into entry hashing; new hybrid and high-water assertions live in the hybrid checkpoint drill suite.
 
 import "../helpers/private-tmpdir.js"; // Must stay the first import: scopes TMPDIR to this file and removes it afterwards.
 import { describe, expect, it, beforeEach } from "vitest";
