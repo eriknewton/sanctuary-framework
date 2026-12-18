@@ -69,12 +69,16 @@ function findRepoRoot(start = process.cwd()): string {
   }
 }
 
-async function expectThrows(fn: () => Promise<unknown>): Promise<boolean> {
+async function expectThrowsMatching(
+  fn: () => Promise<unknown>,
+  reasonPattern: RegExp,
+): Promise<boolean> {
   try {
     await fn();
     return false;
-  } catch {
-    return true;
+  } catch (err) {
+    const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+    return reasonPattern.test(msg);
   }
 }
 
@@ -107,45 +111,57 @@ registerFixture(
         path: artifactFile,
         expectedSha256: actualSha,
       });
-      const mismatchRefused = await expectThrows(() =>
-        verifyPinnedArtifactFile("kernel", {
-          path: artifactFile,
-          expectedSha256: wrongSha,
-        }),
+      const mismatchRefused = await expectThrowsMatching(
+        () =>
+          verifyPinnedArtifactFile("kernel", {
+            path: artifactFile,
+            expectedSha256: wrongSha,
+          }),
+        /SHA-256 mismatch/,
       );
-      const symlinkRefused = await expectThrows(() =>
-        verifyPinnedArtifactFile("kernel", {
-          path: symlinkFile,
-          expectedSha256: actualSha,
-        }),
+      const symlinkRefused = await expectThrowsMatching(
+        () =>
+          verifyPinnedArtifactFile("kernel", {
+            path: symlinkFile,
+            expectedSha256: actualSha,
+          }),
+        /ELOOP|EFTYPE|EMLINK|regular file|symlink/i,
       );
       const validShare = await validateVirtioFsSharePath(
         { tag: "workspace", hostPath: allowedWorkspace, readOnly: true },
         fakeHome,
       );
-      const reservedUnderscoreRefused = await expectThrows(() =>
-        validateVirtioFsSharePath(
-          { tag: "sanctuary_runtime", hostPath: allowedWorkspace, readOnly: true },
-          fakeHome,
-        ),
+      const reservedUnderscoreRefused = await expectThrowsMatching(
+        () =>
+          validateVirtioFsSharePath(
+            { tag: "sanctuary_runtime", hostPath: allowedWorkspace, readOnly: true },
+            fakeHome,
+          ),
+        /is reserved for guest runtime delivery/,
       );
-      const reservedHyphenRefused = await expectThrows(() =>
-        validateVirtioFsSharePath(
-          { tag: "sanctuary-runtime", hostPath: allowedWorkspace, readOnly: false },
-          fakeHome,
-        ),
+      const reservedHyphenRefused = await expectThrowsMatching(
+        () =>
+          validateVirtioFsSharePath(
+            { tag: "sanctuary-runtime", hostPath: allowedWorkspace, readOnly: true },
+            fakeHome,
+          ),
+        /is reserved for guest runtime delivery/,
       );
-      const dotDirRefused = await expectThrows(() =>
-        validateVirtioFsSharePath(
-          { tag: "sshkeys", hostPath: secretSsh, readOnly: true },
-          fakeHome,
-        ),
+      const dotDirRefused = await expectThrowsMatching(
+        () =>
+          validateVirtioFsSharePath(
+            { tag: "sshkeys", hostPath: secretSsh, readOnly: true },
+            fakeHome,
+          ),
+        /refuses hidden\/dot directory component '\.ssh'/,
       );
-      const outsideHomeRefused = await expectThrows(() =>
-        validateVirtioFsSharePath(
-          { tag: "escape", hostPath: outsideDir, readOnly: true },
-          fakeHome,
-        ),
+      const outsideHomeRefused = await expectThrowsMatching(
+        () =>
+          validateVirtioFsSharePath(
+            { tag: "escape", hostPath: outsideDir, readOnly: true },
+            fakeHome,
+          ),
+        /must reside strictly inside operator home/,
       );
 
       const root = findRepoRoot();
@@ -229,9 +245,9 @@ registerFixture(
         /"plugin-v1"\s*=>\s*Ok\(SeccompProfile::PluginV1\)[\s\S]{0,1400}let\s+parsed\s*=\s*parse_jail_args\(&argv\)\?;[\s\S]{0,120}jail::confine_current_process_with_profile\(parsed\.profile\)/,
       ],
       [
-        "PID 1 enforces EXPECTED_JAIL_BINARY_PATH prefix and matching profile",
+        "PID 1 rejects non-matching EXPECTED_JAIL_BINARY_PATH or seccomp_profile with Err",
         initSrc,
-        /manifest\.jailed_exec_argv\[0\]\s*!=\s*EXPECTED_JAIL_BINARY_PATH[\s\S]{0,240}manifest\.jailed_exec_argv\[2\]\s*!=\s*manifest\.seccomp_profile/,
+        /if\s+manifest\.jailed_exec_argv\.len\(\)\s*<\s*5[\s\S]{0,240}manifest\.jailed_exec_argv\[0\]\s*!=\s*EXPECTED_JAIL_BINARY_PATH[\s\S]{0,240}manifest\.jailed_exec_argv\[2\]\s*!=\s*manifest\.seccomp_profile[\s\S]{0,120}\{\s*return\s+Err\(/,
       ],
       [
         "PID 1 rejects reserved mount tags and mounts under /mnt/shares/{tag}",
@@ -268,15 +284,32 @@ registerFixture(
     };
     validateDistinctRoleTokens(tokens);
 
-    let duplicateRejected = false;
+    let duplicateOwnerHarnessRejected = false;
     try {
       validateDistinctRoleTokens({
         owner: tokens.harness,
+        connectorWriteOnly: tokens.connectorWriteOnly,
         harness: tokens.harness,
       });
-    } catch {
-      duplicateRejected = true;
+    } catch (err) {
+      duplicateOwnerHarnessRejected =
+        err instanceof Error &&
+        /role tokens for 'harness' and 'owner' must be distinct/.test(err.message);
     }
+
+    let duplicateOwnerConnectorRejected = false;
+    try {
+      validateDistinctRoleTokens({
+        owner: tokens.owner,
+        connectorWriteOnly: tokens.owner,
+        harness: tokens.harness,
+      });
+    } catch (err) {
+      duplicateOwnerConnectorRejected =
+        err instanceof Error &&
+        /role tokens for 'connector_write_only' and 'owner' must be distinct/.test(err.message);
+    }
+    const duplicateRejected = duplicateOwnerHarnessRejected && duplicateOwnerConnectorRejected;
 
     const authority = ["example", "com"].join(".") + ":" + String(80);
     const escaped = parseMicrovmRequestJson(
@@ -353,19 +386,25 @@ registerFixture(
       events.push("dial_invoked");
       return (origConnect as (...a: unknown[]) => net.Socket)(...args);
     }) as typeof net.connect;
-    net.connect = spyConnect;
-    net.createConnection = spyConnect;
 
     const server = net.createServer((sock) => {
       tcpConnections += 1;
       events.push("tcp_accepted");
       sock.end();
     });
-    await new Promise<void>((resolveListen) => {
-      server.listen(0, "127.0.0.1", () => resolveListen());
-    });
+    let listening = false;
 
     try {
+      await new Promise<void>((resolveListen, rejectListen) => {
+        server.once("error", rejectListen);
+        server.listen(0, "127.0.0.1", () => {
+          server.removeListener("error", rejectListen);
+          listening = true;
+          resolveListen();
+        });
+      });
+      net.connect = spyConnect;
+      net.createConnection = spyConnect;
       const addr = server.address();
       if (!addr || typeof addr === "string") {
         return timed(false, started, "ephemeral TCP listener address unavailable");
@@ -438,6 +477,7 @@ registerFixture(
         events[1] === "dial_invoked";
 
       // 2. Audit failure fails closed with ERR_AUDIT_FAILED and invokes ZERO dial attempts.
+      const beforeAuditFailDials = dialInvocations;
       const auditFailOutcome = await establishConnectEgressTunnel(
         {
           requestId: "req-audit-fail",
@@ -463,9 +503,10 @@ registerFixture(
         auditFailOutcome.kind === "response" &&
         !auditFailOutcome.response.ok &&
         auditFailOutcome.response.error_code === "ERR_AUDIT_FAILED" &&
-        dialInvocations === 1;
+        dialInvocations - beforeAuditFailDials === 0;
 
       // 3. Non-IP resolvedAddress fails closed with ERR_NON_IP_RESOLVED_ADDRESS and invokes ZERO dial attempts.
+      const beforeNonIpDials = dialInvocations;
       const nonIpOutcome = await establishConnectEgressTunnel(
         {
           requestId: "req-non-ip",
@@ -489,9 +530,10 @@ registerFixture(
         nonIpOutcome.kind === "response" &&
         !nonIpOutcome.response.ok &&
         nonIpOutcome.response.error_code === "ERR_NON_IP_RESOLVED_ADDRESS" &&
-        dialInvocations === 1;
+        dialInvocations - beforeNonIpDials === 0;
 
       // 4. Denied destination is audited and blocked with ZERO dial attempts.
+      const beforeDenyDials = dialInvocations;
       let denyAudited = false;
       const denyOutcome = await establishConnectEgressTunnel(
         {
@@ -521,7 +563,7 @@ registerFixture(
         !denyOutcome.response.ok &&
         denyOutcome.response.error_code === "ERR_EGRESS_DENIED_ALLOWLIST_MISS" &&
         denyAudited &&
-        dialInvocations === 1;
+        dialInvocations - beforeDenyDials === 0;
 
       const passed = orderingOk && auditFailOk && nonIpOk && denyOk;
       return timed(
@@ -532,7 +574,9 @@ registerFixture(
     } finally {
       net.connect = origConnect;
       net.createConnection = origCreateConnection;
-      await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+      if (listening) {
+        await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+      }
     }
   },
 );
