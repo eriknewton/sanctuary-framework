@@ -247,7 +247,7 @@ registerFixture(
       [
         "PID 1 rejects non-matching EXPECTED_JAIL_BINARY_PATH or seccomp_profile with Err",
         initSrc,
-        /if\s+manifest\.jailed_exec_argv\.len\(\)\s*<\s*5[\s\S]{0,240}manifest\.jailed_exec_argv\[0\]\s*!=\s*EXPECTED_JAIL_BINARY_PATH[\s\S]{0,240}manifest\.jailed_exec_argv\[2\]\s*!=\s*manifest\.seccomp_profile[\s\S]{0,120}\{\s*return\s+Err\(/,
+        /if\s+manifest\.jailed_exec_argv\.len\(\)\s*<\s*5[^{};]{0,240}manifest\.jailed_exec_argv\[0\]\s*!=\s*EXPECTED_JAIL_BINARY_PATH[^{};]{0,160}manifest\.jailed_exec_argv\[1\]\s*!=\s*"--profile"[^{};]{0,160}manifest\.jailed_exec_argv\[2\]\s*!=\s*manifest\.seccomp_profile[^{};]{0,120}\{\s*return\s+Err\(format!\(/,
       ],
       [
         "PID 1 rejects reserved mount tags and mounts under /mnt/shares/{tag}",
@@ -376,20 +376,40 @@ registerFixture(
   async () => {
     const started = performance.now();
     const events: string[] = [];
+    const dialedTargets: Array<{ host: string | undefined; port: number | undefined }> = [];
     let dialInvocations = 0;
     let tcpConnections = 0;
 
-    const origConnect = net.connect;
-    const origCreateConnection = net.createConnection;
-    const spyConnect = ((...args: unknown[]) => {
-      dialInvocations += 1;
-      events.push("dial_invoked");
-      return (origConnect as (...a: unknown[]) => net.Socket)(...args);
-    }) as typeof net.connect;
+    const origSocketConnect = net.Socket.prototype.connect;
+    const seenSockets = new WeakSet<net.Socket>();
+    const extractTarget = (
+      args: unknown[],
+    ): { host: string | undefined; port: number | undefined } => {
+      const first = Array.isArray(args[0]) ? args[0][0] : args[0];
+      if (typeof first === "object" && first !== null) {
+        const rec = first as Record<string, unknown>;
+        return {
+          host: typeof rec.host === "string" ? rec.host : undefined,
+          port: typeof rec.port === "number" ? rec.port : undefined,
+        };
+      }
+      if (typeof first === "number") {
+        return {
+          host: typeof args[1] === "string" ? args[1] : undefined,
+          port: first,
+        };
+      }
+      return { host: undefined, port: undefined };
+    };
 
+    let markFirstAccepted!: () => void;
+    const firstAccepted = new Promise<void>((resolveAccepted) => {
+      markFirstAccepted = resolveAccepted;
+    });
     const server = net.createServer((sock) => {
       tcpConnections += 1;
       events.push("tcp_accepted");
+      markFirstAccepted();
       sock.end();
     });
     let listening = false;
@@ -403,8 +423,19 @@ registerFixture(
           resolveListen();
         });
       });
-      net.connect = spyConnect;
-      net.createConnection = spyConnect;
+      net.Socket.prototype.connect = function patchedSocketConnect(
+        this: net.Socket,
+        ...args: unknown[]
+      ): net.Socket {
+        if (!seenSockets.has(this)) {
+          seenSockets.add(this);
+          dialInvocations += 1;
+          dialedTargets.push(extractTarget(args));
+          events.push("dial_invoked");
+        }
+        return (origSocketConnect as (...a: unknown[]) => net.Socket).apply(this, args);
+      } as typeof net.Socket.prototype.connect;
+
       const addr = server.address();
       if (!addr || typeof addr === "string") {
         return timed(false, started, "ephemeral TCP listener address unavailable");
@@ -426,7 +457,7 @@ registerFixture(
         },
       ];
 
-      // 1. Deterministic barrier proves zero dial invocations occur until appendCritical resolves.
+      // 1. Bounded barrier proves zero dials occur until appendCritical resolves and dial hits listener.
       let markAuditEntered!: () => void;
       const auditEntered = new Promise<void>((resolveEntered) => {
         markAuditEntered = resolveEntered;
@@ -459,25 +490,54 @@ registerFixture(
         2_000,
         () => false,
       );
-      await auditEntered;
-      // Flush a macrotask turn while audit is suspended to catch any unawaited dial initiation.
+
+      let enterTimer: ReturnType<typeof setTimeout> | undefined;
+      const enterState = await Promise.race([
+        auditEntered.then(() => "entered" as const),
+        allowPromise.then(() => "settled_without_audit" as const),
+        new Promise<"timed_out">((resolveTimeout) => {
+          enterTimer = setTimeout(() => resolveTimeout("timed_out"), 1_500);
+          enterTimer.unref?.();
+        }),
+      ]);
+      if (enterTimer !== undefined) {
+        clearTimeout(enterTimer);
+      }
       await new Promise((r) => setImmediate(r));
-      const zeroDialsWhileAuditPending = dialInvocations === 0 && tcpConnections === 0;
+      const zeroDialsWhileAuditPending =
+        enterState === "entered" && dialInvocations === 0 && tcpConnections === 0;
       releaseAuditBarrier();
 
       const allowOutcome = await allowPromise;
+      let acceptTimer: ReturnType<typeof setTimeout> | undefined;
       if (allowOutcome.kind === "tunnel") {
+        await Promise.race([
+          firstAccepted,
+          new Promise<void>((resolveAcceptTimeout) => {
+            acceptTimer = setTimeout(resolveAcceptTimeout, 1_500);
+            acceptTimer.unref?.();
+          }),
+        ]);
+        if (acceptTimer !== undefined) {
+          clearTimeout(acceptTimer);
+        }
         allowOutcome.upstreamSocket.destroy();
       }
       const orderingOk =
         zeroDialsWhileAuditPending &&
         allowOutcome.kind === "tunnel" &&
         dialInvocations === 1 &&
+        tcpConnections === 1 &&
+        dialedTargets.length === 1 &&
+        dialedTargets[0]?.host === "127.0.0.1" &&
+        dialedTargets[0]?.port === addr.port &&
         events[0] === "audit_committed" &&
-        events[1] === "dial_invoked";
+        events[1] === "dial_invoked" &&
+        events[2] === "tcp_accepted";
 
-      // 2. Audit failure fails closed with ERR_AUDIT_FAILED and invokes ZERO dial attempts.
+      // 2. Audit failure fails closed with ERR_AUDIT_FAILED and opens ZERO sockets / accepts.
       const beforeAuditFailDials = dialInvocations;
+      const beforeAuditFailAccepts = tcpConnections;
       const auditFailOutcome = await establishConnectEgressTunnel(
         {
           requestId: "req-audit-fail",
@@ -499,14 +559,17 @@ registerFixture(
         2_000,
         () => false,
       );
+      await new Promise((r) => setImmediate(r));
       const auditFailOk =
         auditFailOutcome.kind === "response" &&
         !auditFailOutcome.response.ok &&
         auditFailOutcome.response.error_code === "ERR_AUDIT_FAILED" &&
-        dialInvocations - beforeAuditFailDials === 0;
+        dialInvocations - beforeAuditFailDials === 0 &&
+        tcpConnections - beforeAuditFailAccepts === 0;
 
-      // 3. Non-IP resolvedAddress fails closed with ERR_NON_IP_RESOLVED_ADDRESS and invokes ZERO dial attempts.
+      // 3. Non-IP resolvedAddress fails closed with ERR_NON_IP_RESOLVED_ADDRESS and opens ZERO sockets / accepts.
       const beforeNonIpDials = dialInvocations;
+      const beforeNonIpAccepts = tcpConnections;
       const nonIpOutcome = await establishConnectEgressTunnel(
         {
           requestId: "req-non-ip",
@@ -526,14 +589,17 @@ registerFixture(
         2_000,
         () => false,
       );
+      await new Promise((r) => setImmediate(r));
       const nonIpOk =
         nonIpOutcome.kind === "response" &&
         !nonIpOutcome.response.ok &&
         nonIpOutcome.response.error_code === "ERR_NON_IP_RESOLVED_ADDRESS" &&
-        dialInvocations - beforeNonIpDials === 0;
+        dialInvocations - beforeNonIpDials === 0 &&
+        tcpConnections - beforeNonIpAccepts === 0;
 
-      // 4. Denied destination is audited and blocked with ZERO dial attempts.
+      // 4. Denied destination is audited and blocked with ZERO sockets / accepts.
       const beforeDenyDials = dialInvocations;
+      const beforeDenyAccepts = tcpConnections;
       let denyAudited = false;
       const denyOutcome = await establishConnectEgressTunnel(
         {
@@ -558,12 +624,14 @@ registerFixture(
         2_000,
         () => false,
       );
+      await new Promise((r) => setImmediate(r));
       const denyOk =
         denyOutcome.kind === "response" &&
         !denyOutcome.response.ok &&
         denyOutcome.response.error_code === "ERR_EGRESS_DENIED_ALLOWLIST_MISS" &&
         denyAudited &&
-        dialInvocations - beforeDenyDials === 0;
+        dialInvocations - beforeDenyDials === 0 &&
+        tcpConnections - beforeDenyAccepts === 0;
 
       const passed = orderingOk && auditFailOk && nonIpOk && denyOk;
       return timed(
@@ -572,8 +640,7 @@ registerFixture(
         `Tunnel behavioral checks failed: ordering=${orderingOk} auditFail=${auditFailOk} nonIp=${nonIpOk} deny=${denyOk}`,
       );
     } finally {
-      net.connect = origConnect;
-      net.createConnection = origCreateConnection;
+      net.Socket.prototype.connect = origSocketConnect;
       if (listening) {
         await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
       }
