@@ -257,7 +257,10 @@ export function bridgeMicrovmEgressTunnel(
   }
 
   let state: "state_TUNNEL_OPEN" | "state_HALF_CLOSED" | "state_TEARDOWN" = "state_TUNNEL_OPEN";
+  let clientEnded = Boolean(options?.clientAlreadyEnded || clientSocket.readableEnded);
   let upstreamEnded = Boolean(upstreamSocket.readableEnded);
+  let clientClosed = Boolean(clientSocket.destroyed);
+  let upstreamClosed = Boolean(upstreamSocket.destroyed);
   let halfCloseTimer: ReturnType<typeof setTimeout> | null = null;
   const graceMs = Math.max(20, Math.min(idleTimeoutMs, options?.halfCloseGraceMs ?? TUNNEL_HALF_CLOSE_GRACE_MS));
 
@@ -266,6 +269,13 @@ export function bridgeMicrovmEgressTunnel(
       clearTimeout(halfCloseTimer);
       halfCloseTimer = null;
     }
+  };
+
+  const detachActivityListeners = () => {
+    clientSocket.off("data", refreshTimer);
+    upstreamSocket.off("data", refreshTimer);
+    clientSocket.off("drain", refreshTimer);
+    upstreamSocket.off("drain", refreshTimer);
   };
 
   const refreshTimer = () => {
@@ -279,8 +289,7 @@ export function bridgeMicrovmEgressTunnel(
     if (state === "state_TEARDOWN") return;
     state = "state_TEARDOWN";
     clearHalfCloseTimer();
-    clientSocket.off("data", refreshTimer);
-    upstreamSocket.off("data", refreshTimer);
+    detachActivityListeners();
     clientSocket.unpipe(upstreamSocket);
     upstreamSocket.unpipe(clientSocket);
     if (!upstreamSocket.destroyed) upstreamSocket.destroy();
@@ -297,20 +306,45 @@ export function bridgeMicrovmEgressTunnel(
 
   clientSocket.on("data", refreshTimer);
   upstreamSocket.on("data", refreshTimer);
+  clientSocket.on("drain", refreshTimer);
+  upstreamSocket.on("drain", refreshTimer);
 
   clientSocket.on("error", teardownBoth);
   upstreamSocket.on("error", teardownBoth);
-  clientSocket.once("end", armHalfCloseGrace);
+  clientSocket.once("end", () => {
+    clientEnded = true;
+    armHalfCloseGrace();
+  });
   upstreamSocket.once("end", () => {
     upstreamEnded = true;
     armHalfCloseGrace();
   });
-  clientSocket.once("close", teardownBoth);
-  upstreamSocket.once("close", (hadError) => {
+  clientSocket.once("close", (hadError) => {
+    clientClosed = true;
     clientSocket.off("data", refreshTimer);
-    upstreamSocket.off("data", refreshTimer);
-    if (hadError || !upstreamEnded || clientSocket.writableLength === 0) {
+    clientSocket.off("drain", refreshTimer);
+    if (hadError || !clientEnded || !clientSocket.writableFinished) {
       teardownBoth();
+      return;
+    }
+    if (upstreamClosed) {
+      state = "state_TEARDOWN";
+      clearHalfCloseTimer();
+    } else {
+      armHalfCloseGrace();
+    }
+  });
+  upstreamSocket.once("close", (hadError) => {
+    upstreamClosed = true;
+    upstreamSocket.off("data", refreshTimer);
+    upstreamSocket.off("drain", refreshTimer);
+    if (hadError || !upstreamEnded) {
+      teardownBoth();
+      return;
+    }
+    if (clientClosed) {
+      state = "state_TEARDOWN";
+      clearHalfCloseTimer();
     } else {
       armHalfCloseGrace();
     }
@@ -318,7 +352,7 @@ export function bridgeMicrovmEgressTunnel(
 
   clientSocket.pipe(upstreamSocket);
   upstreamSocket.pipe(clientSocket);
-  if (options?.clientAlreadyEnded || clientSocket.readableEnded) {
+  if (clientEnded) {
     upstreamSocket.end();
     armHalfCloseGrace();
   } else {

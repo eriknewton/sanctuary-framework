@@ -1237,6 +1237,10 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
             upstreamConn.once("close", () => clearInterval(iv));
             return;
           }
+          if (txt.includes("UPSTREAM_FIN")) {
+            upstreamConn.end(Buffer.alloc(16_384, 0x5a));
+            return;
+          }
           if (txt.includes("STREAM5")) {
             streamMode = true;
             return;
@@ -1545,8 +1549,39 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
           ),
         ).toBe(true);
 
-        // 8. Destroying a backpressured client tunnel via gate.stop() immediately tears down upstream
+        // 8. Clean upstream FIN delivers complete body and clean EOF (zero ECONNRESET) before client closes
         failAudit = false;
+        const cleanUpstreamFin = await new Promise<{ bytes: number; sawEnd: boolean; closeHadError: boolean }>((res, rej) => {
+          const client = net.createConnection(socketPath);
+          const acc = new MicrovmFrameAccumulator();
+          const bodyChunks: Buffer[] = [];
+          let upgraded = false;
+          let sawEnd = false;
+          client.once("error", rej);
+          client.once("connect", () => client.write(rawFrame(escA)));
+          client.on("data", (c: Buffer) => {
+            if (!upgraded) {
+              const fed = acc.feed(c);
+              if (fed.ok && fed.frames.length > 0) {
+                upgraded = true;
+                client.write("UPSTREAM_FIN\n");
+              }
+              return;
+            }
+            bodyChunks.push(Buffer.from(c));
+          });
+          client.once("end", () => {
+            sawEnd = true;
+            client.end();
+          });
+          client.once("close", (hadError) => {
+            res({ bytes: Buffer.concat(bodyChunks).length, sawEnd, closeHadError: hadError });
+          });
+        });
+        expect(cleanUpstreamFin).toEqual({ bytes: 16_384, sawEnd: true, closeHadError: false });
+        expect(upstreamConnections).toBe(3);
+
+        // 9. Destroying a backpressured client tunnel via gate.stop() immediately tears down upstream
         const floodClient = net.createConnection(socketPath);
         await new Promise<void>((res, rej) => {
           const acc = new MicrovmFrameAccumulator();
@@ -1568,13 +1603,13 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
             }
           });
         });
-        expect(upstreamConnections).toBe(3);
+        expect(upstreamConnections).toBe(4);
         const closedBeforeStop = upstreamClosedCount;
         await gate.stop();
         floodClient.destroy();
         await new Promise((r) => setTimeout(r, 80));
         expect(upstreamClosedCount).toBeGreaterThan(closedBeforeStop);
-        expect(upstreamClosedCount).toBe(3);
+        expect(upstreamClosedCount).toBe(4);
       } finally {
         for (const iv of activeFloodTimers) clearInterval(iv);
         await gate.stop();

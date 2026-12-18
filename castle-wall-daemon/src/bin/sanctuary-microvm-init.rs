@@ -169,8 +169,8 @@ fn main() {
 mod relay {
     use std::io;
     use std::os::unix::io::{AsRawFd, OwnedFd, RawFd};
-    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::Instant;
 
@@ -182,8 +182,8 @@ mod relay {
         millis: u64,
     ) -> io::Result<()> {
         let tv = libc::timeval {
-            tv_sec: (millis / 1_000) as libc::time_t,
-            tv_usec: ((millis % 1_000) * 1_000) as libc::suseconds_t,
+            tv_sec: (millis / 1_000) as _,
+            tv_usec: ((millis % 1_000) * 1_000) as _,
         };
         let rc = unsafe {
             libc::setsockopt(
@@ -208,8 +208,7 @@ mod relay {
 
     struct RelaySharedState {
         epoch: Instant,
-        last_activity_ms: AtomicU64,
-        half_closed: AtomicBool,
+        idle_state: Mutex<(u64, bool)>,
         eof_count: AtomicU8,
         aborted: AtomicBool,
         duplex_idle_ms: u64,
@@ -220,8 +219,7 @@ mod relay {
         fn new(duplex_idle_ms: u64, half_close_grace_ms: u64) -> Self {
             Self {
                 epoch: Instant::now(),
-                last_activity_ms: AtomicU64::new(0),
-                half_closed: AtomicBool::new(false),
+                idle_state: Mutex::new((0, false)),
                 eof_count: AtomicU8::new(0),
                 aborted: AtomicBool::new(false),
                 duplex_idle_ms,
@@ -234,13 +232,34 @@ mod relay {
         }
 
         fn record_activity(&self) {
-            self.last_activity_ms.store(self.now_ms(), Ordering::Release);
+            let now = self.now_ms();
+            let mut guard = match self.idle_state.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.0 = now;
+        }
+
+        fn mark_half_closed(&self) {
+            let now = self.now_ms();
+            let mut guard = match self.idle_state.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.0 = now;
+            guard.1 = true;
         }
 
         fn is_idle_expired(&self) -> bool {
-            let last = self.last_activity_ms.load(Ordering::Acquire);
+            let (last, half_closed) = {
+                let guard = match self.idle_state.lock() {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                *guard
+            };
             let idle_ms = self.now_ms().saturating_sub(last);
-            let limit_ms = if self.half_closed.load(Ordering::Acquire) {
+            let limit_ms = if half_closed {
                 self.half_close_grace_ms
             } else {
                 self.duplex_idle_ms
@@ -279,8 +298,7 @@ mod relay {
                     let _ = libc::shutdown(dst, libc::SHUT_WR);
                 }
                 if shared.eof_count.fetch_add(1, Ordering::AcqRel) == 0 {
-                    shared.record_activity();
-                    shared.half_closed.store(true, Ordering::Release);
+                    shared.mark_half_closed();
                 }
                 return;
             }
@@ -934,6 +952,11 @@ mod tests {
         });
         client_s.shutdown(Shutdown::Write).unwrap();
         silent_job.join().unwrap();
-        assert!(start.elapsed() < Duration::from_millis(1_500));
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(80),
+            "silent peer tore down before half-close grace elapsed ({elapsed:?})"
+        );
+        assert!(elapsed < Duration::from_millis(1_500));
     }
 }

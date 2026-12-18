@@ -20,24 +20,25 @@ final class VMExitDelegate: NSObject, VZVirtualMachineDelegate {
     }
 
     func guestDidStop(_ virtualMachine: VZVirtualMachine) {
-        prepared.cleanup()
-        fflush(stdout)
-        fflush(stderr)
-        print("SANCTUARY_PATH_B_MICROVM_STOPPED reason=guest_poweroff")
-        fflush(stdout)
-        Darwin.exit(0)
+        LauncherBootstrap.finalizeOnceAndExit(
+            prepared: prepared,
+            exitCode: 0,
+            stdoutMessage: "SANCTUARY_PATH_B_MICROVM_STOPPED reason=guest_poweroff"
+        )
     }
 
     func virtualMachine(_ virtualMachine: VZVirtualMachine, didStopWithError error: Error) {
-        prepared.cleanup()
-        fflush(stdout)
-        fputs("CastleWallMicroVMLauncher stopped with error: \(error)\n", stderr)
-        fflush(stderr)
-        Darwin.exit(1)
+        LauncherBootstrap.finalizeOnceAndExit(
+            prepared: prepared,
+            exitCode: 1,
+            stderrMessage: "CastleWallMicroVMLauncher stopped with error: \(error)\n"
+        )
     }
 }
 
 enum LauncherBootstrap {
+    private static let finalizeOnceLock = NSLock()
+    private static var hasFinalized = false
     private static var shutdownInProgress = false
     private static var retainedRuntime: (
         PreparedMicroVMRuntime,
@@ -47,6 +48,36 @@ enum LauncherBootstrap {
         VMExitDelegate,
         [DispatchSourceSignal]
     )?
+
+    fileprivate static func finalizeOnceAndExit(
+        prepared: PreparedMicroVMRuntime,
+        exitCode: Int32,
+        stdoutMessage: String? = nil,
+        stderrMessage: String? = nil
+    ) -> Never {
+        finalizeOnceLock.lock()
+        if hasFinalized {
+            finalizeOnceLock.unlock()
+            while true {
+                Darwin.pause()
+            }
+        }
+        hasFinalized = true
+        finalizeOnceLock.unlock()
+
+        prepared.cleanup()
+        fflush(stdout)
+        fflush(stderr)
+        if let outMsg = stdoutMessage {
+            print(outMsg)
+            fflush(stdout)
+        }
+        if let errMsg = stderrMessage {
+            fputs(errMsg, stderr)
+            fflush(stderr)
+        }
+        Darwin.exit(exitCode)
+    }
 
     private static func stopVmThenCleanupAndExit(
         vm: VZVirtualMachine,
@@ -60,14 +91,8 @@ enum LauncherBootstrap {
         }
         shutdownInProgress = true
 
-        var finalized = false
         let finalizeAndExit: () -> Void = {
-            if finalized { return }
-            finalized = true
-            prepared.cleanup()
-            fflush(stdout)
-            fflush(stderr)
-            Darwin.exit(exitCode)
+            finalizeOnceAndExit(prepared: prepared, exitCode: exitCode)
         }
 
         if vm.canStop {
