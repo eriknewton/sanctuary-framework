@@ -80,6 +80,8 @@ final class CastleWallMicroVMTests: XCTestCase {
 
         let cfg = prepared.configuration
         XCTAssertTrue(cfg.networkDevices.isEmpty, "Path B microVM must attach zero network devices")
+        XCTAssertEqual(cfg.serialPorts.count, 1, "Path B microVM must attach one Virtio serial console port")
+        XCTAssertTrue(cfg.serialPorts[0] is VZVirtioConsoleDeviceSerialPortConfiguration)
         XCTAssertEqual(cfg.socketDevices.count, 1)
         // 1 reserved `sanctuary_runtime` share + 1 user `workspace` share
         XCTAssertEqual(cfg.directorySharingDevices.count, 2)

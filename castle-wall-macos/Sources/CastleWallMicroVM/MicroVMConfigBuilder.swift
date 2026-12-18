@@ -579,6 +579,21 @@ public enum MicroVMConfigBuilder {
         cfg.socketDevices = [VZVirtioSocketDeviceConfiguration()]
         cfg.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
 
+        let devNullFd = Darwin.open("/dev/null", O_RDONLY | O_NONBLOCK)
+        guard devNullFd >= 0 else {
+            throw MicroVMConfigError.invalidArtifact("failed to open /dev/null for serial console input")
+        }
+        _ = Darwin.fcntl(devNullFd, F_SETFD, FD_CLOEXEC)
+        openedDirFds.append(devNullFd)
+        let serialReadHandle = FileHandle(fileDescriptor: devNullFd, closeOnDealloc: false)
+        let serialWriteHandle = FileHandle(fileDescriptor: STDOUT_FILENO, closeOnDealloc: false)
+        let serialPort = VZVirtioConsoleDeviceSerialPortConfiguration()
+        serialPort.attachment = VZFileHandleSerialPortAttachment(
+            fileHandleForReading: serialReadHandle,
+            fileHandleForWriting: serialWriteHandle
+        )
+        cfg.serialPorts = [serialPort]
+
         let runtimeShare = VZSharedDirectory(url: runtimeDir, readOnly: true)
         let runtimeFs = VZVirtioFileSystemDeviceConfiguration(tag: reservedRuntimeVirtioFsTag)
         runtimeFs.share = VZSingleDirectoryShare(directory: runtimeShare)
