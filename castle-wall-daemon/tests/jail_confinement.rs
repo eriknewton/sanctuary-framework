@@ -100,13 +100,27 @@ u = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 u.close()
 "#;
         let plugin_status = Command::new(jail_bin)
-            .args(["--profile", "plugin-v1", "--", "python3", "-c", plugin_script])
+            .args([
+                "--profile",
+                "plugin-v1",
+                "--",
+                "python3",
+                "-c",
+                plugin_script,
+            ])
             .status()
             .expect("run sanctuary-jail plugin-v1 probe");
         assert_eq!(plugin_status.code(), Some(0));
 
         let invalid_profile_status = Command::new(jail_bin)
-            .args(["--profile", "bogus-v9", "--", "python3", "-c", "import sys; sys.exit(0)"])
+            .args([
+                "--profile",
+                "bogus-v9",
+                "--",
+                "python3",
+                "-c",
+                "import sys; sys.exit(0)",
+            ])
             .status()
             .expect("run sanctuary-jail invalid profile probe");
         assert_eq!(invalid_profile_status.code(), Some(1));

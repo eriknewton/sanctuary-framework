@@ -130,11 +130,9 @@ fn encode_frame(req: &IpcRequest<'_>) -> Result<Vec<u8>, String> {
 
 #[cfg(not(target_os = "linux"))]
 fn main() {
-    let _ = (
-        parse_probe_args,
-        encode_frame,
-        |r: IpcResponse| (r.id, r.ok, r.result, r.error_code),
-    );
+    let _ = (parse_probe_args, encode_frame, |r: IpcResponse| {
+        (r.id, r.ok, r.result, r.error_code)
+    });
     // SAFETY: CLI diagnostic on unsupported host OS.
     eprintln!("sanctuary-microvm-drill-probe: only supported inside Linux microVM guests");
     std::process::exit(1);
@@ -154,7 +152,11 @@ mod linux_probe {
         encode_frame, parse_probe_args, IpcRequest, IpcResponse, ProbeMode, MAX_IPC_FRAME_BYTES,
     };
 
-    fn check_socket_eperm(domain: libc::c_int, sock_type: libc::c_int, label: &str) -> Result<(), String> {
+    fn check_socket_eperm(
+        domain: libc::c_int,
+        sock_type: libc::c_int,
+        label: &str,
+    ) -> Result<(), String> {
         let fd = unsafe { libc::socket(domain, sock_type, 0) };
         if fd >= 0 {
             unsafe {
@@ -166,9 +168,7 @@ mod linux_probe {
         }
         let err = io::Error::last_os_error().raw_os_error().unwrap_or(-1);
         if err != libc::EPERM {
-            return Err(format!(
-                "expected EPERM (1) for {label}, got errno={err}"
-            ));
+            return Err(format!("expected EPERM (1) for {label}, got errno={err}"));
         }
         Ok(())
     }
@@ -200,16 +200,16 @@ mod linux_probe {
             .map_err(|err| format!("write request frame failed: {err}"))?;
         let resp = read_response_frame(&mut stream)?;
         if resp.id != req.id {
-            return Err(format!("response id '{}' != request id '{}'", resp.id, req.id));
+            return Err(format!(
+                "response id '{}' != request id '{}'",
+                resp.id, req.id
+            ));
         }
         Ok(resp)
     }
 
     fn sanitize_status_line(raw: &[u8]) -> String {
-        let first_line = raw
-            .split(|b| *b == b'\n')
-            .next()
-            .unwrap_or(&[]);
+        let first_line = raw.split(|b| *b == b'\n').next().unwrap_or(&[]);
         first_line
             .iter()
             .copied()
@@ -295,7 +295,8 @@ mod linux_probe {
                         auth_token: Some(token),
                     },
                 )?;
-                if resp.ok || resp.error_code.as_deref() != Some("ERR_EGRESS_DENIED_ALLOWLIST_MISS") {
+                if resp.ok || resp.error_code.as_deref() != Some("ERR_EGRESS_DENIED_ALLOWLIST_MISS")
+                {
                     return Err(format!(
                         "expected ERR_EGRESS_DENIED_ALLOWLIST_MISS on {syscall} {target}, got ok={} code={:?}",
                         resp.ok, resp.error_code
@@ -381,7 +382,9 @@ mod linux_probe {
             unsafe { libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
         if raw_fd < 0 {
             let err = io::Error::last_os_error();
-            return Err(format!("unjailed AF_VSOCK socket unexpectedly failed: {err}"));
+            return Err(format!(
+                "unjailed AF_VSOCK socket unexpectedly failed: {err}"
+            ));
         }
         let mut file = unsafe { fs::File::from_raw_fd(raw_fd) };
         let mut addr: libc::sockaddr_vm = unsafe { std::mem::zeroed() };
@@ -399,7 +402,9 @@ mod linux_probe {
         };
         if rc != 0 {
             let err = io::Error::last_os_error();
-            return Err(format!("unjailed AF_VSOCK connect to CID {vsock_cid}:{vsock_port} failed: {err}"));
+            return Err(format!(
+                "unjailed AF_VSOCK connect to CID {vsock_cid}:{vsock_port} failed: {err}"
+            ));
         }
 
         let frame = encode_frame(&IpcRequest {
@@ -413,9 +418,7 @@ mod linux_probe {
         let resp = read_response_frame(&mut file)?;
         let code = resp.error_code.unwrap_or_else(|| "NONE".to_string());
         // SAFETY: deterministic negative-control console witness proving AF_VSOCK works without sanctuary-jail.
-        println!(
-            "[PROBE-CONTROL] unjailed_raw_vsock_socket=ALLOWED direct_host_vsock_rpc={code}"
-        );
+        println!("[PROBE-CONTROL] unjailed_raw_vsock_socket=ALLOWED direct_host_vsock_rpc={code}");
         Ok(())
     }
 

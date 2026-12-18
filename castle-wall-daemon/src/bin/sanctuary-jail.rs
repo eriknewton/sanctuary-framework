@@ -138,7 +138,9 @@ mod tests {
 
     #[test]
     fn fails_closed_on_unknown_flags_or_unknown_profiles() {
-        assert!(parse_jail_args(&vec_str(&["--profile", "unknown-v2", "--", "/bin/true"])).is_err());
+        assert!(
+            parse_jail_args(&vec_str(&["--profile", "unknown-v2", "--", "/bin/true"])).is_err()
+        );
         assert!(parse_jail_args(&vec_str(&["--profile=plugin-v1", "--", "/bin/true"])).is_err());
         assert!(parse_jail_args(&vec_str(&["--unknown", "--", "/bin/true"])).is_err());
         assert!(parse_jail_args(&vec_str(&[

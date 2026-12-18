@@ -281,10 +281,15 @@
     {
       "assurance_row_id": "24",
       "label": "Path B NIC-less macOS microVM containment (Virtualization.framework + virtio-vsock host gate)",
-      "assurance_status": "partial",
-      "fixtures_passed": 0,
-      "coverage_state": "no_fixture",
-      "passing_fixture_names": []
+      "assurance_status": "proven",
+      "fixtures_passed": 4,
+      "coverage_state": "covered",
+      "passing_fixture_names": [
+        "path-b-microvm: Swift launcher enforces zero networkDevices, 0700 SHA-256 staging, and plugin-v1 manifest",
+        "path-b-microvm: guest PID 1 and sanctuary-jail enforce plugin-v1 seccomp, ENETUNREACH check, and /mnt/shares isolation",
+        "path-b-microvm: host gate framing and role permissions isolate connect_egress to harness/owner and decode escaped syscalls",
+        "path-b-microvm: host gate tunnel and signed-policy sources enforce pinned-IP dial, critical pre-dial audit, and reserved-tag rejection"
+      ]
     }
   ]
 }

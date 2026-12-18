@@ -280,13 +280,7 @@ mod relay {
         matches!(errno, Some(e) if e == libc::EAGAIN || e == libc::EWOULDBLOCK)
     }
 
-    fn pump_direction(
-        src: RawFd,
-        dst: RawFd,
-        fd_a: RawFd,
-        fd_b: RawFd,
-        shared: &RelaySharedState,
-    ) {
+    fn pump_direction(src: RawFd, dst: RawFd, fd_a: RawFd, fd_b: RawFd, shared: &RelaySharedState) {
         let mut buf = [0u8; BRIDGE_BUF_BYTES];
         loop {
             if shared.aborted.load(Ordering::Acquire) {
@@ -324,13 +318,8 @@ mod relay {
                 if shared.aborted.load(Ordering::Acquire) {
                     return;
                 }
-                let n_written = unsafe {
-                    libc::write(
-                        dst,
-                        buf.as_ptr().add(written).cast(),
-                        total - written,
-                    )
-                };
+                let n_written =
+                    unsafe { libc::write(dst, buf.as_ptr().add(written).cast(), total - written) };
                 if n_written > 0 {
                     written += n_written as usize;
                     shared.record_activity();
@@ -460,14 +449,15 @@ mod linux_guest {
             Ok(())
         } else {
             let err = io::Error::last_os_error();
-            Err(format!("mount {source} -> {target} ({fstype}) failed: {err}"))
+            Err(format!(
+                "mount {source} -> {target} ({fstype}) failed: {err}"
+            ))
         }
     }
 
     fn ensure_dir(path: &str, mode: u32) -> Result<(), String> {
         if !Path::new(path).exists() {
-            fs::create_dir_all(path)
-                .map_err(|err| format!("mkdir {path} failed: {err}"))?;
+            fs::create_dir_all(path).map_err(|err| format!("mkdir {path} failed: {err}"))?;
         }
         fs::set_permissions(path, Permissions::from_mode(mode))
             .map_err(|err| format!("chmod {path} failed: {err}"))
@@ -609,7 +599,8 @@ mod linux_guest {
             ));
         }
 
-        let sock = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+        let sock =
+            unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
         if sock < 0 {
             let err = io::Error::last_os_error();
             return Err(format!("pre-jail AF_INET probe socket failed: {err}"));
@@ -661,7 +652,11 @@ mod linux_guest {
             return Err(io::Error::last_os_error());
         }
         let owned = unsafe { OwnedFd::from_raw_fd(raw_fd) };
-        set_socket_timeout_opt(owned.as_raw_fd(), libc::SO_SNDTIMEO, VSOCK_CONNECT_TIMEOUT_MS)?;
+        set_socket_timeout_opt(
+            owned.as_raw_fd(),
+            libc::SO_SNDTIMEO,
+            VSOCK_CONNECT_TIMEOUT_MS,
+        )?;
 
         let mut addr: libc::sockaddr_vm = unsafe { std::mem::zeroed() };
         addr.svm_family = libc::AF_VSOCK as libc::sa_family_t;
@@ -684,8 +679,9 @@ mod linux_guest {
     }
 
     fn verify_pre_jail_vsock_reachability(host_cid: u32, vsock_port: u32) -> Result<(), String> {
-        let vsock_fd = connect_host_vsock(host_cid, vsock_port)
-            .map_err(|err| format!("pre-jail AF_VSOCK connect to CID {host_cid}:{vsock_port} failed: {err}"))?;
+        let vsock_fd = connect_host_vsock(host_cid, vsock_port).map_err(|err| {
+            format!("pre-jail AF_VSOCK connect to CID {host_cid}:{vsock_port} failed: {err}")
+        })?;
         set_socket_rw_timeouts(vsock_fd.as_raw_fd(), VSOCK_CONNECT_TIMEOUT_MS)
             .map_err(|err| format!("pre-jail AF_VSOCK timeout config failed: {err}"))?;
         let mut file = fs::File::from(vsock_fd);
@@ -701,7 +697,9 @@ mod linux_guest {
             .map_err(|err| format!("pre-jail AF_VSOCK read header failed: {err}"))?;
         let resp_len = u32::from_be_bytes(hdr) as usize;
         if resp_len == 0 || resp_len > 65_536 {
-            return Err(format!("pre-jail AF_VSOCK unexpected frame length {resp_len}"));
+            return Err(format!(
+                "pre-jail AF_VSOCK unexpected frame length {resp_len}"
+            ));
         }
         let mut resp_buf = vec![0u8; resp_len];
         file.read_exact(&mut resp_buf)
@@ -897,10 +895,8 @@ mod tests {
         );
         assert!(parse_and_validate_manifest(&unjailed).is_err());
 
-        let mismatched_profile = valid.replace(
-            "\"--profile\", \"plugin-v1\"",
-            "\"--profile\", \"loop-v1\"",
-        );
+        let mismatched_profile =
+            valid.replace("\"--profile\", \"plugin-v1\"", "\"--profile\", \"loop-v1\"");
         assert!(parse_and_validate_manifest(&mismatched_profile).is_err());
 
         let reserved_mount = valid.replace("\"drillshare\"", "\"sanctuary_runtime\"");
@@ -931,7 +927,9 @@ mod tests {
             assert_eq!(req, b"GET /stream\n");
             for idx in 1..=7 {
                 thread::sleep(Duration::from_millis(40));
-                upstream_b.write_all(format!("part-{idx};").as_bytes()).unwrap();
+                upstream_b
+                    .write_all(format!("part-{idx};").as_bytes())
+                    .unwrap();
             }
             let _ = upstream_b.shutdown(Shutdown::Write);
         });
