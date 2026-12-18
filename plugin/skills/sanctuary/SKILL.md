@@ -21,20 +21,20 @@ Software-test evidence and captured operational drills are distinct. Installed e
 ## Install and verify
 
 ```bash
-npx -y @sanctuary-framework/mcp-server@1.9.1 protect --claude-code --no-open --no-dashboard
-npx -y @sanctuary-framework/mcp-server@1.9.1 doctor --json
+npx -y @sanctuary-framework/mcp-server@1.9.2 protect --claude-code --no-open --no-dashboard
+npx -y @sanctuary-framework/mcp-server@1.9.2 doctor --json
 ```
 
 `-y` skips npm's install prompt; without it npx asks before fetching the package in a terminal. `--no-dashboard` skips the per-call dashboard, which otherwise serves in the foreground until you stop it; wrap still persists the agent record so a separately-running `sanctuary dashboard` (or a later wrap) sees the harness; start it later with `sanctuary dashboard`. `--no-open` runs headless: it skips opening the dashboard in a browser and switches custody confirmation to the non-interactive mode `protect` already uses whenever stdin is not a terminal.
 
-Substitute `--openclaw`, `--hermes`, `--cursor`, `--cline`, `--mastra`, or `--wrap <path-to-config>` for the harness you run. With `protect`, the MCP server entries in the config are rewritten to point at Sanctuary. The harness's own built-in tools are not MCP calls and are not touched. The rewrite is tested on representative harness paths and is not proven for every harness version (Assurance Matrix, Agent wrapping). A plain `npx -y @sanctuary-framework/mcp-server@1.9.1` entry beside other MCP servers starts the server but does not gate calls to those servers. `doctor --json` is read-only. The passphrase stays in the platform credential store: never put a passphrase or recovery key in a harness configuration, never read staged recovery material, and never ask the operator to paste it into chat.
+Substitute `--openclaw`, `--hermes`, `--cursor`, `--cline`, `--mastra`, or `--wrap <path-to-config>` for the harness you run. With `protect`, the MCP server entries in the config are rewritten to point at Sanctuary. The harness's own built-in tools are not MCP calls and are not touched. The rewrite is tested on representative harness paths and is not proven for every harness version (Assurance Matrix, Agent wrapping). A plain `npx -y @sanctuary-framework/mcp-server@1.9.2` entry beside other MCP servers starts the server but does not gate calls to those servers. `doctor --json` is read-only. The passphrase stays in the platform credential store: never put a passphrase or recovery key in a harness configuration, never read staged recovery material, and never ask the operator to paste it into chat.
 
 ## Uninstall
 
 Run this only to remove Sanctuary on purpose. It is not part of installation or verification.
 
 ```bash
-npx -y @sanctuary-framework/mcp-server@1.9.1 uninstall
+npx -y @sanctuary-framework/mcp-server@1.9.2 uninstall
 ```
 
 `uninstall` removes the enforcement footprint and is designed to preserve fortress state, credentials, recovery material, and the audit log. It refuses `--remove-operator-data` and reports residue requiring operator action. `uninstall` does not restore the harness configuration; `sanctuary protect --unwrap` restores it from the backup. No Assurance Matrix row cites a captured install-and-removal drill, so what uninstall preserves and removes is unproven.
@@ -68,7 +68,7 @@ If you're running OpenClaw, Sanctuary adds protections that OpenClaw doesn't pro
 **One-command setup:**
 
 ```bash
-npx -y @sanctuary-framework/mcp-server@1.9.1 protect --openclaw --no-open --no-dashboard
+npx -y @sanctuary-framework/mcp-server@1.9.2 protect --openclaw --no-open --no-dashboard
 ```
 
 Then run `sanctuary/sovereignty_audit` to see your protection posture with OpenClaw-specific gap analysis.
@@ -221,4 +221,4 @@ Beneath the cooperative surface, on macOS, the Castle Wall enforces a signed ope
 
 User state under `~/.sanctuary/state/` is encrypted with AES-256-GCM. Keys are derived via Argon2id. Integrity is verified via Merkle trees. Identity is Ed25519 with key rotation support. Operator policy and harness backup configs can be plaintext, so plaintext claims must stay scoped to user state.
 
-111 registered MCP tools (measured 2026-10-13). Three approval channels (stderr, dashboard, webhook). Concordia bridge. Protection-posture audit. Context gating. Apache 2.0. The current published stable version on npm is `@sanctuary-framework/mcp-server@1.9.1`.
+111 registered MCP tools (measured 2026-10-13). Three approval channels (stderr, dashboard, webhook). Concordia bridge. Protection-posture audit. Context gating. Apache 2.0. The current published stable version on npm is `@sanctuary-framework/mcp-server@1.9.2`.
