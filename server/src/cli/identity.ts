@@ -20,6 +20,14 @@ import { Writable } from "node:stream";
 import { FilesystemStorage } from "../storage/filesystem.js";
 import { IdentityManager } from "../cognitive/tools.js";
 import { createIdentity } from "../core/identity.js";
+import {
+  createHybridIdentity,
+  HYBRID_IDENTITY_KEY_TYPE,
+} from "../core/identity-hybrid.js";
+import {
+  ED25519_SIGNATURE_SUITE_ID,
+  HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID,
+} from "../core/crypto-suite-registry.js";
 import { derivePurposeKey } from "../core/key-derivation.js";
 import { withCliMasterKeySession, resolveCliMasterKey } from "../core/master-custody.js";
 import { loadConfig } from "../config.js";
@@ -59,6 +67,9 @@ Commands:
 Options:
   --label <l>         Label for the new identity (create only; default
                       "operator").
+  --suite <id>        Signature suite for create: ed25519+ml-dsa-87-v1 or
+                      ed25519-v1 (default: ed25519-v1).
+  --pq                Alias for --suite ed25519+ml-dsa-87-v1 (create only).
   --fortress <path>   Override the storage path.
   --passphrase <val>  Passphrase for master-key derivation.
   --json              Output as JSON.
@@ -148,10 +159,10 @@ export function printIdentityCreateHelp(out: Writable = process.stdout): void {
     `sanctuary identity create. Mint a new operator identity for a fortress.
 
 Usage:
-  sanctuary identity create [--label <l>] [--fortress <path>] [--json]
+  sanctuary identity create [--label <l>] [--suite <ed25519+ml-dsa-87-v1|ed25519-v1>] [--pq] [--fortress <path>] [--json]
 
 Description:
-  Mints a new Ed25519 operator identity. The private key is encrypted at rest
+  Mints a new Ed25519 or hybrid Ed25519 + ML-DSA-87 operator identity. The private key is encrypted at rest
   under the fortress's existing master-derived custody (the same key the
   fortress recovery path recovers), so no separate orphanable secret is
   created and nothing is written to disk in plaintext. The FIRST identity in a
@@ -162,6 +173,9 @@ Description:
 
 Options:
   --label <l>         Label for the new identity (default "operator").
+  --suite <id>        Signature suite: ed25519+ml-dsa-87-v1 or ed25519-v1
+                      (default "ed25519-v1").
+  --pq                Alias for --suite ed25519+ml-dsa-87-v1.
   --fortress <path>   Override the storage path.
   --passphrase <val>  Passphrase for master-key derivation.
   --json              Output as JSON.
@@ -246,6 +260,12 @@ async function cmdShow(
         return 1;
       }
 
+      const resolvedSuite =
+        primary.signature_suite ??
+        (primary.key_type === HYBRID_IDENTITY_KEY_TYPE
+          ? HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID
+          : ED25519_SIGNATURE_SUITE_ID);
+
       if (json) {
         write(
           out,
@@ -254,8 +274,12 @@ async function cmdShow(
               identity_id: primary.identity_id,
               did: primary.did,
               public_key: primary.public_key,
+              ...(primary.pq_public_key !== undefined
+                ? { pq_public_key: primary.pq_public_key }
+                : {}),
               label: primary.label,
               key_type: primary.key_type,
+              signature_suite: resolvedSuite,
               created_at: primary.created_at,
               storage_path: config.storage_path,
               total_identities: loadResult.loaded,
@@ -268,8 +292,12 @@ async function cmdShow(
         write(out, `identity_id:      ${primary.identity_id}\n`);
         write(out, `did:              ${primary.did}\n`);
         write(out, `public_key:       ${primary.public_key}\n`);
+        if (primary.pq_public_key !== undefined) {
+          write(out, `pq_public_key:    ${primary.pq_public_key}\n`);
+        }
         write(out, `label:            ${primary.label}\n`);
         write(out, `key_type:         ${primary.key_type}\n`);
+        write(out, `signature_suite:  ${resolvedSuite}\n`);
         write(out, `created_at:       ${primary.created_at}\n`);
         write(out, `storage_path:     ${config.storage_path}\n`);
         write(out, `total_identities: ${loadResult.loaded}\n`);
@@ -294,6 +322,33 @@ async function cmdCreate(
   env: NodeJS.ProcessEnv
 ): Promise<number> {
   const json = hasFlag(argv, "--json");
+  const pqAlias = hasFlag(argv, "--pq");
+  const consumedSuite = consumeFlagValue(argv, "--suite");
+  if (consumedSuite.error !== undefined) {
+    write(err, `Error: ${consumedSuite.error}\n`);
+    return FORTRESS_FLAG_USAGE_EXIT_CODE;
+  }
+  if (
+    consumedSuite.value !== undefined &&
+    consumedSuite.value !== ED25519_SIGNATURE_SUITE_ID &&
+    consumedSuite.value !== HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID
+  ) {
+    write(
+      err,
+      `Error: unsupported --suite ${argvTokenForDisplay(consumedSuite.value)}; expected ${HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID} or ${ED25519_SIGNATURE_SUITE_ID}.\n`
+    );
+    return FORTRESS_FLAG_USAGE_EXIT_CODE;
+  }
+  if (pqAlias && consumedSuite.value === ED25519_SIGNATURE_SUITE_ID) {
+    write(
+      err,
+      `Error: --pq cannot be combined with --suite ${ED25519_SIGNATURE_SUITE_ID}.\n`
+    );
+    return FORTRESS_FLAG_USAGE_EXIT_CODE;
+  }
+  const selectedSuite = pqAlias
+    ? HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID
+    : (consumedSuite.value ?? ED25519_SIGNATURE_SUITE_ID);
   const label = flagValue(argv, "--label")?.trim() || "operator";
   // Reserved role labels refuse new admission before custody resolution, storage writes or identity generation.
   try { assertAdmissibleIdentityLabel(label); }
@@ -360,13 +415,15 @@ async function cmdCreate(
       // no separate orphanable secret). The custody floor is enforced
       // inside save() for every new identity.
       const identityEncKey = derivePurposeKey(masterKey, "identity-encryption");
+      const keyProtection = passphrase ? "passphrase" : "recovery-key";
       let storedIdentity;
       try {
-        ({ storedIdentity } = createIdentity(
-          label,
-          identityEncKey,
-          passphrase ? "passphrase" : "recovery-key",
-        ));
+        ({ storedIdentity } =
+          selectedSuite === HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID
+            ? createHybridIdentity(label, identityEncKey, keyProtection, {
+                keyIsDerivedIdentityEncryptionKey: true,
+              })
+            : createIdentity(label, identityEncKey, keyProtection));
         await identityManager.saveNew(storedIdentity);
       } finally {
         // The derived wrapping key is no longer needed after identity persistence.
@@ -375,6 +432,8 @@ async function cmdCreate(
 
       const isPrimary =
         identityManager.getPrimaryIdentityId() === storedIdentity.identity_id;
+      const resolvedSuite =
+        storedIdentity.signature_suite ?? selectedSuite;
 
       if (json) {
         write(
@@ -384,8 +443,12 @@ async function cmdCreate(
               identity_id: storedIdentity.identity_id,
               did: storedIdentity.did,
               public_key: storedIdentity.public_key,
+              ...(storedIdentity.pq_public_key !== undefined
+                ? { pq_public_key: storedIdentity.pq_public_key }
+                : {}),
               label: storedIdentity.label,
               key_type: storedIdentity.key_type,
+              signature_suite: resolvedSuite,
               created_at: storedIdentity.created_at,
               storage_path: config.storage_path,
               is_primary: isPrimary,
@@ -396,14 +459,18 @@ async function cmdCreate(
         );
       } else {
         write(out, `Created operator identity.\n`);
-        write(out, `identity_id:  ${storedIdentity.identity_id}\n`);
-        write(out, `did:          ${storedIdentity.did}\n`);
-        write(out, `public_key:   ${storedIdentity.public_key}\n`);
-        write(out, `label:        ${storedIdentity.label}\n`);
-        write(out, `key_type:     ${storedIdentity.key_type}\n`);
-        write(out, `created_at:   ${storedIdentity.created_at}\n`);
-        write(out, `storage_path: ${config.storage_path}\n`);
-        write(out, `is_primary:   ${isPrimary}\n`);
+        write(out, `identity_id:     ${storedIdentity.identity_id}\n`);
+        write(out, `did:             ${storedIdentity.did}\n`);
+        write(out, `public_key:      ${storedIdentity.public_key}\n`);
+        if (storedIdentity.pq_public_key !== undefined) {
+          write(out, `pq_public_key:   ${storedIdentity.pq_public_key}\n`);
+        }
+        write(out, `label:           ${storedIdentity.label}\n`);
+        write(out, `key_type:        ${storedIdentity.key_type}\n`);
+        write(out, `signature_suite: ${resolvedSuite}\n`);
+        write(out, `created_at:      ${storedIdentity.created_at}\n`);
+        write(out, `storage_path:    ${config.storage_path}\n`);
+        write(out, `is_primary:      ${isPrimary}\n`);
         if (!isPrimary && hadDefault) {
           write(
             out,

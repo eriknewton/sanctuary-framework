@@ -206,6 +206,9 @@ approval_channel:
           timestamp: entry.timestamp,
           encrypted_payload_bytes,
           schema_version: entry.schema_version,
+          ...(entry.signed_checkpoint_high_water !== undefined
+            ? { signed_checkpoint_high_water: entry.signed_checkpoint_high_water }
+            : {}),
         }),
       };
       forgedEntries.set(forgedEntry.seq, forgedEntry);

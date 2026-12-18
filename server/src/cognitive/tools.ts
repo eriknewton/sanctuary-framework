@@ -28,11 +28,18 @@ import {
   rotateKeys,
   sign as identitySign,
   verify as identityVerify,
-  assertEd25519PublicKey,
   type StoredIdentity,
   type PublicIdentity,
   type RotationEvent,
 } from "../core/identity.js";
+import {
+  HYBRID_IDENTITY_KEY_TYPE,
+  rotateHybridKeys,
+} from "../core/identity-hybrid.js";
+import {
+  assertValidStoredIdentityData,
+  normalizeImportedIdentity,
+} from "./identity-validation.js";
 import { derivePurposeKey, IDENTITY_ENCRYPTION_PURPOSE } from "../core/key-derivation.js";
 import { startsWithInternalSigningDomain } from "../core/signing-domains.js";
 import {
@@ -46,7 +53,7 @@ import {
   isFilesystemStorageNameError,
 } from "../storage/filesystem-name-codec.js";
 import { assertStorageNamespacePathComponent } from "../storage/namespace-component.js";
-import { encrypt, decrypt, type EncryptedPayload } from "../core/encryption.js";
+import { encrypt, decrypt } from "../core/encryption.js";
 import { bytesToString } from "../core/encoding.js";
 import type { AuditEntry, AuditLog } from "../operational/audit-log.js";
 import { InterruptedExitImportPendingError } from "../storage/exit-import-journal.js";
@@ -65,7 +72,6 @@ import {
 // a `StoredIdentity` is `JSON.parse`d off disk, so every field is attacker-
 // influenced and goes through the untrusted-diagnostic chokepoint (STATE-
 // STORE-ERRMSG-INTERP-01).
-import { describeUntrusted } from "../errors/index.js";
 import { assertAdmissibleIdentityLabel } from "../signing/reserved-label.js";
 import type { SessionBindingBootState, SessionBindingState } from "../agent-native/session-binding-state.js";
 import { isSessionNotBoundError } from "../agent-native/session-not-bound.js";
@@ -202,51 +208,6 @@ function optionalNonEmptyString(
   return requireNonEmptyString(value, key, name);
 }
 
-/**
- * Ingest chokepoint for a stored identity's `public_key` (register §Z
- * RECHECK MUST-FIX-1, CRITICAL). This is the ROOT fix: every local-identity
- * trust guard — `isLocallyHeldPublicKey` (handshake producer, federation
- * register-time check) and `resolveTierByDid`'s local-DID cap (via
- * `requireLocalDidEncodings`) — builds its "identities this fortress holds"
- * set from each held identity's STORED `public_key`. Before this check, a
- * decode failure on that field silently dropped the identity from every
- * such set (`localDidEncodings`/`isLocallyHeldPublicKey`'s per-identity
- * catch returned nothing for it), so an identity imported with a
- * garbage/undecodable `public_key` was invisible to every local-identity
- * guard even though it could still SIGN with its real (decryptable) private
- * key — a self-vouch from that identity would then be misjudged as a
- * genuine remote counterparty. Rejecting a non-decodable `public_key` here,
- * at the only two places a `StoredIdentity` enters memory
- * (`normalizeImportedIdentity` below and `IdentityManager.load()`),
- * guarantees every HELD identity's key decodes, so the local sets can never
- * silently miss one. Fails closed: an unparseable or wrong-length key
- * refuses the identity outright rather than persisting it in a
- * partially-trusted state.
- */
-function requireEd25519PublicKeyBase64url(
-  value: Record<string, unknown>,
-  key: string,
-  name: string
-): string {
-  const field = requireNonEmptyString(value, key, name);
-  let decoded: Uint8Array;
-  try {
-    decoded = fromBase64url(field);
-  } catch {
-    throw new Error(
-      `${name}.${key} must be a valid base64url-encoded Ed25519 public key.`
-    );
-  }
-  try {
-    assertEd25519PublicKey(decoded);
-  } catch {
-    throw new Error(
-      `${name}.${key} must be a valid base64url-encoded Ed25519 public key.`
-    );
-  }
-  return field;
-}
-
 function requireSha256Digest(
   value: Record<string, unknown>,
   key: string,
@@ -279,114 +240,6 @@ function requireOneOf<T extends string>(
     throw new Error(`${name}.${key} must be one of: ${allowed.join(", ")}.`);
   }
   return field as T;
-}
-
-function requireEncryptedPayload(
-  value: Record<string, unknown>,
-  key: string,
-  name: string
-): EncryptedPayload {
-  const payload = assertPlainRecord(value[key], `${name}.${key}`);
-  assertKnownKeys(payload, ["v", "alg", "iv", "ct", "ts"], `${name}.${key}`);
-  if (payload.v !== 1) {
-    throw new Error(`${name}.${key}.v must be 1.`);
-  }
-  if (payload.alg !== "aes-256-gcm") {
-    throw new Error(`${name}.${key}.alg must be aes-256-gcm.`);
-  }
-  return {
-    v: 1,
-    alg: "aes-256-gcm",
-    iv: requireNonEmptyString(payload, "iv", `${name}.${key}`),
-    ct: requireNonEmptyString(payload, "ct", `${name}.${key}`),
-    ts: requireNonEmptyString(payload, "ts", `${name}.${key}`),
-  };
-}
-
-function requireRotationHistory(value: Record<string, unknown>, name: string) {
-  const history = value.rotation_history;
-  if (!Array.isArray(history)) {
-    throw new Error(`${name}.rotation_history must be an array.`);
-  }
-  return history.map((item, index) => {
-    const record = assertPlainRecord(item, `${name}.rotation_history[${index}]`);
-    assertKnownKeys(
-      record,
-      ["old_public_key", "new_public_key", "rotation_event", "rotated_at"],
-      `${name}.rotation_history[${index}]`
-    );
-    return {
-      old_public_key: requireNonEmptyString(
-        record,
-        "old_public_key",
-        `${name}.rotation_history[${index}]`
-      ),
-      new_public_key: requireNonEmptyString(
-        record,
-        "new_public_key",
-        `${name}.rotation_history[${index}]`
-      ),
-      rotation_event: requireNonEmptyString(
-        record,
-        "rotation_event",
-        `${name}.rotation_history[${index}]`
-      ),
-      rotated_at: requireNonEmptyString(
-        record,
-        "rotated_at",
-        `${name}.rotation_history[${index}]`
-      ),
-    };
-  });
-}
-
-function normalizeImportedIdentity(payload: unknown): StoredIdentity {
-  const record = assertPlainRecord(payload, "identity_import.identity");
-  assertKnownKeys(
-    record,
-    [
-      "identity_id",
-      "label",
-      "public_key",
-      "did",
-      "created_at",
-      "key_type",
-      "key_protection",
-      "encrypted_private_key",
-      "rotation_history",
-    ],
-    "identity_import.identity"
-  );
-
-  return {
-    identity_id: requireNonEmptyString(record, "identity_id", "identity_import.identity"),
-    label: requireNonEmptyString(record, "label", "identity_import.identity"),
-    public_key: requireEd25519PublicKeyBase64url(
-      record,
-      "public_key",
-      "identity_import.identity"
-    ),
-    did: requireNonEmptyString(record, "did", "identity_import.identity"),
-    created_at: requireNonEmptyString(record, "created_at", "identity_import.identity"),
-    key_type: requireOneOf(
-      record,
-      "key_type",
-      ["ed25519"],
-      "identity_import.identity"
-    ),
-    key_protection: requireOneOf(
-      record,
-      "key_protection",
-      ["passphrase", "hardware-key", "recovery-key"],
-      "identity_import.identity"
-    ),
-    encrypted_private_key: requireEncryptedPayload(
-      record,
-      "encrypted_private_key",
-      "identity_import.identity"
-    ),
-    rotation_history: requireRotationHistory(record, "identity_import.identity"),
-  };
 }
 
 function normalizeAuditEventSigningPayload(
@@ -524,24 +377,7 @@ export class IdentityManager {
    * recheck, not a second expensive re-parse.
    */
   private assertValidStoredIdentity(identity: StoredIdentity): void {
-    let decoded: Uint8Array;
-    try {
-      decoded = fromBase64url(identity.public_key);
-    } catch {
-      throw new Error(
-        `identity ${describeUntrusted(identity.identity_id)} has a non-base64url public_key; ` +
-          "refusing to admit it into the identity set."
-      );
-    }
-    try {
-      assertEd25519PublicKey(decoded);
-    } catch {
-      throw new Error(
-        `identity ${describeUntrusted(identity.identity_id)} has a public_key that does not ` +
-          "decode to a well-formed Ed25519 key; refusing to admit it into " +
-          "the identity set."
-      );
-    }
+    assertValidStoredIdentityData(identity);
   }
 
   /** Load identities from storage on startup.
@@ -725,6 +561,9 @@ export class IdentityManager {
       created_at: si.created_at,
       key_type: si.key_type,
       key_protection: si.key_protection,
+      ...(si.signature_suite !== undefined ? { signature_suite: si.signature_suite } : {}),
+      ...(si.pq_algorithm !== undefined ? { pq_algorithm: si.pq_algorithm } : {}),
+      ...(si.pq_public_key !== undefined ? { pq_public_key: si.pq_public_key } : {}),
     }));
   }
 
@@ -738,6 +577,9 @@ export class IdentityManager {
       created_at: si.created_at,
       key_type: si.key_type,
       key_protection: si.key_protection,
+      ...(si.signature_suite !== undefined ? { signature_suite: si.signature_suite } : {}),
+      ...(si.pq_algorithm !== undefined ? { pq_algorithm: si.pq_algorithm } : {}),
+      ...(si.pq_public_key !== undefined ? { pq_public_key: si.pq_public_key } : {}),
       rotation_count: si.rotation_history?.length ?? 0,
     }));
   }
@@ -745,10 +587,14 @@ export class IdentityManager {
   async rotate(
     identityId: string,
     reason: string,
+    options?: { readonly upgradeToHybrid?: boolean }
   ): Promise<{ updatedIdentity: StoredIdentity; rotationEvent: RotationEvent } | null> {
     const identity = this.identities.get(identityId);
     if (!identity) return null;
-    const result = rotateKeys(identity, this.encryptionKey, reason);
+    const result =
+      identity.key_type === HYBRID_IDENTITY_KEY_TYPE || options?.upgradeToHybrid
+        ? rotateHybridKeys(identity, this.encryptionKey, reason)
+        : rotateKeys(identity, this.encryptionKey, reason);
     await this.save(result.updatedIdentity);
     return result;
   }
