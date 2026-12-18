@@ -206,42 +206,30 @@ function deriveAttestationFragment(entryId: string): string {
   return `${hash.slice(0, 4)}..${hash.slice(4, 6)}`;
 }
 
-/**
- * Map an audit-entry result onto an attestation render state.
- *
- * Entries render `verified` only when the persisted producer signature
- * re-verifies. A successful unsigned row may be chain-valid, but it is not
- * attribution-verified and must render degraded.
- */
-function deriveAttestationState(
-  entry: AuditEntry,
-  attribution: AuditAttributionOptions,
-): "verified" | "degraded" {
-  return verifiedCastleWallAuditAttribution(entry, attribution) !== null
-    ? "verified"
-    : "degraded";
-}
-
 function projectEntry(
   entry: AuditEntry,
   attribution: AuditAttributionOptions,
   localAgents: ReadonlyArray<LocalAgentRecord>,
   operatorIdentityId: string,
 ): HubActivityFeedEntry {
-  const agentIdHint = extractAgentIdHint(entry, attribution, localAgents);
+  const verified = verifiedCastleWallAuditAttribution(entry, attribution);
+  const agentIdHint =
+    verified === null
+      ? extractAgentIdHint(entry, attribution, localAgents)
+      : publicAgentIdForVerifiedAttribution(verified.agentId, localAgents);
   const category = categorizeOperation(entry.layer, entry.operation);
   const entryId = `${entry.timestamp}|${entry.operation}|${entry.identity_id}`;
   return {
     version: "1.1",
     entry_id: entryId,
-    emitted_at: entry.timestamp,
+    emitted_at: verified?.signedTimestamp ?? entry.timestamp,
     ...(agentIdHint ? { agent_id: agentIdHint } : {}),
     identity_id: entry.identity_id,
     category,
     display_template_id: templateIdFor(category, entry.operation),
     display_template_args: buildTemplateArgs(entry, agentIdHint, hubRosterRowAgentId(entry, operatorIdentityId)),
     attestation: {
-      state: deriveAttestationState(entry, attribution),
+      state: verified !== null ? "verified" : "degraded",
       fragment: deriveAttestationFragment(entryId),
     },
   };
@@ -295,6 +283,15 @@ export async function aggregateActivity(
     .map((entry) => projectEntry(entry, attribution, localAgents, sources.identityId));
 
   let filtered = projected;
+  if (filter.since !== undefined) {
+    const sinceMs = Date.parse(filter.since);
+    filtered = filtered.filter((e) => {
+      const emittedMs = Date.parse(e.emitted_at);
+      return Number.isFinite(sinceMs) && Number.isFinite(emittedMs)
+        ? emittedMs >= sinceMs
+        : e.emitted_at >= filter.since!;
+    });
+  }
   if (filter.agent_id) {
     filtered = filtered.filter((e) => e.agent_id === filter.agent_id);
   }

@@ -72,6 +72,7 @@ export interface VerifiedCastleWallAuditAttribution {
   status: "verified";
   agentId: string;
   agentTemplate: string | null;
+  signedTimestamp: string;
   signedBody: Record<string, unknown>;
   signedDetails: Record<string, unknown>;
 }
@@ -402,10 +403,14 @@ export function verifiedCastleWallAuditAttribution(
         ? nestedAgent.template
         : null;
 
+  const signedTimestamp = parsed.body.timestamp;
+  if (!isParseableIsoTimestamp(signedTimestamp)) return null;
+
   return {
     status: "verified",
     agentId,
     agentTemplate,
+    signedTimestamp,
     signedBody: parsed.body,
     signedDetails,
   };

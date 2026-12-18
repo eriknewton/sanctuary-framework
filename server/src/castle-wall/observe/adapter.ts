@@ -64,6 +64,7 @@ export type FlowEventAdapterOptions = AuditAttributionOptions;
 interface VerifiedFlowAttribution {
   agentId: string;
   agentTemplate: string;
+  signedTimestamp: string;
 }
 
 function isHostnameSource(value: unknown): value is HostnameSource {
@@ -122,6 +123,7 @@ export function flowEventFromAuditEntry(
   const flowAttribution: VerifiedFlowAttribution = {
     agentId: attribution.agentId,
     agentTemplate: attribution.agentTemplate,
+    signedTimestamp: attribution.signedTimestamp,
   };
 
   // Try the NESTED shape first (macOS default-resolver path). If its required
@@ -131,8 +133,8 @@ export function flowEventFromAuditEntry(
   // `agent`/`destination` objects -- so at most one arm ever yields an event
   // (no double-fold). See the module header for the honeypot exclusion.
   return (
-    flowEventFromNestedDetails(entry, details, flowAttribution) ??
-    flowEventFromFlatDetails(entry, details, flowAttribution)
+    flowEventFromNestedDetails(details, flowAttribution) ??
+    flowEventFromFlatDetails(details, flowAttribution)
   );
 }
 
@@ -142,7 +144,6 @@ export function flowEventFromAuditEntry(
  * PROVENANCE `"macos"`.
  */
 function flowEventFromNestedDetails(
-  entry: AuditEntry,
   details: NonNullable<AuditEntry["details"]>,
   attribution: VerifiedFlowAttribution,
 ): FlowObservationEvent | null {
@@ -165,7 +166,7 @@ function flowEventFromNestedDetails(
   if (!host && ip.length === 0) return null;
 
   return {
-    timestamp: entry.timestamp,
+    timestamp: attribution.signedTimestamp,
     agent: { id: attribution.agentId, template: attribution.agentTemplate },
     destination: { host, ip, port: destination.port, protocol: destination.protocol },
     hostname_source: isHostnameSource(destination.hostname_source) ? destination.hostname_source : null,
@@ -187,7 +188,6 @@ function flowEventFromNestedDetails(
  * it; see refresh.ts).
  */
 function flowEventFromFlatDetails(
-  entry: AuditEntry,
   details: NonNullable<AuditEntry["details"]>,
   attribution: VerifiedFlowAttribution,
 ): FlowObservationEvent | null {
@@ -225,7 +225,7 @@ function flowEventFromFlatDetails(
       : "macos";
 
   return {
-    timestamp: entry.timestamp,
+    timestamp: attribution.signedTimestamp,
     agent: { id: attribution.agentId, template: attribution.agentTemplate },
     destination: { host, ip, port, protocol },
     // The flat producers carry no per-flow hostname_source field (the daemon's

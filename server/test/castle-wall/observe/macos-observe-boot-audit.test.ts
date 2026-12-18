@@ -13,6 +13,11 @@ import { ed25519 } from "@noble/curves/ed25519";
 import { verifiedCastleWallAuditAttribution } from "../../../src/castle-wall/audit-attribution.js";
 import { flowEventsFromAuditEntries } from "../../../src/castle-wall/observe/adapter.js";
 import {
+  inProcessRefreshLock,
+  refreshCandidatesFromAudit,
+} from "../../../src/castle-wall/observe/refresh.js";
+import { candidateKey } from "../../../src/castle-wall/observe/types.js";
+import {
   CASTLE_WALL_AUDIT_PROVENANCE_KEY,
   CASTLE_WALL_AUDIT_PROVENANCE_VALUE,
   CASTLE_WALL_CHAIN_BASIS_DETAIL_KEY,
@@ -169,6 +174,7 @@ describe("macOS Castle Wall observe attribution, boot-audit custody, and policy 
     });
     expect(attribution).not.toBeNull();
     expect(attribution?.agentId).toBe(resolvedSubject);
+    expect(attribution?.signedTimestamp).toBe(captureIso);
 
     const flowEvents = flowEventsFromAuditEntries([persistedEntry], {
       pinnedProducerKeyB64url: producerPubB64,
@@ -176,7 +182,7 @@ describe("macOS Castle Wall observe attribution, boot-audit custody, and policy 
     });
     expect(flowEvents).toHaveLength(1);
     expect(flowEvents[0]).toMatchObject({
-      timestamp: persistedIso,
+      timestamp: captureIso,
       agent: { id: resolvedSubject, template: "unknown" },
       destination: {
         host: "api.example.test",
@@ -213,6 +219,115 @@ describe("macOS Castle Wall observe attribution, boot-audit custody, and policy 
         subjectFortressId,
       }),
     ).toBeNull();
+  });
+
+  it("uses producer-signed timestamp for review-horizon filtering so replaying an old signed envelope under a fresh persisted timestamp cannot resurrect a discarded candidate", async () => {
+    const producerPriv = ed25519.utils.randomPrivateKey();
+    const producerPubB64 = toBase64url(ed25519.getPublicKey(producerPriv));
+    const subjectFortressId = "fortress-6ed1fc5cda188dc0";
+    const subject = `${subjectFortressId}/uid-502`;
+    const signedCaptureIso = "2026-01-01T00:00:00.000Z";
+    const discardReviewedIso = "2026-06-01T00:00:00.000Z";
+    const forgedPersistedIso = "2026-12-18T23:00:00.000Z";
+    const capturedAtMs = Date.parse(signedCaptureIso);
+    const seq = 1;
+    const details = {
+      agent_id: subject,
+      agent_template: "unknown",
+      dest_host: "api.example.test",
+      dest_ip: "203.0.113.10",
+      dest_port: 443,
+      dest_protocol: "tcp",
+      source: "macos_extension",
+    };
+    const canonicalBody = JSON.stringify({
+      timestamp: signedCaptureIso,
+      layer: "l1",
+      operation: "egress_blocked",
+      identity_id: subject,
+      result: "blocked",
+      details,
+    });
+    const sig = ed25519.sign(
+      producerSigningBytes(canonicalBody, capturedAtMs, seq),
+      producerPriv,
+    );
+    const replayedEntry: AuditEntry = {
+      timestamp: forgedPersistedIso,
+      layer: "l1",
+      operation: "egress_blocked",
+      identity_id: subject,
+      result: "failure",
+      details: {
+        ...details,
+        seq,
+        [CASTLE_WALL_PRODUCER_SIG_DETAIL_KEY]: toBase64url(sig),
+        [CASTLE_WALL_PRODUCER_KID_DETAIL_KEY]: CASTLE_WALL_PRODUCER_SIG_KEY_ID_V1,
+        [CASTLE_WALL_PRODUCER_SIGNED_CANONICAL_DETAIL_KEY]: canonicalBody,
+        [CASTLE_WALL_PRODUCER_CAPTURED_AT_MS_DETAIL_KEY]: capturedAtMs,
+        [CASTLE_WALL_EVIDENCE_BASIS_DETAIL_KEY]:
+          CASTLE_WALL_EVIDENCE_BASIS_PRODUCER_SIGNED,
+      },
+    };
+
+    const reviewKey = candidateKey({
+      agent_template: "unknown",
+      host: details.dest_host,
+      ip: details.dest_ip,
+      port: 443,
+      protocol: "tcp",
+    });
+    let snapshotRows: readonly unknown[] = [];
+    const outcome = await refreshCandidatesFromAudit({
+      store: {
+        getFoldWatermark: async () => null,
+        setFoldWatermark: async () => {},
+        mergeObservations: async () => {},
+        replaceObservations: async () => {},
+        removeCandidate: async () => {},
+        listSourceStates: async () => ({ known: new Map(), quarantined: [] }),
+        listCandidateReviews: async () => ({
+          known: new Map([
+            [
+              reviewKey,
+              {
+                schema_version: "1.0" as const,
+                candidate_key: reviewKey,
+                reviewed_at: discardReviewedIso,
+                action: "discard" as const,
+              },
+            ],
+          ]),
+          quarantined: [],
+        }),
+        listCandidates: async () => new Map(),
+        putSourceState: async () => {},
+        replaceCandidateSnapshot: async (rows) => {
+          snapshotRows = rows;
+        },
+        putLastRefreshOutcome: async () => {},
+      },
+      auditLog: {
+        streamVerifiedChain: async (consumer) => {
+          await consumer.onEntry({
+            sequence: 1,
+            entry_hash: "synthetic",
+            entry: replayedEntry,
+          });
+        },
+      },
+      readAllowlist: async () => ({ status: "ok", rules: [] }),
+      lock: inProcessRefreshLock(),
+      now: new Date("2026-12-18T23:01:00.000Z"),
+      pinnedProducerKeyB64url: producerPubB64,
+      subjectFortressId,
+    });
+
+    expect(outcome.status).toBe("refreshed");
+    if (outcome.status === "refreshed") {
+      expect(outcome.folded_events).toBe(0);
+    }
+    expect(snapshotRows).toHaveLength(0);
   });
 
   it("accepts operator-owned checkpoint files when a privileged safe-mode daemon passes expected operator uid", async () => {
