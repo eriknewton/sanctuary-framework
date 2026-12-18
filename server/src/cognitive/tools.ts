@@ -33,7 +33,7 @@ import {
   type RotationEvent,
 } from "../core/identity.js";
 import {
-  HYBRID_IDENTITY_KEY_TYPE,
+  isHybridStoredIdentityCandidate,
   rotateHybridKeys,
 } from "../core/identity-hybrid.js";
 import {
@@ -592,7 +592,7 @@ export class IdentityManager {
     const identity = this.identities.get(identityId);
     if (!identity) return null;
     const result =
-      identity.key_type === HYBRID_IDENTITY_KEY_TYPE || options?.upgradeToHybrid
+      isHybridStoredIdentityCandidate(identity) || options?.upgradeToHybrid
         ? rotateHybridKeys(identity, this.encryptionKey, reason)
         : rotateKeys(identity, this.encryptionKey, reason);
     await this.save(result.updatedIdentity);
@@ -1588,10 +1588,7 @@ export function createCognitiveTools(
         const identity = resolveIdentity(args.identity_id as string);
         const reason = (args.reason as string) ?? "Key rotation";
 
-        const isHybrid =
-          identity.key_type === HYBRID_IDENTITY_KEY_TYPE ||
-          identity.pq_public_key !== undefined ||
-          identity.encrypted_pq_private_key !== undefined;
+        const isHybrid = isHybridStoredIdentityCandidate(identity);
         const { updatedIdentity, rotationEvent } = isHybrid
           ? rotateHybridKeys(identity, identityEncKey, reason)
           : rotateKeys(identity, identityEncKey, reason);

@@ -1851,12 +1851,47 @@ export class AuditLog {
     return task;
   }
 
-  private async refreshSigningHighWaterUnderLock(signal: AuditWriteLockAbortSignal): Promise<void> {
-    if (this.signingDetectionMode === "non-fortress") return;
-    const head = await this.readSigningHead();
+  private async refreshSigningHighWaterUnderLock(signal: AuditWriteLockAbortSignal, keys: readonly string[]): Promise<void> {
+    if (this.signingDetectionMode !== "non-fortress") {
+      const head = await this.readSigningHead();
+      this.assertAuditWriteLockActive(signal);
+      if (head.status === "valid" && head.data.highest_signed_checkpoint_sequence > 0) {
+        this.highestCommittedSignedCheckpointSequence = Math.max(this.highestCommittedSignedCheckpointSequence, head.data.highest_signed_checkpoint_sequence);
+      }
+    }
+    const anchor = await this.loadHeadAnchor([]);
     this.assertAuditWriteLockActive(signal);
-    if (head.status === "valid" && head.data.highest_signed_checkpoint_sequence > 0) {
-      this.highestCommittedSignedCheckpointSequence = Math.max(this.highestCommittedSignedCheckpointSequence, head.data.highest_signed_checkpoint_sequence);
+    if (anchor.status !== "valid") return;
+    const parseHw = (raw: Uint8Array | null, minSeq: number, reqSeq?: number, reqHash?: string): number => {
+      if (!raw) return 0;
+      let p: unknown;
+      try { p = JSON.parse(bytesToString(raw)); } catch { return 0; }
+      if (!isPersistedAuditEnvelopeV2(p) || p.sequence <= minSeq || (reqSeq !== undefined && p.sequence !== reqSeq)) return 0;
+      const h = computeAuditEntryHash({ sequence: p.sequence, prev_hash: p.prev_hash, timestamp: p.timestamp, encrypted_payload_bytes: p.encrypted_payload_bytes, schema_version: p.schema_version, ...(p.signed_checkpoint_high_water !== undefined ? { signed_checkpoint_high_water: p.signed_checkpoint_high_water } : {}) });
+      return h === p.entry_hash && (reqHash === undefined || h === reqHash) ? (p.signed_checkpoint_high_water ?? 0) : 0;
+    };
+    if (anchor.highest_sequence > this.highestCommittedSignedCheckpointSequence) {
+      const k = keys.find((key) => parseEntryKeySequence(key) === anchor.highest_sequence);
+      const raw = k !== undefined ? await this.storage.read(AUDIT_NAMESPACE, k) : null;
+      this.assertAuditWriteLockActive(signal);
+      const authenticatedTailHighWater = parseHw(raw, 0, anchor.highest_sequence, anchor.head_hash);
+      this.highestCommittedSignedCheckpointSequence = Math.max(this.highestCommittedSignedCheckpointSequence, authenticatedTailHighWater);
+    }
+    const tipKey = keys.at(-1), tipSeq = tipKey !== undefined ? parseEntryKeySequence(tipKey) : null;
+    if (tipSeq !== null && tipSeq > anchor.highest_sequence) {
+      const tipRaw = await this.storage.read(AUDIT_NAMESPACE, tipKey!);
+      this.assertAuditWriteLockActive(signal);
+      const uHw = parseHw(tipRaw, anchor.highest_sequence);
+      if (uHw > this.highestCommittedSignedCheckpointSequence) {
+        const cpRaw = await this.storage.read(AUDIT_CHECKPOINT_NAMESPACE, `audit-checkpoint-${String(uHw).padStart(20, "0")}`);
+        this.assertAuditWriteLockActive(signal);
+        let cp: unknown;
+        try { cp = cpRaw ? JSON.parse(bytesToString(cpRaw)) : null; } catch { cp = null; }
+        const ok = isAuditCheckpointRecord(cp) && !cp.unsigned && cp.checkpoint_sequence === uHw && (await this.verifyCheckpointRecordSignature(cp, [], undefined, false));
+        this.assertAuditWriteLockActive(signal);
+        if (ok) this.highestCommittedSignedCheckpointSequence = Math.max(this.highestCommittedSignedCheckpointSequence, uHw);
+        else if (this.integrityMode === "strict") throw new AuditIntegrityError([{ kind: "checkpoint_signing_downgrade", variant: "high-water-tail-deleted", sequence: uHw, expected: uHw, actual: this.highestCommittedSignedCheckpointSequence, message: `unanchored audit tail claims signed_checkpoint_high_water ${uHw}` }]);
+      }
     }
   }
 
@@ -1920,7 +1955,7 @@ export class AuditLog {
         }
         // Never re-read nextSequence / lastEntryHash here: a reload that finished since discovery can have moved them back.
         const { sequence, prevHash } = position;
-        await this.refreshSigningHighWaterUnderLock(signal);
+        await this.refreshSigningHighWaterUnderLock(signal, appendKeys);
         const entryHighWater = this.highestCommittedSignedCheckpointSequence;
         // Hash-chain invariant: the entry hash covers the previous hash and the
         // encrypted payload bytes, so changing either content or position in the

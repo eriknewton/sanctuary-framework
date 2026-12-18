@@ -135,6 +135,15 @@ export function resolveEmbeddedCheckpointKeyCandidate(
   | { readonly status: "no_key" }
   | { readonly status: "mismatch" } {
   const hybrid = isHybridCheckpointRecord(checkpoint);
+  if (
+    hybrid &&
+    (checkpoint.signature_algorithm !== "Ed25519+ML-DSA-87" ||
+      checkpoint.signature_suite !== HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID ||
+      !checkpoint.signature ||
+      !checkpoint.pq_signature)
+  ) {
+    return { status: "mismatch" };
+  }
   if (!trustEmbedded) {
     return checkpoint.public_key || checkpoint.pq_public_key
       ? { status: "embedded_untrusted" }

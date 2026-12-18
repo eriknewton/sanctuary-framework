@@ -497,6 +497,9 @@ export function rotateKeys(
 ): { updatedIdentity: StoredIdentity; rotationEvent: RotationEvent } {
   if (
     storedIdentity.key_type !== "ed25519" ||
+    (storedIdentity.signature_suite !== undefined &&
+      storedIdentity.signature_suite !== "ed25519-v1") ||
+    storedIdentity.pq_algorithm !== undefined ||
     storedIdentity.pq_public_key !== undefined ||
     storedIdentity.encrypted_pq_private_key !== undefined
   ) {

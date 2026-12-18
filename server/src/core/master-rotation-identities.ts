@@ -13,6 +13,7 @@ import { bytesToString, fromBase64url, stringToBytes } from "./encoding.js";
 import { decrypt, encrypt, type EncryptedPayload } from "./encryption.js";
 import { derivePurposeKey } from "./key-derivation.js";
 import type { StoredIdentity } from "./identity.js";
+import { isHybridStoredIdentityCandidate } from "./identity-hybrid.js";
 import { ML_DSA_87_SECRET_KEY_BYTES } from "./crypto-suite-registry.js";
 import { assertValidStoredIdentityData } from "../cognitive/identity-validation.js";
 import {
@@ -145,8 +146,12 @@ export async function convertIdentities(
       })();
       try {
         identity = JSON.parse(bytesToString(outerPlain)) as StoredIdentity;
+        if (isHybridStoredIdentityCandidate(identity) && !identity.encrypted_pq_private_key) {
+          throw new RotationPreflightError(`_identities/${key} is a hybrid identity missing encrypted_pq_private_key`);
+        }
         assertValidStoredIdentityData(identity);
-      } catch {
+      } catch (err) {
+        if (err instanceof RotationPreflightError) throw err;
         throw new RotationPreflightError(
           `_identities/${key} does not parse as a StoredIdentity`
         );

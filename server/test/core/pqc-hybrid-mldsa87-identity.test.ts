@@ -53,10 +53,11 @@ import { decrypt, encrypt, type EncryptedPayload } from "../../src/core/encrypti
 import { derivePurposeKey } from "../../src/core/key-derivation.js";
 import { generateRandomKey } from "../../src/core/random.js";
 import { rotateMaster } from "../../src/core/master-rotation.js";
-import { convertIdentities } from "../../src/core/master-rotation-identities.js";
+import { convertIdentities, RotationPreflightError } from "../../src/core/master-rotation-identities.js";
 import { AuditLog } from "../../src/operational/audit-log.js";
 import { establishMaster } from "../../src/core/master-custody.js";
 import { createL1Tools, IdentityManager } from "../../src/cognitive/tools.js";
+import { assertValidStoredIdentityData, normalizeImportedIdentity } from "../../src/cognitive/identity-validation.js";
 import { createCustodySessionTracker } from "../helpers/custody-sessions.js";
 import {
   resolveAuthenticatedIdentityWriterPublicKeys,
@@ -528,6 +529,15 @@ describe("Hybrid StoredIdentity validation, rotation, and master-key re-wrapping
       const hSt = new MemoryStorage(), dId = decryptedIdentity;
       await hSt.write("_identities", storedIdentity.identity_id, stringToBytes(JSON.stringify(encrypt(stringToBytes(JSON.stringify({ ...dId, encrypted_pq_private_key: storedIdentity.encrypted_pq_private_key })), newEncKey))));
       await expect(convertIdentities({ storage: hSt, oldMaster, newMaster, failpoint: () => {}, writerCache: new Map(), lease: { assertHeld: () => {}, release: async () => {} } as never }, true)).rejects.toThrow(/inner private key/i);
+      const { encrypted_pq_private_key: _p, ...noPq } = createHybridIdentity("np", newMaster, "recovery-key").storedIdentity;
+      expect(() => assertValidStoredIdentityData(noPq as StoredIdentity)).toThrow(/incomplete/i);
+      expect(() => normalizeImportedIdentity(noPq)).toThrow(/encrypted_pq_private_key/i);
+      for (const wk of [oldEncKey, newEncKey]) {
+        const pSt = new MemoryStorage();
+        await pSt.write("_identities", noPq.identity_id, stringToBytes(JSON.stringify(encrypt(stringToBytes(JSON.stringify(noPq)), wk))));
+        await expect(convertIdentities({ storage: pSt, oldMaster, newMaster, failpoint: () => {}, writerCache: new Map(), lease: { assertHeld: () => {}, release: async () => {} } as never }, true)).rejects.toThrow(RotationPreflightError);
+      }
+      expect(() => rotateKeys({ ...createIdentity("so", newEncKey, "recovery-key").storedIdentity, signature_suite: HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID }, newEncKey, "r")).toThrow(/downgrade/i);
       const mSt = new MemoryStorage(), mAud = new AuditLog(mSt, newMaster), l1 = createL1Tools(new StateStore(mSt, newMaster), mSt, newMaster, "recovery-key", mAud);
       await l1.identityManager.save(dId);
       await l1.tools.find((t) => t.name === "identity_rotate")!.handler({ identity_id: dId.identity_id, reason: "r" });
@@ -537,7 +547,7 @@ describe("Hybrid StoredIdentity validation, rotation, and master-key re-wrapping
       expect(verifyRotationChain({ identityId: post.identity_id, currentPublicKey: post.public_key, rotationHistory: post.rotation_history })).toMatchObject({ status: "invalid", reason: "terminal_pq_key_mismatch" });
       expect(verifyRotationChain({ identityId: post.identity_id, currentPublicKey: new Uint8Array(32).fill(7), currentPqPublicKey: post.pq_public_key, currentKeyType: post.key_type, rotationHistory: post.rotation_history })).toMatchObject({ status: "invalid", reason: "rotation_chain_non_terminating" });
       const { pq_public_key: _1, encrypted_pq_private_key: _2, pq_algorithm: _3, signature_suite: _4, ...downgraded } = dId;
-      await expect(new IdentityManager(new MemoryStorage(), newMaster).save({ ...downgraded, key_type: "ed25519" })).rejects.toThrow(/rotation_history/i);
+      await expect(new IdentityManager(new MemoryStorage(), newMaster).save({ ...downgraded, key_type: "ed25519" })).rejects.toThrow(/incomplete or downgraded|rotation_history/i);
       const uId = storedIdentity.identity_id.toUpperCase(), ts = "2026-12-18T00:00:00Z";
       const hop = { old_public_key: dId.public_key, new_public_key: post.public_key, new_pq_public_key: post.pq_public_key! };
       const ev = { ...hop, identity_id: uId, reason: "u", rotated_at: ts, signature: toBase64url(identitySign(hybridRotationEventSigningBytes({ ...hop, identity_id: uId, reason: "u", rotated_at: ts }), dId.encrypted_private_key, newEncKey)) };

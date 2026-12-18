@@ -27,6 +27,7 @@ import {
   AUDIT_NAMESPACE,
 } from "../../src/operational/audit-log.js";
 import { FilesystemStorage } from "../../src/storage/filesystem.js";
+import { MemoryStorage } from "../../src/storage/memory.js";
 import { IdentityManager } from "../../src/cognitive/tools.js";
 import { createHybridIdentity } from "../../src/core/identity-hybrid.js";
 import { ED25519_SIGNATURE_BYTES, HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID, ML_DSA_87_SIGNATURE_BYTES } from "../../src/core/crypto-suite-registry.js";
@@ -58,7 +59,7 @@ import {
 
 const PRODUCTION_INTERVAL = 100;
 
-async function collectExportJsonl(storage: FilesystemStorage): Promise<string> {
+async function collectExportJsonl(storage: FilesystemStorage | MemoryStorage): Promise<string> {
   const chunks: string[] = [];
   const out = new Writable({
     write(chunk: Buffer | string, _enc: BufferEncoding, cb: () => void) {
@@ -448,7 +449,7 @@ describe("IC-05: Production hybrid Ed25519+ML-DSA-87 checkpoints & signed_checkp
     });
     expect(edOnlyReport.verdict).toBe("FAIL");
     expect(
-      edOnlyReport.findings.every(
+      edOnlyReport.findings.some(
         (f) => f.kind === "checkpoint_signature_missing_key"
       )
     ).toBe(true);
@@ -510,14 +511,16 @@ describe("IC-05: Production hybrid Ed25519+ML-DSA-87 checkpoints & signed_checkp
     expect(afterRotateQuery.total).toBe(302);
 
     expect(edOnlyReport.signatures_verified).toBe(0);
-    expect(edOnlyReport.findings).toHaveLength(2);
+    expect(edOnlyReport.findings.map((f) => f.kind)).toEqual(["checkpoint_signature_missing_key", "checkpoint_signature_missing_key", "checkpoint_high_water_mismatch"]);
     const pub = storedIdentity.public_key, pqPub = storedIdentity.pq_public_key;
     for (const c of parsedRecords.filter((r): r is CheckpointExportRecord => r.type === "checkpoint")) {
       expect([c.signature!.length, fromBase64urlStrict(c.signature!).length, c.pq_signature!.length, fromBase64urlStrict(c.pq_signature!).length]).toEqual([86, ED25519_SIGNATURE_BYTES, 6170, ML_DSA_87_SIGNATURE_BYTES]);
     }
-    const sJ = parsedRecords.map((r) => (r.type === "checkpoint" && r.checkpoint_sequence === 200 ? JSON.stringify({ ...r, signature_algorithm: "Ed25519", signature_suite: undefined, pq_signature: undefined, pq_public_key: undefined }) : JSON.stringify(r))).join("\n");
-    for (const o of [{ publicKey: pub, pqPublicKey: pqPub }, { publicKey: pub }, { trustEmbedded: true }]) {
-      expect(verifyAuditChainContent(sJ, o).findings.some((f) => f.kind === "checkpoint_signature_invalid" && f.seq === 200)).toBe(true);
+    for (const keepSuite of [undefined, HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID] as const) {
+      const sJ = parsedRecords.map((r) => (r.type === "checkpoint" && r.checkpoint_sequence === 200 ? JSON.stringify({ ...r, signature_algorithm: "Ed25519", signature_suite: keepSuite, pq_signature: undefined, pq_public_key: undefined }) : JSON.stringify(r))).join("\n");
+      for (const o of [{ publicKey: pub, pqPublicKey: pqPub }, { publicKey: pub }, { trustEmbedded: true }]) {
+        expect(verifyAuditChainContent(sJ, o).findings.some((f) => f.kind === "checkpoint_signature_invalid" && f.seq === 200)).toBe(true);
+      }
     }
     expect(verifyAuditChainRecords(parsedRecords.map((r) => (r.type === "checkpoint" && r.checkpoint_sequence === 200 ? { ...r, signature: flipBase64urlBit(r.signature!, 2) } : r)), { publicKey: pub, pqPublicKey: pqPub }).findings.some((f) => f.kind === "checkpoint_high_water_mismatch")).toBe(true);
     expect(() => rotateKeys(rotated!.updatedIdentity, derivePurposeKey(masterKey, "identity-encryption"), "d")).toThrow(/downgrade/i);
@@ -541,5 +544,22 @@ describe("IC-05: Production hybrid Ed25519+ML-DSA-87 checkpoints & signed_checkp
     await storage.write(AUDIT_NAMESPACE, tK, stringToBytes(JSON.stringify({ ...low, entry_hash: computeAuditEntryHash(low) })));
     await storage.write(AUDIT_CHECKPOINT_NAMESPACE, AUDIT_SIGNING_HEAD_KEY, h200);
     expect((await new AuditLog(storage, masterKey, { integrityMode: "lenient" }).query({})).integrity_findings.some((f) => f.kind === "tail_anchor_invalid")).toBe(true);
+    const twS = new MemoryStorage(), twM = generateRandomKey(), twId = createHybridIdentity("tw", twM, "recovery-key").storedIdentity;
+    await new IdentityManager(twS, twM).save(twId);
+    const wA = new AuditLog(twS, twM, { checkpointInterval: 2 }), wB = new AuditLog(twS, twM, { checkpointInterval: 2 });
+    await appendCriticalBatch(wA, 2, twId.identity_id, 1);
+    await wB.query({ limit: 1 });
+    const rw = twS.write.bind(twS); let fault = false;
+    twS.write = (async (ns: string, k: string, v: Uint8Array) => { if (!fault && ns === AUDIT_CHECKPOINT_NAMESPACE && k === AUDIT_SIGNING_HEAD_KEY) { fault = true; throw new Error("fault"); } return rw(ns, k, v); }) as typeof twS.write;
+    await appendCriticalBatch(wA, 2, twId.identity_id, 3);
+    expect(fault).toBe(true);
+    twS.write = rw;
+    await wA.appendCritical({ layer: "l2", operation: "state_write", identity_id: twId.identity_id, result: "success" });
+    expect((JSON.parse(bytesToString((await twS.read(AUDIT_CHECKPOINT_NAMESPACE, AUDIT_SIGNING_HEAD_KEY))!)) as { data: { highest_signed_checkpoint_sequence: number } }).data.highest_signed_checkpoint_sequence).toBe(2);
+    await wB.appendCritical({ layer: "l2", operation: "state_write", identity_id: twId.identity_id, result: "success" });
+    expect((await new AuditLog(twS, twM).query({ limit: 10 })).integrity_findings).toEqual([]);
+    const twJ = await collectExportJsonl(twS), twR = parseJsonl(twJ);
+    expect([5, 6].map((s) => twR.find((r): r is EntryExportRecord => r.type === "entry" && r.seq === s)!.signed_checkpoint_high_water)).toEqual([4, 4]);
+    expect(verifyAuditChainContent(twJ, { publicKey: twId.public_key, pqPublicKey: twId.pq_public_key }).verdict).toBe("PASS");
   });
 });

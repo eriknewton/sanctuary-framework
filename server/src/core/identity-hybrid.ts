@@ -38,6 +38,10 @@ export const HYBRID_IDENTITY_KEY_TYPE = "ed25519+ml-dsa-87" as const;
 export const HYBRID_ROTATION_EVENT_DOMAIN =
   "sanctuary.identity-rotation-hybrid.v1";
 
+export function isHybridStoredIdentityCandidate(id: Partial<StoredIdentity> | Record<string, unknown>): boolean {
+  return id.key_type === HYBRID_IDENTITY_KEY_TYPE || id.signature_suite === HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID || id.pq_algorithm !== undefined || id.pq_public_key !== undefined || id.encrypted_pq_private_key !== undefined;
+}
+
 export function assertMlDsa87PublicKey(publicKey: Uint8Array): void {
   if (publicKey.length !== ML_DSA_87_PUBLIC_KEY_BYTES) {
     throw new RangeError(

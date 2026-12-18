@@ -121,7 +121,9 @@ export function verifyExportedCheckpointSignature(
   }
 ): CheckpointSignatureCheckOutcome {
   const seq = cp.checkpoint_sequence;
-  const hybridRecord = isHybridExportedCheckpoint(cp);
+  const hybridRecord =
+    isHybridExportedCheckpoint(cp) ||
+    cp.signature_suite === "ed25519+ml-dsa-87-v1";
 
   if (opts.pqPublicKey && !opts.publicKey) {
     return {
@@ -132,8 +134,7 @@ export function verifyExportedCheckpointSignature(
     };
   }
 
-  if (opts.publicKey && opts.pqPublicKey) {
-    // Pinned hybrid policy: EVERY signed checkpoint must be hybrid Ed25519+ML-DSA-87.
+  if (hybridRecord || (opts.publicKey && opts.pqPublicKey)) {
     if (cp.signature_algorithm !== "Ed25519+ML-DSA-87") {
       return {
         status: "invalid",
@@ -154,15 +155,13 @@ export function verifyExportedCheckpointSignature(
         message: `Checkpoint at seq ${seq} is missing required hybrid signature or pq_signature`,
       };
     }
-    const edOk = verifyEd25519(sigBytes, cp.signature, opts.publicKey);
-    const pqOk = verifyMlDsa87(sigBytes, cp.pq_signature, opts.pqPublicKey);
-    if (!edOk || !pqOk) {
-      return {
-        status: "invalid",
-        message: `Checkpoint hybrid signature invalid at seq ${seq}`,
-      };
+    if (opts.publicKey && opts.pqPublicKey) {
+      const edOk = verifyEd25519(sigBytes, cp.signature, opts.publicKey);
+      const pqOk = verifyMlDsa87(sigBytes, cp.pq_signature, opts.pqPublicKey);
+      return edOk && pqOk
+        ? { status: "verified" }
+        : { status: "invalid", message: `Checkpoint hybrid signature invalid at seq ${seq}` };
     }
-    return { status: "verified" };
   }
 
   if (opts.publicKey && !opts.pqPublicKey) {

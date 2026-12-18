@@ -11,7 +11,7 @@ import {
   ML_DSA_87_COMPONENT_ALG,
 } from "../core/crypto-suite-registry.js";
 import { assertEd25519PublicKey, type StoredIdentity } from "../core/identity.js";
-import { decodeCanonicalMlDsa87PublicKey, HYBRID_IDENTITY_KEY_TYPE } from "../core/identity-hybrid.js";
+import { decodeCanonicalMlDsa87PublicKey, HYBRID_IDENTITY_KEY_TYPE, isHybridStoredIdentityCandidate } from "../core/identity-hybrid.js";
 import { verifyRotationChain } from "../core/rotation-chain.js";
 import { describeUntrusted } from "../errors/index.js";
 
@@ -136,11 +136,7 @@ export function assertValidStoredIdentityData(identity: StoredIdentity): void {
   requireEncryptedPayload(raw, "encrypted_private_key", "StoredIdentity");
 
   const hasHybridIndicator =
-    identity.key_type === HYBRID_IDENTITY_KEY_TYPE ||
-    identity.signature_suite === HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID ||
-    raw.pq_algorithm !== undefined ||
-    raw.pq_public_key !== undefined ||
-    raw.encrypted_pq_private_key !== undefined;
+    isHybridStoredIdentityCandidate(raw) || historyTouchesHybrid(raw.rotation_history);
 
   if (hasHybridIndicator) {
     if (

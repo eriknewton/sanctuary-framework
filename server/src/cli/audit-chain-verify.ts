@@ -506,6 +506,9 @@ export function verifyAuditChainRecords(
       if (sigCheck.status === "verified") {
         signaturesVerified += 1;
       } else if (sigCheck.status === "missing_key") {
+        if (opts.publicKey || opts.pqPublicKey || opts.trustEmbedded) {
+          failedSignatureSeqs.add(cp.checkpoint_sequence);
+        }
         if (!(opts.pqPublicKey && !opts.publicKey)) {
           findings.push({
             kind: "checkpoint_signature_missing_key",
