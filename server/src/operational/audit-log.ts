@@ -1851,55 +1851,17 @@ export class AuditLog {
     return task;
   }
 
-  private async refreshSigningHighWaterUnderLock(signal: AuditWriteLockAbortSignal, keys: readonly string[]): Promise<void> {
+  private async refreshSigningHighWaterUnderLock(signal: AuditWriteLockAbortSignal): Promise<void> {
     if (this.signingDetectionMode !== "non-fortress") {
       const head = await this.readSigningHead();
       this.assertAuditWriteLockActive(signal);
       if (head.status === "valid" && head.data.highest_signed_checkpoint_sequence > 0) {
-        this.highestCommittedSignedCheckpointSequence = Math.max(this.highestCommittedSignedCheckpointSequence, head.data.highest_signed_checkpoint_sequence);
+        this.highestCommittedSignedCheckpointSequence = Math.max(
+          this.highestCommittedSignedCheckpointSequence,
+          head.data.highest_signed_checkpoint_sequence,
+        );
       }
     }
-    const splitBoundary = await this.loadSplitBoundary();
-    this.assertAuditWriteLockActive(signal);
-    const sealed_through_sequence = splitBoundary.status === "valid" ? splitBoundary.boundary.sealed_tip_sequence : 0;
-    const anchor = await this.loadHeadAnchor([], splitBoundary.status === "valid");
-    this.assertAuditWriteLockActive(signal);
-    if (
-      anchor.status !== "valid" ||
-      anchor.highest_sequence <= Math.max(sealed_through_sequence, this.verifiedLegacyCount) ||
-      anchor.highest_sequence <= this.highestCommittedSignedCheckpointSequence
-    ) {
-      return;
-    }
-    const k = keys.find((key) => parseEntryKeySequence(key) === anchor.highest_sequence);
-    if (k === undefined) {
-      const rotation = await this.loadRotationAnchor([]);
-      this.assertAuditWriteLockActive(signal);
-      if (rotation.status === "valid" && anchor.highest_sequence === rotation.base_sequence - 1) return;
-      if (this.integrityMode === "strict") {
-        throw new AuditIntegrityError([{ kind: "sequence_gap_or_reorder", sequence: anchor.highest_sequence, message: `audit head anchor named entry at sequence ${anchor.highest_sequence} is absent` }]);
-      }
-      return;
-    }
-    const raw = await this.storage.read(AUDIT_NAMESPACE, k);
-    this.assertAuditWriteLockActive(signal);
-    let p: unknown;
-    try { p = raw === null ? undefined : JSON.parse(bytesToString(raw)); } catch { p = undefined; }
-    if (!isPersistedAuditEnvelopeV2(p) || p.sequence !== anchor.highest_sequence) {
-      if (this.integrityMode === "strict") {
-        throw new AuditIntegrityError([{ kind: raw === null ? "entry_unreadable" : "entry_malformed", sequence: anchor.highest_sequence, message: `audit head anchor named entry at sequence ${anchor.highest_sequence} is ${raw === null ? "absent" : "malformed"}` }]);
-      }
-      return;
-    }
-    const h = computeAuditEntryHash({ sequence: p.sequence, prev_hash: p.prev_hash, timestamp: p.timestamp, encrypted_payload_bytes: p.encrypted_payload_bytes, schema_version: p.schema_version, ...(p.signed_checkpoint_high_water !== undefined ? { signed_checkpoint_high_water: p.signed_checkpoint_high_water } : {}) });
-    if (h !== p.entry_hash || h !== anchor.head_hash) {
-      if (this.integrityMode === "strict") {
-        throw new AuditIntegrityError([{ kind: h !== p.entry_hash ? "entry_hash_mismatch" : "tail_anchor_invalid", sequence: anchor.highest_sequence, expected: h !== p.entry_hash ? h : anchor.head_hash, actual: h !== p.entry_hash ? p.entry_hash : h, message: `audit head anchor hash mismatch at sequence ${anchor.highest_sequence}` }]);
-      }
-      return;
-    }
-    const authenticatedTailHighWater = p.signed_checkpoint_high_water ?? 0;
-    this.highestCommittedSignedCheckpointSequence = Math.max(this.highestCommittedSignedCheckpointSequence, authenticatedTailHighWater);
   }
 
   private async persistChainedEntry(
@@ -1962,7 +1924,7 @@ export class AuditLog {
         }
         // Never re-read nextSequence / lastEntryHash here: a reload that finished since discovery can have moved them back.
         const { sequence, prevHash } = position;
-        await this.refreshSigningHighWaterUnderLock(signal, appendKeys);
+        await this.refreshSigningHighWaterUnderLock(signal);
         const entryHighWater = this.highestCommittedSignedCheckpointSequence;
         // Hash-chain invariant: the entry hash covers the previous hash and the
         // encrypted payload bytes, so changing either content or position in the
@@ -4174,6 +4136,7 @@ export class AuditLog {
   /** The boot source is injectable on test instances; process identity remains an independent proof. */
   private currentLockBootId(): string | undefined { return currentBootId(); }
 
+  // Only differing session UUIDs prove reboot in decideStaleAuditLock.
   private async decideStaleAuditLock(lockPath: string, strict = false): Promise<AuditStaleLockDecision> {
     let proven: Stats;
     let bytes: Buffer;
@@ -4395,11 +4358,13 @@ export class AuditLog {
   ): Promise<void> {
     if (head.status !== "valid") return;
     const sequence = head.highest_sequence;
+    const sealed_through_sequence = boundary?.sealed_tip_sequence ?? 0;
     // A valid boundary authenticates the region below its sealed tip without reading sealed bodies.
-    if (boundary && sequence < boundary.sealed_tip_sequence) return;
+    if (boundary && sequence < sealed_through_sequence) return;
     let hash: string | undefined;
+    let authenticatedTailHighWater = 0;
     // Must match loadPersistedEntries: the legacy root was recomputed by the successful load, never inferred from entry count alone.
-    if (boundary && sequence === boundary.sealed_tip_sequence) {
+    if (boundary && sequence === sealed_through_sequence) {
       hash = boundary.sealed_tip_entry_hash;
     } else if (this.verifiedLegacyCount > 0 && sequence === this.verifiedLegacyCount) {
       hash = this.verifiedLegacyRoot;
@@ -4432,6 +4397,7 @@ export class AuditLog {
               message: `audit named entry hash mismatch at sequence ${sequence}`,
             }]);
           }
+          authenticatedTailHighWater = parsed.signed_checkpoint_high_water ?? 0;
         } else {
           throw new AuditIntegrityError([{
             kind: raw === null ? "entry_unreadable" : "entry_malformed",
@@ -4469,6 +4435,15 @@ export class AuditLog {
         actual: hash,
         message: `audit head anchor hash does not match the named entry at sequence ${sequence}`,
       }]);
+    }
+    if (
+      authenticatedTailHighWater > 0 &&
+      sequence > Math.max(sealed_through_sequence, this.verifiedLegacyCount)
+    ) {
+      this.highestCommittedSignedCheckpointSequence = Math.max(
+        this.highestCommittedSignedCheckpointSequence,
+        authenticatedTailHighWater,
+      );
     }
   }
 
