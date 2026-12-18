@@ -205,12 +205,11 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
       expect(valid.readOnly).toBe(true);
       expect(valid.tag).toBe("workspace");
 
-      await expect(
-        validateVirtioFsSharePath(
-          { tag: RESERVED_RUNTIME_VIRTIOFS_TAG, hostPath: safeProject },
-          fakeHome,
-        ),
-      ).rejects.toThrow(/reserved/);
+      for (const reservedVariant of [RESERVED_RUNTIME_VIRTIOFS_TAG, "sanctuary-runtime"]) {
+        await expect(
+          validateVirtioFsSharePath({ tag: reservedVariant, hostPath: safeProject }, fakeHome),
+        ).rejects.toThrow(/reserved/);
+      }
 
       const outsideDirs = [
         tempRoot,
@@ -1218,11 +1217,27 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
 
     it("establishes bidirectional connect_egress TCP tunnels on signed allow rules and fails closed on deny, audit failure, connect refusal, or trailing-byte smuggling", async () => {
       let upstreamConnections = 0;
+      let activeFloodTimers: Array<ReturnType<typeof setInterval>> = [];
+      let upstreamClosedCount = 0;
       const echoServer = net.createServer({ allowHalfOpen: true }, (upstreamConn) => {
         upstreamConnections += 1;
         let streamMode = false;
+        upstreamConn.once("close", () => {
+          upstreamClosedCount += 1;
+        });
         upstreamConn.on("data", (chunk: Buffer) => {
-          if (chunk.toString("utf8").includes("STREAM5")) {
+          const txt = chunk.toString("utf8");
+          if (txt.includes("FLOOD")) {
+            const iv = setInterval(() => {
+              if (!upstreamConn.destroyed && upstreamConn.writable) {
+                upstreamConn.write(Buffer.alloc(32_768, 0x41));
+              }
+            }, 10);
+            activeFloodTimers.push(iv);
+            upstreamConn.once("close", () => clearInterval(iv));
+            return;
+          }
+          if (txt.includes("STREAM5")) {
             streamMode = true;
             return;
           }
@@ -1529,7 +1544,39 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
               (e.details as Record<string, unknown>)?.syscall === "connect_egress",
           ),
         ).toBe(true);
+
+        // 8. Destroying a backpressured client tunnel via gate.stop() immediately tears down upstream
+        failAudit = false;
+        const floodClient = net.createConnection(socketPath);
+        await new Promise<void>((res, rej) => {
+          const acc = new MicrovmFrameAccumulator();
+          let upgraded = false;
+          floodClient.once("error", rej);
+          floodClient.once("connect", () => {
+            floodClient.write(rawFrame(escA));
+          });
+          floodClient.on("data", (c: Buffer) => {
+            if (!upgraded) {
+              const fed = acc.feed(c);
+              if (fed.ok && fed.frames.length > 0) {
+                upgraded = true;
+                // Pause reading on client so upstream FLOOD backpressures clientSocket, then trigger gate.stop().
+                floodClient.pause();
+                floodClient.write("FLOOD\n");
+                setTimeout(() => res(), 60);
+              }
+            }
+          });
+        });
+        expect(upstreamConnections).toBe(3);
+        const closedBeforeStop = upstreamClosedCount;
+        await gate.stop();
+        floodClient.destroy();
+        await new Promise((r) => setTimeout(r, 80));
+        expect(upstreamClosedCount).toBeGreaterThan(closedBeforeStop);
+        expect(upstreamClosedCount).toBe(3);
       } finally {
+        for (const iv of activeFloodTimers) clearInterval(iv);
         await gate.stop();
         await new Promise<void>((res) => echoServer.close(() => res()));
       }

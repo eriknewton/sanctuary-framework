@@ -81,7 +81,7 @@ sanctuary castle-wall microvm plan \
   --rootfs /path/to/rootfs.img --rootfs-sha256 <64-hex> \
   --jail-bin /path/to/sanctuary-jail --jail-sha256 <64-hex> \
   --ro-share workspace:/Users/operator/Projects/my-app \
-  --json -- /usr/bin/node /mnt/workspace/agent.js
+  --json -- /usr/bin/node /mnt/shares/workspace/agent.js
 ```
 
 Run the production host gate bound to an Ed25519-signed Castle Wall policy directory (with owner-only `0600` role-token and durable JSONL audit files, and `SIGHUP` monotonic-generation hot reload):

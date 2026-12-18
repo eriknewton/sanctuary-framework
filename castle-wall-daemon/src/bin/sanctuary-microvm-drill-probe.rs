@@ -466,7 +466,7 @@ mod tests {
     fn parses_jailed_and_unjailed_control_modes() {
         let jailed = parse_probe_args(&vec_str(&[
             "--token-file",
-            "/mnt/drillshare/token.txt",
+            "/mnt/shares/drillshare/token.txt",
             "--allow-authority",
             "example.com:80",
         ]))
@@ -474,7 +474,7 @@ mod tests {
         assert_eq!(
             jailed,
             ProbeMode::JailedDrill {
-                token_file: "/mnt/drillshare/token.txt".to_string(),
+                token_file: "/mnt/shares/drillshare/token.txt".to_string(),
                 gate_socket: "/run/sanctuary/gate.sock".to_string(),
                 allow_authority: "example.com:80".to_string(),
                 allow_host_header: "example.com".to_string(),

@@ -116,15 +116,17 @@ final class CastleWallMicroVMTests: XCTestCase {
             )
         }
 
-        // Reserved tag `sanctuary_runtime` is refused
-        XCTAssertThrowsError(
-            try MicroVMConfigBuilder.validateShareMount(
-                tag: MicroVMConfigBuilder.reservedRuntimeVirtioFsTag,
-                hostPath: projectDir.path,
-                readOnly: true,
-                operatorHome: fakeHome.path
+        // Reserved tags `sanctuary_runtime` and `sanctuary-runtime` are refused
+        for reservedTag in [MicroVMConfigBuilder.reservedRuntimeVirtioFsTag, "sanctuary-runtime"] {
+            XCTAssertThrowsError(
+                try MicroVMConfigBuilder.validateShareMount(
+                    tag: reservedTag,
+                    hostPath: projectDir.path,
+                    readOnly: true,
+                    operatorHome: fakeHome.path
+                )
             )
-        )
+        }
 
         // FIFO artifact fails closed immediately without blocking (O_NONBLOCK)
         let fifoPath = tempRoot.appendingPathComponent("fifo-kernel").path

@@ -257,8 +257,7 @@ export function bridgeMicrovmEgressTunnel(
   }
 
   let state: "state_TUNNEL_OPEN" | "state_HALF_CLOSED" | "state_TEARDOWN" = "state_TUNNEL_OPEN";
-  let clientClosed = false;
-  let upstreamClosed = false;
+  let upstreamEnded = Boolean(upstreamSocket.readableEnded);
   let halfCloseTimer: ReturnType<typeof setTimeout> | null = null;
   const graceMs = Math.max(20, Math.min(idleTimeoutMs, options?.halfCloseGraceMs ?? TUNNEL_HALF_CLOSE_GRACE_MS));
 
@@ -282,19 +281,14 @@ export function bridgeMicrovmEgressTunnel(
     clearHalfCloseTimer();
     clientSocket.off("data", refreshTimer);
     upstreamSocket.off("data", refreshTimer);
+    clientSocket.unpipe(upstreamSocket);
+    upstreamSocket.unpipe(clientSocket);
     if (!upstreamSocket.destroyed) upstreamSocket.destroy();
     if (!clientSocket.destroyed) clientSocket.destroy();
   };
 
   const armHalfCloseGrace = () => {
     if (state === "state_TEARDOWN") return;
-    if (clientClosed && upstreamClosed) {
-      state = "state_TEARDOWN";
-      clearHalfCloseTimer();
-      clientSocket.off("data", refreshTimer);
-      upstreamSocket.off("data", refreshTimer);
-      return;
-    }
     if (state === "state_TUNNEL_OPEN") {
       state = "state_HALF_CLOSED";
     }
@@ -307,14 +301,19 @@ export function bridgeMicrovmEgressTunnel(
   clientSocket.on("error", teardownBoth);
   upstreamSocket.on("error", teardownBoth);
   clientSocket.once("end", armHalfCloseGrace);
-  upstreamSocket.once("end", armHalfCloseGrace);
-  clientSocket.once("close", () => {
-    clientClosed = true;
+  upstreamSocket.once("end", () => {
+    upstreamEnded = true;
     armHalfCloseGrace();
   });
-  upstreamSocket.once("close", () => {
-    upstreamClosed = true;
-    armHalfCloseGrace();
+  clientSocket.once("close", teardownBoth);
+  upstreamSocket.once("close", (hadError) => {
+    clientSocket.off("data", refreshTimer);
+    upstreamSocket.off("data", refreshTimer);
+    if (hadError || !upstreamEnded || clientSocket.writableLength === 0) {
+      teardownBoth();
+    } else {
+      armHalfCloseGrace();
+    }
   });
 
   clientSocket.pipe(upstreamSocket);

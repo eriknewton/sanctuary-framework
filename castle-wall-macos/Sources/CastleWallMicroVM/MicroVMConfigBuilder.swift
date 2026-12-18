@@ -177,8 +177,9 @@ public enum MicroVMConfigBuilder {
         guard isValidTag(tag) else {
             throw MicroVMConfigError.forbiddenMount("invalid VirtioFS tag '\(tag)'")
         }
-        guard tag != reservedRuntimeVirtioFsTag else {
-            throw MicroVMConfigError.forbiddenMount("VirtioFS tag '\(reservedRuntimeVirtioFsTag)' is reserved")
+        let normalizedTag = tag.lowercased().replacingOccurrences(of: "-", with: "_")
+        guard normalizedTag != reservedRuntimeVirtioFsTag else {
+            throw MicroVMConfigError.forbiddenMount("VirtioFS tag '\(tag)' is reserved")
         }
         guard hostPath.hasPrefix("/"), operatorHome.hasPrefix("/") else {
             throw MicroVMConfigError.forbiddenMount("VirtioFS and operatorHome paths must be absolute")
@@ -607,6 +608,9 @@ public enum MicroVMConfigBuilder {
 
         var fsDevices: [VZVirtioFileSystemDeviceConfiguration] = [runtimeFs]
         for mount in options.mounts {
+            guard mount.tag.lowercased().replacingOccurrences(of: "-", with: "_") != reservedRuntimeVirtioFsTag else {
+                throw MicroVMConfigError.forbiddenMount("VirtioFS tag '\(mount.tag)' is reserved")
+            }
             let opened = try openVerifiedMountDirectory(mount, operatorHome: options.operatorHome)
             openedDirFds.append(opened.fd)
             let sharedDir = VZSharedDirectory(url: URL(fileURLWithPath: opened.verifiedPath), readOnly: mount.readOnly)

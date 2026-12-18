@@ -60,7 +60,10 @@ enum LauncherBootstrap {
         }
         shutdownInProgress = true
 
+        var finalized = false
         let finalizeAndExit: () -> Void = {
+            if finalized { return }
+            finalized = true
             prepared.cleanup()
             fflush(stdout)
             fflush(stderr)

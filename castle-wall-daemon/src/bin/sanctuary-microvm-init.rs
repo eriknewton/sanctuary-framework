@@ -74,6 +74,10 @@ fn resolve_runtime_tag(cmdline: &str) -> Result<String, String> {
     Ok(tag)
 }
 
+fn is_reserved_runtime_tag(tag: &str) -> bool {
+    tag.to_ascii_lowercase().replace('-', "_") == DEFAULT_RUNTIME_TAG
+}
+
 fn validate_seccomp_profile_name(profile: &str) -> Result<(), String> {
     match profile {
         "plugin-v1" | "loop-v1" => Ok(()),
@@ -121,7 +125,7 @@ fn parse_and_validate_manifest(raw_json: &str) -> Result<GuestLaunchManifest, St
     let mut seen_tags = BTreeSet::new();
     for mount in &manifest.mounts {
         validate_virtiofs_tag(&mount.tag)?;
-        if mount.tag == DEFAULT_RUNTIME_TAG {
+        if is_reserved_runtime_tag(&mount.tag) {
             return Err(format!("mount tag '{}' is reserved", mount.tag));
         }
         if !seen_tags.insert(mount.tag.clone()) {
@@ -150,56 +154,33 @@ fn parse_and_validate_manifest(raw_json: &str) -> Result<GuestLaunchManifest, St
 #[cfg(not(target_os = "linux"))]
 fn main() {
     let _ = (resolve_runtime_tag, parse_and_validate_manifest);
+    #[cfg(unix)]
+    let _ = (
+        relay::set_socket_timeout_opt,
+        relay::set_socket_rw_timeouts,
+        relay::relay_bidirectional_fds,
+    );
     // SAFETY: CLI error message on unsupported non-Linux host builds.
     eprintln!("sanctuary-microvm-init: only supported inside Linux microVM guests");
     std::process::exit(1);
 }
 
-#[cfg(target_os = "linux")]
-mod linux_guest {
-    use std::ffi::CString;
-    use std::fs::{self, Permissions};
-    use std::io::{self, Read, Write};
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-    use std::os::unix::net::UnixListener;
-    use std::path::Path;
-    use std::process::Command;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Condvar, Mutex};
+#[cfg(unix)]
+mod relay {
+    use std::io;
+    use std::os::unix::io::{AsRawFd, OwnedFd, RawFd};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+    use std::sync::Arc;
     use std::thread;
-    use std::time::Duration;
+    use std::time::Instant;
 
-    use super::{
-        parse_and_validate_manifest, resolve_runtime_tag, GuestLaunchManifest,
-        GuestShareMountSpec,
-    };
-
-    const RUNTIME_MOUNT_POINT: &str = "/mnt/sanctuary-runtime";
-    const MANIFEST_PATH: &str = "/mnt/sanctuary-runtime/guest-launch.json";
-    // Matches MicrovmHostGateServer and VsockUnixRelay 16-connection ceiling.
-    const MAX_CONCURRENT_BRIDGE_STREAMS: usize = 16;
     const BRIDGE_BUF_BYTES: usize = 32_768;
-    const DIRECT_CONNECT_TIMEOUT_MS: u64 = 2_000;
-    const VSOCK_CONNECT_TIMEOUT_MS: u64 = 5_000;
-    const RELAY_IO_TIMEOUT_MS: u64 = 60_000;
-    const HALF_CLOSE_GRACE_MS: u64 = 2_000;
-    // IANA-reserved example.com IPv4 (93.184.216.34:443) used only to witness
-    // kernel-level ENETUNREACH/ENETDOWN when zero NICs exist.
-    const DIRECT_PROBE_IPV4: [u8; 4] = [93, 184, 216, 34];
-    const DIRECT_PROBE_PORT: u16 = 443;
 
-    struct StreamSlotGuard {
-        counter: Arc<AtomicUsize>,
-    }
-
-    impl Drop for StreamSlotGuard {
-        fn drop(&mut self) {
-            self.counter.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
-
-    fn set_socket_timeout_opt(fd: RawFd, optname: libc::c_int, millis: u64) -> io::Result<()> {
+    pub(super) fn set_socket_timeout_opt(
+        fd: RawFd,
+        optname: libc::c_int,
+        millis: u64,
+    ) -> io::Result<()> {
         let tv = libc::timeval {
             tv_sec: (millis / 1_000) as libc::time_t,
             tv_usec: ((millis % 1_000) * 1_000) as libc::suseconds_t,
@@ -220,9 +201,215 @@ mod linux_guest {
         }
     }
 
-    fn set_socket_rw_timeouts(fd: RawFd, millis: u64) -> io::Result<()> {
+    pub(super) fn set_socket_rw_timeouts(fd: RawFd, millis: u64) -> io::Result<()> {
         set_socket_timeout_opt(fd, libc::SO_RCVTIMEO, millis)?;
         set_socket_timeout_opt(fd, libc::SO_SNDTIMEO, millis)
+    }
+
+    struct RelaySharedState {
+        epoch: Instant,
+        last_activity_ms: AtomicU64,
+        half_closed: AtomicBool,
+        eof_count: AtomicU8,
+        aborted: AtomicBool,
+        duplex_idle_ms: u64,
+        half_close_grace_ms: u64,
+    }
+
+    impl RelaySharedState {
+        fn new(duplex_idle_ms: u64, half_close_grace_ms: u64) -> Self {
+            Self {
+                epoch: Instant::now(),
+                last_activity_ms: AtomicU64::new(0),
+                half_closed: AtomicBool::new(false),
+                eof_count: AtomicU8::new(0),
+                aborted: AtomicBool::new(false),
+                duplex_idle_ms,
+                half_close_grace_ms,
+            }
+        }
+
+        fn now_ms(&self) -> u64 {
+            self.epoch.elapsed().as_millis() as u64
+        }
+
+        fn record_activity(&self) {
+            self.last_activity_ms.store(self.now_ms(), Ordering::Release);
+        }
+
+        fn is_idle_expired(&self) -> bool {
+            let last = self.last_activity_ms.load(Ordering::Acquire);
+            let idle_ms = self.now_ms().saturating_sub(last);
+            let limit_ms = if self.half_closed.load(Ordering::Acquire) {
+                self.half_close_grace_ms
+            } else {
+                self.duplex_idle_ms
+            };
+            idle_ms >= limit_ms
+        }
+
+        fn abort_both(&self, fd_a: RawFd, fd_b: RawFd) {
+            self.aborted.store(true, Ordering::Release);
+            unsafe {
+                let _ = libc::shutdown(fd_a, libc::SHUT_RDWR);
+                let _ = libc::shutdown(fd_b, libc::SHUT_RDWR);
+            }
+        }
+    }
+
+    fn is_would_block(errno: Option<i32>) -> bool {
+        matches!(errno, Some(e) if e == libc::EAGAIN || e == libc::EWOULDBLOCK)
+    }
+
+    fn pump_direction(
+        src: RawFd,
+        dst: RawFd,
+        fd_a: RawFd,
+        fd_b: RawFd,
+        shared: &RelaySharedState,
+    ) {
+        let mut buf = [0u8; BRIDGE_BUF_BYTES];
+        loop {
+            if shared.aborted.load(Ordering::Acquire) {
+                return;
+            }
+            let n_read = unsafe { libc::read(src, buf.as_mut_ptr().cast(), buf.len()) };
+            if n_read == 0 {
+                unsafe {
+                    let _ = libc::shutdown(dst, libc::SHUT_WR);
+                }
+                if shared.eof_count.fetch_add(1, Ordering::AcqRel) == 0 {
+                    shared.record_activity();
+                    shared.half_closed.store(true, Ordering::Release);
+                }
+                return;
+            }
+            if n_read < 0 {
+                let errno = io::Error::last_os_error().raw_os_error();
+                if errno == Some(libc::EINTR) {
+                    continue;
+                }
+                if is_would_block(errno) {
+                    if shared.aborted.load(Ordering::Acquire) || shared.is_idle_expired() {
+                        shared.abort_both(fd_a, fd_b);
+                        return;
+                    }
+                    continue;
+                }
+                shared.abort_both(fd_a, fd_b);
+                return;
+            }
+            shared.record_activity();
+            let total = n_read as usize;
+            let mut written = 0usize;
+            while written < total {
+                if shared.aborted.load(Ordering::Acquire) {
+                    return;
+                }
+                let n_written = unsafe {
+                    libc::write(
+                        dst,
+                        buf.as_ptr().add(written).cast(),
+                        total - written,
+                    )
+                };
+                if n_written > 0 {
+                    written += n_written as usize;
+                    shared.record_activity();
+                } else {
+                    let errno = io::Error::last_os_error().raw_os_error();
+                    if n_written < 0 && errno == Some(libc::EINTR) {
+                        continue;
+                    }
+                    if n_written < 0 && is_would_block(errno) {
+                        if shared.aborted.load(Ordering::Acquire) || shared.is_idle_expired() {
+                            shared.abort_both(fd_a, fd_b);
+                            return;
+                        }
+                        continue;
+                    }
+                    shared.abort_both(fd_a, fd_b);
+                    return;
+                }
+            }
+        }
+    }
+
+    pub(super) fn relay_bidirectional_fds(
+        fd_a: OwnedFd,
+        fd_b: OwnedFd,
+        poll_ms: u64,
+        duplex_idle_ms: u64,
+        half_close_grace_ms: u64,
+    ) {
+        if set_socket_rw_timeouts(fd_a.as_raw_fd(), poll_ms).is_err()
+            || set_socket_rw_timeouts(fd_b.as_raw_fd(), poll_ms).is_err()
+        {
+            return;
+        }
+        let Ok(fd_a_clone) = fd_a.try_clone() else {
+            return;
+        };
+        let Ok(fd_b_clone) = fd_b.try_clone() else {
+            return;
+        };
+        let shared = Arc::new(RelaySharedState::new(duplex_idle_ms, half_close_grace_ms));
+        let shared_rev = Arc::clone(&shared);
+        let reverse = thread::spawn(move || {
+            let a_raw = fd_a_clone.as_raw_fd();
+            let b_raw = fd_b_clone.as_raw_fd();
+            pump_direction(b_raw, a_raw, a_raw, b_raw, &shared_rev);
+        });
+        let a_raw = fd_a.as_raw_fd();
+        let b_raw = fd_b.as_raw_fd();
+        pump_direction(a_raw, b_raw, a_raw, b_raw, &shared);
+        let _ = reverse.join();
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux_guest {
+    use std::ffi::CString;
+    use std::fs::{self, Permissions};
+    use std::io::{self, Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::net::UnixListener;
+    use std::path::Path;
+    use std::process::Command;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::thread;
+
+    use super::relay::{relay_bidirectional_fds, set_socket_rw_timeouts, set_socket_timeout_opt};
+    use super::{
+        is_reserved_runtime_tag, parse_and_validate_manifest, resolve_runtime_tag,
+        GuestLaunchManifest, GuestShareMountSpec,
+    };
+
+    const RUNTIME_MOUNT_POINT: &str = "/mnt/sanctuary-runtime";
+    const USER_SHARES_MOUNT_ROOT: &str = "/mnt/shares";
+    const MANIFEST_PATH: &str = "/mnt/sanctuary-runtime/guest-launch.json";
+    // Matches MicrovmHostGateServer and VsockUnixRelay 16-connection ceiling.
+    const MAX_CONCURRENT_BRIDGE_STREAMS: usize = 16;
+    const DIRECT_CONNECT_TIMEOUT_MS: u64 = 2_000;
+    const VSOCK_CONNECT_TIMEOUT_MS: u64 = 5_000;
+    const RELAY_POLL_INTERVAL_MS: u64 = 250;
+    const RELAY_DUPLEX_IDLE_TIMEOUT_MS: u64 = 60_000;
+    const HALF_CLOSE_GRACE_MS: u64 = 2_000;
+    // IANA-reserved example.com IPv4 (93.184.216.34:443) used only to witness
+    // kernel-level ENETUNREACH/ENETDOWN when zero NICs exist.
+    const DIRECT_PROBE_IPV4: [u8; 4] = [93, 184, 216, 34];
+    const DIRECT_PROBE_PORT: u16 = 443;
+
+    struct StreamSlotGuard {
+        counter: Arc<AtomicUsize>,
+    }
+
+    impl Drop for StreamSlotGuard {
+        fn drop(&mut self) {
+            self.counter.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 
     fn mount_fs(
@@ -343,6 +530,7 @@ mod linux_guest {
 
         ensure_dir("/run/sanctuary", 0o700)?;
         ensure_dir(RUNTIME_MOUNT_POINT, 0o755)?;
+        ensure_dir(USER_SHARES_MOUNT_ROOT, 0o755)?;
         Ok(())
     }
 
@@ -361,13 +549,13 @@ mod linux_guest {
         mounts: &[GuestShareMountSpec],
     ) -> Result<(), String> {
         for spec in mounts {
-            if spec.tag == runtime_tag {
+            if spec.tag == runtime_tag || is_reserved_runtime_tag(&spec.tag) {
                 return Err(format!(
                     "declared mount tag '{}' collides with runtime_tag",
                     spec.tag
                 ));
             }
-            let mount_point = format!("/mnt/{}", spec.tag);
+            let mount_point = format!("{USER_SHARES_MOUNT_ROOT}/{}", spec.tag);
             ensure_dir(&mount_point, 0o755)?;
             let flags = if spec.read_only {
                 libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV
@@ -408,13 +596,13 @@ mod linux_guest {
             let err = io::Error::last_os_error();
             return Err(format!("pre-jail AF_INET probe socket failed: {err}"));
         }
-        if let Err(err) = set_socket_timeout_opt(sock, libc::SO_SNDTIMEO, DIRECT_CONNECT_TIMEOUT_MS)
-        {
-            unsafe {
-                let _ = libc::close(sock);
-            }
-            return Err(format!("pre-jail SO_SNDTIMEO failed: {err}"));
-        }
+        let owned_sock = unsafe { OwnedFd::from_raw_fd(sock) };
+        set_socket_timeout_opt(
+            owned_sock.as_raw_fd(),
+            libc::SO_SNDTIMEO,
+            DIRECT_CONNECT_TIMEOUT_MS,
+        )
+        .map_err(|err| format!("pre-jail SO_SNDTIMEO failed: {err}"))?;
 
         let mut addr: libc::sockaddr_in = unsafe { std::mem::zeroed() };
         addr.sin_family = libc::AF_INET as libc::sa_family_t;
@@ -424,15 +612,13 @@ mod linux_guest {
         };
         let rc = unsafe {
             libc::connect(
-                sock,
+                owned_sock.as_raw_fd(),
                 (&addr as *const libc::sockaddr_in).cast::<libc::sockaddr>(),
                 std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
             )
         };
         let connect_errno = io::Error::last_os_error().raw_os_error().unwrap_or(-1);
-        unsafe {
-            let _ = libc::close(sock);
-        }
+        drop(owned_sock);
         if rc == 0 {
             return Err("pre-jail direct IPv4 connect unexpectedly succeeded".to_string());
         }
@@ -475,7 +661,7 @@ mod linux_guest {
         if rc != 0 {
             return Err(io::Error::last_os_error());
         }
-        set_socket_rw_timeouts(owned.as_raw_fd(), RELAY_IO_TIMEOUT_MS)?;
+        set_socket_rw_timeouts(owned.as_raw_fd(), VSOCK_CONNECT_TIMEOUT_MS)?;
         Ok(owned)
     }
 
@@ -520,83 +706,6 @@ mod linux_guest {
         Ok(())
     }
 
-    fn pump_fd_stream(src: RawFd, dst: RawFd) {
-        let mut buf = [0u8; BRIDGE_BUF_BYTES];
-        loop {
-            let n_read = unsafe { libc::read(src, buf.as_mut_ptr().cast(), buf.len()) };
-            if n_read == 0 {
-                break;
-            }
-            if n_read < 0 {
-                if io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
-                    continue;
-                }
-                break;
-            }
-            let total = n_read as usize;
-            let mut written = 0usize;
-            while written < total {
-                let n_written = unsafe {
-                    libc::write(
-                        dst,
-                        buf.as_ptr().add(written).cast(),
-                        total - written,
-                    )
-                };
-                if n_written > 0 {
-                    written += n_written as usize;
-                } else if n_written < 0
-                    && io::Error::last_os_error().raw_os_error() == Some(libc::EINTR)
-                {
-                    continue;
-                } else {
-                    unsafe {
-                        let _ = libc::shutdown(dst, libc::SHUT_WR);
-                    }
-                    return;
-                }
-            }
-        }
-        unsafe {
-            let _ = libc::shutdown(dst, libc::SHUT_WR);
-        }
-    }
-
-    fn finish_direction_with_half_close_deadline(
-        state: &Arc<(Mutex<u8>, Condvar)>,
-        unix_raw: RawFd,
-        vsock_raw: RawFd,
-    ) {
-        let (lock, cvar) = &**state;
-        let Ok(mut done_count) = lock.lock() else {
-            unsafe {
-                let _ = libc::shutdown(unix_raw, libc::SHUT_RDWR);
-                let _ = libc::shutdown(vsock_raw, libc::SHUT_RDWR);
-            }
-            return;
-        };
-        *done_count = done_count.saturating_add(1);
-        if *done_count >= 2 {
-            cvar.notify_all();
-            return;
-        }
-        let wait_res = cvar.wait_timeout_while(
-            done_count,
-            Duration::from_millis(HALF_CLOSE_GRACE_MS),
-            |count| *count < 2,
-        );
-        let should_force_close = match wait_res {
-            Ok((guard, _)) => *guard < 2,
-            Err(_) => true,
-        };
-        if should_force_close {
-            unsafe {
-                let _ = libc::shutdown(unix_raw, libc::SHUT_RDWR);
-                let _ = libc::shutdown(vsock_raw, libc::SHUT_RDWR);
-            }
-        }
-    }
-
     fn start_vsock_bridge(manifest: &GuestLaunchManifest) -> Result<(), String> {
         let sock_path = &manifest.guest_unix_gate_socket;
         if Path::new(sock_path).exists() {
@@ -629,41 +738,16 @@ mod linux_guest {
                 thread::spawn(move || {
                     let _slot = guard;
                     let unix_fd: OwnedFd = unix_stream.into();
-                    if set_socket_rw_timeouts(unix_fd.as_raw_fd(), RELAY_IO_TIMEOUT_MS).is_err() {
-                        return;
-                    }
                     let Ok(vsock_fd) = connect_host_vsock(host_cid, vsock_port) else {
                         return;
                     };
-                    let Ok(unix_fd_clone) = unix_fd.try_clone() else {
-                        return;
-                    };
-                    let Ok(vsock_fd_clone) = vsock_fd.try_clone() else {
-                        return;
-                    };
-
-                    let half_close_state = Arc::new((Mutex::new(0u8), Condvar::new()));
-                    let half_close_rev = Arc::clone(&half_close_state);
-                    let reverse = thread::spawn(move || {
-                        let vsock_raw = vsock_fd_clone.as_raw_fd();
-                        let unix_raw = unix_fd_clone.as_raw_fd();
-                        pump_fd_stream(vsock_raw, unix_raw);
-                        finish_direction_with_half_close_deadline(
-                            &half_close_rev,
-                            unix_raw,
-                            vsock_raw,
-                        );
-                    });
-
-                    let unix_raw = unix_fd.as_raw_fd();
-                    let vsock_raw = vsock_fd.as_raw_fd();
-                    pump_fd_stream(unix_raw, vsock_raw);
-                    finish_direction_with_half_close_deadline(
-                        &half_close_state,
-                        unix_raw,
-                        vsock_raw,
+                    relay_bidirectional_fds(
+                        unix_fd,
+                        vsock_fd,
+                        RELAY_POLL_INTERVAL_MS,
+                        RELAY_DUPLEX_IDLE_TIMEOUT_MS,
+                        HALF_CLOSE_GRACE_MS,
                     );
-                    let _ = reverse.join();
                 });
             }
         });
@@ -803,5 +887,53 @@ mod tests {
 
         let reserved_mount = valid.replace("\"drillshare\"", "\"sanctuary_runtime\"");
         assert!(parse_and_validate_manifest(&reserved_mount).is_err());
+
+        let hyphen_reserved = valid.replace("\"drillshare\"", "\"sanctuary-runtime\"");
+        assert!(parse_and_validate_manifest(&hyphen_reserved).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relay_forwards_shut_wr_keeps_active_reverse_stream_past_grace_and_bounds_silent_peer() {
+        use std::io::{Read, Write};
+        use std::net::Shutdown;
+        use std::os::unix::net::UnixStream;
+        use std::thread;
+        use std::time::{Duration, Instant};
+
+        // (a) Client half-closes (`SHUT_WR`) while upstream streams chunks for ~280ms (> 120ms half_close_grace_ms)
+        let (mut client_a, relay_a) = UnixStream::pair().unwrap();
+        let (relay_b, mut upstream_b) = UnixStream::pair().unwrap();
+        let relay_job = thread::spawn(move || {
+            relay::relay_bidirectional_fds(relay_a.into(), relay_b.into(), 25, 2_000, 120);
+        });
+        let upstream_job = thread::spawn(move || {
+            let mut req = Vec::new();
+            upstream_b.read_to_end(&mut req).unwrap();
+            assert_eq!(req, b"GET /stream\n");
+            for idx in 1..=7 {
+                thread::sleep(Duration::from_millis(40));
+                upstream_b.write_all(format!("part-{idx};").as_bytes()).unwrap();
+            }
+            let _ = upstream_b.shutdown(Shutdown::Write);
+        });
+        client_a.write_all(b"GET /stream\n").unwrap();
+        client_a.shutdown(Shutdown::Write).unwrap();
+        let mut resp = String::new();
+        client_a.read_to_string(&mut resp).unwrap();
+        assert_eq!(resp, "part-1;part-2;part-3;part-4;part-5;part-6;part-7;");
+        upstream_job.join().unwrap();
+        relay_job.join().unwrap();
+
+        // (b) Silent upstream after client FIN tears down within half_close_grace_ms
+        let (client_s, relay_sa) = UnixStream::pair().unwrap();
+        let (relay_sb, _silent_upstream) = UnixStream::pair().unwrap();
+        let start = Instant::now();
+        let silent_job = thread::spawn(move || {
+            relay::relay_bidirectional_fds(relay_sa.into(), relay_sb.into(), 25, 2_000, 100);
+        });
+        client_s.shutdown(Shutdown::Write).unwrap();
+        silent_job.join().unwrap();
+        assert!(start.elapsed() < Duration::from_millis(1_500));
     }
 }

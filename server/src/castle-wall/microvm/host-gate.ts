@@ -327,25 +327,20 @@ export class MicrovmHostGateServer {
     };
 
     const writeResponse = (response: MicrovmIpcResponse): boolean => {
-      if (socket.destroyed || !socket.writable) return false;
+      if (socket.destroyed || !socket.writable) { if (!socket.destroyed) socket.destroy(); return false; }
       try {
         const encoded = encodeMicrovmFrame(response, maxFrameBytes);
-        if (socket.writableLength + encoded.length > maxOutboundBufferedBytes) {
-          socket.destroy();
-          return false;
-        }
+        if (socket.writableLength + encoded.length > maxOutboundBufferedBytes) { socket.destroy(); return false; }
+        // Watermark backpressure (flushed === false) still queues `encoded` and returns true.
         const flushed = socket.write(encoded);
         if (!flushed && !socket.destroyed && !tunnelPending && !tunnelEstablished) {
           socket.pause();
           if (!drainPending) {
             drainPending = true;
-            socket.once("drain", () => {
-              drainPending = false;
-              maybeResumeSocket();
-            });
+            socket.once("drain", () => { drainPending = false; maybeResumeSocket(); });
           }
         }
-        return true;
+        return !socket.destroyed;
       } catch {
         socket.destroy();
         return false;
@@ -434,8 +429,12 @@ export class MicrovmHostGateServer {
               }
               tunnelEstablished = true; tunnelPending = false;
               socket.off("data", onData);
+              if (!writeResponse(outcome.response)) {
+                outcome.upstreamSocket.destroy();
+                if (!socket.destroyed) socket.destroy();
+                return;
+              }
               socket.setTimeout(0); socket.removeAllListeners("timeout");
-              if (!writeResponse(outcome.response)) { outcome.upstreamSocket.destroy(); return; }
               bridgeMicrovmEgressTunnel(socket, outcome.upstreamSocket, idleTimeoutMs, {
                 clientAlreadyEnded: clientEnded || clientEndedWhileTunnelPending,
                 halfCloseGraceMs: this.options.tunnelHalfCloseGraceMs,
