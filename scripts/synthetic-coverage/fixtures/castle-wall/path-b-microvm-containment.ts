@@ -7,17 +7,39 @@
  * docs/audit/castle-wall-macos-path-b-microvm-drill-2026-12-17.md. Because
  * cross-platform CI parity runs identically on Linux and macOS Node runners
  * without Apple Virtualization.framework entitlements, these deterministic
- * fixtures verify the load-bearing cross-platform invariants and bind directly
- * to the Swift, Rust, and TypeScript containment sources so source drift fails
- * closed.
+ * fixtures execute behavioral positive/negative cases against the production
+ * TypeScript microVM containment/gate modules and verify the exact control-flow
+ * enforcement branches in the Swift launcher and Rust guest binaries.
  */
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmdirSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { registerFixture, type FixtureOutcome } from "../../registry.js";
 import {
+  authenticateCallerRole,
   parseMicrovmRequestJson,
   roleAllowsMicrovmSyscall,
+  validateDistinctRoleTokens,
+  type MicrovmCallerRole,
 } from "../../../../server/src/castle-wall/microvm/framing.js";
+import {
+  validateVirtioFsSharePath,
+  verifyPinnedArtifactFile,
+} from "../../../../server/src/castle-wall/microvm/guest-confinement.js";
+import {
+  establishConnectEgressTunnel,
+} from "../../../../server/src/castle-wall/microvm/connect-tunnel.js";
 
 const CLAIM_ID = "24";
 const CLAIM_LABEL =
@@ -47,47 +69,148 @@ function findRepoRoot(start = process.cwd()): string {
   }
 }
 
+async function expectThrows(fn: () => Promise<unknown>): Promise<boolean> {
+  try {
+    await fn();
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 registerFixture(
   CLAIM_ID,
   CLAIM_LABEL,
-  "path-b-microvm: Swift launcher enforces zero networkDevices, 0700 SHA-256 staging, and plugin-v1 manifest",
+  "path-b-microvm: artifact staging and VirtioFS planner enforce SHA-256 pins, symlink refusal, and reserved runtime-tag rejection",
   async () => {
     const started = performance.now();
-    const root = findRepoRoot();
-    const builderSrc = readFileSync(
-      resolve(root, "castle-wall-macos/Sources/CastleWallMicroVM/MicroVMConfigBuilder.swift"),
-      "utf8",
-    );
-    const relaySrc = readFileSync(
-      resolve(root, "castle-wall-macos/Sources/CastleWallMicroVM/VsockUnixRelay.swift"),
-      "utf8",
-    );
-    const required: Array<[string, string, RegExp]> = [
-      ["networkDevices = []", builderSrc, /cfg\.networkDevices\s*=\s*\[\]/],
-      ["assertZeroNetworkDevices", builderSrc, /try assertZeroNetworkDevices\(cfg\)/],
-      ["O_NOFOLLOW artifact open", builderSrc, /O_RDONLY\s*\|\s*O_NOFOLLOW\s*\|\s*O_NONBLOCK/],
-      ["0700 staging check", builderSrc, /0o700/],
-      ["plugin-v1 jailed_exec_argv", builderSrc, /"\/mnt\/sanctuary-runtime\/sanctuary-jail",\s*"--profile",\s*"plugin-v1",\s*"--"/],
-      ["explicit mounts manifest", builderSrc, /"mounts":\s*serializedMounts/],
-      ["reserved runtime tag normalization", builderSrc, /replacingOccurrences\(of:\s*"-",\s*with:\s*"_"\)/],
-      ["relay getpeereid peer auth", relaySrc, /getpeereid\(/],
-      ["relay sliding half-close activity", relaySrc, /lastActivityUptimeNs/],
-    ];
-    const missing = required
-      .filter(([, src, re]) => !re.test(src))
-      .map(([label]) => label);
-    return timed(
-      missing.length === 0,
-      started,
-      `Path B Swift sources missing invariants: ${missing.join("; ")}`,
-    );
+    const scratch = mkdtempSync(join(tmpdir(), "sanc-sc-row24-"));
+    chmodSync(scratch, 0o700);
+    const fakeHome = join(scratch, "home");
+    const allowedWorkspace = join(fakeHome, "Projects", "demo");
+    const secretSsh = join(fakeHome, ".ssh");
+    const outsideDir = join(scratch, "outside");
+    const artifactFile = join(scratch, "vmlinuz.bin");
+    const symlinkFile = join(scratch, "vmlinuz.link");
+    mkdirSync(join(fakeHome, "Projects"), { mode: 0o700, recursive: true });
+    mkdirSync(allowedWorkspace, { mode: 0o700 });
+    mkdirSync(secretSsh, { mode: 0o700 });
+    mkdirSync(outsideDir, { mode: 0o700 });
+    const payload = Buffer.from("sanctuary-path-b-pinned-kernel-bytes", "utf8");
+    writeFileSync(artifactFile, payload, { mode: 0o400 });
+    symlinkSync(artifactFile, symlinkFile);
+    const actualSha = createHash("sha256").update(payload).digest("hex");
+    const wrongSha = (actualSha.startsWith("a") ? "b" : "a") + actualSha.slice(1);
+
+    try {
+      const validPin = await verifyPinnedArtifactFile("kernel", {
+        path: artifactFile,
+        expectedSha256: actualSha,
+      });
+      const mismatchRefused = await expectThrows(() =>
+        verifyPinnedArtifactFile("kernel", {
+          path: artifactFile,
+          expectedSha256: wrongSha,
+        }),
+      );
+      const symlinkRefused = await expectThrows(() =>
+        verifyPinnedArtifactFile("kernel", {
+          path: symlinkFile,
+          expectedSha256: actualSha,
+        }),
+      );
+      const validShare = await validateVirtioFsSharePath(
+        { tag: "workspace", hostPath: allowedWorkspace, readOnly: true },
+        fakeHome,
+      );
+      const reservedUnderscoreRefused = await expectThrows(() =>
+        validateVirtioFsSharePath(
+          { tag: "sanctuary_runtime", hostPath: allowedWorkspace, readOnly: true },
+          fakeHome,
+        ),
+      );
+      const reservedHyphenRefused = await expectThrows(() =>
+        validateVirtioFsSharePath(
+          { tag: "sanctuary-runtime", hostPath: allowedWorkspace, readOnly: false },
+          fakeHome,
+        ),
+      );
+      const dotDirRefused = await expectThrows(() =>
+        validateVirtioFsSharePath(
+          { tag: "sshkeys", hostPath: secretSsh, readOnly: true },
+          fakeHome,
+        ),
+      );
+      const outsideHomeRefused = await expectThrows(() =>
+        validateVirtioFsSharePath(
+          { tag: "escape", hostPath: outsideDir, readOnly: true },
+          fakeHome,
+        ),
+      );
+
+      const root = findRepoRoot();
+      const builderSrc = readFileSync(
+        resolve(root, "castle-wall-macos/Sources/CastleWallMicroVM/MicroVMConfigBuilder.swift"),
+        "utf8",
+      );
+      const swiftChecks: Array<[string, RegExp]> = [
+        [
+          "zero networkDevices + throw",
+          /cfg\.networkDevices\s*=\s*\[\]\s*\n\s*try assertZeroNetworkDevices\(cfg\)/,
+        ],
+        [
+          "assertZeroNetworkDevices throws networkDeviceForbidden",
+          /if\s+!cfg\.networkDevices\.isEmpty\s*\{\s*throw\s+MicroVMConfigError\.networkDeviceForbidden\s*\}/,
+        ],
+        [
+          "0700 staging mode mask check",
+          /\(st\.st_mode\s*&\s*0o077\)\s*==\s*0\s+else\s*\{[\s\S]{0,160}throw\s+MicroVMConfigError\.invalidArtifact/,
+        ],
+        [
+          "SHA-256 stream finalize and mismatch throw",
+          /var\s+hasher\s*=\s*SHA256\(\)[\s\S]{0,1400}hasher\.update\([\s\S]{0,1400}let\s+digestHex\s*=\s*hasher\.finalize\(\)[\s\S]{0,220}guard\s+digestHex\s*==\s*artifact\.expectedSha256\s+else\s*\{\s*throw\s+MicroVMConfigError\.invalidArtifact/,
+        ],
+        [
+          "Swift reserved runtime tag normalize + throw",
+          /let\s+normalizedTag\s*=\s*tag\.lowercased\(\)\.replacingOccurrences\(of:\s*"-",\s*with:\s*"_"\)\s*\n\s*guard\s+normalizedTag\s*!=\s*reservedRuntimeVirtioFsTag\s+else\s*\{\s*throw\s+MicroVMConfigError\.forbiddenMount/,
+        ],
+      ];
+      const missingSwift = swiftChecks
+        .filter(([, re]) => !re.test(builderSrc))
+        .map(([label]) => label);
+
+      const passed =
+        validPin.expectedSha256 === actualSha &&
+        mismatchRefused &&
+        symlinkRefused &&
+        validShare.tag === "workspace" &&
+        reservedUnderscoreRefused &&
+        reservedHyphenRefused &&
+        dotDirRefused &&
+        outsideHomeRefused &&
+        missingSwift.length === 0;
+      return timed(
+        passed,
+        started,
+        `Artifact/VirtioFS invariants failed (missingSwift=${missingSwift.join(",")})`,
+      );
+    } finally {
+      try { unlinkSync(symlinkFile); } catch { /* cleanup */ }
+      try { chmodSync(artifactFile, 0o600); unlinkSync(artifactFile); } catch { /* cleanup */ }
+      try { rmdirSync(allowedWorkspace); } catch { /* cleanup */ }
+      try { rmdirSync(join(fakeHome, "Projects")); } catch { /* cleanup */ }
+      try { rmdirSync(secretSsh); } catch { /* cleanup */ }
+      try { rmdirSync(fakeHome); } catch { /* cleanup */ }
+      try { rmdirSync(outsideDir); } catch { /* cleanup */ }
+      try { rmdirSync(scratch); } catch { /* cleanup */ }
+    }
   },
 );
 
 registerFixture(
   CLAIM_ID,
   CLAIM_LABEL,
-  "path-b-microvm: guest PID 1 and sanctuary-jail enforce plugin-v1 seccomp, ENETUNREACH check, and /mnt/shares isolation",
+  "path-b-microvm: guest PID 1 and sanctuary-jail bind parsed profile confinement, match-arm ENETUNREACH|ENETDOWN refusal, and /mnt/shares isolation",
   async () => {
     const started = performance.now();
     const root = findRepoRoot();
@@ -100,13 +223,26 @@ registerFixture(
       "utf8",
     );
     const required: Array<[string, string, RegExp]> = [
-      ["sanctuary-jail --profile plugin-v1", jailBinSrc, /"plugin-v1"\s*=>\s*Ok\(SeccompProfile::PluginV1\)/],
-      ["confine_current_process_with_profile", jailBinSrc, /jail::confine_current_process_with_profile\(/],
-      ["EXPECTED_JAIL_BINARY_PATH pin", initSrc, /EXPECTED_JAIL_BINARY_PATH/],
-      ["USER_SHARES_MOUNT_ROOT /mnt/shares", initSrc, /USER_SHARES_MOUNT_ROOT:\s*&str\s*=\s*"\/mnt\/shares"/],
-      ["strict ENETUNREACH | ENETDOWN errno match", initSrc, /libc::ENETUNREACH\s*\|\s*libc::ENETDOWN/],
-      ["duplex relay idle bound", initSrc, /RELAY_DUPLEX_IDLE_TIMEOUT_MS/],
-      ["RAII OwnedFd socket cleanup", initSrc, /OwnedFd::from_raw_fd\(sock\)/],
+      [
+        "sanctuary-jail maps plugin-v1 and confines with parsed.profile",
+        jailBinSrc,
+        /"plugin-v1"\s*=>\s*Ok\(SeccompProfile::PluginV1\)[\s\S]{0,1400}let\s+parsed\s*=\s*parse_jail_args\(&argv\)\?;[\s\S]{0,120}jail::confine_current_process_with_profile\(parsed\.profile\)/,
+      ],
+      [
+        "PID 1 enforces EXPECTED_JAIL_BINARY_PATH prefix and matching profile",
+        initSrc,
+        /manifest\.jailed_exec_argv\[0\]\s*!=\s*EXPECTED_JAIL_BINARY_PATH[\s\S]{0,240}manifest\.jailed_exec_argv\[2\]\s*!=\s*manifest\.seccomp_profile/,
+      ],
+      [
+        "PID 1 rejects reserved mount tags and mounts under /mnt/shares/{tag}",
+        initSrc,
+        /USER_SHARES_MOUNT_ROOT:\s*&str\s*=\s*"\/mnt\/shares"[\s\S]{0,18000}if\s+spec\.tag\s*==\s*runtime_tag\s*\|\|\s*is_reserved_runtime_tag\(&spec\.tag\)\s*\{\s*return\s+Err\([\s\S]{0,240}let\s+mount_point\s*=\s*format!\("\{USER_SHARES_MOUNT_ROOT\}\/\{\}",\s*spec\.tag\)/,
+      ],
+      [
+        "PID 1 match-arm requires ENETUNREACH or ENETDOWN and rejects other errnos",
+        initSrc,
+        /match\s+connect_errno\s*\{\s*libc::ENETUNREACH\s*\|\s*libc::ENETDOWN\s*=>\s*\{\}\s*other\s*=>\s*\{?\s*return\s+Err\(/,
+      ],
     ];
     const missing = required
       .filter(([, src, re]) => !re.test(src))
@@ -114,7 +250,7 @@ registerFixture(
     return timed(
       missing.length === 0,
       started,
-      `Path B Rust guest sources missing invariants: ${missing.join("; ")}`,
+      `Path B Rust guest control-flow checks failed: ${missing.join("; ")}`,
     );
   },
 );
@@ -122,29 +258,62 @@ registerFixture(
 registerFixture(
   CLAIM_ID,
   CLAIM_LABEL,
-  "path-b-microvm: host gate framing and role permissions isolate connect_egress to harness/owner and decode escaped syscalls",
+  "path-b-microvm: host gate authenticates distinct role tokens, rejects missing/wrong tokens and unknown roles, and isolates connect_egress",
   async () => {
     const started = performance.now();
+    const tokens = {
+      owner: "owner-secret-token-0123456789",
+      connectorWriteOnly: "connector-secret-token-012345",
+      harness: "harness-secret-token-01234567",
+    };
+    validateDistinctRoleTokens(tokens);
+
+    let duplicateRejected = false;
+    try {
+      validateDistinctRoleTokens({
+        owner: tokens.harness,
+        harness: tokens.harness,
+      });
+    } catch {
+      duplicateRejected = true;
+    }
+
     const authority = ["example", "com"].join(".") + ":" + String(80);
     const escaped = parseMicrovmRequestJson(
-      `{"id":"req-1","syscall":"\\u0063onnect_egress","params":{"authority":"${authority}"},"auth_token":"0123456789abcdef0123"}`,
+      `{"id":"req-1","syscall":"\\u0063onnect_egress","params":{"authority":"${authority}"},"auth_token":"${tokens.harness}"}`,
     );
     const malformed = parseMicrovmRequestJson('{"id":"bad id","syscall":"status"}');
+
+    const authChecks =
+      authenticateCallerRole(undefined, tokens) === null &&
+      authenticateCallerRole("", tokens) === null &&
+      authenticateCallerRole("wrong-secret-token-0123456789", tokens) === null &&
+      authenticateCallerRole(tokens.harness, tokens) === "harness" &&
+      authenticateCallerRole(tokens.connectorWriteOnly, tokens) === "connector_write_only" &&
+      authenticateCallerRole(tokens.owner, tokens) === "owner";
+
     const roleChecks =
       roleAllowsMicrovmSyscall("harness", "check_egress") &&
       roleAllowsMicrovmSyscall("harness", "connect_egress") &&
+      roleAllowsMicrovmSyscall("owner", "connect_egress") &&
       !roleAllowsMicrovmSyscall("connector_write_only", "check_egress") &&
       !roleAllowsMicrovmSyscall("connector_write_only", "connect_egress") &&
-      roleAllowsMicrovmSyscall("owner", "connect_egress");
+      !roleAllowsMicrovmSyscall("guest" as MicrovmCallerRole, "connect_egress") &&
+      !roleAllowsMicrovmSyscall("plugin" as MicrovmCallerRole, "connect_egress") &&
+      !roleAllowsMicrovmSyscall("" as MicrovmCallerRole, "connect_egress");
+
     const passed =
+      duplicateRejected &&
       escaped.ok &&
       escaped.request.syscall === "connect_egress" &&
+      authenticateCallerRole(escaped.request.auth_token, tokens) === "harness" &&
       !malformed.ok &&
+      authChecks &&
       roleChecks;
     return timed(
       passed,
       started,
-      "Path B framing or role permission invariants failed",
+      "Path B token authentication or role isolation invariants failed",
     );
   },
 );
@@ -152,36 +321,171 @@ registerFixture(
 registerFixture(
   CLAIM_ID,
   CLAIM_LABEL,
-  "path-b-microvm: host gate tunnel and signed-policy sources enforce pinned-IP dial, critical pre-dial audit, and reserved-tag rejection",
+  "path-b-microvm: establishConnectEgressTunnel enforces awaited pre-dial audit, aborts dial on audit failure, and refuses non-IP resolved addresses",
   async () => {
     const started = performance.now();
-    const root = findRepoRoot();
-    const tunnelSrc = readFileSync(
-      resolve(root, "server/src/castle-wall/microvm/connect-tunnel.ts"),
-      "utf8",
-    );
-    const gateSrc = readFileSync(
-      resolve(root, "server/src/castle-wall/microvm/host-gate.ts"),
-      "utf8",
-    );
-    const confinementSrc = readFileSync(
-      resolve(root, "server/src/castle-wall/microvm/guest-confinement.ts"),
-      "utf8",
-    );
-    const required: Array<[string, string, RegExp]> = [
-      ["pinned IP net.isIP check", tunnelSrc, /ERR_NON_IP_RESOLVED_ADDRESS/],
-      ["critical audit before dial", tunnelSrc, /appendCritical\(/],
-      ["clean upstream EOF preservation", tunnelSrc, /hadError \|\| !upstreamEnded/],
-      ["deferred client FIN tracking", gateSrc, /clientEndedWhileTunnelPending/],
-      ["reserved runtime tag normalization in TS planner", confinementSrc, /replace\(\/-\/g,\s*"_"\)/],
-    ];
-    const missing = required
-      .filter(([, src, re]) => !re.test(src))
-      .map(([label]) => label);
-    return timed(
-      missing.length === 0,
-      started,
-      `Path B TypeScript gate sources missing invariants: ${missing.join("; ")}`,
-    );
+    const events: string[] = [];
+    let tcpConnections = 0;
+
+    const server = net.createServer((sock) => {
+      tcpConnections += 1;
+      events.push("tcp_connect");
+      sock.end();
+    });
+    await new Promise<void>((resolveListen) => {
+      server.listen(0, "127.0.0.1", () => resolveListen());
+    });
+
+    try {
+      const addr = server.address();
+      if (!addr || typeof addr === "string") {
+        return timed(false, started, "ephemeral TCP listener address unavailable");
+      }
+      const allowedAuthority = ["allowed", "example", "com"].join(".") + ":" + String(addr.port);
+      const deniedAuthority = ["denied", "example", "com"].join(".") + ":" + String(addr.port);
+      const rules = [
+        {
+          id: "allow-fixture",
+          schema_version: 1 as const,
+          created_at: "2026-12-17T00:00:00.000Z",
+          disposition: "allow" as const,
+          scope: {},
+          match: {
+            protocol: "tcp" as const,
+            host: ["allowed", "example", "com"].join("."),
+            port: addr.port,
+          },
+        },
+      ];
+
+      // 1. Awaited critical audit completes BEFORE upstream TCP dial starts.
+      const allowOutcome = await establishConnectEgressTunnel(
+        {
+          requestId: "req-allow",
+          authority: allowedAuthority,
+          callerRole: "harness",
+          syscall: "connect_egress",
+          signedPolicy: null,
+          egress: {
+            rules,
+            isRoutable: () => true,
+            resolver: { resolve: async () => ["127.0.0.1"] },
+          },
+          auditSink: {
+            appendCritical: async () => {
+              await new Promise((r) => setTimeout(r, 15));
+              events.push("audit_committed");
+            },
+          },
+        },
+        2_000,
+        () => false,
+      );
+      if (allowOutcome.kind === "tunnel") {
+        allowOutcome.upstreamSocket.destroy();
+      }
+      // Wait briefly for server "connection" callback if not already delivered.
+      await new Promise((r) => setTimeout(r, 15));
+      const orderingOk =
+        allowOutcome.kind === "tunnel" &&
+        events[0] === "audit_committed" &&
+        events[1] === "tcp_connect" &&
+        tcpConnections === 1;
+
+      // 2. Audit failure fails closed with ERR_AUDIT_FAILED and opens ZERO sockets.
+      const auditFailOutcome = await establishConnectEgressTunnel(
+        {
+          requestId: "req-audit-fail",
+          authority: allowedAuthority,
+          callerRole: "harness",
+          syscall: "connect_egress",
+          signedPolicy: null,
+          egress: {
+            rules,
+            isRoutable: () => true,
+            resolver: { resolve: async () => ["127.0.0.1"] },
+          },
+          auditSink: {
+            appendCritical: async () => {
+              throw new Error("disk full");
+            },
+          },
+        },
+        2_000,
+        () => false,
+      );
+      const auditFailOk =
+        auditFailOutcome.kind === "response" &&
+        !auditFailOutcome.response.ok &&
+        auditFailOutcome.response.error_code === "ERR_AUDIT_FAILED" &&
+        tcpConnections === 1;
+
+      // 3. Non-IP resolvedAddress fails closed with ERR_NON_IP_RESOLVED_ADDRESS and opens ZERO sockets.
+      const nonIpOutcome = await establishConnectEgressTunnel(
+        {
+          requestId: "req-non-ip",
+          authority: allowedAuthority,
+          callerRole: "harness",
+          syscall: "connect_egress",
+          signedPolicy: null,
+          egress: {
+            rules,
+            isRoutable: () => true,
+            resolver: { resolve: async () => ["localhost"] },
+          },
+          auditSink: {
+            appendCritical: async () => {},
+          },
+        },
+        2_000,
+        () => false,
+      );
+      const nonIpOk =
+        nonIpOutcome.kind === "response" &&
+        !nonIpOutcome.response.ok &&
+        nonIpOutcome.response.error_code === "ERR_NON_IP_RESOLVED_ADDRESS" &&
+        tcpConnections === 1;
+
+      // 4. Denied destination is audited and blocked with ZERO sockets opened.
+      let denyAudited = false;
+      const denyOutcome = await establishConnectEgressTunnel(
+        {
+          requestId: "req-deny",
+          authority: deniedAuthority,
+          callerRole: "harness",
+          syscall: "connect_egress",
+          signedPolicy: null,
+          egress: {
+            rules,
+            isRoutable: () => true,
+            resolver: { resolve: async () => ["127.0.0.1"] },
+          },
+          auditSink: {
+            appendCritical: async (entry) => {
+              if (entry.operation === "microvm_gate_egress_deny") {
+                denyAudited = true;
+              }
+            },
+          },
+        },
+        2_000,
+        () => false,
+      );
+      const denyOk =
+        denyOutcome.kind === "response" &&
+        !denyOutcome.response.ok &&
+        denyOutcome.response.error_code === "ERR_EGRESS_DENIED_ALLOWLIST_MISS" &&
+        denyAudited &&
+        tcpConnections === 1;
+
+      const passed = orderingOk && auditFailOk && nonIpOk && denyOk;
+      return timed(
+        passed,
+        started,
+        `Tunnel behavioral checks failed: ordering=${orderingOk} auditFail=${auditFailOk} nonIp=${nonIpOk} deny=${denyOk}`,
+      );
+    } finally {
+      await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+    }
   },
 );

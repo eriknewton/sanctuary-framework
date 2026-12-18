@@ -285,10 +285,10 @@
       "fixtures_passed": 4,
       "coverage_state": "covered",
       "passing_fixture_names": [
-        "path-b-microvm: Swift launcher enforces zero networkDevices, 0700 SHA-256 staging, and plugin-v1 manifest",
-        "path-b-microvm: guest PID 1 and sanctuary-jail enforce plugin-v1 seccomp, ENETUNREACH check, and /mnt/shares isolation",
-        "path-b-microvm: host gate framing and role permissions isolate connect_egress to harness/owner and decode escaped syscalls",
-        "path-b-microvm: host gate tunnel and signed-policy sources enforce pinned-IP dial, critical pre-dial audit, and reserved-tag rejection"
+        "path-b-microvm: artifact staging and VirtioFS planner enforce SHA-256 pins, symlink refusal, and reserved runtime-tag rejection",
+        "path-b-microvm: establishConnectEgressTunnel enforces awaited pre-dial audit, aborts dial on audit failure, and refuses non-IP resolved addresses",
+        "path-b-microvm: guest PID 1 and sanctuary-jail bind parsed profile confinement, match-arm ENETUNREACH|ENETDOWN refusal, and /mnt/shares isolation",
+        "path-b-microvm: host gate authenticates distinct role tokens, rejects missing/wrong tokens and unknown roles, and isolates connect_egress"
       ]
     }
   ]
