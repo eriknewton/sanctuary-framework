@@ -363,19 +363,22 @@ export function createFortressCheckpointIdentityBinding(
       );
       if (!identity) return null;
       try {
-        const signingBytes = checkpointSigningBytes(payload);
+        const isHybrid = identity.key_type === HYBRID_IDENTITY_KEY_TYPE;
+        if (isHybrid && (!identity.encrypted_pq_private_key || !identity.pq_public_key)) {
+          throw new Error("hybrid identity missing PQ key material");
+        }
+        const signingBytes = checkpointSigningBytes(
+          isHybrid ? { ...payload, signature_suite: HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID } : payload
+        );
         const signature = sign(
           signingBytes,
           identity.encrypted_private_key,
           identityEncryptionKey
         );
-        if (identity.key_type === HYBRID_IDENTITY_KEY_TYPE) {
-          if (!identity.encrypted_pq_private_key || !identity.pq_public_key) {
-            throw new Error("hybrid identity missing PQ key material");
-          }
+        if (isHybrid) {
           const pqSignature = signMlDsa87(
             signingBytes,
-            identity.encrypted_pq_private_key,
+            identity.encrypted_pq_private_key!,
             identityEncryptionKey
           );
           return {
@@ -384,7 +387,7 @@ export function createFortressCheckpointIdentityBinding(
             signature: toBase64url(signature),
             signature_algorithm: "Ed25519+ML-DSA-87",
             signature_suite: HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID,
-            pq_public_key: identity.pq_public_key,
+            pq_public_key: identity.pq_public_key!,
             pq_signature: toBase64url(pqSignature),
           };
         }

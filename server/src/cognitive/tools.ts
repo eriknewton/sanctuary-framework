@@ -1588,11 +1588,13 @@ export function createCognitiveTools(
         const identity = resolveIdentity(args.identity_id as string);
         const reason = (args.reason as string) ?? "Key rotation";
 
-        const { updatedIdentity, rotationEvent } = rotateKeys(
-          identity,
-          identityEncKey,
-          reason
-        );
+        const isHybrid =
+          identity.key_type === HYBRID_IDENTITY_KEY_TYPE ||
+          identity.pq_public_key !== undefined ||
+          identity.encrypted_pq_private_key !== undefined;
+        const { updatedIdentity, rotationEvent } = isHybrid
+          ? rotateHybridKeys(identity, identityEncKey, reason)
+          : rotateKeys(identity, identityEncKey, reason);
         await recordCriticalAudit(auditLog, "l1", "identity_rotate", identity.identity_id, {
           reason,
         });
@@ -1602,6 +1604,15 @@ export function createCognitiveTools(
           identity_id: updatedIdentity.identity_id,
           old_public_key: rotationEvent.old_public_key,
           new_public_key: rotationEvent.new_public_key,
+          ...(rotationEvent.old_pq_public_key !== undefined
+            ? { old_pq_public_key: rotationEvent.old_pq_public_key }
+            : {}),
+          ...(rotationEvent.new_pq_public_key !== undefined
+            ? { new_pq_public_key: rotationEvent.new_pq_public_key }
+            : {}),
+          ...(updatedIdentity.signature_suite !== undefined
+            ? { signature_suite: updatedIdentity.signature_suite }
+            : {}),
           new_did: updatedIdentity.did,
           rotated_at: rotationEvent.rotated_at,
         });

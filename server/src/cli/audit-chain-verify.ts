@@ -77,6 +77,7 @@ interface CheckpointSigningPayload {
   root_hash: string;
   previous_checkpoint_sequence: number;
   signed_at: string;
+  signature_suite?: "ed25519+ml-dsa-87-v1";
 }
 
 function checkpointSigningBytes(payload: CheckpointSigningPayload): Uint8Array {
@@ -429,6 +430,7 @@ export function verifyAuditChainRecords(
   }
 
   // Step 3 + 4: Verify checkpoints
+  const failedSignatureSeqs = new Set<number>();
   for (const cp of checkpoints) {
     // Collect hashes for this checkpoint span
     const spansRotatedEntries =
@@ -491,6 +493,9 @@ export function verifyAuditChainRecords(
         root_hash: cp.root_hash,
         previous_checkpoint_sequence: cp.previous_checkpoint_sequence,
         signed_at: cp.signed_at,
+        ...(cp.signature_suite === "ed25519+ml-dsa-87-v1"
+          ? { signature_suite: "ed25519+ml-dsa-87-v1" }
+          : {}),
       };
       const sigBytes = checkpointSigningBytes(payload);
       const sigCheck = verifyExportedCheckpointSignature(cp, sigBytes, {
@@ -509,6 +514,7 @@ export function verifyAuditChainRecords(
           });
         }
       } else {
+        failedSignatureSeqs.add(cp.checkpoint_sequence);
         findings.push({
           kind: "checkpoint_signature_invalid",
           seq: cp.checkpoint_sequence,
@@ -521,7 +527,10 @@ export function verifyAuditChainRecords(
   if (maxChainHighWater > 0) {
     const highestSignedCheckpointSeq = checkpoints.reduce(
       (acc, cp) =>
-        cp.unsigned === false && cp.checkpoint_sequence > acc
+        cp.unsigned === false &&
+        Boolean(cp.signature) &&
+        !failedSignatureSeqs.has(cp.checkpoint_sequence) &&
+        cp.checkpoint_sequence > acc
           ? cp.checkpoint_sequence
           : acc,
       0

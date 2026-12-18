@@ -417,5 +417,8 @@ export function checkpointPayload(
     root_hash: checkpoint.root_hash,
     previous_checkpoint_sequence: checkpoint.previous_checkpoint_sequence,
     signed_at: checkpoint.signed_at,
+    ...(checkpoint.signature_suite === "ed25519+ml-dsa-87-v1"
+      ? { signature_suite: "ed25519+ml-dsa-87-v1" }
+      : {}),
   };
 }

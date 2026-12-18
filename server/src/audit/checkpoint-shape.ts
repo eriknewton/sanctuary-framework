@@ -145,10 +145,12 @@ export interface AuditCheckpointSigningPayload {
   root_hash: string;
   previous_checkpoint_sequence: number;
   signed_at: string;
+  signature_suite?: "ed25519+ml-dsa-87-v1";
 }
 
 /** The persisted checkpoint / legacy-anchor record. */
-export interface AuditCheckpointRecord extends AuditCheckpointSigningPayload {
+export interface AuditCheckpointRecord
+  extends Omit<AuditCheckpointSigningPayload, "signature_suite"> {
   schema_version: typeof AUDIT_CHECKPOINT_SCHEMA_VERSION;
   signer_kid: string | null;
   signature: string | null;

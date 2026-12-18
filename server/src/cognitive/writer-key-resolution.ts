@@ -3,7 +3,8 @@
  * and their verified rotation chains (classical and hybrid Ed25519 + ML-DSA-87).
  */
 
-import { fromBase64url } from "../core/encoding.js";
+import { fromBase64url, toBase64url } from "../core/encoding.js";
+import { ED25519_SIGNATURE_SUITE_ID, HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID, ML_DSA_87_COMPONENT_ALG } from "../core/crypto-suite-registry.js";
 import type { StoredIdentity } from "../core/identity.js";
 import { HYBRID_IDENTITY_KEY_TYPE } from "../core/identity-hybrid.js";
 import { verifyRotationChain } from "../core/rotation-chain.js";
@@ -38,7 +39,12 @@ export function appendResolvedWriterKey(
   pqPublicKey?: Uint8Array,
   pqPublicKeyBase64url?: string
 ): boolean {
-  if (seen.has(publicKeyBase64url)) return true;
+  if ((pqPublicKey !== undefined) !== (pqPublicKeyBase64url !== undefined)) return false;
+  if (pqPublicKey !== undefined && toBase64url(pqPublicKey) !== pqPublicKeyBase64url) return false;
+  if (seen.has(publicKeyBase64url)) {
+    const prev = keys.find((k) => k.publicKeyBase64url === publicKeyBase64url);
+    return prev !== undefined && (prev.pqPublicKeyBase64url ?? null) === (pqPublicKeyBase64url ?? null);
+  }
   try {
     const publicKey = fromBase64url(publicKeyBase64url);
     keys.push({
@@ -64,17 +70,16 @@ export function resolveAuthenticatedIdentityWriterPublicKeys(
   // Reject partial/downgraded hybrid shapes fail-closed.
   const hasAnyPqField =
     identity.key_type === HYBRID_IDENTITY_KEY_TYPE ||
+    identity.signature_suite === HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID ||
     identity.pq_public_key !== undefined ||
     identity.encrypted_pq_private_key !== undefined ||
     identity.pq_algorithm !== undefined;
   if (hasAnyPqField) {
-    if (
-      identity.key_type !== HYBRID_IDENTITY_KEY_TYPE ||
-      typeof identity.pq_public_key !== "string" ||
-      !identity.encrypted_pq_private_key
-    ) {
+    if (identity.key_type !== HYBRID_IDENTITY_KEY_TYPE || identity.signature_suite !== HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID || identity.pq_algorithm !== ML_DSA_87_COMPONENT_ALG || typeof identity.pq_public_key !== "string" || !identity.encrypted_pq_private_key) {
       return [];
     }
+  } else if (identity.key_type !== "ed25519" || (identity.signature_suite !== undefined && identity.signature_suite !== ED25519_SIGNATURE_SUITE_ID)) {
+    return [];
   }
 
   const keys: ResolvedWriterPublicKey[] = [];
@@ -115,7 +120,7 @@ export function resolveAuthenticatedIdentityWriterPublicKeys(
     false,
     result.chain.current_pq_public_key,
     identity.pq_public_key
-  )
+  ) && (!hasAnyPqField || keys.some((k) => k.publicKeyBase64url === identity.public_key && k.pqPublicKey !== undefined && k.pqPublicKeyBase64url === identity.pq_public_key))
     ? keys
     : [];
 }

@@ -53,6 +53,8 @@ import { decrypt, encrypt, type EncryptedPayload } from "../../src/core/encrypti
 import { derivePurposeKey } from "../../src/core/key-derivation.js";
 import { generateRandomKey } from "../../src/core/random.js";
 import { rotateMaster } from "../../src/core/master-rotation.js";
+import { convertIdentities } from "../../src/core/master-rotation-identities.js";
+import { AuditLog } from "../../src/operational/audit-log.js";
 import { establishMaster } from "../../src/core/master-custody.js";
 import { createL1Tools, IdentityManager } from "../../src/cognitive/tools.js";
 import { createCustodySessionTracker } from "../helpers/custody-sessions.js";
@@ -522,6 +524,24 @@ describe("Hybrid StoredIdentity validation, rotation, and master-key re-wrapping
           fromBase64urlStrict(decryptedIdentity.pq_public_key!)
         )
       ).toBe(true);
+
+      const hSt = new MemoryStorage(), dId = decryptedIdentity;
+      await hSt.write("_identities", storedIdentity.identity_id, stringToBytes(JSON.stringify(encrypt(stringToBytes(JSON.stringify({ ...dId, encrypted_pq_private_key: storedIdentity.encrypted_pq_private_key })), newEncKey))));
+      await expect(convertIdentities({ storage: hSt, oldMaster, newMaster, failpoint: () => {}, writerCache: new Map(), lease: { assertHeld: () => {}, release: async () => {} } as never }, true)).rejects.toThrow(/inner private key/i);
+      const mSt = new MemoryStorage(), mAud = new AuditLog(mSt, newMaster), l1 = createL1Tools(new StateStore(mSt, newMaster), mSt, newMaster, "recovery-key", mAud);
+      await l1.identityManager.save(dId);
+      await l1.tools.find((t) => t.name === "identity_rotate")!.handler({ identity_id: dId.identity_id, reason: "r" });
+      const post = l1.identityManager.get(dId.identity_id)!;
+      expect(post.pq_public_key).not.toBe(dId.pq_public_key);
+      expect((await mAud.query({ operation_type: "identity_rotate" })).total).toBe(1);
+      expect(verifyRotationChain({ identityId: post.identity_id, currentPublicKey: post.public_key, rotationHistory: post.rotation_history })).toMatchObject({ status: "invalid", reason: "terminal_pq_key_mismatch" });
+      expect(verifyRotationChain({ identityId: post.identity_id, currentPublicKey: new Uint8Array(32).fill(7), currentPqPublicKey: post.pq_public_key, currentKeyType: post.key_type, rotationHistory: post.rotation_history })).toMatchObject({ status: "invalid", reason: "rotation_chain_non_terminating" });
+      const { pq_public_key: _1, encrypted_pq_private_key: _2, pq_algorithm: _3, signature_suite: _4, ...downgraded } = dId;
+      await expect(new IdentityManager(new MemoryStorage(), newMaster).save({ ...downgraded, key_type: "ed25519" })).rejects.toThrow(/rotation_history/i);
+      const uId = storedIdentity.identity_id.toUpperCase(), ts = "2026-12-18T00:00:00Z";
+      const hop = { old_public_key: dId.public_key, new_public_key: post.public_key, new_pq_public_key: post.pq_public_key! };
+      const ev = { ...hop, identity_id: uId, reason: "u", rotated_at: ts, signature: toBase64url(identitySign(hybridRotationEventSigningBytes({ ...hop, identity_id: uId, reason: "u", rotated_at: ts }), dId.encrypted_private_key, newEncKey)) };
+      expect(verifyRotationChain({ identityId: uId, currentPublicKey: post.public_key, currentPqPublicKey: post.pq_public_key, currentKeyType: HYBRID_IDENTITY_KEY_TYPE, rotationHistory: [{ ...hop, rotation_event: toBase64url(stringToBytes(JSON.stringify(ev))), rotated_at: ts }] })).toMatchObject({ status: "invalid", reason: "rotation_event_mismatch" });
     } finally {
       await custodySessions.release();
     }

@@ -142,10 +142,10 @@ export function verifyExportedCheckpointSignature(
           "expected Ed25519+ML-DSA-87 under pinned hybrid keys (downgrade rejected)",
       };
     }
-    if (cp.signature_suite !== undefined && cp.signature_suite !== "ed25519+ml-dsa-87-v1") {
+    if (cp.signature_suite !== "ed25519+ml-dsa-87-v1") {
       return {
         status: "invalid",
-        message: `Checkpoint at seq ${seq} carries unexpected signature_suite ${cp.signature_suite}`,
+        message: `Checkpoint at seq ${seq} is missing required hybrid signature_suite ed25519+ml-dsa-87-v1`,
       };
     }
     if (!cp.signature || !cp.pq_signature) {
@@ -210,7 +210,7 @@ export function verifyExportedCheckpointSignature(
     }
     if (
       cp.signature_algorithm !== "Ed25519+ML-DSA-87" ||
-      (cp.signature_suite !== undefined && cp.signature_suite !== "ed25519+ml-dsa-87-v1") ||
+      cp.signature_suite !== "ed25519+ml-dsa-87-v1" ||
       !cp.signature ||
       !cp.pq_signature
     ) {

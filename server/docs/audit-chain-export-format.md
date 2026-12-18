@@ -99,6 +99,7 @@ message = "sanctuary.audit-checkpoint.v1\n" + canonical_json({
   "from_sequence": <value>,
   "previous_checkpoint_sequence": <value>,
   "root_hash": <value>,
+  "signature_suite": "ed25519+ml-dsa-87-v1", // hybrid only
   "signed_at": <value>
 })
 ```

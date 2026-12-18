@@ -89,12 +89,9 @@ export function verifyCheckpointAgainstCandidate(
 
   if (gen.pqPublicKey !== undefined) {
     // Strict anti-downgrade: a hybrid key generation requires a hybrid-tagged
-    // checkpoint carrying BOTH valid Ed25519 and valid ML-DSA-87 signatures.
+    // checkpoint carrying signature_suite in the signed preimage and BOTH valid signatures.
     if (checkpoint.signature_algorithm !== "Ed25519+ML-DSA-87") return false;
-    if (
-      checkpoint.signature_suite !== undefined &&
-      checkpoint.signature_suite !== HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID
-    ) {
+    if (checkpoint.signature_suite !== HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID) {
       return false;
     }
     if (!checkpoint.pq_signature) return false;
@@ -110,6 +107,12 @@ export function verifyCheckpointAgainstCandidate(
 
   // Classical key generation: must match a classical Ed25519 checkpoint.
   if (checkpoint.signature_algorithm !== "Ed25519") return false;
+  if (
+    checkpoint.signature_suite !== undefined &&
+    checkpoint.signature_suite !== "ed25519-v1"
+  ) {
+    return false;
+  }
   if (checkpoint.pq_signature !== undefined) return false;
   return verifyCheckpointSignature(payload, checkpoint.signature, gen.publicKey);
 }

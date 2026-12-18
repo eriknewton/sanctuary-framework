@@ -96,14 +96,15 @@ export function createHybridIdentity(
   keyProtection: "passphrase" | "hardware-key" | "recovery-key" = "passphrase",
   options?: { readonly keyIsDerivedIdentityEncryptionKey?: boolean }
 ): { publicIdentity: PublicIdentity; storedIdentity: StoredIdentity } {
-  const encryptionKey = options?.keyIsDerivedIdentityEncryptionKey
-    ? masterKey
-    : derivePurposeKey(masterKey, "identity-encryption");
-  const { publicKey, privateKey } = generateKeypair();
-  const { publicKey: pqPublicKey, secretKey: pqSecretKey } =
-    generateMlDsa87Keypair();
-
+  let encryptionKey: Uint8Array | undefined;
+  let edKeypair: { publicKey: Uint8Array; privateKey: Uint8Array } | undefined;
+  let pqKeypair: { publicKey: Uint8Array; secretKey: Uint8Array } | undefined;
   try {
+    encryptionKey = options?.keyIsDerivedIdentityEncryptionKey ? masterKey : derivePurposeKey(masterKey, "identity-encryption");
+    edKeypair = generateKeypair();
+    pqKeypair = generateMlDsa87Keypair();
+    const { publicKey, privateKey } = edKeypair;
+    const { publicKey: pqPublicKey, secretKey: pqSecretKey } = pqKeypair;
     const identityId = generateHybridIdentityId(publicKey, pqPublicKey);
     const did = publicKeyToDid(publicKey);
     const now = new Date().toISOString();
@@ -133,10 +134,10 @@ export function createHybridIdentity(
 
     return { publicIdentity, storedIdentity };
   } finally {
-    privateKey.fill(0);
-    pqSecretKey.fill(0);
+    edKeypair?.privateKey.fill(0);
+    pqKeypair?.secretKey.fill(0);
     if (!options?.keyIsDerivedIdentityEncryptionKey) {
-      encryptionKey.fill(0);
+      encryptionKey?.fill(0);
     }
   }
 }
@@ -231,12 +232,16 @@ export function rotateHybridKeys(
 ): { updatedIdentity: StoredIdentity; rotationEvent: RotationEvent } {
   const isCurrentlyHybrid =
     storedIdentity.key_type === HYBRID_IDENTITY_KEY_TYPE ||
+    storedIdentity.signature_suite === HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID ||
+    storedIdentity.pq_algorithm !== undefined ||
     storedIdentity.pq_public_key !== undefined ||
     storedIdentity.encrypted_pq_private_key !== undefined;
 
   if (isCurrentlyHybrid) {
     if (
       storedIdentity.key_type !== HYBRID_IDENTITY_KEY_TYPE ||
+      storedIdentity.signature_suite !== HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID ||
+      storedIdentity.pq_algorithm !== ML_DSA_87_COMPONENT_ALG ||
       !storedIdentity.pq_public_key ||
       !storedIdentity.encrypted_pq_private_key
     ) {
@@ -247,12 +252,13 @@ export function rotateHybridKeys(
     decodeCanonicalMlDsa87PublicKey(storedIdentity.pq_public_key);
   }
 
-  const { publicKey: newPublicKey, privateKey: newPrivateKey } =
-    generateKeypair();
-  const { publicKey: newPqPublicKey, secretKey: newPqSecretKey } =
-    generateMlDsa87Keypair();
-
+  let newEd: { publicKey: Uint8Array; privateKey: Uint8Array } | undefined;
+  let newPq: { publicKey: Uint8Array; secretKey: Uint8Array } | undefined;
   try {
+    newEd = generateKeypair();
+    newPq = generateMlDsa87Keypair();
+    const { publicKey: newPublicKey, privateKey: newPrivateKey } = newEd;
+    const { publicKey: newPqPublicKey, secretKey: newPqSecretKey } = newPq;
     const newDid = publicKeyToDid(newPublicKey);
     const now = new Date().toISOString();
     const newPubB64 = toBase64url(newPublicKey);
@@ -331,7 +337,7 @@ export function rotateHybridKeys(
 
     return { updatedIdentity, rotationEvent };
   } finally {
-    newPrivateKey.fill(0);
-    newPqSecretKey.fill(0);
+    newEd?.privateKey.fill(0);
+    newPq?.secretKey.fill(0);
   }
 }

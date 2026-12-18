@@ -3,7 +3,7 @@
  * hybrid (`ed25519+ml-dsa-87`) `StoredIdentity` records.
  */
 
-import { fromBase64url } from "../core/encoding.js";
+import { bytesToString, fromBase64url } from "../core/encoding.js";
 import type { EncryptedPayload } from "../core/encryption.js";
 import {
   ED25519_SIGNATURE_SUITE_ID,
@@ -12,6 +12,7 @@ import {
 } from "../core/crypto-suite-registry.js";
 import { assertEd25519PublicKey, type StoredIdentity } from "../core/identity.js";
 import { decodeCanonicalMlDsa87PublicKey, HYBRID_IDENTITY_KEY_TYPE } from "../core/identity-hybrid.js";
+import { verifyRotationChain } from "../core/rotation-chain.js";
 import { describeUntrusted } from "../errors/index.js";
 
 function assertPlainRecord(value: unknown, name: string): Record<string, unknown> {
@@ -105,6 +106,20 @@ function requireRotationHistory(value: Record<string, unknown>, name: string) {
   });
 }
 
+function assertVerifiedChain(identity: StoredIdentity, label: string): void {
+  const res = verifyRotationChain({ identityId: identity.identity_id, currentPublicKey: identity.public_key, ...(typeof identity.pq_public_key === "string" ? { currentPqPublicKey: identity.pq_public_key } : {}), currentKeyType: identity.key_type, rotationHistory: identity.rotation_history });
+  if (res.status !== "verified") throw new Error(`${label} rotation_history failed (${res.reason}): ${res.detail}`);
+}
+
+function historyTouchesHybrid(history: unknown): boolean {
+  return Array.isArray(history) && history.some((item) => {
+    const rec = item && typeof item === "object" && !Array.isArray(item) ? (item as Record<string, unknown>) : null;
+    if (!rec) return false;
+    if (rec.old_pq_public_key !== undefined || rec.new_pq_public_key !== undefined) return true;
+    try { const e = typeof rec.rotation_event === "string" ? (JSON.parse(bytesToString(fromBase64url(rec.rotation_event))) as Record<string, unknown>) : null; return Boolean(e && (e.old_pq_public_key !== undefined || e.new_pq_public_key !== undefined || e.pq_signature !== undefined)); } catch { return false; }
+  });
+}
+
 export function assertValidStoredIdentityData(identity: StoredIdentity): void {
   const raw = identity as unknown as Record<string, unknown>;
   let decoded: Uint8Array;
@@ -148,6 +163,13 @@ export function assertValidStoredIdentityData(identity: StoredIdentity): void {
     (identity.signature_suite !== undefined && identity.signature_suite !== ED25519_SIGNATURE_SUITE_ID)
   ) {
     throw new Error(`identity ${describeUntrusted(identity.identity_id)} has an unsupported key_type or signature_suite; refusing to admit it into the identity set.`);
+  }
+  if (raw.rotation_history !== undefined && !Array.isArray(raw.rotation_history)) {
+    throw new Error(`identity ${describeUntrusted(identity.identity_id)} has a non-array rotation_history.`);
+  }
+  if (hasHybridIndicator || historyTouchesHybrid(raw.rotation_history)) {
+    requireRotationHistory(raw, "StoredIdentity");
+    assertVerifiedChain(identity, `identity ${describeUntrusted(identity.identity_id)}`);
   }
 }
 
@@ -198,5 +220,6 @@ export function normalizeImportedIdentity(payload: unknown): StoredIdentity {
             : {}),
         };
   assertValidStoredIdentityData(normalized);
+  assertVerifiedChain(normalized, name);
   return normalized;
 }

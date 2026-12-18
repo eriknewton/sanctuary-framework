@@ -1851,6 +1851,15 @@ export class AuditLog {
     return task;
   }
 
+  private async refreshSigningHighWaterUnderLock(signal: AuditWriteLockAbortSignal): Promise<void> {
+    if (this.signingDetectionMode === "non-fortress") return;
+    const head = await this.readSigningHead();
+    this.assertAuditWriteLockActive(signal);
+    if (head.status === "valid" && head.data.highest_signed_checkpoint_sequence > 0) {
+      this.highestCommittedSignedCheckpointSequence = Math.max(this.highestCommittedSignedCheckpointSequence, head.data.highest_signed_checkpoint_sequence);
+    }
+  }
+
   private async persistChainedEntry(
     entry: AuditEntryInput,
     options: { verifyDurability: boolean; critical: boolean },
@@ -1911,6 +1920,7 @@ export class AuditLog {
         }
         // Never re-read nextSequence / lastEntryHash here: a reload that finished since discovery can have moved them back.
         const { sequence, prevHash } = position;
+        await this.refreshSigningHighWaterUnderLock(signal);
         const entryHighWater = this.highestCommittedSignedCheckpointSequence;
         // Hash-chain invariant: the entry hash covers the previous hash and the
         // encrypted payload bytes, so changing either content or position in the
@@ -4531,12 +4541,6 @@ export class AuditLog {
         let parsed: unknown;
         try { parsed = JSON.parse(bytesToString(raw)); } catch { continue; }
         if (!isPersistedAuditEnvelopeV2(parsed)) continue;
-        if (parsed.signed_checkpoint_high_water !== undefined) {
-          this.highestCommittedSignedCheckpointSequence = Math.max(
-            this.highestCommittedSignedCheckpointSequence,
-            parsed.signed_checkpoint_high_water
-          );
-        }
         // D0 keeps shape-based discovery, but a newer authenticated head cannot be overwritten by a lower adopted tip.
         const adoptedTip = Math.max(this.nextSequence - 1, parsed.sequence);
         if (head.status === "valid" && head.highest_sequence > adoptedTip) return { status: "unknown", keys };
@@ -5617,7 +5621,7 @@ export class AuditLog {
       return;
     }
     const highWaterEval = evaluateChainCheckpointHighWater(entries, findings);
-    if (highWaterEval.chainHighWater > 0) {
+    if (highWaterEval.chainHighWater > 0 && findings.length === 0) {
       this.highestCommittedSignedCheckpointSequence = Math.max(
         this.highestCommittedSignedCheckpointSequence,
         highWaterEval.chainHighWater

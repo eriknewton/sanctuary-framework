@@ -47,7 +47,8 @@ export type RotationChainInvalidReason =
   | "rotation_event_malformed"
   | "rotation_event_mismatch"
   | "rotation_signature_invalid"
-  | "rotation_downgrade_refused";
+  | "rotation_downgrade_refused"
+  | "terminal_pq_key_mismatch";
 
 export interface VerifiedRotationChain {
   identity_id: string;
@@ -237,8 +238,14 @@ export function verifyRotationChain(args: {
       return invalid("rotation_event_mismatch", `identity ${args.identityId}: classical identity must not carry currentPqPublicKey`);
     }
 
-    const currentPublicKeyBase64url = typeof args.currentPublicKey === "string" ? args.currentPublicKey : undefined;
+    const currentPublicKeyBase64url = typeof args.currentPublicKey === "string" ? args.currentPublicKey : toBase64url(currentPublicKey.bytes);
     if (args.rotationHistory.length === 0) {
+      if (currentPqKeyBytes !== undefined || args.currentKeyType === HYBRID_IDENTITY_KEY_TYPE) {
+        if (!currentPqKeyBytes) return invalid("terminal_pq_key_mismatch", `identity ${args.identityId}: missing currentPqPublicKey`);
+        if (!FORTRESS_IDENTITY_ID_RE.test(args.identityId) || generateHybridIdentityId(currentPublicKey.bytes, currentPqKeyBytes) !== args.identityId) {
+          return invalid("rotation_event_mismatch", `identity ${args.identityId}: hybrid birth commitment mismatch`);
+        }
+      }
       return {
         status: "verified",
         chain: {
@@ -251,7 +258,7 @@ export function verifyRotationChain(args: {
       };
     }
 
-    const seenPublicKeys = new Set<string>(currentPublicKeyBase64url !== undefined ? [currentPublicKeyBase64url] : []);
+    const seenPublicKeys = new Set<string>([currentPublicKeyBase64url]);
     const seenPqPublicKeys = new Set<string>(currentPqKeyBase64url !== undefined ? [currentPqKeyBase64url] : []);
     const retiredOldestFirst: VerifiedRotationChain["retired"] = [];
     let expectedOldPublicKey: string | null = null;
@@ -398,7 +405,10 @@ export function verifyRotationChain(args: {
       lastNewPqPublicKey = event.new_pq_public_key ?? null;
     }
 
-    if (chainTouchesHybrid && FORTRESS_IDENTITY_ID_RE.test(args.identityId) && hop0OldEdBytes !== null) {
+    if (chainTouchesHybrid) {
+      if (!FORTRESS_IDENTITY_ID_RE.test(args.identityId) || hop0OldEdBytes === null) {
+        return invalid("rotation_event_mismatch", `identity ${args.identityId} hop 0: hybrid chain requires 32-hex identity_id`);
+      }
       const expectedBirthId =
         hop0OldPqBytes !== null
           ? generateHybridIdentityId(hop0OldEdBytes, hop0OldPqBytes)
@@ -410,19 +420,15 @@ export function verifyRotationChain(args: {
 
     // INVARIANT: a chain that does not terminate at the current key would let a
     // bundle author introduce keys the current identity never authorized.
-    if (typeof args.currentPublicKey === "string" && lastNewPublicKey !== args.currentPublicKey) {
+    if (lastNewPublicKey !== currentPublicKeyBase64url) {
       return invalid("rotation_chain_non_terminating", `identity ${args.identityId}: final new_public_key does not match current public key`);
     }
     if (lastNewPqPublicKey !== null) {
-      if (
-        args.currentKeyType === "ed25519" ||
-        (currentPqKeyBase64url !== undefined && lastNewPqPublicKey !== currentPqKeyBase64url) ||
-        (args.currentKeyType === HYBRID_IDENTITY_KEY_TYPE && lastNewPqPublicKey !== currentPqKeyBase64url)
-      ) {
-        return invalid("rotation_chain_non_terminating", `identity ${args.identityId}: final new_pq_public_key does not match current pq_public_key`);
+      if (args.currentKeyType === "ed25519" || !currentPqKeyBase64url || !currentPqKeyBytes || lastNewPqPublicKey !== currentPqKeyBase64url) {
+        return invalid("terminal_pq_key_mismatch", `identity ${args.identityId}: final new_pq_public_key does not match current pq_public_key`);
       }
-    } else if (currentPqKeyBase64url !== undefined) {
-      return invalid("rotation_chain_non_terminating", `identity ${args.identityId}: classical rotation history cannot terminate at a hybrid identity`);
+    } else if (currentPqKeyBase64url !== undefined || args.currentKeyType === HYBRID_IDENTITY_KEY_TYPE) {
+      return invalid("terminal_pq_key_mismatch", `identity ${args.identityId}: classical rotation history cannot terminate at a hybrid identity`);
     }
 
     return {

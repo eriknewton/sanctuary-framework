@@ -13,7 +13,8 @@ import { bytesToString, fromBase64url, stringToBytes } from "./encoding.js";
 import { decrypt, encrypt, type EncryptedPayload } from "./encryption.js";
 import { derivePurposeKey } from "./key-derivation.js";
 import type { StoredIdentity } from "./identity.js";
-import { HYBRID_IDENTITY_KEY_TYPE } from "./identity-hybrid.js";
+import { ML_DSA_87_SECRET_KEY_BYTES } from "./crypto-suite-registry.js";
+import { assertValidStoredIdentityData } from "../cognitive/identity-validation.js";
 import {
   resolveAuthenticatedIdentityWriterPublicKeys,
   type RotationWriterMaterial,
@@ -87,10 +88,11 @@ export async function resolveWriter(
     if (payload) {
       for (const master of [ctx.newMaster, ctx.oldMaster]) {
         const idKey = derivePurposeKey(master, "identity-encryption");
+        let plain: Uint8Array | null = null;
         try {
-          const identity = JSON.parse(
-            bytesToString(decrypt(payload, idKey))
-          ) as StoredIdentity;
+          plain = decrypt(payload, idKey);
+          const identity = JSON.parse(bytesToString(plain)) as StoredIdentity;
+          assertValidStoredIdentityData(identity);
           material = {
             encryptedPrivateKey: identity.encrypted_private_key,
             identityEncryptionKey: idKey,
@@ -101,6 +103,8 @@ export async function resolveWriter(
           break;
         } catch {
           idKey.fill(0);
+        } finally {
+          plain?.fill(0);
         }
       }
     }
@@ -128,24 +132,20 @@ export async function convertIdentities(
           `_identities/${key} is not an encrypted payload`
         );
       }
-      try {
-        decrypt(payload, newKey).fill(0);
-        continue; // already converted
-      } catch {
-        // fall through to the old key
-      }
+      let underNew = false;
       let identity: StoredIdentity;
       const outerPlain = (() => {
-        try {
-          return decrypt(payload, oldKey);
-        } catch {
-          throw new RotationPreflightError(
-            `_identities/${key} does not decrypt under either master`
-          );
+        try { const p = decrypt(payload, newKey); underNew = true; return p; } catch {
+          try { return decrypt(payload, oldKey); } catch {
+            throw new RotationPreflightError(
+              `_identities/${key} does not decrypt under either master`
+            );
+          }
         }
       })();
       try {
         identity = JSON.parse(bytesToString(outerPlain)) as StoredIdentity;
+        assertValidStoredIdentityData(identity);
       } catch {
         throw new RotationPreflightError(
           `_identities/${key} does not parse as a StoredIdentity`
@@ -154,23 +154,20 @@ export async function convertIdentities(
         outerPlain.fill(0);
       }
 
-      const isHybrid =
-        identity.key_type === HYBRID_IDENTITY_KEY_TYPE ||
-        identity.pq_public_key !== undefined ||
-        identity.encrypted_pq_private_key !== undefined;
-      if (isHybrid && !identity.encrypted_pq_private_key) {
-        throw new RotationPreflightError(
-          `_identities/${key} is a hybrid identity missing encrypted_pq_private_key`
-        );
-      }
-
-      const innerSeed = decrypt(identity.encrypted_private_key, oldKey);
+      const activeKey = underNew ? newKey : oldKey;
+      let innerSeed: Uint8Array | null = null;
       let innerPqKey: Uint8Array | null = null;
       try {
-        if (identity.encrypted_pq_private_key !== undefined) {
-          innerPqKey = decrypt(identity.encrypted_pq_private_key, oldKey);
+        try {
+          innerSeed = decrypt(identity.encrypted_private_key, activeKey);
+          if (identity.encrypted_pq_private_key !== undefined) innerPqKey = decrypt(identity.encrypted_pq_private_key, activeKey);
+        } catch {
+          throw new RotationPreflightError(`_identities/${key} inner private key failed decryption`);
         }
-        if (verifyOnly) {
+        if (innerPqKey !== null && innerPqKey.length !== ML_DSA_87_SECRET_KEY_BYTES) {
+          throw new RotationPreflightError(`_identities/${key} ML-DSA-87 secret key has wrong byte length`);
+        }
+        if (underNew || verifyOnly) {
           continue;
         }
         const rotated: StoredIdentity = {
@@ -190,8 +187,8 @@ export async function convertIdentities(
         converted++;
         ctx.failpoint(`converted:_identities/${key}`);
       } finally {
-        innerSeed.fill(0);
-        if (innerPqKey !== null) innerPqKey.fill(0);
+        innerSeed?.fill(0);
+        innerPqKey?.fill(0);
       }
     }
   } finally {
