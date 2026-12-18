@@ -4,7 +4,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Writable } from "node:stream";
@@ -325,6 +325,35 @@ describe("macOS Castle Wall observe attribution, boot-audit custody, and policy 
       expect(bootWithSeg?.status).toBe("read_failed");
       expect(bootWithSeg?.reason).toContain("sudo");
       expect(payloadWithSeg.definitive_empty).toBe(false);
+
+      // Case 3: unreadable boot-audit root directory itself also fails closed to structured read_failed.
+      const bootAuditRoot = join(fortressPath, "boot-audit");
+      await chmod(bootAuditRoot, 0o000);
+      try {
+        const outUnreadableDir = new Capture();
+        const codeUnreadableDir = await runObserveCandidates(
+          ["--json", "--fortress", fortressPath],
+          {
+            out: outUnreadableDir,
+            err: new Capture(),
+            bootTokenPath: unreadableTokenPath,
+            env: { SANCTUARY_RECOVERY_KEY: recoveryKey },
+          },
+        );
+        expect(codeUnreadableDir).toBe(0);
+        const payloadUnreadableDir = JSON.parse(outUnreadableDir.text()) as {
+          definitive_empty: boolean;
+          source_reads: Array<{ source_id: string; status: string; reason?: string }>;
+        };
+        const bootUnreadableDir = payloadUnreadableDir.source_reads.find(
+          (s) => s.source_id === "boot-audit",
+        );
+        expect(bootUnreadableDir?.status).toBe("read_failed");
+        expect(bootUnreadableDir?.reason).toContain("sudo");
+        expect(payloadUnreadableDir.definitive_empty).toBe(false);
+      } finally {
+        await chmod(bootAuditRoot, 0o700);
+      }
     } finally {
       await rm(unreadableTokenPath, { force: true });
     }

@@ -418,7 +418,7 @@ async function resolveObserveAuditSources(
     tokenRead = await readBootToken(ctx.bootTokenPath ? { path: ctx.bootTokenPath } : {});
   } catch (error) {
     const permDenied = ["EACCES", "EPERM"].includes(String((error as NodeJS.ErrnoException).code));
-    if (permDenied && !(await bootAuditRootHasSegments(boot.fortressPath))) {
+    if (permDenied && !(await bootAuditRootHasSegments(boot.fortressPath).catch(() => true))) {
       sources.push({ source_id: "boot-audit", status: "absent", reason: "no boot-audit segments exist for this fortress" });
       return sources;
     }
