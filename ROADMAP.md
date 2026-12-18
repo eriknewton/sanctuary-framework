@@ -4,7 +4,7 @@ Sanctuary installs two security boundaries under an AI agent running on an opera
 
 This roadmap states what Sanctuary ships today with its exact verification bounds, what is next on the `1.9.x` engineering path, and what sits on the longer-term horizon. Detailed release history lives in [`CHANGELOG.md`](CHANGELOG.md). Every trust claim traces to a row in the [Sanctuary Assurance Matrix](ASSURANCE_MATRIX.md) and carries that row's platform, evidence, and gap limits.
 
-Last updated: 2026-12-17. Freshness is enforced in CI: feature pull requests update this file (or carry `roadmap-exempt`), edits to this file advance the date above, and a weekly workflow checks for unreflected feature merges (`.github/workflows/roadmap-freshness.yml`).
+Last updated: 2026-12-18. Freshness is enforced in CI: feature pull requests update this file (or carry `roadmap-exempt`), edits to this file advance the date above, and a weekly workflow checks for unreflected feature merges (`.github/workflows/roadmap-freshness.yml`).
 
 ---
 
@@ -15,7 +15,7 @@ Last updated: 2026-12-17. Freshness is enforced in CI: feature pull requests upd
 
 ---
 
-## Shipped today (`v1.9.1`, npm `latest`)
+## Shipped today (`v1.9.2`, npm `latest`)
 
 ### 1. One-command harness protection and verified release lifecycle
 
@@ -27,6 +27,7 @@ Last updated: 2026-12-17. Freshness is enforced in CI: feature pull requests upd
 ### 2. Castle Wall OS egress enforcement (macOS and Ubuntu 24.04)
 
 - **macOS (`proven` within row bounds).** Developer-ID-signed and notarized `Sanctuary-CastleWall.app` Network Extension, root boot-survival LaunchDaemon, automatic liveness-canary provisioning on `protect`, and user-session `install-watch` observer. Drill-proven per-uid allow/deny enforcement surviving five attended reboot cycles ([allow/deny](docs/audit/castle-wall-macos-allow-deny-drill-2026-06-11.md), [full scope](docs/audit/castle-wall-macos-fullscope-redrill-2026-06-20.md), [boot survival](docs/audit/castle-wall-macos-boot-survival-redrill-2026-06-22.md)). Current bound: one host and one macOS version drilled; does not yet emit a producer-signed per-rule, per-flow audit trail.
+- **macOS Path B NIC-less microVM containment (`proven` within row bounds).** Unprivileged Apple Silicon `Virtualization.framework` NIC-less Linux `arm64` microVM (`networkDevices = []`), static `sanctuary-microvm-init` PID 1 plus `sanctuary-jail --profile plugin-v1` (`AF_VSOCK` denied inside the workload), and `sanctuary castle-wall microvm serve-gate` bound to an Ed25519-signed `active_policy.v1` manifest with `"connect_egress"` pinned-IP TCP tunneling, drill-proven across `N=3` cold microVM boots on an Apple M4 Mac mini running macOS `26.6.2` (`uid=501`, zero `sudo`, zero System Extension; [`2026-12-17 drill`](docs/audit/castle-wall-macos-path-b-microvm-drill-2026-12-17.md)). Current bounds: ad-hoc-entitled CLI `CastleWallMicroVMLauncher` not yet bundled and notarized inside the Developer-ID macOS `.app`, single M4 macOS `26.6.2` host and pinned Alpine `linux-virt` `6.12.120-0-virt` `arm64` guest bundle, operator-pinned guest image required for inner `sanctuary-jail` execution (`pinned_guest_image_required`) with same-UID host processes inside the operator's host trust boundary, and probe workload without multi-hour live-harness operation or host-reboot survival of a supervised `serve-gate` service (`connect_egress` constrains TCP destination reachability without inspecting encrypted payloads).
 - **Linux (`proven` on Ubuntu 24.04 x86-64 only).** Separate [Castle Wall Linux 0.1.0-1](https://github.com/eriknewton/sanctuary-framework/releases/tag/castle-wall-linux-0.1.0-1) package (netfilter / NFQUEUE per-account enforcement, not part of the npm package), drill-proven across three fresh Ubuntu 24.04 x86-64 servers and five reboots per server with independent two-reviewer adjudication ([2026-10-04 drill](docs/audit/castle-wall-linux-install-grade-drill-2026-10-04.md)). Current bound: checksum-verified pre-release artifact; fault-injection witnesses, real-agent harness drills, DNS/DoH/DoT hostname attribution, upgrade/removal drills, and every other distribution or architecture remain unproven.
 
 ### 3. Encrypted custody, signed Hermes/SDW memory, and hash-chained audit
