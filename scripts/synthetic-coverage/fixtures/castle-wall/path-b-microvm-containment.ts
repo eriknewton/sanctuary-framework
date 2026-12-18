@@ -247,7 +247,7 @@ registerFixture(
       [
         "PID 1 rejects non-matching EXPECTED_JAIL_BINARY_PATH or seccomp_profile with Err",
         initSrc,
-        /if\s+manifest\.jailed_exec_argv\.len\(\)\s*<\s*5[^{};]{0,240}manifest\.jailed_exec_argv\[0\]\s*!=\s*EXPECTED_JAIL_BINARY_PATH[^{};]{0,160}manifest\.jailed_exec_argv\[1\]\s*!=\s*"--profile"[^{};]{0,160}manifest\.jailed_exec_argv\[2\]\s*!=\s*manifest\.seccomp_profile[^{};]{0,120}\{\s*return\s+Err\(format!\(/,
+        /if\s+manifest\.jailed_exec_argv\.len\(\)\s*<\s*5\s*\|\|\s*manifest\s*\.jailed_exec_argv\s*\.iter\(\)\s*\.any\(\|item\|\s*item\.trim\(\)\.is_empty\(\)\)\s*\|\|\s*manifest\.jailed_exec_argv\[0\]\s*!=\s*EXPECTED_JAIL_BINARY_PATH\s*\|\|\s*manifest\.jailed_exec_argv\[1\]\s*!=\s*"--profile"\s*\|\|\s*manifest\.jailed_exec_argv\[2\]\s*!=\s*manifest\.seccomp_profile\s*\|\|\s*manifest\.jailed_exec_argv\[3\]\s*!=\s*"--"\s*\{\s*return\s+Err\(format!\(/,
       ],
       [
         "PID 1 rejects reserved mount tags and mounts under /mnt/shares/{tag}",
@@ -381,7 +381,7 @@ registerFixture(
     let tcpConnections = 0;
 
     const origSocketConnect = net.Socket.prototype.connect;
-    const seenSockets = new WeakSet<net.Socket>();
+    const activeConnectStack = new WeakSet<net.Socket>();
     const extractTarget = (
       args: unknown[],
     ): { host: string | undefined; port: number | undefined } => {
@@ -407,6 +407,7 @@ registerFixture(
       markFirstAccepted = resolveAccepted;
     });
     const server = net.createServer((sock) => {
+      sock.on("error", () => {});
       tcpConnections += 1;
       events.push("tcp_accepted");
       markFirstAccepted();
@@ -427,13 +428,20 @@ registerFixture(
         this: net.Socket,
         ...args: unknown[]
       ): net.Socket {
-        if (!seenSockets.has(this)) {
-          seenSockets.add(this);
+        const topLevelCall = !activeConnectStack.has(this);
+        if (topLevelCall) {
+          activeConnectStack.add(this);
           dialInvocations += 1;
           dialedTargets.push(extractTarget(args));
           events.push("dial_invoked");
         }
-        return (origSocketConnect as (...a: unknown[]) => net.Socket).apply(this, args);
+        try {
+          return (origSocketConnect as (...a: unknown[]) => net.Socket).apply(this, args);
+        } finally {
+          if (topLevelCall) {
+            activeConnectStack.delete(this);
+          }
+        }
       } as typeof net.Socket.prototype.connect;
 
       const addr = server.address();
@@ -467,6 +475,7 @@ registerFixture(
         releaseAuditBarrier = resolveBarrier;
       });
 
+      let abortAllow = false;
       const allowPromise = establishConnectEgressTunnel(
         {
           requestId: "req-allow",
@@ -488,7 +497,7 @@ registerFixture(
           },
         },
         2_000,
-        () => false,
+        () => abortAllow,
       );
 
       let enterTimer: ReturnType<typeof setTimeout> | undefined;
@@ -503,14 +512,59 @@ registerFixture(
       if (enterTimer !== undefined) {
         clearTimeout(enterTimer);
       }
+      if (enterState !== "entered") {
+        abortAllow = true;
+        releaseAuditBarrier();
+        void allowPromise.then(
+          (lateOutcome) => {
+            if (lateOutcome.kind === "tunnel") {
+              lateOutcome.upstreamSocket.on("error", () => {});
+              lateOutcome.upstreamSocket.destroy();
+            }
+          },
+          () => {},
+        );
+        return timed(
+          false,
+          started,
+          `Tunnel allow-path audit barrier did not enter (${enterState})`,
+        );
+      }
       await new Promise((r) => setImmediate(r));
-      const zeroDialsWhileAuditPending =
-        enterState === "entered" && dialInvocations === 0 && tcpConnections === 0;
+      const zeroDialsWhileAuditPending = dialInvocations === 0 && tcpConnections === 0;
       releaseAuditBarrier();
 
-      const allowOutcome = await allowPromise;
+      let allowSettleTimer: ReturnType<typeof setTimeout> | undefined;
+      const allowSettled = await Promise.race([
+        allowPromise.then((outcome) => ({ kind: "settled" as const, outcome })),
+        new Promise<{ kind: "timed_out" }>((resolveSettleTimeout) => {
+          allowSettleTimer = setTimeout(
+            () => resolveSettleTimeout({ kind: "timed_out" }),
+            2_500,
+          );
+          allowSettleTimer.unref?.();
+        }),
+      ]);
+      if (allowSettleTimer !== undefined) {
+        clearTimeout(allowSettleTimer);
+      }
+      if (allowSettled.kind === "timed_out") {
+        abortAllow = true;
+        void allowPromise.then(
+          (lateOutcome) => {
+            if (lateOutcome.kind === "tunnel") {
+              lateOutcome.upstreamSocket.on("error", () => {});
+              lateOutcome.upstreamSocket.destroy();
+            }
+          },
+          () => {},
+        );
+        return timed(false, started, "Tunnel allow-path did not settle after audit release");
+      }
+      const allowOutcome = allowSettled.outcome;
       let acceptTimer: ReturnType<typeof setTimeout> | undefined;
       if (allowOutcome.kind === "tunnel") {
+        allowOutcome.upstreamSocket.on("error", () => {});
         await Promise.race([
           firstAccepted,
           new Promise<void>((resolveAcceptTimeout) => {
@@ -531,6 +585,7 @@ registerFixture(
         dialedTargets.length === 1 &&
         dialedTargets[0]?.host === "127.0.0.1" &&
         dialedTargets[0]?.port === addr.port &&
+        events.length === 3 &&
         events[0] === "audit_committed" &&
         events[1] === "dial_invoked" &&
         events[2] === "tcp_accepted";
