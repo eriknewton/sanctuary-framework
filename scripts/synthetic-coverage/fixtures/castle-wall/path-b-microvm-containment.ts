@@ -402,12 +402,20 @@ registerFixture(
       return { host: undefined, port: undefined };
     };
 
+    const trackedSockets = new Set<net.Socket>();
+    let tearingDown = false;
     let markFirstAccepted!: () => void;
     const firstAccepted = new Promise<void>((resolveAccepted) => {
       markFirstAccepted = resolveAccepted;
     });
     const server = net.createServer((sock) => {
       sock.on("error", () => {});
+      if (tearingDown) {
+        sock.destroy();
+        return;
+      }
+      trackedSockets.add(sock);
+      sock.once("close", () => trackedSockets.delete(sock));
       tcpConnections += 1;
       events.push("tcp_accepted");
       markFirstAccepted();
@@ -431,6 +439,8 @@ registerFixture(
         const topLevelCall = !activeConnectStack.has(this);
         if (topLevelCall) {
           activeConnectStack.add(this);
+          trackedSockets.add(this);
+          this.once("close", () => trackedSockets.delete(this));
           dialInvocations += 1;
           dialedTargets.push(extractTarget(args));
           events.push("dial_invoked");
@@ -695,7 +705,13 @@ registerFixture(
         `Tunnel behavioral checks failed: ordering=${orderingOk} auditFail=${auditFailOk} nonIp=${nonIpOk} deny=${denyOk}`,
       );
     } finally {
+      tearingDown = true;
       net.Socket.prototype.connect = origSocketConnect;
+      for (const sock of Array.from(trackedSockets)) {
+        sock.on("error", () => {});
+        sock.destroy();
+      }
+      trackedSockets.clear();
       if (listening) {
         await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
       }
