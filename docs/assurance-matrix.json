@@ -734,37 +734,53 @@
     },
     {
       "claim": "Path B NIC-less macOS microVM containment (Virtualization.framework + virtio-vsock host gate)",
-      "platform": "macOS host, NIC-less Linux guest",
-      "status": "partial",
+      "platform": "macOS host (Apple Silicon arm64, macOS 26.6.2 only), NIC-less Linux arm64 guest",
+      "status": "proven",
       "evidence": [
         {
-          "label": "PR #1888",
-          "href": "https://github.com/eriknewton/sanctuary-framework/pull/1888"
+          "label": "docs/audit/castle-wall-macos-path-b-microvm-drill-2026-12-17.md",
+          "href": "docs/audit/castle-wall-macos-path-b-microvm-drill-2026-12-17.md"
         },
         {
           "label": "docs/castle-wall-macos-microvm.md",
           "href": "docs/castle-wall-macos-microvm.md"
         },
         {
+          "label": "scripts/build-path-b-guest-bundle.sh",
+          "href": "scripts/build-path-b-guest-bundle.sh"
+        },
+        {
           "label": "castle-wall-macos/Sources/CastleWallMicroVM/MicroVMConfigBuilder.swift",
           "href": "castle-wall-macos/Sources/CastleWallMicroVM/MicroVMConfigBuilder.swift"
         },
         {
-          "label": "castle-wall-daemon/src/jail.rs",
-          "href": "castle-wall-daemon/src/jail.rs"
+          "label": "castle-wall-macos/Sources/CastleWallMicroVMLauncher/main.swift",
+          "href": "castle-wall-macos/Sources/CastleWallMicroVMLauncher/main.swift"
+        },
+        {
+          "label": "castle-wall-daemon/src/bin/sanctuary-jail.rs",
+          "href": "castle-wall-daemon/src/bin/sanctuary-jail.rs"
+        },
+        {
+          "label": "castle-wall-daemon/src/bin/sanctuary-microvm-init.rs",
+          "href": "castle-wall-daemon/src/bin/sanctuary-microvm-init.rs"
         },
         {
           "label": "server/src/castle-wall/microvm/host-gate.ts",
           "href": "server/src/castle-wall/microvm/host-gate.ts"
         },
         {
+          "label": "server/src/castle-wall/microvm/connect-tunnel.ts",
+          "href": "server/src/castle-wall/microvm/connect-tunnel.ts"
+        },
+        {
           "label": "server/test/castle-wall/microvm.test.ts",
           "href": "server/test/castle-wall/microvm.test.ts"
         }
       ],
-      "evidence_text": "[PR #1888](https://github.com/eriknewton/sanctuary-framework/pull/1888); [docs/castle-wall-macos-microvm.md](docs/castle-wall-macos-microvm.md); [castle-wall-macos/Sources/CastleWallMicroVM/MicroVMConfigBuilder.swift](castle-wall-macos/Sources/CastleWallMicroVM/MicroVMConfigBuilder.swift); [castle-wall-daemon/src/jail.rs](castle-wall-daemon/src/jail.rs); [server/src/castle-wall/microvm/host-gate.ts](server/src/castle-wall/microvm/host-gate.ts); [server/test/castle-wall/microvm.test.ts](server/test/castle-wall/microvm.test.ts)",
-      "bounds": "Software lane built and test-verified: `MicroVMConfigBuilder` constructs a `VZVirtualMachineConfiguration` with `networkDevices = []`, stages SHA-256-verified immutable guest kernel/initrd/rootfs artifacts into an operator-only `0700` staging directory, rejects APFS case-folded sensitive host mounts (`~/.sanctuary`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/Library/Keychains`), relays `u32be`-framed `virtio-vsock` IPC (`MAX_MICROVM_IPC_FRAME_BYTES = 1_048_576`) through `MicrovmHostGateServer` (evaluating caller-supplied `AllowlistRule[]` destination rules over authenticated role tokens), exposes CLI host-readiness diagnostics and launch-plan generation (`sanctuary castle-wall microvm doctor` and `plan`), and stages the SHA-256-verified static `sanctuary-jail` binary with a `jailed_exec_argv` launch manifest (`sanctuary-jail --profile plugin-v1`, `seccomp-deny-AF_VSOCK`) for execution by the operator-pinned guest init. Production daemon boot wiring, signed operator-policy loading into `MicrovmHostGateServer`, and a captured on-hardware macOS operational drill with a signed guest image are not yet implemented.",
-      "next": "Wire `MicrovmHostGateServer` to authenticated signed operator policy in the production Castle Wall runtime, then capture a macOS operational drill booting a signed Linux guest bundle under `CastleWallMicroVMLauncher`, proving zero guest NIC interfaces (`ip link`), `seccomp-deny-AF_VSOCK` rejection inside guest child tools, and host-gate allow/deny enforcement over `virtio-vsock` across N>=3 boots."
+      "evidence_text": "[docs/audit/castle-wall-macos-path-b-microvm-drill-2026-12-17.md](docs/audit/castle-wall-macos-path-b-microvm-drill-2026-12-17.md); [docs/castle-wall-macos-microvm.md](docs/castle-wall-macos-microvm.md); [scripts/build-path-b-guest-bundle.sh](scripts/build-path-b-guest-bundle.sh); [castle-wall-macos/Sources/CastleWallMicroVM/MicroVMConfigBuilder.swift](castle-wall-macos/Sources/CastleWallMicroVM/MicroVMConfigBuilder.swift); [castle-wall-macos/Sources/CastleWallMicroVMLauncher/main.swift](castle-wall-macos/Sources/CastleWallMicroVMLauncher/main.swift); [castle-wall-daemon/src/bin/sanctuary-jail.rs](castle-wall-daemon/src/bin/sanctuary-jail.rs); [castle-wall-daemon/src/bin/sanctuary-microvm-init.rs](castle-wall-daemon/src/bin/sanctuary-microvm-init.rs); [server/src/castle-wall/microvm/host-gate.ts](server/src/castle-wall/microvm/host-gate.ts); [server/src/castle-wall/microvm/connect-tunnel.ts](server/src/castle-wall/microvm/connect-tunnel.ts); [server/test/castle-wall/microvm.test.ts](server/test/castle-wall/microvm.test.ts)",
+      "bounds": "The proven claim is exactly: on an Apple Silicon Mac mini (`Apple M4`, macOS `26.6.2`) running as an unprivileged user (`uid=501`, zero `sudo`, zero System Extension), `CastleWallMicroVMLauncher` stages SHA-256-verified guest boot and static `sanctuary-jail` artifacts into a private `0700` directory, boots a NIC-less Linux `6.12.120-0-virt` `arm64` microVM (`networkDevices = []`, guest `/sys/class/net` containing `lo` only, pre-jail direct IPv4 `connect` failing in-kernel with `ENETUNREACH` `errno=101`), installs `sanctuary-jail --profile plugin-v1` before guest workload exec (`AF_VSOCK`, `AF_INET`, `AF_INET6`, `AF_NETLINK`, and `AF_PACKET` returning `EPERM` inside the workload while an unjailed control boot confirmed raw `AF_VSOCK` otherwise reaches host `CID 2`), and mediates guest `AF_UNIX` traffic over `virtio-vsock` through `sanctuary castle-wall microvm serve-gate` bound to an Ed25519-signed `active_policy.v1` manifest (blocking unlisted and explicit-deny destinations with `ERR_EGRESS_DENIED_ALLOWLIST_MISS` and tunneling allowlisted TCP HTTP traffic to a public host with durable JSONL critical audit records across `N=3/3` cold microVM boots, while refusing a tampered artifact SHA-256 pre-boot with exit code `2`). KNOWN GAPS, none of which is proven: (1) AD-HOC ENTITLED CLI LAUNCHER: `CastleWallMicroVMLauncher` ran as an ad-hoc-signed CLI executable carrying `com.apple.security.virtualization`, and is not yet bundled and notarized inside the Developer-ID-signed macOS `.app` release artifact. (2) SINGLE HOST AND OS VERSION: drilled on one physical Apple Silicon M4 host running macOS `26.6.2` (`25G83`) with one pinned Alpine `v3.21` `linux-virt` `6.12.120-0-virt` `arm64` guest bundle; macOS `13` through `15` and secondary hosts are not yet drilled. (3) PINNED GUEST IMAGE AND SAME-UID TRUST BOUNDARY: inner execution of `sanctuary-jail --profile plugin-v1` relies on the operator-pinned guest `initramfs`/`rootfs` honoring `/sbin/sanctuary-init` (`guest_af_vsock_seccomp_policy: \"pinned_guest_image_required\"`), and same-UID host processes sit inside the operator's host trust boundary. (4) PROBE WORKLOAD AND NO REBOOT SOAK: the drilled workload was `sanctuary-microvm-drill-probe` across `N=3` cold microVM boots; multi-hour live agent-harness operation and host-reboot survival of a supervised `serve-gate` service are not yet drilled, and `connect_egress` constrains which TCP destinations connect without inspecting encrypted payload contents.",
+      "next": "Bundle and notarize `CastleWallMicroVMLauncher` inside the Developer-ID-signed macOS `.app` release distribution; capture a multi-hour operational drill running a real Linux-compatible agent harness inside the Path B microVM; and drill secondary macOS versions (`13` through `15`), a second Apple Silicon host, and host-reboot survival for a supervised `serve-gate` service."
     }
   ]
 }

@@ -77,9 +77,15 @@ final class CastleWallMicroVMTests: XCTestCase {
             manifestObj?["jailed_exec_argv"] as? [String],
             ["/mnt/sanctuary-runtime/sanctuary-jail", "--profile", "plugin-v1", "--", "/usr/bin/node", "/workspace/agent.js"]
         )
+        let manifestMounts = manifestObj?["mounts"] as? [[String: Any]]
+        XCTAssertEqual(manifestMounts?.count, 1)
+        XCTAssertEqual(manifestMounts?.first?["tag"] as? String, "workspace")
+        XCTAssertEqual(manifestMounts?.first?["read_only"] as? Bool, true)
 
         let cfg = prepared.configuration
         XCTAssertTrue(cfg.networkDevices.isEmpty, "Path B microVM must attach zero network devices")
+        XCTAssertEqual(cfg.serialPorts.count, 1, "Path B microVM must attach one Virtio serial console port")
+        XCTAssertTrue(cfg.serialPorts[0] is VZVirtioConsoleDeviceSerialPortConfiguration)
         XCTAssertEqual(cfg.socketDevices.count, 1)
         // 1 reserved `sanctuary_runtime` share + 1 user `workspace` share
         XCTAssertEqual(cfg.directorySharingDevices.count, 2)
@@ -110,15 +116,17 @@ final class CastleWallMicroVMTests: XCTestCase {
             )
         }
 
-        // Reserved tag `sanctuary_runtime` is refused
-        XCTAssertThrowsError(
-            try MicroVMConfigBuilder.validateShareMount(
-                tag: MicroVMConfigBuilder.reservedRuntimeVirtioFsTag,
-                hostPath: projectDir.path,
-                readOnly: true,
-                operatorHome: fakeHome.path
+        // Reserved tags `sanctuary_runtime` and `sanctuary-runtime` are refused
+        for reservedTag in [MicroVMConfigBuilder.reservedRuntimeVirtioFsTag, "sanctuary-runtime"] {
+            XCTAssertThrowsError(
+                try MicroVMConfigBuilder.validateShareMount(
+                    tag: reservedTag,
+                    hostPath: projectDir.path,
+                    readOnly: true,
+                    operatorHome: fakeHome.path
+                )
             )
-        )
+        }
 
         // FIFO artifact fails closed immediately without blocking (O_NONBLOCK)
         let fifoPath = tempRoot.appendingPathComponent("fifo-kernel").path
@@ -247,5 +255,64 @@ final class CastleWallMicroVMTests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.02)
         }
         XCTAssertEqual(relay.activeConnections, 0, "Silent guest must not permanently consume relay slot after host closes")
+
+        // 3. Guest sends request + SHUT_WR while host streams chunks for ~0.45s (> 0.15s halfCloseGraceSeconds) -> full stream arrives intact!
+        let streamRelay = try VsockUnixRelay(
+            hostSocketPath: sockPath,
+            maxConcurrentConnections: 1,
+            halfCloseGraceSeconds: 0.15
+        )
+        DispatchQueue.global().async {
+            let clientFd = Darwin.accept(serverFd, nil, nil)
+            guard clientFd >= 0 else { return }
+            var reqBuf = [UInt8](repeating: 0, count: 128)
+            var reqBytes: [UInt8] = []
+            while true {
+                let n = Darwin.read(clientFd, &reqBuf, reqBuf.count)
+                if n <= 0 { break }
+                reqBytes.append(contentsOf: reqBuf.prefix(n))
+            }
+            if String(bytes: reqBytes, encoding: .utf8) == "GET /long-stream\n" {
+                for idx in 1...9 {
+                    Thread.sleep(forTimeInterval: 0.05)
+                    let chunk = Array("seg-\(idx);".utf8)
+                    _ = Darwin.write(clientFd, chunk, chunk.count)
+                }
+            }
+            _ = Darwin.shutdown(clientFd, SHUT_WR)
+            _ = Darwin.close(clientFd)
+        }
+
+        var pair3: [Int32] = [-1, -1]
+        XCTAssertEqual(Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &pair3), 0)
+        defer { _ = Darwin.close(pair3[0]) }
+        XCTAssertTrue(streamRelay.relayConnectedGuestFd(pair3[1]))
+
+        let streamReq = Array("GET /long-stream\n".utf8)
+        XCTAssertEqual(Darwin.write(pair3[0], streamReq, streamReq.count), streamReq.count)
+        XCTAssertEqual(Darwin.shutdown(pair3[0], SHUT_WR), 0)
+
+        var receivedStream: [UInt8] = []
+        var readChunk = [UInt8](repeating: 0, count: 128)
+        while true {
+            let n = Darwin.read(pair3[0], &readChunk, readChunk.count)
+            if n > 0 {
+                receivedStream.append(contentsOf: readChunk.prefix(n))
+            } else if n < 0 && Darwin.errno == EINTR {
+                continue
+            } else {
+                break
+            }
+        }
+        XCTAssertEqual(
+            String(bytes: receivedStream, encoding: .utf8),
+            "seg-1;seg-2;seg-3;seg-4;seg-5;seg-6;seg-7;seg-8;seg-9;"
+        )
+
+        let deadline3 = Date().addingTimeInterval(2.0)
+        while streamRelay.activeConnections != 0 && Date() < deadline3 {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        XCTAssertEqual(streamRelay.activeConnections, 0)
     }
 }

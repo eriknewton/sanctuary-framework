@@ -152,40 +152,80 @@ public final class VsockUnixRelay: NSObject, VZVirtioSocketListenerDelegate {
         _ = Darwin.setsockopt(guestFd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
 
         let grace = halfCloseGraceSeconds
+        let graceNs = UInt64(max(0.05, grace) * 1_000_000_000.0)
         let stateLock = NSLock()
         var closedBoth = false
+        var forceShutdownIssued = false
+        var completedDirections = 0
+        var lastActivityUptimeNs: UInt64 = DispatchTime.now().uptimeNanoseconds
+
+        let recordActivity: () -> Void = {
+            let nowNs = DispatchTime.now().uptimeNanoseconds
+            stateLock.lock()
+            lastActivityUptimeNs = nowNs
+            stateLock.unlock()
+        }
+
+        func scheduleHalfCloseCheck(afterNs delayNs: UInt64) {
+            let clampedNs = Int(min(delayNs, UInt64(Int.max)))
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .nanoseconds(clampedNs)) {
+                var nextDelayNs: UInt64? = nil
+                stateLock.lock()
+                if !closedBoth && !forceShutdownIssued && completedDirections < 2 {
+                    let nowNs = DispatchTime.now().uptimeNanoseconds
+                    let elapsedNs = nowNs >= lastActivityUptimeNs ? (nowNs - lastActivityUptimeNs) : 0
+                    if elapsedNs >= graceNs {
+                        forceShutdownIssued = true
+                        _ = Darwin.shutdown(hostFd, SHUT_RDWR)
+                        _ = Darwin.shutdown(guestFd, SHUT_RDWR)
+                    } else {
+                        nextDelayNs = graceNs - elapsedNs
+                    }
+                }
+                stateLock.unlock()
+                if let remainingNs = nextDelayNs {
+                    scheduleHalfCloseCheck(afterNs: remainingNs)
+                }
+            }
+        }
+
+        let finishDirection: (_ dstFd: Int32, _ cleanEof: Bool) -> Void = { dstFd, cleanEof in
+            var armGraceCheck = false
+            let nowNs = DispatchTime.now().uptimeNanoseconds
+            stateLock.lock()
+            completedDirections += 1
+            lastActivityUptimeNs = nowNs
+            if !closedBoth {
+                if cleanEof {
+                    _ = Darwin.shutdown(dstFd, SHUT_WR)
+                    if completedDirections < 2 && !forceShutdownIssued {
+                        armGraceCheck = true
+                    }
+                } else if !forceShutdownIssued {
+                    forceShutdownIssued = true
+                    _ = Darwin.shutdown(hostFd, SHUT_RDWR)
+                    _ = Darwin.shutdown(guestFd, SHUT_RDWR)
+                }
+            }
+            stateLock.unlock()
+            if armGraceCheck {
+                scheduleHalfCloseCheck(afterNs: graceNs)
+            }
+        }
 
         let group = DispatchGroup()
 
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
-            Self.pumpAllBytes(from: guestFd, to: hostFd)
-            stateLock.lock()
-            if !closedBoth {
-                _ = Darwin.shutdown(hostFd, SHUT_WR)
-            }
-            stateLock.unlock()
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + grace) {
-                stateLock.lock()
-                if !closedBoth {
-                    _ = Darwin.shutdown(hostFd, SHUT_RDWR)
-                    _ = Darwin.shutdown(guestFd, SHUT_RDWR)
-                }
-                stateLock.unlock()
-            }
+            let cleanEof = Self.pumpAllBytes(from: guestFd, to: hostFd, onActivity: recordActivity)
+            finishDirection(hostFd, cleanEof)
             group.leave()
         }
 
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
-            Self.pumpAllBytes(from: hostFd, to: guestFd)
-            // Serialize shutdown under stateLock so close/recycle can never race with shutdown.
-            stateLock.lock()
-            if !closedBoth {
-                _ = Darwin.shutdown(guestFd, SHUT_RDWR)
-                _ = Darwin.shutdown(hostFd, SHUT_RDWR)
-            }
-            stateLock.unlock()
+            let cleanEof = Self.pumpAllBytes(from: hostFd, to: guestFd, onActivity: recordActivity)
+            finishDirection(guestFd, cleanEof)
             group.leave()
         }
 
@@ -278,7 +318,11 @@ public final class VsockUnixRelay: NSObject, VZVirtioSocketListenerDelegate {
         }
     }
 
-    private static func pumpAllBytes(from srcFd: Int32, to dstFd: Int32) {
+    private static func pumpAllBytes(
+        from srcFd: Int32,
+        to dstFd: Int32,
+        onActivity: () -> Void
+    ) -> Bool {
         var buffer = [UInt8](repeating: 0, count: 32_768)
         while true {
             let nRead = buffer.withUnsafeMutableBytes { rawBuf -> Int in
@@ -286,14 +330,15 @@ public final class VsockUnixRelay: NSObject, VZVirtioSocketListenerDelegate {
                 return Darwin.read(srcFd, base, rawBuf.count)
             }
             if nRead == 0 {
-                return
+                return true
             }
             if nRead < 0 {
                 let err = Darwin.errno
                 if err == EINTR { continue }
                 if err == EAGAIN && waitReadableOrWritable(fd: srcFd, events: Int16(POLLIN)) { continue }
-                return
+                return false
             }
+            onActivity()
 
             var written = 0
             while written < nRead {
@@ -303,13 +348,14 @@ public final class VsockUnixRelay: NSObject, VZVirtioSocketListenerDelegate {
                 }
                 if nWritten > 0 {
                     written += nWritten
+                    onActivity()
                 } else if nWritten < 0 {
                     let err = Darwin.errno
                     if err == EINTR { continue }
                     if err == EAGAIN && waitReadableOrWritable(fd: dstFd, events: Int16(POLLOUT)) { continue }
-                    return
+                    return false
                 } else {
-                    return
+                    return false
                 }
             }
         }

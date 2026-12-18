@@ -201,8 +201,8 @@ export async function validateVirtioFsSharePath(
   if (!VIRTIO_FS_TAG_RE.test(mount.tag)) {
     throw new Error(`Invalid VirtioFS tag '${mount.tag}' (expected 2..36 chars matching [a-z][a-z0-9_-]*)`);
   }
-  if (mount.tag === RESERVED_RUNTIME_VIRTIOFS_TAG) {
-    throw new Error(`VirtioFS tag '${RESERVED_RUNTIME_VIRTIOFS_TAG}' is reserved for guest runtime delivery`);
+  if (mount.tag.toLowerCase().replace(/-/g, "_") === RESERVED_RUNTIME_VIRTIOFS_TAG) {
+    throw new Error(`VirtioFS tag '${mount.tag}' is reserved for guest runtime delivery`);
   }
   if (!mount.hostPath || !isAbsolute(mount.hostPath)) {
     throw new Error(`VirtioFS mount '${mount.tag}' requires an absolute host directory path`);

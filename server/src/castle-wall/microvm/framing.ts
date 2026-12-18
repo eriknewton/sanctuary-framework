@@ -29,6 +29,12 @@ export const MAX_MICROVM_AUTH_TOKEN_BYTES = 512;
 
 export type MicrovmCallerRole = "owner" | "connector_write_only" | "harness";
 
+export interface MicrovmRoleTokens {
+  owner?: string;
+  connectorWriteOnly?: string;
+  harness: string;
+}
+
 export interface MicrovmIpcRequest {
   id: string;
   syscall: string;
@@ -58,6 +64,7 @@ const CONNECTOR_SYSCALLS: ReadonlySet<string> = new Set([
 const HARNESS_SYSCALLS: ReadonlySet<string> = new Set([
   "status",
   "check_egress",
+  "connect_egress",
   "scoped_search_and_read",
   "folder_tree_counts",
   "invoke_model",
@@ -75,6 +82,8 @@ export function roleAllowsMicrovmSyscall(role: MicrovmCallerRole, syscall: strin
       return CONNECTOR_SYSCALLS.has(syscall);
     case "harness":
       return HARNESS_SYSCALLS.has(syscall);
+    default:
+      return false;
   }
 }
 
@@ -101,6 +110,54 @@ export function constantTimeTokenEquals(candidate: string, expected: string): bo
   const digestB = fixedPaddedSha256(expectedBuf);
   const digestsEqual = timingSafeEqual(digestA, digestB);
   return candidateLenValid && expectedLenValid && digestsEqual;
+}
+
+export function validateDistinctRoleTokens(tokens: MicrovmRoleTokens): void {
+  const entries: Array<[MicrovmCallerRole, string]> = [["harness", tokens.harness]];
+  if (tokens.connectorWriteOnly !== undefined) {
+    entries.push(["connector_write_only", tokens.connectorWriteOnly]);
+  }
+  if (tokens.owner !== undefined) {
+    entries.push(["owner", tokens.owner]);
+  }
+  for (const [role, value] of entries) {
+    const byteLen = Buffer.byteLength(value ?? "", "utf8");
+    if (
+      typeof value !== "string" ||
+      value.trim().length < MIN_MICROVM_AUTH_TOKEN_BYTES ||
+      byteLen < MIN_MICROVM_AUTH_TOKEN_BYTES ||
+      byteLen > MAX_MICROVM_AUTH_TOKEN_BYTES
+    ) {
+      throw new Error(
+        `MicroVM host gate role '${role}' token must be ${MIN_MICROVM_AUTH_TOKEN_BYTES}..${MAX_MICROVM_AUTH_TOKEN_BYTES} UTF-8 bytes`,
+      );
+    }
+  }
+  for (let i = 0; i < entries.length; i++) {
+    for (let j = i + 1; j < entries.length; j++) {
+      if (constantTimeTokenEquals(entries[i]![1], entries[j]![1])) {
+        throw new Error(
+          `MicroVM host gate role tokens for '${entries[i]![0]}' and '${entries[j]![0]}' must be distinct`,
+        );
+      }
+    }
+  }
+}
+
+export function authenticateCallerRole(
+  token: string | undefined,
+  tokens: MicrovmRoleTokens,
+): MicrovmCallerRole | null {
+  if (typeof token !== "string" || token.length === 0) return null;
+  const isOwner = tokens.owner ? constantTimeTokenEquals(token, tokens.owner) : false;
+  const isConnector = tokens.connectorWriteOnly
+    ? constantTimeTokenEquals(token, tokens.connectorWriteOnly)
+    : false;
+  const isHarness = constantTimeTokenEquals(token, tokens.harness);
+  if (isOwner) return "owner";
+  if (isConnector) return "connector_write_only";
+  if (isHarness) return "harness";
+  return null;
 }
 
 export function buildMicrovmSuccessResponse(id: string, result: unknown): MicrovmIpcResponse {
@@ -200,6 +257,11 @@ export class MicrovmFrameAccumulator {
   constructor(maxFrameBytes = MAX_MICROVM_IPC_FRAME_BYTES) {
     this.maxFrameBytes = maxFrameBytes;
     this.maxBufferedBytes = maxFrameBytes + HEADER_BYTES;
+  }
+
+  /** Number of unconsumed trailing bytes currently buffered in this accumulator. */
+  pendingBytes(): number {
+    return this.totalBytes;
   }
 
   private reset(): void {

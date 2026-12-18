@@ -55,8 +55,7 @@ mod linux {
             return;
         }
 
-        let jail_bin = std::env::var("CARGO_BIN_EXE_sanctuary-jail")
-            .expect("cargo exposes sanctuary-jail binary path to integration tests");
+        let jail_bin = env!("CARGO_BIN_EXE_sanctuary-jail");
         let script = r#"
 import errno
 import socket
@@ -79,6 +78,52 @@ else:
             .status()
             .expect("run sanctuary-jail smoke probe");
         assert_eq!(status.code(), Some(0));
+
+        let plugin_script = r#"
+import errno
+import socket
+import sys
+
+for fam in (getattr(socket, "AF_VSOCK", 40), socket.AF_INET):
+    try:
+        s = socket.socket(fam, socket.SOCK_STREAM)
+    except PermissionError as exc:
+        if exc.errno != errno.EPERM:
+            sys.exit(31)
+    except OSError:
+        sys.exit(32)
+    else:
+        s.close()
+        sys.exit(33)
+
+u = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+u.close()
+"#;
+        let plugin_status = Command::new(jail_bin)
+            .args([
+                "--profile",
+                "plugin-v1",
+                "--",
+                "python3",
+                "-c",
+                plugin_script,
+            ])
+            .status()
+            .expect("run sanctuary-jail plugin-v1 probe");
+        assert_eq!(plugin_status.code(), Some(0));
+
+        let invalid_profile_status = Command::new(jail_bin)
+            .args([
+                "--profile",
+                "bogus-v9",
+                "--",
+                "python3",
+                "-c",
+                "import sys; sys.exit(0)",
+            ])
+            .status()
+            .expect("run sanctuary-jail invalid profile probe");
+        assert_eq!(invalid_profile_status.code(), Some(1));
     }
 
     #[test]

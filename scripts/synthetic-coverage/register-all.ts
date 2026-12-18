@@ -23,6 +23,7 @@ import "./fixtures/castle-wall/custody-key-gate.js";
 import "./fixtures/castle-wall/deny-by-default.js";
 import "./fixtures/castle-wall/guest-jail-confinement.js";
 import "./fixtures/castle-wall/identity-signing-tool-registry-guard.js";
+import "./fixtures/castle-wall/path-b-microvm-containment.js";
 import "./fixtures/audit-and-envelope/audit-chain-verifier.js";
 import "./fixtures/audit-and-envelope/state-envelope-migration.js";
 import "./fixtures/outbound-trust/context-gate-source-of-truth.js";

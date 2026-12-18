@@ -177,8 +177,9 @@ public enum MicroVMConfigBuilder {
         guard isValidTag(tag) else {
             throw MicroVMConfigError.forbiddenMount("invalid VirtioFS tag '\(tag)'")
         }
-        guard tag != reservedRuntimeVirtioFsTag else {
-            throw MicroVMConfigError.forbiddenMount("VirtioFS tag '\(reservedRuntimeVirtioFsTag)' is reserved")
+        let normalizedTag = tag.lowercased().replacingOccurrences(of: "-", with: "_")
+        guard normalizedTag != reservedRuntimeVirtioFsTag else {
+            throw MicroVMConfigError.forbiddenMount("VirtioFS tag '\(tag)' is reserved")
         }
         guard hostPath.hasPrefix("/"), operatorHome.hasPrefix("/") else {
             throw MicroVMConfigError.forbiddenMount("VirtioFS and operatorHome paths must be absolute")
@@ -548,12 +549,19 @@ public enum MicroVMConfigBuilder {
         try stageAndVerifyArtifact(options.jailBinary, destinationURL: stagedJail, finalMode: 0o555, label: "jail-bin")
 
         let jailedArgv = ["/mnt/sanctuary-runtime/sanctuary-jail", "--profile", "plugin-v1", "--"] + options.guestAgentArgv
+        let serializedMounts: [[String: Any]] = options.mounts.map { mount in
+            [
+                "tag": mount.tag,
+                "read_only": mount.readOnly,
+            ]
+        }
         let launchManifest: [String: Any] = [
             "contract": "sanctuary.path-b.guest-launch.v1",
             "vsock_host_cid": 2,
             "vsock_port": options.vsockPort,
             "guest_unix_gate_socket": "/run/sanctuary/gate.sock",
             "seccomp_profile": "plugin-v1",
+            "mounts": serializedMounts,
             "jailed_exec_argv": jailedArgv,
         ]
         let manifestBytes = try JSONSerialization.data(withJSONObject: launchManifest, options: [.sortedKeys])
@@ -579,12 +587,30 @@ public enum MicroVMConfigBuilder {
         cfg.socketDevices = [VZVirtioSocketDeviceConfiguration()]
         cfg.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
 
+        let devNullFd = Darwin.open("/dev/null", O_RDONLY | O_NONBLOCK)
+        guard devNullFd >= 0 else {
+            throw MicroVMConfigError.invalidArtifact("failed to open /dev/null for serial console input")
+        }
+        _ = Darwin.fcntl(devNullFd, F_SETFD, FD_CLOEXEC)
+        openedDirFds.append(devNullFd)
+        let serialReadHandle = FileHandle(fileDescriptor: devNullFd, closeOnDealloc: false)
+        let serialWriteHandle = FileHandle(fileDescriptor: STDOUT_FILENO, closeOnDealloc: false)
+        let serialPort = VZVirtioConsoleDeviceSerialPortConfiguration()
+        serialPort.attachment = VZFileHandleSerialPortAttachment(
+            fileHandleForReading: serialReadHandle,
+            fileHandleForWriting: serialWriteHandle
+        )
+        cfg.serialPorts = [serialPort]
+
         let runtimeShare = VZSharedDirectory(url: runtimeDir, readOnly: true)
         let runtimeFs = VZVirtioFileSystemDeviceConfiguration(tag: reservedRuntimeVirtioFsTag)
         runtimeFs.share = VZSingleDirectoryShare(directory: runtimeShare)
 
         var fsDevices: [VZVirtioFileSystemDeviceConfiguration] = [runtimeFs]
         for mount in options.mounts {
+            guard mount.tag.lowercased().replacingOccurrences(of: "-", with: "_") != reservedRuntimeVirtioFsTag else {
+                throw MicroVMConfigError.forbiddenMount("VirtioFS tag '\(mount.tag)' is reserved")
+            }
             let opened = try openVerifiedMountDirectory(mount, operatorHome: options.operatorHome)
             openedDirFds.append(opened.fd)
             let sharedDir = VZSharedDirectory(url: URL(fileURLWithPath: opened.verifiedPath), readOnly: mount.readOnly)

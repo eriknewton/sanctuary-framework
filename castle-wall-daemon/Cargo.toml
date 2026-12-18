@@ -28,6 +28,14 @@ name = "sanctuary-jail"
 path = "src/bin/sanctuary-jail.rs"
 
 [[bin]]
+name = "sanctuary-microvm-init"
+path = "src/bin/sanctuary-microvm-init.rs"
+
+[[bin]]
+name = "sanctuary-microvm-drill-probe"
+path = "src/bin/sanctuary-microvm-drill-probe.rs"
+
+[[bin]]
 name = "sanctuary-plugin-launcher"
 path = "src/bin/sanctuary-plugin-launcher.rs"
 

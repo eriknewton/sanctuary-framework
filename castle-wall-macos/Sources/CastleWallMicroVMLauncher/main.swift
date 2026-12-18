@@ -2,7 +2,8 @@
 //
 // Stages SHA-256-verified boot/jail artifacts into a private 0700 directory,
 // validates an Apple Virtualization.framework Linux guest with zero network
-// interfaces, and attaches `VsockUnixRelay` on the configured virtio-vsock port.
+// interfaces, attaches a Virtio serial console (`hvc0` -> stdout), and wires
+// `VsockUnixRelay` plus clean guest poweroff / signal teardown.
 
 import CastleWallMicroVM
 import Darwin
@@ -10,8 +11,101 @@ import Dispatch
 import Foundation
 import Virtualization
 
+final class VMExitDelegate: NSObject, VZVirtualMachineDelegate {
+    private let prepared: PreparedMicroVMRuntime
+
+    init(prepared: PreparedMicroVMRuntime) {
+        self.prepared = prepared
+        super.init()
+    }
+
+    func guestDidStop(_ virtualMachine: VZVirtualMachine) {
+        LauncherBootstrap.finalizeOnceAndExit(
+            prepared: prepared,
+            exitCode: 0,
+            stdoutMessage: "SANCTUARY_PATH_B_MICROVM_STOPPED reason=guest_poweroff"
+        )
+    }
+
+    func virtualMachine(_ virtualMachine: VZVirtualMachine, didStopWithError error: Error) {
+        LauncherBootstrap.finalizeOnceAndExit(
+            prepared: prepared,
+            exitCode: 1,
+            stderrMessage: "CastleWallMicroVMLauncher stopped with error: \(error)\n"
+        )
+    }
+}
+
 enum LauncherBootstrap {
-    private static var retainedRuntime: (PreparedMicroVMRuntime, VZVirtualMachine, VZVirtioSocketListener, VsockUnixRelay)?
+    private static let finalizeOnceLock = NSLock()
+    private static var hasFinalized = false
+    private static var shutdownInProgress = false
+    private static var retainedRuntime: (
+        PreparedMicroVMRuntime,
+        VZVirtualMachine,
+        VZVirtioSocketListener,
+        VsockUnixRelay,
+        VMExitDelegate,
+        [DispatchSourceSignal]
+    )?
+
+    fileprivate static func finalizeOnceAndExit(
+        prepared: PreparedMicroVMRuntime,
+        exitCode: Int32,
+        stdoutMessage: String? = nil,
+        stderrMessage: String? = nil
+    ) -> Never {
+        finalizeOnceLock.lock()
+        if hasFinalized {
+            finalizeOnceLock.unlock()
+            while true {
+                Darwin.pause()
+            }
+        }
+        hasFinalized = true
+        finalizeOnceLock.unlock()
+
+        prepared.cleanup()
+        fflush(stdout)
+        fflush(stderr)
+        if let outMsg = stdoutMessage {
+            print(outMsg)
+            fflush(stdout)
+        }
+        if let errMsg = stderrMessage {
+            fputs(errMsg, stderr)
+            fflush(stderr)
+        }
+        Darwin.exit(exitCode)
+    }
+
+    private static func stopVmThenCleanupAndExit(
+        vm: VZVirtualMachine,
+        prepared: PreparedMicroVMRuntime,
+        vmQueue: DispatchQueue,
+        exitCode: Int32
+    ) {
+        dispatchPrecondition(condition: .onQueue(vmQueue))
+        if shutdownInProgress {
+            return
+        }
+        shutdownInProgress = true
+
+        let finalizeAndExit: () -> Void = {
+            finalizeOnceAndExit(prepared: prepared, exitCode: exitCode)
+        }
+
+        if vm.canStop {
+            vmQueue.asyncAfter(deadline: .now() + 2.0) {
+                finalizeAndExit()
+            }
+            vm.stop { _ in
+                finalizeAndExit()
+            }
+        } else {
+            finalizeAndExit()
+        }
+    }
 
     static func run() throws {
         let args = Array(CommandLine.arguments.dropFirst())
@@ -44,9 +138,26 @@ enum LauncherBootstrap {
         let vm = VZVirtualMachine(configuration: prepared.configuration, queue: vmQueue)
         let listener = VZVirtioSocketListener()
         listener.delegate = relay
-        retainedRuntime = (prepared, vm, listener, relay)
+        let exitDelegate = VMExitDelegate(prepared: prepared)
+
+        Darwin.signal(SIGINT, SIG_IGN)
+        Darwin.signal(SIGTERM, SIG_IGN)
+        let sigintSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: vmQueue)
+        sigintSource.setEventHandler {
+            stopVmThenCleanupAndExit(vm: vm, prepared: prepared, vmQueue: vmQueue, exitCode: 130)
+        }
+        sigintSource.resume()
+
+        let sigtermSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: vmQueue)
+        sigtermSource.setEventHandler {
+            stopVmThenCleanupAndExit(vm: vm, prepared: prepared, vmQueue: vmQueue, exitCode: 143)
+        }
+        sigtermSource.resume()
+
+        retainedRuntime = (prepared, vm, listener, relay, exitDelegate, [sigintSource, sigtermSource])
 
         vmQueue.async {
+            vm.delegate = exitDelegate
             for case let sockDev as VZVirtioSocketDevice in vm.socketDevices {
                 sockDev.setSocketListener(listener, forPort: options.vsockPort)
             }
@@ -58,6 +169,7 @@ enum LauncherBootstrap {
                 case .failure(let error):
                     prepared.cleanup()
                     fputs("CastleWallMicroVMLauncher boot failed: \(error)\n", stderr)
+                    fflush(stderr)
                     Darwin.exit(1)
                 }
             }
