@@ -243,12 +243,12 @@ export async function performOperatorChange(change: OperatorChange, progress?: (
 }
 
 /** Refuse old root custody with a path and an actionable repair command. */
-export async function refuseRootLeftover(path: string, allowModeRepair = false, listenerProbeConfirmedStale = false): Promise<void> {
+export async function refuseRootLeftover(path: string, allowModeRepair = false, listenerProbeConfirmedStale = false, expectedUid?: number): Promise<void> {
   try {
     const stats = await lstat(path);
     // Only a socket with caller-supplied listener evidence may retain legacy root ownership.
     if (listenerProbeConfirmedStale && stats.uid === 0 && stats.isSocket()) return;
-    assertOperatorEntryCustody(path, stats, allowModeRepair);
+    assertOperatorEntryCustody(path, stats, allowModeRepair, expectedUid);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }

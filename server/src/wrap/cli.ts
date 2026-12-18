@@ -4095,6 +4095,7 @@ export async function runWrap(
   // Write sovereignty profile into the per-tenant storage path resolved
   // above (honours SANCTUARY_STORAGE_PATH for multi-agent hosts).
   await operatorChange({ op: "mkdir", path: storagePath, base: storagePath, mode: 0o700 }, filesystemOperator(storagePath));
+  await operatorChange({ op: "mkdir", path: join(storagePath, "policy", "egress", "rules"), base: storagePath, mode: 0o700 }, filesystemOperator(storagePath));
 
   // Establish the fortress's unified custody (core/master-custody.ts) BEFORE
   // anything trust-bearing is written: one master, wrapped under the

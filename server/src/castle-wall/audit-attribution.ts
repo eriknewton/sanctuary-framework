@@ -248,6 +248,17 @@ function normalizedSignedResult(result: unknown): unknown {
   return result;
 }
 
+const ISO_TIMESTAMP_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function isParseableIsoTimestamp(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    ISO_TIMESTAMP_RE.test(value) &&
+    Number.isFinite(Date.parse(value))
+  );
+}
+
 function normalizedPersistedRowForSignedComparison(
   entry: AuditEntry,
 ): Record<string, unknown> {
@@ -255,6 +266,7 @@ function normalizedPersistedRowForSignedComparison(
   for (const [key, value] of Object.entries(
     entry as AuditEntry & Record<string, unknown>,
   )) {
+    if (key === "timestamp") continue;
     out[key] =
       key === "details" && isRecord(value)
         ? normalizedEvidenceDetails(value)
@@ -272,6 +284,7 @@ function normalizedSignedBodyForPersistedComparison(
 
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(body)) {
+    if (key === "timestamp") continue;
     if (key === "operation") {
       out.operation = normalizedSignedOperation(value);
     } else if (key === "result") {
@@ -293,6 +306,12 @@ function signedBodyMatchesPersistedEntry(
   body: Record<string, unknown>,
   subjectFortressId?: string | null,
 ): boolean {
+  if (
+    !isParseableIsoTimestamp(entry.timestamp) ||
+    !isParseableIsoTimestamp(body.timestamp)
+  ) {
+    return false;
+  }
   if (!signedOperationMatchesPersistedEntry(body.operation, entry.operation)) {
     return false;
   }

@@ -69,6 +69,7 @@ import {
   resolveHermesGatewayArgv,
   realHarnessArgvOps,
   runProvisionFlow,
+  ensureFortressPolicyRulesDir,
   resolvePolicyDaemonAction,
   withProvisionLock,
   PROVISION_LOCK_PATH,
@@ -173,6 +174,7 @@ import { resolveHarnessDaemonLogDir } from "./harness-log-dir.js";
 import { operatorChange, filesystemOperator, isPrivilegedFilesystemParent } from "../storage/operator-fs.js";
 
 export { resolveHarnessDaemonLogDir } from "./harness-log-dir.js";
+export { ensureFortressPolicyRulesDir } from "../castle-wall/provision/index.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -1939,6 +1941,8 @@ export async function runAutoProvisionForWrap(
             `${err instanceof Error ? err.message : String(err)}`,
         };
       }
+      try { await ensureFortressPolicyRulesDir(fortressPath); }
+      catch (err) { return { ok: false as const, freshlyInstalled: false, error: `could not initialize the policy rules directory under ${fortressPath}: ${err instanceof Error ? err.message : String(err)}` }; }
       const code = await runInstallBoot(
         policyDaemonInstallBootArgs(fortressPath),
         { env: process.env },

@@ -26,6 +26,25 @@
  * We REFUSE instead and let the flow roll back (refuse, not swap).
  */
 
+import { join } from "node:path";
+import { operatorChange, filesystemOperator } from "../../storage/operator-fs.js";
+
+/** Ensure `<fortressPath>/policy/egress/rules` exists under operator custody before root daemon startup. */
+export async function ensureFortressPolicyRulesDir(
+  fortressPath: string,
+  change: typeof operatorChange = operatorChange,
+): Promise<void> {
+  await change(
+    {
+      op: "mkdir",
+      path: join(fortressPath, "policy", "egress", "rules"),
+      base: fortressPath,
+      mode: 0o700,
+    },
+    filesystemOperator(fortressPath),
+  );
+}
+
 /** Observed state of the machine's Castle Wall policy daemon for a target fortress. */
 export interface PolicyDaemonState {
   /** Whether `<fortressPath>/castle.sock` answered the arm's own daemon probe. */
