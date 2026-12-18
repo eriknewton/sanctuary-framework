@@ -1,14 +1,37 @@
 /**
  * Signature-suite registry for new versioned signing surfaces.
  *
- * Slice 2 adds the first hybrid suite, ed25519+ml-dsa-v1. Hybrid verification
- * is fail-closed: both components must be present, ordered, and valid.
+ * Supports classical Ed25519 (`ed25519-v1`), hybrid Ed25519 + ML-DSA-65
+ * (`ed25519+ml-dsa-v1`), and CNSA 2.0 / FIPS 204 hybrid Ed25519 + ML-DSA-87
+ * (`ed25519+ml-dsa-87-v1`). Hybrid verification is fail-closed: both
+ * components must be present, ordered, and valid.
  */
 
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { fromBase64url, stringToBytes, toBase64url } from "./encoding.js";
 import { sign as identitySign, verify as identityVerify } from "./identity.js";
-import type { EncryptedPayload } from "./encryption.js";
+import {
+  assertNonEmpty,
+  canonicalize,
+  createEd25519IdentitySuiteSigner,
+  createEd25519SuitePublicKeys,
+  createHybridEd25519MlDsa87Suite,
+  createHybridMlDsa87SuitePublicKeys,
+  createHybridSuitePublicKeys,
+  CryptoSuiteRegistryError,
+  type CanonicalJsonValue,
+  type Ed25519SuitePublicKey,
+  type Ed25519SuiteSigner,
+  type MlDsa65SuitePublicKey,
+  type MlDsa65SuiteSigner,
+  type MlDsa87SuitePublicKey,
+  type MlDsa87SuiteSigner,
+  type RegisteredSignatureSuiteShape,
+  type SignatureBundleComponent,
+  type SignatureSuiteMetadata,
+  type SuitePublicKeys,
+  type SuiteSigner,
+} from "./crypto-suite-internals.js";
 
 /**
  * SOLE declaration of the signature-bundle wire version in `server/src`.
@@ -17,59 +40,36 @@ import type { EncryptedPayload } from "./encryption.js";
  * `v1/federation-revocation.ts`) imports it rather than re-typing the literal.
  * `test/structure/cross-file-contract-pins.test.ts` walks EVERY .ts file under
  * `server/src` over RAW source and fails on any occurrence of this string
- * written as a QUOTED literal outside this declaration. It does not see a bare
- * or concatenated mention, and it does not cover markdown. A re-typed copy
- * keeps compiling after a `.v2` mint and then rejects every bundle this
- * registry produces, surfacing only as "invalid signature bundle" on
- * otherwise-valid revocation traffic.
+ * written as a QUOTED literal outside this declaration.
  */
 export const SIGNATURE_BUNDLE_VERSION = "sanctuary.signature-bundle.v1";
 export const SIGNED_SURFACE_DOMAIN = "sanctuary.signed-surface.v1";
 export const ED25519_SIGNATURE_SUITE_ID = "ed25519-v1";
 export const ML_DSA_65_COMPONENT_ALG = "ml-dsa-65-v1";
 export const HYBRID_SIGNATURE_SUITE_ID = "ed25519+ml-dsa-v1";
+export const ML_DSA_87_COMPONENT_ALG = "ml-dsa-87-v1";
+export const HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID = "ed25519+ml-dsa-87-v1";
 
 /**
- * MEDIUM-6 (independent gate on #1303, 2026-08-23): domain-separation label
- * for the Exit V2 known_signers table (Exit V2 drill F2,
- * server/src/exit/verifier.ts `knownSignersSigningBytes`). Included as a
- * field INSIDE the canonicalized signed structure, so a signature produced
- * for a known_signers table can never be replayed as a valid signature over
- * a different signed structure that happens to canonicalize to the same
- * `{version, signers}` shape (or vice versa) - the same cross-protocol-
- * confusion defense every other domain label in this file provides. Bump
- * the version suffix (never reuse `.v1`) if the signed shape ever changes.
+ * Domain-separation label for the Exit V2 known_signers table (Exit V2 drill
+ * F2, server/src/exit/verifier.ts `knownSignersSigningBytes`). Included as a
+ * field INSIDE the canonicalized signed structure. Bump the version suffix
+ * (never reuse `.v1`) if the signed shape ever changes.
  */
 export const EXIT_KNOWN_SIGNERS_DOMAIN = "sanctuary.exit-known-signers.v1";
 
-// ── Wire byte lengths ───────────────────────────────────────────────────
-// Every literal below is a fixed property of the algorithm, not a tunable.
-// They are grouped here so a length check anywhere in the tree reads as the
-// thing it is checking rather than as a bare number. Three of them are 32 and
-// two are 64; the names are what stop a 32 that means "AES-256 key" or a 64
-// that means "seed||pubkey" from being silently substituted for a key length.
+// -- Wire byte lengths -----------------------------------------------------
+// Fixed properties of each algorithm. Keep direct integer literals here:
+// `test/structure/key-length-constants.test.ts` reconciles them.
 
-/** RFC 8032 §5.1.2: an Ed25519 public key is the 32-byte compressed encoding of an Edwards point. */
+/** RFC 8032 section 5.1.2: Ed25519 compressed Edwards point public key size. */
 export const ED25519_PUBLIC_KEY_BYTES = 32;
-/**
- * RFC 8032 §5.1.5: an Ed25519 private key is a 32-byte seed.
- *
- * Numerically equal to `ED25519_PUBLIC_KEY_BYTES` by coincidence of the curve
- * (both are 32-byte encodings over the same field), NOT by definition, so the
- * two names are deliberately separate and must not be collapsed.
- */
+/** RFC 8032 section 5.1.5: Ed25519 32-byte private seed size. */
 export const ED25519_PRIVATE_KEY_BYTES = 32;
-/**
- * 64 = the legacy on-disk private-key layout `seed || public_key`.
- *
- * Sanctuary's pinned Castle Wall / transparency private keys were once written
- * in this concatenated form. Loaders normalize by taking the leading seed.
- * This is NOT a signature length even though it is also 64 bytes: substituting
- * `ED25519_SIGNATURE_BYTES` here would compile, pass, and be wrong.
- */
+/** 64 = legacy on-disk private-key layout `seed || public_key`. */
 export const ED25519_LEGACY_SEED_AND_PUBKEY_BYTES =
   ED25519_PRIVATE_KEY_BYTES + ED25519_PUBLIC_KEY_BYTES;
-/** RFC 8032 §5.1.6: an Ed25519 signature is `R || S`, 32 bytes each. */
+/** RFC 8032 section 5.1.6: Ed25519 signature `R || S`, 32 bytes each. */
 export const ED25519_SIGNATURE_BYTES = 64;
 /** FIPS 204 ML-DSA-65 public key size. */
 export const ML_DSA_65_PUBLIC_KEY_BYTES = 1952;
@@ -77,45 +77,45 @@ export const ML_DSA_65_PUBLIC_KEY_BYTES = 1952;
 export const ML_DSA_65_SECRET_KEY_BYTES = 4032;
 /** FIPS 204 ML-DSA-65 signature size. */
 export const ML_DSA_65_SIGNATURE_BYTES = 3309;
-/**
- * 86 = unpadded base64url length of `ED25519_SIGNATURE_BYTES` (64):
- * 63 bytes -> 21 full 3-byte groups -> 84 chars, plus 1 trailing byte -> 2 chars.
- * Bounds the input BEFORE decode; the exact byte length is checked after.
- */
+/** FIPS 204 ML-DSA-87 public key size (CNSA 2.0 Category 5). */
+export const ML_DSA_87_PUBLIC_KEY_BYTES = 2592;
+/** FIPS 204 ML-DSA-87 private (secret) key size. */
+export const ML_DSA_87_SECRET_KEY_BYTES = 4896;
+/** FIPS 204 ML-DSA-87 signature size. */
+export const ML_DSA_87_SIGNATURE_BYTES = 4627;
+/** 86 = unpadded base64url length of `ED25519_SIGNATURE_BYTES` (64). */
 export const ED25519_SIGNATURE_B64URL_MAX_CHARS = 86;
-/**
- * 4412 = unpadded base64url length of `ML_DSA_65_SIGNATURE_BYTES` (3309):
- * 3309 is exactly 1103 * 3, so 1103 * 4 chars with no trailing group.
- * Bounds the input BEFORE decode; the exact byte length is checked after.
- */
+/** 4412 = unpadded base64url length of `ML_DSA_65_SIGNATURE_BYTES` (3309). */
 export const ML_DSA_65_SIGNATURE_B64URL_MAX_CHARS = 4412;
+/** 6170 = unpadded base64url length of `ML_DSA_87_SIGNATURE_BYTES` (4627 = 1542 * 3 + 1 -> 6168 + 2). */
+export const ML_DSA_87_SIGNATURE_B64URL_MAX_CHARS = 6170;
 
 export type SignatureSuiteId =
   | typeof ED25519_SIGNATURE_SUITE_ID
-  | typeof HYBRID_SIGNATURE_SUITE_ID;
+  | typeof HYBRID_SIGNATURE_SUITE_ID
+  | typeof HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID;
 
-export type CanonicalJsonValue =
-  | null
-  | boolean
-  | number
-  | string
-  | readonly CanonicalJsonValue[]
-  | { readonly [key: string]: CanonicalJsonValue | undefined };
-
-/** One signature component inside a versioned signature bundle. */
-export interface SignatureBundleComponent {
-  readonly alg: string;
-  readonly key_ref: string;
-  readonly sig: string;
-}
+export {
+  createEd25519IdentitySuiteSigner,
+  createEd25519SuitePublicKeys,
+  createHybridMlDsa87SuitePublicKeys,
+  createHybridSuitePublicKeys,
+  CryptoSuiteRegistryError,
+  type CanonicalJsonValue,
+  type Ed25519SuitePublicKey,
+  type Ed25519SuiteSigner,
+  type MlDsa65SuitePublicKey,
+  type MlDsa65SuiteSigner,
+  type MlDsa87SuitePublicKey,
+  type MlDsa87SuiteSigner,
+  type SignatureBundleComponent,
+  type SignatureSuiteMetadata,
+  type SuitePublicKeys,
+  type SuiteSigner,
+};
 
 /**
  * Versioned, suite-tagged signature container for new signing surfaces.
- *
- * A verifier accepts a bundle only when `signature_suite` exactly matches the
- * selected suite and the component list exactly matches that suite's component
- * policy. Future hybrid suites therefore fail closed if any component is
- * stripped, added, reordered, or relabeled.
  */
 export interface SignatureBundle {
   readonly bundle_version: typeof SIGNATURE_BUNDLE_VERSION;
@@ -131,73 +131,16 @@ export interface SignedSurfaceDescriptor {
   readonly payload: CanonicalJsonValue;
 }
 
-/** Ed25519 signing capability used by the ed25519-v1 suite. */
-export interface Ed25519SuiteSigner {
-  readonly key_ref: string;
-  sign(bytes: Uint8Array): Uint8Array | Promise<Uint8Array>;
-}
+type RegisteredSignatureSuite = RegisteredSignatureSuiteShape<
+  typeof SIGNATURE_BUNDLE_VERSION
+>;
 
-/** ML-DSA-65 signing capability used by the hybrid suite. */
-export interface MlDsa65SuiteSigner {
-  readonly key_ref: string;
-  sign(bytes: Uint8Array): Uint8Array | Promise<Uint8Array>;
-}
-
-/** Signing capabilities keyed by algorithm family for suite dispatch. */
-export interface SuiteSigner {
-  readonly ed25519?: Ed25519SuiteSigner;
-  readonly ml_dsa_65?: MlDsa65SuiteSigner;
-}
-
-/** Ed25519 public key used by the ed25519-v1 suite. */
-export interface Ed25519SuitePublicKey {
-  readonly key_ref: string;
-  readonly public_key: Uint8Array;
-}
-
-/** ML-DSA-65 public key used by the hybrid suite. */
-export interface MlDsa65SuitePublicKey {
-  readonly key_ref: string;
-  readonly public_key: Uint8Array;
-}
-
-/** Public keys keyed by algorithm family for suite dispatch. */
-export interface SuitePublicKeys {
-  readonly ed25519?: Ed25519SuitePublicKey;
-  readonly ml_dsa_65?: MlDsa65SuitePublicKey;
-}
-
-/** Public registry metadata for one configured signature suite. */
-export interface SignatureSuiteMetadata {
-  readonly id: string;
-  readonly components: readonly string[];
-  readonly maxSignatureBytes: number;
-  readonly maxPublicKeyBytes: number;
-}
-
-interface RegisteredSignatureSuite extends SignatureSuiteMetadata {
-  sign(bytes: Uint8Array, signer: SuiteSigner): Promise<SignatureBundle>;
-  verify(
-    bytes: Uint8Array,
-    bundle: SignatureBundle,
-    keys: SuitePublicKeys
-  ): Promise<boolean>;
-}
-
-export class CryptoSuiteRegistryError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "CryptoSuiteRegistryError";
-  }
-}
+// Keep direct reference to identitySign in this module so the import from
+// ./identity.js remains a live runtime binding.
+void identitySign;
 
 /**
  * Registry for named signature suites.
- *
- * New signing surfaces use `signSurface` and `verifySurface`, which construct
- * the signed preimage from a descriptor that must include `surface_version` and
- * `signature_suite`. Legacy frozen serializers remain on their existing direct
- * Ed25519 paths until they get explicit versioned replacements.
  */
 export class CryptoSuiteRegistry {
   private readonly suites = new Map<string, RegisteredSignatureSuite>();
@@ -205,6 +148,16 @@ export class CryptoSuiteRegistry {
   constructor() {
     this.addSuite(createEd25519Suite());
     this.addSuite(createHybridEd25519MlDsa65Suite());
+    this.addSuite(
+      createHybridEd25519MlDsa87Suite({
+        bundleVersion: SIGNATURE_BUNDLE_VERSION,
+        suiteId: HYBRID_ML_DSA_87_SIGNATURE_SUITE_ID,
+        ed25519Alg: ED25519_SIGNATURE_SUITE_ID,
+        mlDsa87Alg: ML_DSA_87_COMPONENT_ALG,
+        matchesPolicy: bundleMatchesSuitePolicy,
+        decodeB64: decodeCanonicalBase64url,
+      })
+    );
   }
 
   /** Return configured suite metadata without exposing raw suite signers. */
@@ -222,9 +175,7 @@ export class CryptoSuiteRegistry {
     return this.suites.has(id);
   }
 
-  /**
-   * Sign a new versioned surface with the descriptor-bound canonical preimage.
-   */
+  /** Sign a new versioned surface with the descriptor-bound canonical preimage. */
   async signSurface(
     descriptor: SignedSurfaceDescriptor,
     signer: SuiteSigner
@@ -234,9 +185,7 @@ export class CryptoSuiteRegistry {
     return suite.sign(bytes, signer);
   }
 
-  /**
-   * Verify a new versioned surface with the descriptor-bound canonical preimage.
-   */
+  /** Verify a new versioned surface with the descriptor-bound canonical preimage. */
   async verifySurface(
     descriptor: SignedSurfaceDescriptor,
     bundle: SignatureBundle,
@@ -278,12 +227,7 @@ export class CryptoSuiteRegistry {
 /** Shared default registry seeded with the currently supported signature suites. */
 export const cryptoSuiteRegistry = new CryptoSuiteRegistry();
 
-/**
- * Build the canonical bytes signed by a new versioned surface.
- *
- * The signed object always includes the surface version and signature suite at
- * the top level, which prevents unsigned suite metadata substitution.
- */
+/** Build the canonical bytes signed by a new versioned surface. */
 export function signedSurfaceBytes(
   descriptor: SignedSurfaceDescriptor
 ): Uint8Array {
@@ -304,72 +248,6 @@ export function canonicalSignedSurface(
     signature_suite: descriptor.signature_suite,
     payload: descriptor.payload,
   });
-}
-
-/** Create a suite signer backed by the existing encrypted identity signer. */
-export function createEd25519IdentitySuiteSigner(params: {
-  readonly key_ref: string;
-  readonly encryptedPrivateKey: EncryptedPayload;
-  readonly encryptionKey: Uint8Array;
-}): SuiteSigner {
-  assertNonEmpty("key_ref", params.key_ref);
-  return {
-    ed25519: {
-      key_ref: params.key_ref,
-      sign: (bytes) =>
-        identitySign(bytes, params.encryptedPrivateKey, params.encryptionKey),
-    },
-  };
-}
-
-/** Create ed25519-v1 public keys for suite verification. */
-export function createEd25519SuitePublicKeys(params: {
-  readonly key_ref: string;
-  readonly publicKey: Uint8Array;
-}): SuitePublicKeys {
-  assertNonEmpty("key_ref", params.key_ref);
-  if (params.publicKey.length !== ED25519_PUBLIC_KEY_BYTES) {
-    throw new CryptoSuiteRegistryError(
-      "ed25519-v1 public key must be 32 bytes"
-    );
-  }
-  return {
-    ed25519: {
-      key_ref: params.key_ref,
-      public_key: params.publicKey,
-    },
-  };
-}
-
-/** Create ed25519+ml-dsa-v1 public keys for suite verification. */
-export function createHybridSuitePublicKeys(params: {
-  readonly ed25519KeyRef: string;
-  readonly ed25519PublicKey: Uint8Array;
-  readonly mlDsa65KeyRef: string;
-  readonly mlDsa65PublicKey: Uint8Array;
-}): SuitePublicKeys {
-  assertNonEmpty("ed25519KeyRef", params.ed25519KeyRef);
-  assertNonEmpty("mlDsa65KeyRef", params.mlDsa65KeyRef);
-  if (params.ed25519PublicKey.length !== ED25519_PUBLIC_KEY_BYTES) {
-    throw new CryptoSuiteRegistryError(
-      "ed25519+ml-dsa-v1 Ed25519 public key must be 32 bytes"
-    );
-  }
-  if (params.mlDsa65PublicKey.length !== ML_DSA_65_PUBLIC_KEY_BYTES) {
-    throw new CryptoSuiteRegistryError(
-      "ed25519+ml-dsa-v1 ML-DSA-65 public key must be 1952 bytes"
-    );
-  }
-  return {
-    ed25519: {
-      key_ref: params.ed25519KeyRef,
-      public_key: params.ed25519PublicKey,
-    },
-    ml_dsa_65: {
-      key_ref: params.mlDsa65KeyRef,
-      public_key: params.mlDsa65PublicKey,
-    },
-  };
 }
 
 function createEd25519Suite(): RegisteredSignatureSuite {
@@ -539,64 +417,4 @@ function decodeCanonicalBase64url(
   // Canonical round-trip closes that gap before the byte-length check below.
   if (toBase64url(decoded) !== value) return null;
   return decoded;
-}
-
-function assertNonEmpty(field: string, value: string): void {
-  if (typeof value !== "string" || value.length === 0) {
-    throw new CryptoSuiteRegistryError(`${field} must be a non-empty string`);
-  }
-}
-
-function canonicalize(value: CanonicalJsonValue | undefined): string {
-  if (value === undefined) {
-    throw new CryptoSuiteRegistryError(
-      "canonicalize(): top-level undefined is not serializable"
-    );
-  }
-  return encodeCanonical(value);
-}
-
-function encodeCanonical(value: CanonicalJsonValue): string {
-  if (value === null) return "null";
-  if (typeof value === "boolean") return value ? "true" : "false";
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) {
-      throw new CryptoSuiteRegistryError(
-        `canonicalize(): non-finite number (${String(value)}) is not serializable`
-      );
-    }
-    return JSON.stringify(value);
-  }
-  if (typeof value === "string") return JSON.stringify(value);
-  if (isCanonicalJsonArray(value)) {
-    return "[" + value.map((entry) => {
-      if (entry === undefined) {
-        throw new CryptoSuiteRegistryError(
-          "canonicalize(): undefined array values are not serializable"
-        );
-      }
-      return encodeCanonical(entry);
-    }).join(",") + "]";
-  }
-  return encodeCanonicalObject(value);
-}
-
-function isCanonicalJsonArray(
-  value: CanonicalJsonValue
-): value is readonly CanonicalJsonValue[] {
-  return Array.isArray(value);
-}
-
-function encodeCanonicalObject(value: {
-  readonly [key: string]: CanonicalJsonValue | undefined;
-}): string {
-  return (
-    "{" +
-    Object.keys(value)
-      .filter((key) => value[key] !== undefined)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${encodeCanonical(value[key]!)}`)
-      .join(",") +
-    "}"
-  );
 }
