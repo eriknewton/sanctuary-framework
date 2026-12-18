@@ -1218,13 +1218,29 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
 
     it("establishes bidirectional connect_egress TCP tunnels on signed allow rules and fails closed on deny, audit failure, connect refusal, or trailing-byte smuggling", async () => {
       let upstreamConnections = 0;
-      const echoServer = net.createServer((upstreamConn) => {
+      const echoServer = net.createServer({ allowHalfOpen: true }, (upstreamConn) => {
         upstreamConnections += 1;
+        let streamMode = false;
         upstreamConn.on("data", (chunk: Buffer) => {
+          if (chunk.toString("utf8").includes("STREAM5")) {
+            streamMode = true;
+            return;
+          }
           upstreamConn.write(Buffer.concat([Buffer.from("ECHO:", "utf8"), chunk]));
         });
         upstreamConn.on("end", () => {
-          upstreamConn.end();
+          if (!streamMode) {
+            upstreamConn.end();
+            return;
+          }
+          let idx = 0;
+          const sendNext = () => {
+            idx += 1;
+            upstreamConn.write(`chunk-${idx};`);
+            if (idx < 5) setTimeout(sendNext, 35);
+            else upstreamConn.end();
+          };
+          setTimeout(sendNext, 35);
         });
       });
 
@@ -1272,6 +1288,14 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
             scope: {},
             disposition: "deny",
           },
+          {
+            id: "allow-non-ip-tunnel",
+            schema_version: CASTLE_WALL_SCHEMA_VERSION_V1,
+            created_at: "2026-12-17T18:00:00.000Z",
+            match: { host: "nonip.example.com", port: echoPort, protocol: "tcp" },
+            scope: { agent_ids: ["agent:hermes"] },
+            disposition: "allow",
+          },
         ],
       });
 
@@ -1284,9 +1308,16 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
           harness: "tunnel-harness-token-0123456789",
           connectorWriteOnly: "tunnel-connector-token-01234567",
         },
+        idleTimeoutMs: 15_000,
+        tunnelHalfCloseGraceMs: 80,
         egressConnectTimeoutMs: 1_500,
         egressTransport: {
-          resolver: { resolve: async () => ["127.0.0.1"] },
+          resolver: {
+            resolve: async (host: string) => {
+              await new Promise((r) => setTimeout(r, 25));
+              return host === "nonip.example.com" ? ["rebind.example.net"] : ["127.0.0.1"];
+            },
+          },
           isRoutable: () => true,
         },
         auditSink: {
@@ -1432,7 +1463,55 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
         expect(smuggledResp.error_code).toBe("ERR_INVALID_REQUEST");
         expect(upstreamConnections).toBe(1);
 
-        // 6. Critical audit write failure fails closed before upstream dial
+        const tok = "tunnel-harness-token-0123456789";
+        const rawFrame = (s: string): Buffer => {
+          const b = Buffer.from(s, "utf8"), o = Buffer.allocUnsafe(4 + b.length);
+          o.writeUInt32BE(b.length, 0); b.copy(o, 4); return o;
+        };
+        const runWire = (initial: Buffer, afterFirstFrame?: string) =>
+          new Promise<{ frames: MicrovmIpcResponse[]; stream: string }>((res, rej) => {
+            const client = net.createConnection(socketPath);
+            const acc = new MicrovmFrameAccumulator();
+            const frames: MicrovmIpcResponse[] = [];
+            const raw: Buffer[] = [];
+            let upgraded = false;
+            client.once("error", rej);
+            client.once("connect", () => (afterFirstFrame ? client.write(initial) : client.end(initial)));
+            client.on("data", (c: Buffer) => {
+              if (upgraded) { raw.push(Buffer.from(c)); return; }
+              const fed = acc.feed(c);
+              if (!fed.ok) { client.destroy(); rej(new Error(fed.code)); return; }
+              for (const f of fed.frames) frames.push(JSON.parse(f) as MicrovmIpcResponse);
+              if (afterFirstFrame && frames.length > 0) { upgraded = true; client.end(afterFirstFrame); }
+            });
+            client.once("end", () => res({ frames, stream: Buffer.concat(raw).toString("utf8") }));
+          });
+
+        const nonIp = await sendIpcRequest(socketPath, {
+          id: "tun-non-ip", syscall: "connect_egress", params: { authority: `nonip.example.com:${echoPort}` }, auth_token: tok,
+        });
+        expect(nonIp.error_code).toBe("ERR_NON_IP_RESOLVED_ADDRESS");
+        expect(upstreamConnections).toBe(1);
+
+        const escA = `{"id":"esc-a","syscall":"\\u0063onnect_egress","params":{"authority":"tunnel.example.com:${echoPort}"},"auth_token":"${tok}"}`;
+        const escB = `{"id":"esc-b","syscall":"\\u0063onnect_egress","params":{"authority":"tunnel.example.com:${echoPort}"},"auth_token":"${tok}"}`;
+        const pipelined = await runWire(Buffer.concat([rawFrame(escA), rawFrame(escB)]));
+        expect(pipelined.frames.map((r) => r.error_code)).toEqual(["ERR_INVALID_REQUEST", "ERR_INVALID_REQUEST"]);
+        expect(upstreamConnections).toBe(1);
+
+        const finStart = Date.now();
+        const finOut = await runWire(encodeMicrovmFrame({
+          id: "tun-fin-denied", syscall: "connect_egress", params: { authority: `denied.example.org:${echoPort}` }, auth_token: tok,
+        }));
+        expect(finOut.frames[0]?.error_code).toBe("ERR_EGRESS_DENIED_ALLOWLIST_MISS");
+        expect(Date.now() - finStart).toBeLessThan(1_500);
+
+        const streamed = await runWire(rawFrame(escA), "STREAM5\n");
+        expect(streamed.frames[0]?.ok).toBe(true);
+        expect(streamed.stream).toBe("chunk-1;chunk-2;chunk-3;chunk-4;chunk-5;");
+        expect(upstreamConnections).toBe(2);
+
+        // 7. Critical audit write failure fails closed before upstream dial
         failAudit = true;
         const auditFailResp = await sendIpcRequest(socketPath, {
           id: "tun-audit-fail",
@@ -1442,7 +1521,7 @@ describe("Path B macOS microVM framing, confinement, host gate, and CLI", () => 
         });
         expect(auditFailResp.ok).toBe(false);
         expect(auditFailResp.error_code).toBe("ERR_AUDIT_FAILED");
-        expect(upstreamConnections).toBe(1);
+        expect(upstreamConnections).toBe(2);
         expect(
           auditEvents.some(
             (e) =>

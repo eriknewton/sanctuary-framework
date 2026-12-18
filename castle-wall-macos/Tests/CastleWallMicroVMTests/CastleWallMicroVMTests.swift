@@ -77,6 +77,10 @@ final class CastleWallMicroVMTests: XCTestCase {
             manifestObj?["jailed_exec_argv"] as? [String],
             ["/mnt/sanctuary-runtime/sanctuary-jail", "--profile", "plugin-v1", "--", "/usr/bin/node", "/workspace/agent.js"]
         )
+        let manifestMounts = manifestObj?["mounts"] as? [[String: Any]]
+        XCTAssertEqual(manifestMounts?.count, 1)
+        XCTAssertEqual(manifestMounts?.first?["tag"] as? String, "workspace")
+        XCTAssertEqual(manifestMounts?.first?["read_only"] as? Bool, true)
 
         let cfg = prepared.configuration
         XCTAssertTrue(cfg.networkDevices.isEmpty, "Path B microVM must attach zero network devices")

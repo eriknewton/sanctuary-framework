@@ -12,10 +12,19 @@
 //!      `/run/sanctuary/gate.sock`, runs `jailed_exec_argv`, and powers off
 //!      the microVM deterministically when running as PID 1.
 
+use std::collections::BTreeSet;
+
 use serde::Deserialize;
 
 const DEFAULT_RUNTIME_TAG: &str = "sanctuary_runtime";
 const EXPECTED_LAUNCH_CONTRACT: &str = "sanctuary.path-b.guest-launch.v1";
+const EXPECTED_JAIL_BINARY_PATH: &str = "/mnt/sanctuary-runtime/sanctuary-jail";
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+struct GuestShareMountSpec {
+    tag: String,
+    read_only: bool,
+}
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 struct GuestLaunchManifest {
@@ -23,8 +32,9 @@ struct GuestLaunchManifest {
     vsock_host_cid: u32,
     vsock_port: u32,
     guest_unix_gate_socket: String,
+    seccomp_profile: String,
     #[serde(default)]
-    seccomp_profile: Option<String>,
+    mounts: Vec<GuestShareMountSpec>,
     jailed_exec_argv: Vec<String>,
 }
 
@@ -64,6 +74,15 @@ fn resolve_runtime_tag(cmdline: &str) -> Result<String, String> {
     Ok(tag)
 }
 
+fn validate_seccomp_profile_name(profile: &str) -> Result<(), String> {
+    match profile {
+        "plugin-v1" | "loop-v1" => Ok(()),
+        other => Err(format!(
+            "unsupported seccomp_profile '{other}' (expected plugin-v1 or loop-v1)"
+        )),
+    }
+}
+
 fn parse_and_validate_manifest(raw_json: &str) -> Result<GuestLaunchManifest, String> {
     let manifest: GuestLaunchManifest = serde_json::from_str(raw_json)
         .map_err(|err| format!("invalid guest-launch.json: {err}"))?;
@@ -96,13 +115,34 @@ fn parse_and_validate_manifest(raw_json: &str) -> Result<GuestLaunchManifest, St
             manifest.guest_unix_gate_socket
         ));
     }
-    if manifest.jailed_exec_argv.is_empty()
+
+    validate_seccomp_profile_name(&manifest.seccomp_profile)?;
+
+    let mut seen_tags = BTreeSet::new();
+    for mount in &manifest.mounts {
+        validate_virtiofs_tag(&mount.tag)?;
+        if mount.tag == DEFAULT_RUNTIME_TAG {
+            return Err(format!("mount tag '{}' is reserved", mount.tag));
+        }
+        if !seen_tags.insert(mount.tag.clone()) {
+            return Err(format!("duplicate VirtioFS mount tag '{}'", mount.tag));
+        }
+    }
+
+    if manifest.jailed_exec_argv.len() < 5
         || manifest
             .jailed_exec_argv
             .iter()
             .any(|item| item.trim().is_empty())
+        || manifest.jailed_exec_argv[0] != EXPECTED_JAIL_BINARY_PATH
+        || manifest.jailed_exec_argv[1] != "--profile"
+        || manifest.jailed_exec_argv[2] != manifest.seccomp_profile
+        || manifest.jailed_exec_argv[3] != "--"
     {
-        return Err("jailed_exec_argv must be a non-empty string vector".to_string());
+        return Err(format!(
+            "jailed_exec_argv must begin with [{EXPECTED_JAIL_BINARY_PATH}, \"--profile\", \"{}\", \"--\", <program>]",
+            manifest.seccomp_profile
+        ));
     }
     Ok(manifest)
 }
@@ -119,19 +159,20 @@ fn main() {
 mod linux_guest {
     use std::ffi::CString;
     use std::fs::{self, Permissions};
-    use std::io::{self, Write};
+    use std::io::{self, Read, Write};
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd, RawFd};
     use std::os::unix::net::UnixListener;
     use std::path::Path;
     use std::process::Command;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Condvar, Mutex};
     use std::thread;
+    use std::time::Duration;
 
     use super::{
-        parse_and_validate_manifest, resolve_runtime_tag, validate_virtiofs_tag,
-        GuestLaunchManifest,
+        parse_and_validate_manifest, resolve_runtime_tag, GuestLaunchManifest,
+        GuestShareMountSpec,
     };
 
     const RUNTIME_MOUNT_POINT: &str = "/mnt/sanctuary-runtime";
@@ -139,6 +180,10 @@ mod linux_guest {
     // Matches MicrovmHostGateServer and VsockUnixRelay 16-connection ceiling.
     const MAX_CONCURRENT_BRIDGE_STREAMS: usize = 16;
     const BRIDGE_BUF_BYTES: usize = 32_768;
+    const DIRECT_CONNECT_TIMEOUT_MS: u64 = 2_000;
+    const VSOCK_CONNECT_TIMEOUT_MS: u64 = 5_000;
+    const RELAY_IO_TIMEOUT_MS: u64 = 60_000;
+    const HALF_CLOSE_GRACE_MS: u64 = 2_000;
     // IANA-reserved example.com IPv4 (93.184.216.34:443) used only to witness
     // kernel-level ENETUNREACH/ENETDOWN when zero NICs exist.
     const DIRECT_PROBE_IPV4: [u8; 4] = [93, 184, 216, 34];
@@ -152,6 +197,32 @@ mod linux_guest {
         fn drop(&mut self) {
             self.counter.fetch_sub(1, Ordering::SeqCst);
         }
+    }
+
+    fn set_socket_timeout_opt(fd: RawFd, optname: libc::c_int, millis: u64) -> io::Result<()> {
+        let tv = libc::timeval {
+            tv_sec: (millis / 1_000) as libc::time_t,
+            tv_usec: ((millis % 1_000) * 1_000) as libc::suseconds_t,
+        };
+        let rc = unsafe {
+            libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                optname,
+                (&tv as *const libc::timeval).cast::<libc::c_void>(),
+                std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+            )
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    fn set_socket_rw_timeouts(fd: RawFd, millis: u64) -> io::Result<()> {
+        set_socket_timeout_opt(fd, libc::SO_RCVTIMEO, millis)?;
+        set_socket_timeout_opt(fd, libc::SO_SNDTIMEO, millis)
     }
 
     fn mount_fs(
@@ -270,43 +341,40 @@ mod linux_guest {
             );
         }
 
-        ensure_dir("/run/sanctuary", 0o755)?;
+        ensure_dir("/run/sanctuary", 0o700)?;
         ensure_dir(RUNTIME_MOUNT_POINT, 0o755)?;
         Ok(())
     }
 
-    fn mount_virtiofs_shares(runtime_tag: &str) -> Result<(), String> {
+    fn mount_runtime_share(runtime_tag: &str) -> Result<(), String> {
         mount_fs(
             runtime_tag,
             RUNTIME_MOUNT_POINT,
             "virtiofs",
             libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV,
             None,
-        )?;
+        )
+    }
 
-        if let Ok(entries) = fs::read_dir("/sys/fs/virtiofs") {
-            for entry in entries.flatten() {
-                let tag_path = entry.path().join("tag");
-                let Ok(raw_tag) = fs::read_to_string(tag_path) else {
-                    continue;
-                };
-                let tag = raw_tag.trim();
-                if tag.is_empty() || tag == runtime_tag || validate_virtiofs_tag(tag).is_err() {
-                    continue;
-                }
-                let mount_point = format!("/mnt/{tag}");
-                ensure_dir(&mount_point, 0o755)?;
-                let rw_flags = libc::MS_NOSUID | libc::MS_NODEV;
-                if mount_fs(tag, &mount_point, "virtiofs", rw_flags, None).is_err() {
-                    mount_fs(
-                        tag,
-                        &mount_point,
-                        "virtiofs",
-                        libc::MS_RDONLY | rw_flags,
-                        None,
-                    )?;
-                }
+    fn mount_declared_user_shares(
+        runtime_tag: &str,
+        mounts: &[GuestShareMountSpec],
+    ) -> Result<(), String> {
+        for spec in mounts {
+            if spec.tag == runtime_tag {
+                return Err(format!(
+                    "declared mount tag '{}' collides with runtime_tag",
+                    spec.tag
+                ));
             }
+            let mount_point = format!("/mnt/{}", spec.tag);
+            ensure_dir(&mount_point, 0o755)?;
+            let flags = if spec.read_only {
+                libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV
+            } else {
+                libc::MS_NOSUID | libc::MS_NODEV
+            };
+            mount_fs(&spec.tag, &mount_point, "virtiofs", flags, None)?;
         }
         Ok(())
     }
@@ -340,6 +408,14 @@ mod linux_guest {
             let err = io::Error::last_os_error();
             return Err(format!("pre-jail AF_INET probe socket failed: {err}"));
         }
+        if let Err(err) = set_socket_timeout_opt(sock, libc::SO_SNDTIMEO, DIRECT_CONNECT_TIMEOUT_MS)
+        {
+            unsafe {
+                let _ = libc::close(sock);
+            }
+            return Err(format!("pre-jail SO_SNDTIMEO failed: {err}"));
+        }
+
         let mut addr: libc::sockaddr_in = unsafe { std::mem::zeroed() };
         addr.sin_family = libc::AF_INET as libc::sa_family_t;
         addr.sin_port = DIRECT_PROBE_PORT.to_be();
@@ -360,6 +436,14 @@ mod linux_guest {
         if rc == 0 {
             return Err("pre-jail direct IPv4 connect unexpectedly succeeded".to_string());
         }
+        match connect_errno {
+            libc::ENETUNREACH | libc::ENETDOWN => {}
+            other => {
+                return Err(format!(
+                    "pre-jail direct IPv4 connect returned unexpected errno={other} (expected ENETUNREACH or ENETDOWN)"
+                ));
+            }
+        }
 
         // SAFETY: deterministic Path B serial console witness proving kernel-level direct IP absence.
         println!("[SANCTUARY-INIT] pre_jail_direct_ipv4_connect=blocked errno={connect_errno}");
@@ -373,6 +457,8 @@ mod linux_guest {
             return Err(io::Error::last_os_error());
         }
         let owned = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+        set_socket_timeout_opt(owned.as_raw_fd(), libc::SO_SNDTIMEO, VSOCK_CONNECT_TIMEOUT_MS)?;
+
         let mut addr: libc::sockaddr_vm = unsafe { std::mem::zeroed() };
         addr.svm_family = libc::AF_VSOCK as libc::sa_family_t;
         addr.svm_reserved1 = 0;
@@ -389,7 +475,49 @@ mod linux_guest {
         if rc != 0 {
             return Err(io::Error::last_os_error());
         }
+        set_socket_rw_timeouts(owned.as_raw_fd(), RELAY_IO_TIMEOUT_MS)?;
         Ok(owned)
+    }
+
+    fn verify_pre_jail_vsock_reachability(host_cid: u32, vsock_port: u32) -> Result<(), String> {
+        let vsock_fd = connect_host_vsock(host_cid, vsock_port)
+            .map_err(|err| format!("pre-jail AF_VSOCK connect to CID {host_cid}:{vsock_port} failed: {err}"))?;
+        set_socket_rw_timeouts(vsock_fd.as_raw_fd(), VSOCK_CONNECT_TIMEOUT_MS)
+            .map_err(|err| format!("pre-jail AF_VSOCK timeout config failed: {err}"))?;
+        let mut file = fs::File::from(vsock_fd);
+        let probe_body = br#"{"id":"init-vsock-witness","syscall":"status","params":{}}"#;
+        let mut frame = Vec::with_capacity(4 + probe_body.len());
+        frame.extend_from_slice(&(probe_body.len() as u32).to_be_bytes());
+        frame.extend_from_slice(probe_body);
+        file.write_all(&frame)
+            .map_err(|err| format!("pre-jail AF_VSOCK write failed: {err}"))?;
+
+        let mut hdr = [0u8; 4];
+        file.read_exact(&mut hdr)
+            .map_err(|err| format!("pre-jail AF_VSOCK read header failed: {err}"))?;
+        let resp_len = u32::from_be_bytes(hdr) as usize;
+        if resp_len == 0 || resp_len > 65_536 {
+            return Err(format!("pre-jail AF_VSOCK unexpected frame length {resp_len}"));
+        }
+        let mut resp_buf = vec![0u8; resp_len];
+        file.read_exact(&mut resp_buf)
+            .map_err(|err| format!("pre-jail AF_VSOCK read body failed: {err}"))?;
+        let parsed: serde_json::Value = serde_json::from_slice(&resp_buf)
+            .map_err(|err| format!("pre-jail AF_VSOCK invalid JSON reply: {err}"))?;
+        let code = parsed
+            .get("error_code")
+            .and_then(|v| v.as_str())
+            .unwrap_or("NONE");
+        if code != "ERR_UNAUTHORIZED" {
+            return Err(format!(
+                "pre-jail unauthenticated AF_VSOCK probe expected ERR_UNAUTHORIZED, got {code}"
+            ));
+        }
+        // SAFETY: deterministic Path B serial console witness proving raw AF_VSOCK works pre-jail.
+        println!(
+            "[SANCTUARY-INIT] pre_jail_raw_vsock_connect=ALLOWED direct_host_vsock_rpc={code}"
+        );
+        Ok(())
     }
 
     fn pump_fd_stream(src: RawFd, dst: RawFd) {
@@ -434,6 +562,41 @@ mod linux_guest {
         }
     }
 
+    fn finish_direction_with_half_close_deadline(
+        state: &Arc<(Mutex<u8>, Condvar)>,
+        unix_raw: RawFd,
+        vsock_raw: RawFd,
+    ) {
+        let (lock, cvar) = &**state;
+        let Ok(mut done_count) = lock.lock() else {
+            unsafe {
+                let _ = libc::shutdown(unix_raw, libc::SHUT_RDWR);
+                let _ = libc::shutdown(vsock_raw, libc::SHUT_RDWR);
+            }
+            return;
+        };
+        *done_count = done_count.saturating_add(1);
+        if *done_count >= 2 {
+            cvar.notify_all();
+            return;
+        }
+        let wait_res = cvar.wait_timeout_while(
+            done_count,
+            Duration::from_millis(HALF_CLOSE_GRACE_MS),
+            |count| *count < 2,
+        );
+        let should_force_close = match wait_res {
+            Ok((guard, _)) => *guard < 2,
+            Err(_) => true,
+        };
+        if should_force_close {
+            unsafe {
+                let _ = libc::shutdown(unix_raw, libc::SHUT_RDWR);
+                let _ = libc::shutdown(vsock_raw, libc::SHUT_RDWR);
+            }
+        }
+    }
+
     fn start_vsock_bridge(manifest: &GuestLaunchManifest) -> Result<(), String> {
         let sock_path = &manifest.guest_unix_gate_socket;
         if Path::new(sock_path).exists() {
@@ -441,8 +604,8 @@ mod linux_guest {
         }
         let listener = UnixListener::bind(sock_path)
             .map_err(|err| format!("bind {sock_path} failed: {err}"))?;
-        fs::set_permissions(sock_path, Permissions::from_mode(0o666))
-            .map_err(|err| format!("chmod 0666 {sock_path} failed: {err}"))?;
+        fs::set_permissions(sock_path, Permissions::from_mode(0o600))
+            .map_err(|err| format!("chmod 0600 {sock_path} failed: {err}"))?;
 
         let host_cid = manifest.vsock_host_cid;
         let vsock_port = manifest.vsock_port;
@@ -465,10 +628,13 @@ mod linux_guest {
 
                 thread::spawn(move || {
                     let _slot = guard;
+                    let unix_fd: OwnedFd = unix_stream.into();
+                    if set_socket_rw_timeouts(unix_fd.as_raw_fd(), RELAY_IO_TIMEOUT_MS).is_err() {
+                        return;
+                    }
                     let Ok(vsock_fd) = connect_host_vsock(host_cid, vsock_port) else {
                         return;
                     };
-                    let unix_fd: OwnedFd = unix_stream.into();
                     let Ok(unix_fd_clone) = unix_fd.try_clone() else {
                         return;
                     };
@@ -476,10 +642,27 @@ mod linux_guest {
                         return;
                     };
 
+                    let half_close_state = Arc::new((Mutex::new(0u8), Condvar::new()));
+                    let half_close_rev = Arc::clone(&half_close_state);
                     let reverse = thread::spawn(move || {
-                        pump_fd_stream(vsock_fd_clone.as_raw_fd(), unix_fd_clone.as_raw_fd());
+                        let vsock_raw = vsock_fd_clone.as_raw_fd();
+                        let unix_raw = unix_fd_clone.as_raw_fd();
+                        pump_fd_stream(vsock_raw, unix_raw);
+                        finish_direction_with_half_close_deadline(
+                            &half_close_rev,
+                            unix_raw,
+                            vsock_raw,
+                        );
                     });
-                    pump_fd_stream(unix_fd.as_raw_fd(), vsock_fd.as_raw_fd());
+
+                    let unix_raw = unix_fd.as_raw_fd();
+                    let vsock_raw = vsock_fd.as_raw_fd();
+                    pump_fd_stream(unix_raw, vsock_raw);
+                    finish_direction_with_half_close_deadline(
+                        &half_close_state,
+                        unix_raw,
+                        vsock_raw,
+                    );
                     let _ = reverse.join();
                 });
             }
@@ -521,13 +704,15 @@ mod linux_guest {
         let cmdline = fs::read_to_string("/proc/cmdline")
             .map_err(|err| format!("read /proc/cmdline failed: {err}"))?;
         let runtime_tag = resolve_runtime_tag(&cmdline)?;
-        mount_virtiofs_shares(&runtime_tag)?;
+        mount_runtime_share(&runtime_tag)?;
 
         let raw_manifest = fs::read_to_string(MANIFEST_PATH)
             .map_err(|err| format!("read {MANIFEST_PATH} failed: {err}"))?;
         let manifest = parse_and_validate_manifest(&raw_manifest)?;
+        mount_declared_user_shares(&runtime_tag, &manifest.mounts)?;
 
         verify_and_witness_nic_less_guest()?;
+        verify_pre_jail_vsock_reachability(manifest.vsock_host_cid, manifest.vsock_port)?;
         start_vsock_bridge(&manifest)?;
 
         let _ = io::stdout().flush();
@@ -569,18 +754,27 @@ mod tests {
     }
 
     #[test]
-    fn validates_guest_launch_manifest_fail_closed() {
+    fn validates_guest_launch_manifest_and_enforces_jail_wrapper_and_mounts() {
         let valid = r#"{
             "contract": "sanctuary.path-b.guest-launch.v1",
             "vsock_host_cid": 2,
             "vsock_port": 7301,
             "guest_unix_gate_socket": "/run/sanctuary/gate.sock",
             "seccomp_profile": "plugin-v1",
+            "mounts": [{"tag": "drillshare", "read_only": true}],
             "jailed_exec_argv": ["/mnt/sanctuary-runtime/sanctuary-jail", "--profile", "plugin-v1", "--", "/usr/bin/probe"]
         }"#;
         let parsed = parse_and_validate_manifest(valid).unwrap();
         assert_eq!(parsed.vsock_host_cid, 2);
         assert_eq!(parsed.vsock_port, 7301);
+        assert_eq!(parsed.seccomp_profile, "plugin-v1");
+        assert_eq!(
+            parsed.mounts,
+            vec![GuestShareMountSpec {
+                tag: "drillshare".to_string(),
+                read_only: true,
+            }]
+        );
         assert_eq!(parsed.jailed_exec_argv.len(), 5);
 
         let bad_contract = valid.replace("sanctuary.path-b.guest-launch.v1", "wrong.v1");
@@ -591,5 +785,23 @@ mod tests {
 
         let bad_port = valid.replace("7301", "80");
         assert!(parse_and_validate_manifest(&bad_port).is_err());
+
+        let bad_profile = valid.replace("\"plugin-v1\"", "\"bogus-v9\"");
+        assert!(parse_and_validate_manifest(&bad_profile).is_err());
+
+        let unjailed = valid.replace(
+            "\"/mnt/sanctuary-runtime/sanctuary-jail\", \"--profile\", \"plugin-v1\", \"--\", ",
+            "",
+        );
+        assert!(parse_and_validate_manifest(&unjailed).is_err());
+
+        let mismatched_profile = valid.replace(
+            "\"--profile\", \"plugin-v1\"",
+            "\"--profile\", \"loop-v1\"",
+        );
+        assert!(parse_and_validate_manifest(&mismatched_profile).is_err());
+
+        let reserved_mount = valid.replace("\"drillshare\"", "\"sanctuary_runtime\"");
+        assert!(parse_and_validate_manifest(&reserved_mount).is_err());
     }
 }

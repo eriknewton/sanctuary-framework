@@ -548,12 +548,19 @@ public enum MicroVMConfigBuilder {
         try stageAndVerifyArtifact(options.jailBinary, destinationURL: stagedJail, finalMode: 0o555, label: "jail-bin")
 
         let jailedArgv = ["/mnt/sanctuary-runtime/sanctuary-jail", "--profile", "plugin-v1", "--"] + options.guestAgentArgv
+        let serializedMounts: [[String: Any]] = options.mounts.map { mount in
+            [
+                "tag": mount.tag,
+                "read_only": mount.readOnly,
+            ]
+        }
         let launchManifest: [String: Any] = [
             "contract": "sanctuary.path-b.guest-launch.v1",
             "vsock_host_cid": 2,
             "vsock_port": options.vsockPort,
             "guest_unix_gate_socket": "/run/sanctuary/gate.sock",
             "seccomp_profile": "plugin-v1",
+            "mounts": serializedMounts,
             "jailed_exec_argv": jailedArgv,
         ]
         let manifestBytes = try JSONSerialization.data(withJSONObject: launchManifest, options: [.sortedKeys])

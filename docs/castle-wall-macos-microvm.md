@@ -56,9 +56,9 @@ Path B targets daily-driver macOS workloads that run Linux-compatible agent harn
 
 ---
 
-## Reproducible guest bundle build and CLI usage
+## Deterministic-metadata guest-bundle build and CLI usage
 
-Build the reproducible `arm64` Linux guest bundle (`vmlinuz`, `initramfs.cpio`, `rootfs.img`, static `sanctuary-jail`, static `sanctuary-microvm-init`, static `sanctuary-microvm-drill-probe`, and `SHA256SUMS`) on a Linux Docker host:
+Run the deterministic-metadata guest-bundle build procedure (`vmlinuz`, `initramfs.cpio`, `rootfs.img`, static guest binaries, `bundle-metadata.json`, and `SHA256SUMS`) on a Linux Docker host (normalizing timestamps, `cpio` headers, and `mke2fs` UUID over fetched Alpine `v3.21` packages; pin emitted `SHA256SUMS` per deployment):
 
 ```bash
 bash scripts/build-path-b-guest-bundle.sh /tmp/sanctuary-path-b-bundle

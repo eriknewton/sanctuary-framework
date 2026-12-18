@@ -38,6 +38,7 @@ final class VMExitDelegate: NSObject, VZVirtualMachineDelegate {
 }
 
 enum LauncherBootstrap {
+    private static var shutdownInProgress = false
     private static var retainedRuntime: (
         PreparedMicroVMRuntime,
         VZVirtualMachine,
@@ -46,6 +47,37 @@ enum LauncherBootstrap {
         VMExitDelegate,
         [DispatchSourceSignal]
     )?
+
+    private static func stopVmThenCleanupAndExit(
+        vm: VZVirtualMachine,
+        prepared: PreparedMicroVMRuntime,
+        vmQueue: DispatchQueue,
+        exitCode: Int32
+    ) {
+        dispatchPrecondition(condition: .onQueue(vmQueue))
+        if shutdownInProgress {
+            return
+        }
+        shutdownInProgress = true
+
+        let finalizeAndExit: () -> Void = {
+            prepared.cleanup()
+            fflush(stdout)
+            fflush(stderr)
+            Darwin.exit(exitCode)
+        }
+
+        if vm.canStop {
+            vmQueue.asyncAfter(deadline: .now() + 2.0) {
+                finalizeAndExit()
+            }
+            vm.stop { _ in
+                finalizeAndExit()
+            }
+        } else {
+            finalizeAndExit()
+        }
+    }
 
     static func run() throws {
         let args = Array(CommandLine.arguments.dropFirst())
@@ -75,31 +107,25 @@ enum LauncherBootstrap {
         }
 
         let vmQueue = DispatchQueue(label: "ai.sanctuaryprotocol.pathb.microvm")
+        let vm = VZVirtualMachine(configuration: prepared.configuration, queue: vmQueue)
+        let listener = VZVirtioSocketListener()
+        listener.delegate = relay
+        let exitDelegate = VMExitDelegate(prepared: prepared)
 
         Darwin.signal(SIGINT, SIG_IGN)
         Darwin.signal(SIGTERM, SIG_IGN)
         let sigintSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: vmQueue)
         sigintSource.setEventHandler {
-            prepared.cleanup()
-            fflush(stdout)
-            fflush(stderr)
-            Darwin.exit(130)
+            stopVmThenCleanupAndExit(vm: vm, prepared: prepared, vmQueue: vmQueue, exitCode: 130)
         }
         sigintSource.resume()
 
         let sigtermSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: vmQueue)
         sigtermSource.setEventHandler {
-            prepared.cleanup()
-            fflush(stdout)
-            fflush(stderr)
-            Darwin.exit(143)
+            stopVmThenCleanupAndExit(vm: vm, prepared: prepared, vmQueue: vmQueue, exitCode: 143)
         }
         sigtermSource.resume()
 
-        let vm = VZVirtualMachine(configuration: prepared.configuration, queue: vmQueue)
-        let listener = VZVirtioSocketListener()
-        listener.delegate = relay
-        let exitDelegate = VMExitDelegate(prepared: prepared)
         retainedRuntime = (prepared, vm, listener, relay, exitDelegate, [sigintSource, sigtermSource])
 
         vmQueue.async {

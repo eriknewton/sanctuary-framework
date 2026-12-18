@@ -30,6 +30,7 @@ import {
   establishConnectEgressTunnel,
   evaluateAndAuditMicrovmEgress,
   type ConnectEgressSetupOutcome,
+  type ParsedMicrovmRequestOutcome,
 } from "./connect-tunnel.js";
 import {
   MicrovmSignedPolicyHolder,
@@ -78,6 +79,7 @@ export interface MicrovmHostGateOptions {
   signedPolicySource?: LoadSignedMicrovmPolicyOptions;
   egressTransport?: Omit<EgressProxyOptions, "rules">;
   egressConnectTimeoutMs?: number;
+  tunnelHalfCloseGraceMs?: number;
   nowFn?: () => Date;
   auditSink: EgressAuditSink;
   auditIdentityId?: string;
@@ -305,13 +307,17 @@ export class MicrovmHostGateServer {
     const maxOutboundBufferedBytes = maxFrameBytes * 2;
     let inFlight = 0;
     let drainPending = false;
-    let tunnelMode = false;
+    let tunnelPending = false;
+    let tunnelEstablished = false;
+    let clientEnded = false;
+    let clientEndedWhileTunnelPending = false;
+    let smuggled = false;
     let queue: Promise<void> = Promise.resolve();
 
     const maybeResumeSocket = () => {
       if (
         !socket.destroyed &&
-        !tunnelMode &&
+        !tunnelPending && !tunnelEstablished && !smuggled &&
         !drainPending &&
         inFlight < maxInFlight &&
         socket.writableLength <= maxFrameBytes
@@ -329,7 +335,7 @@ export class MicrovmHostGateServer {
           return false;
         }
         const flushed = socket.write(encoded);
-        if (!flushed && !socket.destroyed && !tunnelMode) {
+        if (!flushed && !socket.destroyed && !tunnelPending && !tunnelEstablished) {
           socket.pause();
           if (!drainPending) {
             drainPending = true;
@@ -347,10 +353,8 @@ export class MicrovmHostGateServer {
     };
 
     const onData = (chunk: Buffer) => {
-      if (tunnelMode) {
-        socket.destroy();
-        return;
-      }
+      if (tunnelEstablished) { socket.destroy(); return; }
+      if (tunnelPending) { smuggled = true; socket.pause(); return; }
       const fed = accumulator.feed(chunk);
       if (!fed.ok) {
         writeResponse(buildMicrovmErrorResponse("invalid", fed.code));
@@ -365,29 +369,27 @@ export class MicrovmHostGateServer {
         socket.destroy();
         return;
       }
-      inFlight += fed.frames.length;
-      this.totalSettlingHandlers += fed.frames.length;
-      if (inFlight >= maxInFlight) {
-        socket.pause();
-      }
+      const parsedFrames = fed.frames.map((raw) => parseMicrovmRequestJson(raw));
+      inFlight += parsedFrames.length;
+      this.totalSettlingHandlers += parsedFrames.length;
+      const singleConnect =
+        parsedFrames.length === 1 && inFlight === 1 && accumulator.pendingBytes() === 0 &&
+        parsedFrames[0]!.ok && parsedFrames[0]!.request.syscall === "connect_egress";
+      if (singleConnect) { tunnelPending = true; socket.pause(); }
+      else if (inFlight >= maxInFlight) socket.pause();
 
-      for (const rawFrame of fed.frames) {
+      for (const parsed of parsedFrames) {
+        const reserved = singleConnect;
         queue = queue
           .then(async () => {
-            if (socket.destroyed || tunnelMode) {
+            if (socket.destroyed || tunnelEstablished) {
+              if (reserved) tunnelPending = false;
               inFlight = Math.max(0, inFlight - 1);
               this.totalSettlingHandlers = Math.max(0, this.totalSettlingHandlers - 1);
               return;
             }
-            // Upgrading to a raw TCP tunnel requires zero pipelined frames or trailing bytes.
-            const canUpgradeToTunnel = inFlight === 1 && accumulator.pendingBytes() === 0;
-            if (canUpgradeToTunnel && rawFrame.includes("connect_egress")) {
-              tunnelMode = true;
-              socket.pause();
-            }
-
-            let settled = false;
-            let aborted = false;
+            const canUpgrade = reserved && !smuggled && inFlight === 1 && accumulator.pendingBytes() === 0;
+            let settled = false, aborted = false;
             const releaseSlotOnSettlement = () => {
               if (settled) return;
               settled = true;
@@ -396,11 +398,7 @@ export class MicrovmHostGateServer {
               maybeResumeSocket();
             };
 
-            const underlyingWork = this.executeFrame(
-              rawFrame,
-              canUpgradeToTunnel,
-              () => aborted || socket.destroyed,
-            );
+            const underlyingWork = this.executeFrame(parsed, canUpgrade, () => aborted || socket.destroyed || smuggled);
             void underlyingWork
               .then(
                 (late) => {
@@ -412,6 +410,7 @@ export class MicrovmHostGateServer {
               )
               .finally(releaseSlotOnSettlement);
 
+            const reqId = parsed.ok ? parsed.request.id : parsed.id;
             let outcome: ConnectEgressSetupOutcome;
             try {
               outcome = await withDeadline(underlyingWork, requestTimeoutMs);
@@ -421,45 +420,59 @@ export class MicrovmHostGateServer {
                 err instanceof Error && err.message === "ERR_REQUEST_TIMEOUT"
                   ? "ERR_REQUEST_TIMEOUT"
                   : "ERR_SYSCALL_FAILED";
-              outcome = { kind: "response", response: buildMicrovmErrorResponse("invalid", code) };
+              outcome = { kind: "response", response: buildMicrovmErrorResponse(reqId, code) };
             }
 
             if (outcome.kind === "tunnel") {
-              socket.off("data", onData);
-              if (!writeResponse(outcome.response)) {
+              if (smuggled || accumulator.pendingBytes() !== 0 || (settled ? inFlight : inFlight - 1) !== 0) {
                 outcome.upstreamSocket.destroy();
+                tunnelPending = false;
+                socket.off("data", onData);
+                writeResponse(buildMicrovmErrorResponse(reqId, "ERR_INVALID_REQUEST"));
+                if (!socket.destroyed) socket.end();
                 return;
               }
-              bridgeMicrovmEgressTunnel(socket, outcome.upstreamSocket, idleTimeoutMs);
+              tunnelEstablished = true; tunnelPending = false;
+              socket.off("data", onData);
+              socket.setTimeout(0); socket.removeAllListeners("timeout");
+              if (!writeResponse(outcome.response)) { outcome.upstreamSocket.destroy(); return; }
+              bridgeMicrovmEgressTunnel(socket, outcome.upstreamSocket, idleTimeoutMs, {
+                clientAlreadyEnded: clientEnded || clientEndedWhileTunnelPending,
+                halfCloseGraceMs: this.options.tunnelHalfCloseGraceMs,
+              });
               return;
             }
 
-            tunnelMode = false;
+            if (reserved) tunnelPending = false;
             writeResponse(outcome.response);
+            const tainted = smuggled || (parsed.ok && parsed.request.syscall === "connect_egress" && accumulator.pendingBytes() > 0);
+            if (tainted || (reserved && clientEndedWhileTunnelPending)) {
+              if (tainted) socket.off("data", onData);
+              if (!socket.destroyed) socket.end();
+              return;
+            }
             maybeResumeSocket();
           })
-          .catch(() => {
-            socket.destroy();
-          });
+          .catch(() => { socket.destroy(); });
       }
     };
 
     socket.on("data", onData);
     socket.on("end", () => {
-      if (!tunnelMode) {
-        queue = queue.then(() => {
-          if (!tunnelMode && !socket.destroyed) socket.end();
-        });
-      }
+      clientEnded = true;
+      if (tunnelEstablished) return;
+      if (tunnelPending) clientEndedWhileTunnelPending = true;
+      queue = queue.then(() => {
+        if (!tunnelEstablished && !tunnelPending && !socket.destroyed) socket.end();
+      });
     });
   }
 
   private async executeFrame(
-    rawFrame: string,
+    parsed: ParsedMicrovmRequestOutcome,
     allowTunnelUpgrade: boolean,
     shouldAbort: () => boolean,
   ): Promise<ConnectEgressSetupOutcome> {
-    const parsed = parseMicrovmRequestJson(rawFrame);
     if (!parsed.ok) {
       return { kind: "response", response: buildMicrovmErrorResponse(parsed.id, parsed.code) };
     }

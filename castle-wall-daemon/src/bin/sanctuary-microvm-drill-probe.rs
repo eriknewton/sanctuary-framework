@@ -62,8 +62,8 @@ fn parse_probe_args(raw_argv: &[String]) -> Result<ProbeMode, String> {
     let mut gate_socket = "/run/sanctuary/gate.sock".to_string();
     let mut allow_authority = "example.com:80".to_string();
     let mut allow_host_header = "example.com".to_string();
-    let mut deny_unlisted = "denied.example.com:443".to_string();
-    let mut deny_explicit = "blocked.example.com:80".to_string();
+    let mut deny_unlisted = "example.org:443".to_string();
+    let mut deny_explicit = "example.com:443".to_string();
     let mut vsock_cid: u32 = 2;
     let mut vsock_port: u32 = 7301;
 
@@ -281,8 +281,8 @@ mod linux_probe {
         );
 
         for (label, target) in [
-            ("denied_unlisted", deny_unlisted),
-            ("denied_explicit", deny_explicit),
+            ("denied_unlisted_allowlist_miss", deny_unlisted),
+            ("denied_explicit_deny_over_allow", deny_explicit),
         ] {
             for (idx, syscall) in ["check_egress", "connect_egress"].iter().enumerate() {
                 let req_id = format!("probe-{label}-{idx}");
@@ -478,8 +478,8 @@ mod tests {
                 gate_socket: "/run/sanctuary/gate.sock".to_string(),
                 allow_authority: "example.com:80".to_string(),
                 allow_host_header: "example.com".to_string(),
-                deny_unlisted: "denied.example.com:443".to_string(),
-                deny_explicit: "blocked.example.com:80".to_string(),
+                deny_unlisted: "example.org:443".to_string(),
+                deny_explicit: "example.com:443".to_string(),
             }
         );
 

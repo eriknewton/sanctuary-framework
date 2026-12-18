@@ -25,9 +25,12 @@ import {
 import {
   buildMicrovmErrorResponse,
   buildMicrovmSuccessResponse,
+  parseMicrovmRequestJson,
   type MicrovmCallerRole,
   type MicrovmIpcResponse,
 } from "./framing.js";
+
+export type ParsedMicrovmRequestOutcome = ReturnType<typeof parseMicrovmRequestJson>;
 import {
   evaluateSignedMicrovmEgress,
   type LoadedSignedMicrovmPolicy,
@@ -139,17 +142,22 @@ async function dialPinnedEgressSocket(
   connectTimeoutMs: number,
   shouldAbort: () => boolean,
 ): Promise<net.Socket | null> {
-  if (shouldAbort()) return null;
+  const ipFamily = net.isIP(resolvedAddress);
+  if ((ipFamily !== 4 && ipFamily !== 6) || shouldAbort()) {
+    return null;
+  }
 
   return await new Promise<net.Socket | null>((resolveDial) => {
     let settled = false;
-    // Connect directly to the policy-pinned IP literal so DNS cannot rebind on dial.
-    const ipFamily = net.isIP(resolvedAddress);
+    // Connect directly to the policy-pinned IP literal; fail closed if lookup is ever invoked.
     const sock = net.connect({
       host: resolvedAddress,
       port,
+      family: ipFamily,
       allowHalfOpen: true,
-      ...(ipFamily === 4 || ipFamily === 6 ? { family: ipFamily } : {}),
+      lookup: (_hostname, _options, callback) => {
+        callback(new Error("ERR_NON_IP_RESOLVED_ADDRESS"), "", 4);
+      },
     });
     sock.setNoDelay(true);
 
@@ -198,6 +206,14 @@ export async function establishConnectEgressTunnel(
     return { kind: "response", response: verdict.response };
   }
 
+  const ipFamily = net.isIP(verdict.resolvedAddress);
+  if (ipFamily !== 4 && ipFamily !== 6) {
+    return {
+      kind: "response",
+      response: buildMicrovmErrorResponse(ctx.requestId, "ERR_NON_IP_RESOLVED_ADDRESS"),
+    };
+  }
+
   const upstreamSocket = await dialPinnedEgressSocket(
     verdict.resolvedAddress,
     verdict.targetPort,
@@ -224,10 +240,16 @@ export async function establishConnectEgressTunnel(
   };
 }
 
+export interface BridgeMicrovmEgressTunnelOptions {
+  clientAlreadyEnded?: boolean;
+  halfCloseGraceMs?: number;
+}
+
 export function bridgeMicrovmEgressTunnel(
   clientSocket: net.Socket,
   upstreamSocket: net.Socket,
   idleTimeoutMs: number,
+  options?: BridgeMicrovmEgressTunnelOptions,
 ): void {
   if (clientSocket.destroyed || !clientSocket.writable) {
     upstreamSocket.destroy();
@@ -238,7 +260,7 @@ export function bridgeMicrovmEgressTunnel(
   let clientClosed = false;
   let upstreamClosed = false;
   let halfCloseTimer: ReturnType<typeof setTimeout> | null = null;
-  const graceMs = Math.max(50, Math.min(idleTimeoutMs, TUNNEL_HALF_CLOSE_GRACE_MS));
+  const graceMs = Math.max(20, Math.min(idleTimeoutMs, options?.halfCloseGraceMs ?? TUNNEL_HALF_CLOSE_GRACE_MS));
 
   const clearHalfCloseTimer = () => {
     if (halfCloseTimer !== null) {
@@ -247,10 +269,19 @@ export function bridgeMicrovmEgressTunnel(
     }
   };
 
+  const refreshTimer = () => {
+    if (state === "state_TEARDOWN") return;
+    clearHalfCloseTimer();
+    halfCloseTimer = setTimeout(teardownBoth, state === "state_HALF_CLOSED" ? graceMs : idleTimeoutMs);
+    halfCloseTimer.unref?.();
+  };
+
   const teardownBoth = () => {
     if (state === "state_TEARDOWN") return;
     state = "state_TEARDOWN";
     clearHalfCloseTimer();
+    clientSocket.off("data", refreshTimer);
+    upstreamSocket.off("data", refreshTimer);
     if (!upstreamSocket.destroyed) upstreamSocket.destroy();
     if (!clientSocket.destroyed) clientSocket.destroy();
   };
@@ -260,19 +291,18 @@ export function bridgeMicrovmEgressTunnel(
     if (clientClosed && upstreamClosed) {
       state = "state_TEARDOWN";
       clearHalfCloseTimer();
+      clientSocket.off("data", refreshTimer);
+      upstreamSocket.off("data", refreshTimer);
       return;
     }
     if (state === "state_TUNNEL_OPEN") {
       state = "state_HALF_CLOSED";
     }
-    if (halfCloseTimer === null) {
-      halfCloseTimer = setTimeout(teardownBoth, graceMs);
-      halfCloseTimer.unref?.();
-    }
+    refreshTimer();
   };
 
-  clientSocket.setTimeout(idleTimeoutMs, teardownBoth);
-  upstreamSocket.setTimeout(idleTimeoutMs, teardownBoth);
+  clientSocket.on("data", refreshTimer);
+  upstreamSocket.on("data", refreshTimer);
 
   clientSocket.on("error", teardownBoth);
   upstreamSocket.on("error", teardownBoth);
@@ -289,6 +319,12 @@ export function bridgeMicrovmEgressTunnel(
 
   clientSocket.pipe(upstreamSocket);
   upstreamSocket.pipe(clientSocket);
+  if (options?.clientAlreadyEnded || clientSocket.readableEnded) {
+    upstreamSocket.end();
+    armHalfCloseGrace();
+  } else {
+    refreshTimer();
+  }
   clientSocket.resume();
   upstreamSocket.resume();
 }

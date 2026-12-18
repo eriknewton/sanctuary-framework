@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a reproducible arm64 Linux microVM guest bundle for Castle Wall macOS
+# Deterministic-metadata arm64 Linux microVM guest bundle build for Castle Wall
 # Path B (`CastleWallMicroVMLauncher` + Apple Virtualization.framework).
 #
 # Produces in <output-dir>:
@@ -202,7 +202,14 @@ exec /bin/busybox switch_root /newroot /sbin/sanctuary-init
 EOF
     chmod 0755 /tmp/initrd/init
 
-    (cd /tmp/initrd && find . -print0 | sort -z | cpio --null -o -H newc --quiet > /out/initramfs.cpio)
+    norm_ts() {
+      python3 -c "import os,sys; t=1700000000; [os.utime(os.path.join(r,n),(t,t),follow_symlinks=False) for r,d,f in os.walk(sys.argv[1]) for n in d+f]; os.utime(sys.argv[1],(t,t),follow_symlinks=False)" "$1"
+    }
+    norm_ts /tmp/initrd
+    CPIO_EXTRA=""
+    if cpio --help 2>&1 | grep -q -- "--reproducible"; then CPIO_EXTRA="--reproducible"; fi
+    # shellcheck disable=SC2086
+    (cd /tmp/initrd && find . -print0 | LC_ALL=C sort -z | cpio --null -o -H newc -R 0:0 ${CPIO_EXTRA} --quiet > /out/initramfs.cpio)
 
     mkdir -p \
       /tmp/rootfs/bin \
@@ -222,8 +229,12 @@ EOF
     printf "127.0.0.1 localhost\n" > /tmp/rootfs/etc/hosts
     chmod 0644 /tmp/rootfs/etc/hosts
 
+    norm_ts /tmp/rootfs
     rm -f /out/rootfs.img
-    mke2fs -q -t ext4 -b 4096 -m 0 -O ^has_journal -d /tmp/rootfs /out/rootfs.img 32M
+    E2FSPROGS_FAKE_TIME=1700000000 mke2fs -q -t ext4 -b 4096 -m 0 \
+      -U 00000000-0000-4000-8000-53414e435042 \
+      -E hash_seed=00000000-0000-4000-8000-53414e435043 \
+      -O ^has_journal -d /tmp/rootfs /out/rootfs.img 32M
 
     (
       cd /out
