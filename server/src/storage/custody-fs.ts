@@ -991,11 +991,11 @@ export async function writeFileCustodyWithDurability(
   return publishedDirectory;
 }
 
-/** Require existing entries to belong to the executing operator before publication. */
-export function assertOperatorEntryCustody(path: string, stats: Stats, allowModeRepair = false): void {
+/** Require existing entries to belong to the executing or declared operator before publication. */
+export function assertOperatorEntryCustody(path: string, stats: Stats, allowModeRepair = false, expectedUid: number | undefined = process.getuid?.()): void {
     if (stats.uid === 0 && stats.isSocket?.()) throw new Error(`Filesystem change refused at ${path}: observed root-owned socket; stop its daemon, remove the stale socket as the operator, then restart the daemon.`);
     if (stats.uid === 0 && !stats.isDirectory() && !stats.isFile()) throw new Error(`Filesystem change refused at ${path}: observed a root-owned entry without descriptor custody; remove the stale entry as the operator and recreate it with the owning service before retrying.`);
     if (stats.uid === 0) throw new Error(`Filesystem change refused at ${path}: observed root ownership, mode ${ (stats.mode & 0o7777).toString(8) }; run sanctuary castle-wall repair-custody before retrying.`);
     if (!allowModeRepair && stats.isDirectory() && (stats.mode & 0o022) !== 0) throw Object.assign(new Error(`Filesystem change refused at ${path}: observed mode ${(stats.mode & 0o7777).toString(8)}; remove group and other write permissions before retrying.`), { code: "directory_mode_rejected" });
-    if (stats.uid !== process.getuid?.()) throw Object.assign(new Error(`Filesystem change refused at ${path}: observed uid ${stats.uid}; restore operator ownership before retrying.`), { code: "directory_uid_rejected" });
+    if (stats.uid !== expectedUid) throw Object.assign(new Error(`Filesystem change refused at ${path}: observed uid ${stats.uid}; restore operator ownership before retrying.`), { code: "directory_uid_rejected" });
 }

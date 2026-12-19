@@ -1142,7 +1142,7 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
     }
     if (isPrivilegedFilesystemParent()) return this.callOperatorStorage<boolean>(namespace, strictDurability ? "writeIfAbsentStrict" : "writeIfAbsent", [key, Buffer.from(checkedData).toString("base64")]);
     const filePath = this.entryPath(namespace, key);
-    if (this.owner || this.allowDirectoryCapabilityRootNamespace) await refuseRootLeftover(filePath);
+    if (this.owner || this.allowDirectoryCapabilityRootNamespace) await refuseRootLeftover(filePath, false, false, this.owner?.uid);
     const dirPath = dirname(filePath);
     const stagedPath = join(
       dirPath,
@@ -1365,7 +1365,7 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
     // inside basePath before opening the temp file. It will not recursively
     // create parent dirs as root.
     if (isPrivilegedFilesystemParent()) await operatorChange({ op: "mkdir", path: dirname(filePath), base: this.activeBasePath(), mode: 0o700 }, this.owner ?? filesystemOperator(filePath));
-    if (this.owner || this.allowDirectoryCapabilityRootNamespace) await refuseRootLeftover(filePath);
+    if (this.owner || this.allowDirectoryCapabilityRootNamespace) await refuseRootLeftover(filePath, false, false, this.owner?.uid);
     const directoryIdentity = await writeFileCustodyWithDurability(filePath, data, {
       ...(isPrivilegedFilesystemParent() ? { fortressBase: this.activeBasePath() } : {}),
       strictDirectoryBase: this.allowDirectoryCapabilityRootNamespace ? "." : (this.boundBasePath.getStore()?.namespaceBasePath === dirname(filePath) ? dirname(filePath) : this.activeBasePath()),
@@ -1494,7 +1494,7 @@ export class FilesystemStorage implements StorageBackend, FilesystemStorageCapab
     secureOverwrite: boolean
   ): Promise<boolean> {
     try {
-      if (this.owner || this.allowDirectoryCapabilityRootNamespace) await refuseRootLeftover(filePath);
+      if (this.owner || this.allowDirectoryCapabilityRootNamespace) await refuseRootLeftover(filePath, false, false, this.owner?.uid);
       let openedStats: Stats | null = null;
       if (secureOverwrite) {
         const noFollow =

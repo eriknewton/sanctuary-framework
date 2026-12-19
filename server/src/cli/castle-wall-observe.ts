@@ -417,11 +417,13 @@ async function resolveObserveAuditSources(
   try {
     tokenRead = await readBootToken(ctx.bootTokenPath ? { path: ctx.bootTokenPath } : {});
   } catch (error) {
-    sources.push({
-      source_id: "boot-audit",
-      status: "read_failed",
-      reason: `boot token could not be read: ${(error as Error).message}`,
-    });
+    const permDenied = ["EACCES", "EPERM"].includes(String((error as NodeJS.ErrnoException).code));
+    if (permDenied && !(await bootAuditRootHasSegments(boot.fortressPath).catch(() => true))) {
+      sources.push({ source_id: "boot-audit", status: "absent", reason: "no boot-audit segments exist for this fortress" });
+      return sources;
+    }
+    const hint = permDenied ? "; boot-audit segments exist under this fortress, so re-run with sudo (preserving SANCTUARY_STORAGE_PATH and credentials) to read boot-audit" : "";
+    sources.push({ source_id: "boot-audit", status: "read_failed", reason: `boot token could not be read: ${(error as Error).message}${hint}` });
     return sources;
   }
 

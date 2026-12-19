@@ -162,7 +162,7 @@ function mapEgressDecision(
   return {
     schema: ENFORCEMENT_EVENT_SCHEMA,
     event_class: "egress_decision",
-    timestamp: entry.timestamp,
+    timestamp: attribution.signedTimestamp,
     decision,
     destination_host: destinationHostOf(details),
     destination_ip: destinationIpOf(details),

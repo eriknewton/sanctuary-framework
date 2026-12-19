@@ -10,6 +10,7 @@
 
 import type { AuditEntry } from "../operational/audit-log.js";
 import { canonicalize } from "../core/canonical-json.js";
+import { parseIsoInstantWithOffset } from "../core/time.js";
 import {
   CASTLE_WALL_EVIDENCE_BASIS_DETAIL_KEY,
   CASTLE_WALL_EVIDENCE_BASIS_PRODUCER_SIGNED,
@@ -72,6 +73,7 @@ export interface VerifiedCastleWallAuditAttribution {
   status: "verified";
   agentId: string;
   agentTemplate: string | null;
+  signedTimestamp: string;
   signedBody: Record<string, unknown>;
   signedDetails: Record<string, unknown>;
 }
@@ -248,6 +250,12 @@ function normalizedSignedResult(result: unknown): unknown {
   return result;
 }
 
+function isParseableIsoTimestamp(value: unknown): value is string {
+  return (
+    typeof value === "string" && parseIsoInstantWithOffset(value) !== undefined
+  );
+}
+
 function normalizedPersistedRowForSignedComparison(
   entry: AuditEntry,
 ): Record<string, unknown> {
@@ -255,6 +263,7 @@ function normalizedPersistedRowForSignedComparison(
   for (const [key, value] of Object.entries(
     entry as AuditEntry & Record<string, unknown>,
   )) {
+    if (key === "timestamp") continue;
     out[key] =
       key === "details" && isRecord(value)
         ? normalizedEvidenceDetails(value)
@@ -272,6 +281,7 @@ function normalizedSignedBodyForPersistedComparison(
 
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(body)) {
+    if (key === "timestamp") continue;
     if (key === "operation") {
       out.operation = normalizedSignedOperation(value);
     } else if (key === "result") {
@@ -293,6 +303,12 @@ function signedBodyMatchesPersistedEntry(
   body: Record<string, unknown>,
   subjectFortressId?: string | null,
 ): boolean {
+  if (
+    !isParseableIsoTimestamp(entry.timestamp) ||
+    !isParseableIsoTimestamp(body.timestamp)
+  ) {
+    return false;
+  }
   if (!signedOperationMatchesPersistedEntry(body.operation, entry.operation)) {
     return false;
   }
@@ -383,10 +399,14 @@ export function verifiedCastleWallAuditAttribution(
         ? nestedAgent.template
         : null;
 
+  const signedTimestamp = parsed.body.timestamp;
+  if (!isParseableIsoTimestamp(signedTimestamp)) return null;
+
   return {
     status: "verified",
     agentId,
     agentTemplate,
+    signedTimestamp,
     signedBody: parsed.body,
     signedDetails,
   };

@@ -167,7 +167,7 @@ export type {
   OperatorTwinStandDownSnapshot,
 } from "./operator-twin.js";
 
-export { resolvePolicyDaemonAction } from "./policy-daemon.js";
+export { ensureFortressPolicyRulesDir, resolvePolicyDaemonAction } from "./policy-daemon.js";
 export type { PolicyDaemonState, PolicyDaemonAction } from "./policy-daemon.js";
 
 export {
